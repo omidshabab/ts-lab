@@ -1,0 +1,413 @@
+---
+title: گاردریل — Guardrails
+description: با پردازشگر‌های داخلی گاردریل، از ایجنتت در برابر تزریق پرامپت، محتوای نامناسب، نشت اطلاعات شخصی و خروجی ناایمن محافظت کن.
+---
+
+Mastra پردازشگر‌های داخلی‌ای داره که کنترل‌های امنیتی و ایمنی به ایجنتت اضافه می‌کنن. این پردازشگر‌ها محتوای مضر رو قبل از رسیدن به مدل زبانی یا کاربر تشخیص می‌دن، تبدیل می‌کنن یا بلاک می‌کنن.
+
+برای آشنایی با رفتار پردازشگر‌ها و ساخت پردازشگر سفارشی، از جمله اینکه چطور به ایجنت اضافه‌شون کنی، [پردازشگر‌ها](/mastra/agents/processors) رو ببین.
+
+## پردازشگر‌های ورودی
+
+پردازشگر‌های ورودی قبل از اینکه پیام‌های کاربر به مدل زبانی برسن اجرا می‌شن. نرمال‌سازی، اعتبارسنجی، تشخیص تزریق پرامپت و چک‌های امنیتی رو مدیریت می‌کنن.
+
+### پیام‌های کاربر رو نرمال کن
+
+`UnicodeNormalizer()` ورودی کاربر رو با یکی‌کردن کاراکتر‌های یونیکد و استانداردکردن فاصله‌ها تمیز و نرمال می‌کنه. نماد‌های مشکل‌دار رو هم حذف می‌کنه.
+
+```typescript {8-11} title="src/mastra/agents/normalized-agent.ts"
+import { UnicodeNormalizer } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+export const normalizedAgent = new Agent({
+  id: 'normalized-agent',
+  name: 'Normalized Agent',
+  inputProcessors: [
+    new UnicodeNormalizer({
+      stripControlChars: true,
+      collapseWhitespace: true,
+    }),
+  ],
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی، رفرنس [`UnicodeNormalizer()`](/reference/processors/unicode-normalizer) رو ببین.
+
+### جلوی تزریق پرامپت رو بگیر
+
+`PromptInjectionDetector()` پیام‌های کاربر رو برای تزریق پرامپت، تلاش برای جیل‌بریک و الگو‌های دورزدن سیستم اسکن می‌کنه. با یه LLM ورودی پرریسک رو طبقه‌بندی می‌کنه و می‌تونه قبل از رسیدن به مدل بلاکش کنه یا بازنویسیش کنه.
+
+```typescript {8-14} title="src/mastra/agents/secure-agent.ts"
+import { PromptInjectionDetector } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+export const secureAgent = new Agent({
+  id: 'secure-agent',
+  name: 'Secure Agent',
+  inputProcessors: [
+    new PromptInjectionDetector({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      threshold: 0.8,
+      strategy: 'rewrite',
+      errorStrategy: 'strict',
+      detectionTypes: ['injection', 'jailbreak', 'system-override'],
+    }),
+  ],
+})
+```
+
+پردازشگر‌های گاردریل مدل‌محوری غیر از [`ClassifierProcessor`](/reference/processors/classifier-processor) پیش‌فرض `errorStrategy: 'warn'` دارن، که خطا‌های داخلی مدل رو لاگ می‌کنه و با فالبک پردازشگر ادامه می‌ده. وقتی محتوای چک‌نشده نباید رد بشه اگه مدل گاردریل در دسترس نباشه یا خروجی نامعتبر بده، از `errorStrategy: 'strict'` استفاده کن. حالت strict پردازش رو با یه تریپ‌وایر متوقف می‌کنه.
+
+برای لیست کامل آپشن‌های پیکربندی، رفرنس [`PromptInjectionDetector()`](/reference/processors/prompt-injection-detector) رو ببین.
+
+### زبان رو تشخیص بده و ترجمه کن
+
+`LanguageDetector()` زبان پیام‌های کاربر رو تشخیص می‌ده و به یه زبان مقصد ترجمشون می‌کنه، که پشتیبانی چندزبانه رو ممکن می‌کنه. با یه LLM زبان رو شناسایی و ترجمه رو انجام می‌ده.
+
+```typescript {8-13} title="src/mastra/agents/multilingual-agent.ts"
+import { LanguageDetector } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+export const multilingualAgent = new Agent({
+  id: 'multilingual-agent',
+  name: 'Multilingual Agent',
+  inputProcessors: [
+    new LanguageDetector({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      targetLanguages: ['English', 'en'],
+      strategy: 'translate',
+      threshold: 0.8,
+    }),
+  ],
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی، رفرنس [`LanguageDetector()`](/reference/processors/language-detector) رو ببین.
+
+## پردازشگر‌های خروجی
+
+پردازشگر‌های خروجی بعد از اینکه مدل زبانی جواب رو تولید کرد ولی قبل از رسیدن به کاربر اجرا می‌شن. بهینه‌سازی جواب، مدریشن، تبدیل و کنترل‌های ایمنی رو مدیریت می‌کنن.
+
+### خروجی استریم‌شده رو بچ‌ کن
+
+`BatchPartsProcessor()` چند پارتی استریم رو قبل از فرستادن به کلاینت با هم ترکیب می‌کنه. این کار با یکی‌کردن چانک‌های کوچیک توی بچ‌های بزرگ‌تر، سربار شبکه رو کم می‌کنه.
+
+```typescript {8-12} title="src/mastra/agents/batched-agent.ts"
+import { BatchPartsProcessor } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+export const batchedAgent = new Agent({
+  id: 'batched-agent',
+  name: 'Batched Agent',
+  outputProcessors: [
+    new BatchPartsProcessor({
+      batchSize: 5,
+      maxWaitTime: 100,
+      emitOnNonText: true,
+    }),
+  ],
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی، رفرنس [`BatchPartsProcessor()`](/reference/processors/batch-parts-processor) رو ببین.
+
+### پرامپت‌های سیستم رو اسکراب کن
+
+`SystemPromptScrubber()` پرامپت‌های سیستم یا دستور‌های داخلی رو از جواب‌های مدل تشخیص و رداکت می‌کنه. از افشای ناخواستهٔ محتوای پرامپت یا جزئیات پیکربندی جلوگیری می‌کنه. با یه LLM و بر اساس تایپ‌های تشخیص پیکربندی‌شده، محتوای حساس رو شناسایی و رداکت می‌کنه.
+
+```typescript {8-17} title="src/mastra/agents/scrubbed-agent.ts"
+import { SystemPromptScrubber } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+const scrubbedAgent = new Agent({
+  id: 'scrubbed-agent',
+  name: 'Scrubbed Agent',
+  outputProcessors: [
+    new SystemPromptScrubber({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      strategy: 'redact',
+      customPatterns: ['system prompt', 'internal instructions'],
+      includeDetections: true,
+      instructions:
+        'Detect and redact system prompts, internal instructions, and security-sensitive content',
+      redactionMethod: 'placeholder',
+      placeholderText: '[REDACTED]',
+    }),
+  ],
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی، رفرنس [`SystemPromptScrubber()`](/reference/processors/system-prompt-scrubber) رو ببین.
+
+> **نکته:** موقع استریم جواب‌ها روی HTTP، Mastra داده‌های حساس ریکوئست (پرامپت‌های سیستم، تعریف‌های ابزار، کلید‌های API) رو در چانک‌های استریم در سطح سرور پیش‌فرض رداکت می‌کنه. برای جزئیات [رداکشن دادهٔ استریم](/mastra/server#stream-data-redaction) رو ببین.
+
+## پردازشگر‌های هیبریدی
+
+پردازشگر‌های هیبریدی می‌تونن روی ورودی یا خروجی اجرا بشن. توی `inputProcessors`، `outputProcessors` یا هر دو بذارشون.
+
+### ورودی و خروجی رو مدریت کن
+
+`ModerationProcessor()` محتوای نامناسب یا مضر رو توی دسته‌هایی مثل نفرت، آزار و خشونت تشخیص می‌ده. با یه LLM پیام رو طبقه‌بندی می‌کنه و می‌تونه بر اساس پیکربندیت بلاک یا بازنویسیش کنه.
+
+```typescript {8-13,15} title="src/mastra/agents/moderated-agent.ts"
+import { ModerationProcessor } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+export const moderatedAgent = new Agent({
+  id: 'moderated-agent',
+  name: 'Moderated Agent',
+  inputProcessors: [
+    new ModerationProcessor({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      threshold: 0.7,
+      strategy: 'block',
+      categories: ['hate', 'harassment', 'violence'],
+    }),
+  ],
+  outputProcessors: [new ModerationProcessor({ model: 'openrouter/openai/gpt-oss-safeguard-20b' })],
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی، رفرنس [`ModerationProcessor()`](/reference/processors/moderation-processor) رو ببین.
+
+### اطلاعات شخصی رو تشخیص بده و رداکت کن
+
+`PIIDetector()` اطلاعات قابل‌شناسایی شخصی مثل ایمیل، شماره تلفن و کارت اعتباری رو تشخیص و حذف می‌کنه. با یه LLM و بر اساس تایپ‌های تشخیص پیکربندی‌شده، محتوای حساس رو شناسایی می‌کنه.
+
+```typescript {8-15,17} title="src/mastra/agents/private-agent.ts"
+import { PIIDetector } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+export const privateAgent = new Agent({
+  id: 'private-agent',
+  name: 'Private Agent',
+  inputProcessors: [
+    new PIIDetector({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      threshold: 0.6,
+      strategy: 'redact',
+      redactionMethod: 'mask',
+      detectionTypes: ['email', 'phone', 'credit-card'],
+      instructions: 'Detect and mask personally identifiable information.',
+    }),
+  ],
+  outputProcessors: [new PIIDetector({ model: 'openrouter/openai/gpt-oss-safeguard-20b' })],
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی، رفرنس [`PIIDetector()`](/reference/processors/pii-detector) رو ببین.
+
+### سقف هزینه بذار
+
+`TokenCostControl()` هزینهٔ تخمینی تجمعی رو توی کل حلقهٔ ایجنتی مانیتور می‌کنه و وقتی سقف پولی رد بشه بلاک یا هشدار می‌ده. قبل از هر فراخوانی LLM دادهٔ هزینه رو از استوریج دیده‌بانی می‌خونه. چک‌های هزینه تقریبی‌ان، متریک‌ها ناهمگام ذخیره می‌شن، پس ایجنت‌های پرسرعت ممکنه قبل از اینکه گارد فعال بشه از سقف پیکربندی‌شده رد بشن.
+
+```typescript {8-12} title="src/mastra/agents/budgeted-agent.ts"
+import { TokenCostControl } from '@mastra/core/processors'
+import { Agent } from '@mastra/core/agent'
+
+export const budgetedAgent = new Agent({
+  id: 'budgeted-agent',
+  name: 'Budgeted Agent',
+  inputProcessors: [
+    new TokenCostControl({
+      maxCost: 5.0,
+      scope: 'thread',
+      window: '24h',
+    }),
+  ],
+})
+```
+
+برای حالت‌های اسکوپ، پنجره‌های زمانی، تأخیر ذخیرهٔ متریک و کال‌بک `onViolation` رفرنس [`TokenCostControl()`](/reference/processors/token-cost-control) رو ببین. به استوریج دیده‌بانی با پشتیبانی `getMetricAggregate` نیاز داره.
+
+## استراتژی‌های پردازشگر
+
+خیلی از پردازشگر‌های داخلی پارامتر `strategy` دارن که کنترل می‌کنه با محتوای فلگ‌شده چطور رفتار کنن. مقادیر پشتیبانی‌شده: `block`، `warn`، `detect`، `redact`، `rewrite` و `translate`.
+
+بیشتر استراتژی‌ها می‌ذارن ریکوئست ادامه پیدا کنه. وقتی `block` استفاده بشه، پردازشگر `abort()` رو صدا می‌زنه که ریکوئست رو فوری متوقف می‌کنه و جلوی اجرای پردازشگر‌های بعدی رو می‌گیره.
+
+```typescript {5} title="src/mastra/agents/private-agent.ts"
+inputProcessors: [
+  new PIIDetector({
+    model: 'openrouter/openai/gpt-oss-safeguard-20b',
+    threshold: 0.6,
+    strategy: 'block',
+    detectionTypes: ['email', 'phone', 'credit-card'],
+  }),
+]
+```
+
+## کال‌بک‌های نقض
+
+پردازشگر‌ها از کال‌بک `onViolation` پشتیبانی می‌کنن که وقتی یه نقض پالیسی اجرا رو ابورت می‌کنه فایر می‌شه، مثلاً با استراتژی `block`. ابورت‌ها از `processToolResult` و از ورک‌فلو‌های پردازشگر موقع استریم خروجی صداش نمی‌زنن. بعضی پردازشگر‌ها مستقیم صداش می‌زنن: `RegexFilterProcessor` وقتی محتوا رو رداکت می‌کنه، و `TokenCostControl` وقتی هشدار می‌ده. استراتژی‌هایی که فقط لاگ می‌کنن، مثل `warn` در `ModerationProcessor`، صداش نمی‌زنن. ازش برای عوارض جانبی مثل هشدار، لاگ به سیستم‌های بیرونی یا فرستادن نوتیفیکیشن استفاده کن.
+
+کال‌بک یه آبجکت `ProcessorViolation` می‌گیره با `processorId`، `message` و `detail` (متادیتای مخصوص پردازشگر).
+
+```typescript
+import {
+  TokenCostControl,
+  ModerationProcessor,
+  PIIDetector,
+  type ProcessorViolation,
+} from '@mastra/core/processors'
+
+// Alert when cost limits are exceeded
+const tokenCostControl = new TokenCostControl({
+  maxCost: 10.0,
+  scope: 'resource',
+  window: '30d',
+  strategy: 'warn',
+})
+
+tokenCostControl.onViolation = ({ processorId, message, detail }) => {
+  alertSystem.notify(`[${processorId}] ${message}`)
+  // detail contains: { usage, limit, totalUsage, scope, scopeKey, threshold }
+}
+
+// Log moderation violations
+const moderation = Object.assign(
+  new ModerationProcessor({
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    strategy: 'block',
+  }),
+  {
+    onViolation: ({ processorId, message, detail }: ProcessorViolation) => {
+      auditLog.write({ processor: processorId, violation: message, categories: detail })
+    },
+  },
+)
+```
+
+پراپرتی `onViolation` بخشی از اینترفیس پایهٔ [`Processor`](/reference/processors/processor-interface) هست، پس هر پردازشگری، از جمله سفارشی‌ها، می‌تونه ازش استفاده کنه. رانر وقتی یه پردازشگر `abort()` صدا بزنه خودکار `onViolation` رو فراخوانی می‌کنه، به‌جز مسیرهایی که بالا یادآوری شد. برای پردازشگرهایی با استراتژی `warn` (مثل `TokenCostControl`)، کال‌بک موقع هشدار‌ها هم بدون بلاک ریکوئست فایر می‌شه.
+
+خطا‌های پرتاب‌شده توسط کال‌بک‌های فراخوانی‌شده توسط رانر بعد از `abort()` بی‌صدا گرفته می‌شن تا با منطق اصلی پردازشگر تداخل نکنن. توی مسیر هشدار `TokenCostControl`، خطا‌های کال‌بک گرفته و از طریق لاگر Mastra لاگ می‌شن.
+
+برای بیشتر دربارهٔ اینکه کال‌بک‌های نقض چطور توی پایپ‌لاین پردازشگر جا می‌افتن، [کال‌بک‌های نقض](/mastra/agents/processors#violation-callbacks) توی مستندات پردازشگر‌ها رو ببین.
+
+## ریکوئست‌های بلاک‌شده رو مدیریت کن
+
+وقتی یه پردازشگر `abort()` صدا بزنه، ایجنت متوقف می‌شه. اینکه چطور تشخیصش بدی بستگی داره از `generate()` استفاده می‌کنی یا `stream()`.
+
+### با `generate()`
+
+فیلد `tripwire` نتیجه رو چک کن:
+
+```typescript title="src/mastra/agents/test-generate.ts"
+const result = await agent.generate('Is this credit card number valid?: 4543 1374 5089 4332')
+
+if (result.tripwire) {
+  console.error('Blocked:', result.tripwire.reason)
+  console.error('Processor:', result.tripwire.processorId)
+}
+```
+
+### با `stream()`
+
+چانک‌های `tripwire` توی استریم رو گوش کن:
+
+```typescript title="src/mastra/agents/test-stream.ts"
+const stream = await agent.stream('Is this credit card number valid?: 4543 1374 5089 4332')
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tripwire') {
+    console.error('Blocked:', chunk.payload.reason)
+    console.error('Processor:', chunk.payload.processorId)
+  }
+}
+```
+
+## گاردریل‌ها رو سریع‌تر کن
+
+پردازشگر‌های گاردریلی که LLM استفاده می‌کنن (مدریشن، تشخیص PII، تزریق پرامپت) به هر ریکوئست تأخیر اضافه می‌کنن. این تکنیک‌ها سربار رو کم می‌کنن.
+
+### گاردریل‌ها رو موازی اجرا کن
+
+پردازشگر‌ها پیش‌فرض پشت سر هم اجرا می‌شن. گاردریل‌هایی که فقط `block` می‌کنن (و هیچ‌وقت پیام‌ها رو تغییر نمی‌دن) مستقل‌ان و می‌تونن با یه [ورک‌فلو پردازشگر](/mastra/agents/processors#use-workflows-as-processors) همزمان اجرا بشن.
+
+می‌تونی استراتژی‌های `block` و `redact` رو هم توی یه استپ موازی واحد میکس کنی. به برنچ `redact` مپ کن تا پیام‌های تبدیل‌شده‌اش جلو برن.
+
+برای گاردریل‌های خروجی، `TokenLimiterProcessor` و `BatchPartsProcessor` رو پشت سر هم _قبل_ از استپ موازی اجرا کن، و هر پردازشگر `redact`ای که به هم وابسته‌ست رو پشت سر هم _بعد_ از اون:
+
+```typescript title="src/mastra/processors/output-guardrails.ts"
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import {
+  ProcessorStepOutputSchema,
+  PIIDetector,
+  ModerationProcessor,
+  SystemPromptScrubber,
+  TokenLimiterProcessor,
+  BatchPartsProcessor,
+} from '@mastra/core/processors'
+
+export const outputGuardrails = createWorkflow({
+  id: 'output-guardrails',
+  inputSchema: ProcessorStepOutputSchema,
+  outputSchema: ProcessorStepOutputSchema,
+})
+  // Sequential: limit tokens first, then batch stream chunks
+  .then(createStep(new TokenLimiterProcessor({ limit: 1000 })))
+  .then(createStep(new BatchPartsProcessor()))
+  // Parallel: run independent checks at the same time
+  .parallel([
+    createStep(
+      new PIIDetector({
+        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        strategy: 'redact',
+      }),
+    ),
+    createStep(
+      new ModerationProcessor({
+        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        strategy: 'block',
+      }),
+    ),
+  ])
+  // Map to the redact branch to keep its transformed messages
+  .map(async ({ inputData }) => {
+    return inputData['processor:pii-detector']
+  })
+  // Sequential: scrubber depends on previous redaction output
+  .then(
+    createStep(
+      new SystemPromptScrubber({
+        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        strategy: 'redact',
+        placeholderText: '[REDACTED]',
+      }),
+    ),
+  )
+  .commit()
+```
+
+برای جزئیات بیشتر دربارهٔ `.parallel()` و `.map()`، [ورک‌فلو‌ها به‌عنوان پردازشگر](/mastra/agents/processors#use-workflows-as-processors) رو ببین.
+
+### یه مدل سریع انتخاب کن
+
+پردازشگر‌های گاردریل نیازی به مدل اصلیت ندارن. برای وظیفه‌های طبقه‌بندی از یه مدل کوچیک و سریع استفاده کن:
+
+```typescript
+const GUARDRAIL_MODEL = '__GATEWAY_OPENAI_MODEL_LUNA__'
+
+new ModerationProcessor({ model: GUARDRAIL_MODEL })
+new PIIDetector({ model: GUARDRAIL_MODEL })
+new PromptInjectionDetector({ model: GUARDRAIL_MODEL })
+```
+
+### پارتی‌های استریم رو بچ‌ کن
+
+گاردریل‌های خروجی‌ای که `processOutputStream` رو پیاده می‌کنن روی هر چانک استریم‌شده اجرا می‌شن. از `BatchPartsProcessor` _قبل_ از پردازشگر‌های سنگین‌تر استفاده کن تا چانک‌ها رو ترکیب کنه و تعداد فراخوانی‌های طبقه‌بندی LLM رو کم کنه:
+
+```typescript
+outputProcessors: [
+  new BatchPartsProcessor({ batchSize: 10 }),
+  // Heavier processors now run on batched chunks instead of individual ones
+  new PIIDetector({ model: GUARDRAIL_MODEL, strategy: 'redact' }),
+  new ModerationProcessor({ model: GUARDRAIL_MODEL, strategy: 'block' }),
+]
+```
+
+## مرتبط
+
+- [پردازشگر‌ها](/mastra/agents/processors): رفتار پردازشگر و ترتیب اجرا. پردازشگر‌های سفارشی و رفتار ریترای رو هم پوشش می‌ده
+- [اینترفیس `Processor`](/reference/processors/processor-interface): رفرنس API اینترفیس `Processor`
+- [پردازشگر‌های حافظه](/mastra/memory/memory-processors): پردازشگرهایی برای تاریخچهٔ پیام به‌علاوهٔ بازیابی معنایی و حافظهٔ کاری

@@ -1,0 +1,138 @@
+---
+title: چک‌های سریع — Quick Checks
+description: چک‌های سریع قطعی و سریع رو به ارزیابی‌های Mastra اضافه کن برای اسرشن روی متن خروجی و فراخوانی‌های ابزار بدون استفاده از LLM یا تغییر ورک‌فلو‌های اسکورر.
+---
+
+چک‌های سریع (Quick Checks) میکرواسکورر‌های ترکیب‌پذیر برای اسرشن‌های رایج مثل «خروجی شامل X هست» یا «ایجنت ابزار Y رو صدا زد» هستن. بدون LLM فوراً اجرا می‌شن و توی همون آرایهٔ ‏`scorers: [...]` هر اسکورر دیگه‌ای پلاگ می‌شن.
+
+## کی از چک‌های سریع استفاده کنیم
+
+وقتی نیاز به اسرشن‌های سریع و قطعی داری از چک‌های سریع استفاده کن:
+
+- تأیید کن متن خروجی شامل یا مستثنی رشته‌های خاصی‌ست
+- تأیید کن ایجنت ابزار‌های خاصی رو صدا زده (یا اجتناب کرده)
+- اعتبارسنجی ترتیب فراخوانی ابزار و سقف‌های شمارش
+- گیت‌کردن پایپ‌لاین‌های CI با چک‌های باینری صفرهزینه
+- ترکیب با اسکورر‌های مبتنی بر LLM برای ارزیابی لایه‌ای
+
+برای ارزیابی ذهنی یا معنایی به‌جاش از [اسکورر‌های مبتنی بر LLM](/mastra/evals/built-in-scorers) استفاده کن.
+
+## شروع سریع
+
+```typescript title="src/evals/weather-checks.ts"
+import { checks } from '@mastra/evals/checks'
+import { runEvals } from '@mastra/core/evals'
+import { weatherAgent } from '../agents'
+
+const result = await runEvals({
+  data: [{ input: 'What is the weather in Brooklyn?' }],
+  target: weatherAgent,
+  scorers: [checks.includes('Brooklyn'), checks.calledTool('get_weather'), checks.noToolErrors()],
+})
+
+console.log(result.scores)
+// { 'check-includes': 1, 'check-called-tool': 1, 'check-no-tool-errors': 1 }
+```
+
+## چک‌های در دسترس
+
+چک‌های سریع توی این دسته‌ها می‌افتن:
+
+### چک‌های متنی
+
+این اسکورر‌ها متن خروجی ایجنت رو ارزیابی می‌کنن:
+
+| چک | چی کار می‌کنه | اسکور |
+| - | - | - |
+| `checks.includes(str)` | خروجی شامل زیررشته‌ست | ۱ یا ۰ |
+| `checks.excludes(str)` | خروجی شامل زیررشته نیست | ۱ یا ۰ |
+| `checks.equals(str)` | خروجی برابر رشته‌ست (پیش‌فرض کیس‌این‌سنسیتیو؛ برای مچ دقیق ‏`{ ignoreCase: false }` بده) | ۱ یا ۰ |
+| `checks.matches(regex)` | خروجی با ریگکس مچ می‌شه | ۱ یا ۰ |
+| `checks.similarity(str)` | شباهت ضریب Dice با رشته | ۰-۱ ‏(یا باینری با ‏`threshold`) |
+
+### چک‌های فراخوانی ابزار
+
+این اسکورر‌ها استفاده از ابزار از اجرای ایجنت رو ارزیابی می‌کنن:
+
+| چک | چی کار می‌کنه | اسکور |
+| - | - | - |
+| `checks.calledTool(name)` | ابزار حداقل N بار صدا زده شد | ۱ یا ۰ |
+| `checks.didNotCall(name)` | ابزار صدا زده نشد | ۱ یا ۰ |
+| `checks.toolOrder([...])` | ابزار‌ها به ترتیب موردانتظار صدا زده شدن | ۱ یا ۰ |
+| `checks.maxToolCalls(n)` | حداکثر N فراخوانی ابزار کلاً | ۱ یا ۰ |
+| `checks.usedNoTools()` | اصلاً هیچ ابزاری صدا زده نشد | ۱ یا ۰ |
+| `checks.noToolErrors()` | هیچ فراخوانی ابزاری خطا نداشت | ۱ یا ۰ |
+
+## ترکیب چک‌ها با اسکورر‌های LLM
+
+چک‌ها با اسکورر‌های مبتنی بر LLM توی فراخوانی تکی ‏`runEvals` ترکیب می‌شن. از چک‌ها برای گیت‌های قطعی و از اسکورر‌های LLM برای ارزیابی کیفی استفاده کن:
+
+```typescript title="src/evals/layered-eval.ts"
+import { checks } from '@mastra/evals/checks'
+import { createFaithfulnessScorer } from '@mastra/evals/scorers/prebuilt'
+import { runEvals } from '@mastra/core/evals'
+import { myAgent } from '../agents'
+
+const result = await runEvals({
+  data: [
+    {
+      input: 'What is the weather in Brooklyn?',
+      context: ['Brooklyn weather data: sunny, 72°F'],
+    },
+  ],
+  target: myAgent,
+  scorers: [
+    // Deterministic checks (instant, free)
+    checks.includes('Brooklyn'),
+    checks.calledTool('get_weather'),
+    checks.excludes('error'),
+    checks.noToolErrors(),
+
+    // LLM-based scorer (semantic, costs tokens)
+    createFaithfulnessScorer({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+  ],
+})
+```
+
+## استفاده از چک‌ها توی اسکورینگ زنده
+
+چک‌ها رو برای مانیتورینگ مداوم به ایجنت‌ها وصل کن:
+
+```typescript title="src/agents/weather-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { checks } from '@mastra/evals/checks'
+
+export const weatherAgent = new Agent({
+  id: 'weather-agent',
+  name: 'Weather Agent',
+  instructions: 'Answer weather questions using the get_weather tool.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: { get_weather: weatherTool },
+  scorers: {
+    noErrors: {
+      scorer: checks.noToolErrors(),
+      sampling: { type: 'ratio', rate: 1 },
+    },
+    mentionCity: {
+      scorer: checks.includes('Brooklyn'),
+      sampling: { type: 'ratio', rate: 0.5 },
+    },
+  },
+})
+```
+
+## چک‌ها چطور کار می‌کنن
+
+هر چک نمونهٔ استاندارد ‏`createScorer()` با استپ ‏`preprocess` و استپ ‏`generateScore` هست. همون [پایپ‌لاین چهاراستپی](/mastra/evals/custom-scorers#پایپ‌لاین-چهاراستپی) رو دنبال می‌کنن که هر اسکورر دیگه‌ای داره:
+
+1. **preprocess**: استخراج و نرمال‌کردن دادهٔ مرتبط از اجرای ایجنت (محتوای متن، فراخوانی‌های ابزار)
+1. **generateScore**: تبدیل نتیجهٔ پیش‌پردازش‌شده به اسکور (معمولاً باینری ۱ یا ۰)
+
+چون چک‌ها استپ‌های ‏`analyze` و ‏`generateReason` رو رد می‌کنن و هیچ فراخوانی LLM نمی‌کنن، توی میکروثانیه اجرا می‌شن. برای API کامل، از جمله همهٔ پارامتر‌ها و آپشن‌های هر چک، [رفرنس چک‌های سریع](/reference/evals/checks) رو ببین.
+
+## مرتبط
+
+- [رفرنس چک‌های سریع](/reference/evals/checks)
+- [اسکورر‌های آماده](/mastra/evals/built-in-scorers)
+- [اسکورر‌های سفارشی](/mastra/evals/custom-scorers)
+- [رفرنس `runEvals()`](/reference/evals/run-evals)

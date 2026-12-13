@@ -1,0 +1,381 @@
+---
+title: ایجنت‌های SDK — SDK Agents
+description: از ایجنت‌های Claude Agent SDK، Cursor Agent SDK و OpenAI Agents SDK داخل Mastra به‌عنوان ایجنت دلیگیت‌شده با ابزار‌ها و آپشن‌های مدل نیتیوشون استفاده کن.
+---
+
+ایجنت‌های SDK بهت اجازه می‌دن فریم‌ورک‌های SDK ایجنت دیگه‌ای رو داخل Mastra استفاده کنی. ازشون استفاده کن تا ایجنت‌های پشت‌بندی‌شده با SDK رو توی پروژهٔ Mastra رجیستر کنی در حالی که SDK پروایدر رانتایم، ابزار‌ها، مجوز‌ها و حلقهٔ ایجنت خودش رو نگه می‌داره.
+
+## کی از ایجنت‌های SDK استفاده کنیم
+
+- SDK وندور از قبل مالک حلقهٔ ایجنت، ابزار‌ها، مجوز‌ها یا رانتایم لوکاله.
+- می‌خوای اون ایجنت پشت‌بندی‌شده با SDK رو توی پروژهٔ Mastra رجیستر کنی.
+- نیاز به خروجی‌های سازگار با Mastra از `generate()` و `stream()` داری.
+- می‌خوای مصرف، هزینه و فعالیت ابزار از اجرای SDK توی دیده‌بانی Mastra ظاهر بشه.
+
+## ایجنت‌های SDK پشتیبانی‌شده
+
+- [Claude Agent SDK](#claude-agent-sdk): با `@mastra/claude` ایجنت SDK ‏Claude رو رجیستر کن و با `generate()` و `stream()` ‏Mastra صداش بزن.
+- [Cursor Agent SDK](#cursor-agent-sdk): با `@mastra/cursor` ایجنت SDK ‏Cursor رو رجیستر کن و با `generate()` و `stream()` ‏Mastra صداش بزن.
+- [OpenAI Agents SDK](#openai-agents-sdk): با `@mastra/openai` ایجنت SDK ‏OpenAI رو رجیستر کن و با `generate()` و `stream()` ‏Mastra صداش بزن.
+
+ایجنت‌های کدنویسی بدون پکیج اختصاصی Mastra، مثل Cline و OpenCode، به‌جاش از طریق [Agent Client Protocol](/mastra/connections/acp) اجرا می‌شن.
+
+## Claude Agent SDK
+
+برای کانفیگ رانتایم Claude Code، مجوز‌ها، ابزار‌ها و رفتار حلقهٔ ایجنت از `@mastra/claude` استفاده کن.
+
+### نصب پکیج‌های Claude
+
+پکیج Mastra و وابستگی پیر ‏Claude Agent SDK رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/claude @anthropic-ai/claude-agent-sdk zod
+```
+
+کردنشال SDK ‏Claude رو ست کن:
+
+```bash
+export ANTHROPIC_API_KEY="..."
+```
+
+### ساخت ایجنت SDK ‏Claude
+
+Claude Agent SDK رو از طریق `sdkOptions` پیکربندی کن.
+
+```typescript title="src/mastra/agents/claude-sdk-agent.ts"
+import { ClaudeSDKAgent } from '@mastra/claude'
+
+export const claudeSDKAgent = new ClaudeSDKAgent({
+  id: 'claude-sdk-agent',
+  name: 'Claude SDK Agent',
+  description: 'Use Claude Agent SDK through Mastra.',
+  sdkOptions: {
+    model: '__AI_SDK_ANTHROPIC_MODEL_SONNET__',
+    cwd: process.cwd(),
+  },
+})
+```
+
+### اضافه‌کردن ابزار‌های Claude SDK
+
+ابزار‌های سفارشی Claude Agent SDK از طریق سرور‌های MCP ‏Claude SDK فراهم می‌شن. `ClaudeSDKAgent` آپشن `tools` ‏Mastra رو قبول نمی‌کنه و ابزار‌های ساخته‌شده با `createTool()` ‏Mastra خودکار براش در دسترس نیستن چون Claude SDK مالک حلقهٔ ایجنته. ابزار Mastra نمی‌تونه مستقیم به `createSdkMcpServer()` داده بشه.
+
+ابزار رو با هلپر `tool()` ‏Claude Agent SDK بساز، به سرور اضافه‌ش کن، بعد سرور رو از طریق `sdkOptions.mcpServers` بده. هلپر شکل خام Zod می‌گیره، نه `z.object()`، و هندلری که محتوای MCP برمی‌گردونه. این مثال دادهٔ نمونهٔ دما برمی‌گردونه:
+
+```typescript title="src/mastra/agents/claude-sdk-agent.ts"
+import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { ClaudeSDKAgent } from '@mastra/claude'
+import { z } from 'zod'
+
+const getTemperature = tool(
+  'get_temperature',
+  'Get the temperature for a city using sample data.',
+  { city: z.string() },
+  async ({ city }) => ({
+    content: [{ type: 'text', text: `${city}: 27 C` }],
+  }),
+)
+
+const weatherServer = createSdkMcpServer({
+  name: 'weather',
+  version: '1.0.0',
+  tools: [getTemperature],
+})
+
+export const claudeSDKAgent = new ClaudeSDKAgent({
+  id: 'claude-sdk-agent',
+  name: 'Claude SDK Agent',
+  description: 'Use Claude Agent SDK through Mastra.',
+  sdkOptions: {
+    model: '__AI_SDK_ANTHROPIC_MODEL_SONNET__',
+    cwd: process.cwd(),
+    mcpServers: {
+      weather: weatherServer,
+    },
+    allowedTools: ['mcp__weather__get_temperature'],
+  },
+})
+```
+
+مقدار `allowedTools` از نام‌گذاری ابزار MCP ‏Claude Agent SDK استفاده می‌کنه: ‏`mcp__<server name>__<tool name>`.
+
+## Cursor Agent SDK
+
+با `@mastra/cursor` ایجنت SDK ‏Cursor رو توی Mastra رجیستر کن در حالی که ستاپ مخصوص Cursor رو توی آپشن‌های Cursor SDK نگه می‌داری.
+
+### نصب پکیج‌های Cursor
+
+پکیج Mastra و وابستگی پیر Cursor SDK رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/cursor @cursor/sdk
+```
+
+کردنشال Cursor SDK رو ست کن:
+
+```bash
+export CURSOR_API_KEY="..."
+```
+
+### ساخت ایجنت SDK ‏Cursor
+
+Cursor Agent SDK رو از طریق `sdkOptions` پیکربندی کن.
+
+```typescript title="src/mastra/agents/cursor-sdk-agent.ts"
+import { CursorSDKAgent } from '@mastra/cursor'
+
+export const cursorSDKAgent = new CursorSDKAgent({
+  id: 'cursor-sdk-agent',
+  name: 'Cursor SDK Agent',
+  description: 'Use Cursor Agent SDK through Mastra.',
+  sdkOptions: {
+    apiKey: process.env.CURSOR_API_KEY,
+    model: {
+      id: '__AI_SDK_OPENAI_MODEL_BASE__',
+    },
+    local: {
+      cwd: process.cwd(),
+    },
+  },
+})
+```
+
+ایجنت‌های لوکال Cursor نیاز به مدل صریح دارن. توی `sdkOptions.model` ست‌ش کن.
+
+### استفاده از ایجنت SDK ‏Cursor موجود
+
+اگه اپت از قبل ایجنت Cursor SDK می‌سازه، به‌جاش اون ایجنت رو به `CursorSDKAgent` بده:
+
+```typescript title="src/mastra/agents/cursor-sdk-agent.ts"
+import { Agent as CursorAgent } from '@cursor/sdk'
+import { CursorSDKAgent } from '@mastra/cursor'
+
+const cursorAgent = CursorAgent.create({
+  apiKey: process.env.CURSOR_API_KEY,
+  model: {
+    id: '__AI_SDK_OPENAI_MODEL_BASE__',
+  },
+  local: {
+    cwd: process.cwd(),
+  },
+})
+
+export const cursorSDKAgent = new CursorSDKAgent({
+  id: 'cursor-sdk-agent',
+  name: 'Cursor SDK Agent',
+  description: 'Use Cursor Agent SDK through Mastra.',
+  agent: cursorAgent,
+})
+```
+
+### اضافه‌کردن ابزار‌های Cursor SDK
+
+ابزار‌های Cursor Agent SDK با آپشن‌های Cursor SDK پیکربندی می‌شن. سرور‌های Model Context Protocol ‏(MCP) رو از طریق `sdkOptions.mcpServers` بده:
+
+```typescript title="src/mastra/agents/cursor-sdk-agent.ts"
+import { CursorSDKAgent } from '@mastra/cursor'
+import { mcpServers } from '../mcp/cursor'
+
+export const cursorSDKAgent = new CursorSDKAgent({
+  id: 'cursor-sdk-agent',
+  name: 'Cursor SDK Agent',
+  description: 'Use Cursor Agent SDK through Mastra.',
+  sdkOptions: {
+    apiKey: process.env.CURSOR_API_KEY,
+    model: {
+      id: '__AI_SDK_OPENAI_MODEL_BASE__',
+    },
+    local: {
+      cwd: process.cwd(),
+    },
+    mcpServers,
+  },
+})
+```
+
+## OpenAI Agents SDK
+
+با `@mastra/openai` ایجنت OpenAI Agents SDK رو توی Mastra رجیستر کن در حالی که ستینگ‌های مخصوص OpenAI رو توی آپشن‌های OpenAI SDK نگه می‌داری.
+
+### نصب پکیج‌های OpenAI
+
+پکیج Mastra و وابستگی پیر OpenAI Agents SDK رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/openai @openai/agents zod
+```
+
+کردنشال OpenAI SDK رو ست کن:
+
+```bash
+export OPENAI_API_KEY="..."
+```
+
+### ساخت ایجنت SDK ‏OpenAI
+
+OpenAI Agents SDK رو از طریق `sdkOptions` پیکربندی کن. `OpenAISDKAgent` ایجنت OpenAI SDK رو روی اولین استفاده می‌سازه.
+
+```typescript title="src/mastra/agents/openai-sdk-agent.ts"
+import { OpenAISDKAgent } from '@mastra/openai'
+
+export const openaiSDKAgent = new OpenAISDKAgent({
+  id: 'openai-sdk-agent',
+  name: 'OpenAI SDK Agent',
+  description: 'Use OpenAI Agents SDK through Mastra.',
+  sdkOptions: {
+    name: 'Repository assistant',
+    instructions: 'Answer clearly and cite the relevant files.',
+    model: '__AI_SDK_OPENAI_MODEL_BASE__',
+  },
+})
+```
+
+### استفاده از ایجنت OpenAI SDK موجود
+
+اگه اپت از قبل ایجنت OpenAI SDK می‌سازه، به‌جاش اون ایجنت رو به `OpenAISDKAgent` بده:
+
+```typescript title="src/mastra/agents/openai-sdk-agent.ts"
+import { Agent as OpenAIAgent } from '@openai/agents'
+import { OpenAISDKAgent } from '@mastra/openai'
+
+const sdkAgent = new OpenAIAgent({
+  name: 'Repository assistant',
+  instructions: 'Answer clearly and cite the relevant files.',
+  model: '__AI_SDK_OPENAI_MODEL_BASE__',
+})
+
+export const openaiSDKAgent = new OpenAISDKAgent({
+  id: 'openai-sdk-agent',
+  name: 'OpenAI SDK Agent',
+  description: 'Use OpenAI Agents SDK through Mastra.',
+  agent: sdkAgent,
+})
+```
+
+### اضافه‌کردن ابزار‌های OpenAI SDK
+
+ابزار‌های OpenAI Agents SDK با آپشن‌های OpenAI SDK پیکربندی می‌شن. ابزار‌ها رو با OpenAI SDK بساز، بعد از طریق `sdkOptions.tools` بده:
+
+```typescript title="src/mastra/agents/openai-sdk-agent.ts"
+import { tool } from '@openai/agents'
+import { OpenAISDKAgent } from '@mastra/openai'
+import { z } from 'zod'
+
+const getTemperature = tool({
+  name: 'get_temperature',
+  description: 'Get the current temperature for a city.',
+  parameters: z.object({
+    city: z.string(),
+  }),
+  execute: async ({ city }) => {
+    return `${city}: 27 C`
+  },
+})
+
+export const openaiSDKAgent = new OpenAISDKAgent({
+  id: 'openai-sdk-agent',
+  name: 'OpenAI SDK Agent',
+  description: 'Use OpenAI Agents SDK through Mastra.',
+  sdkOptions: {
+    name: 'Weather assistant',
+    model: '__AI_SDK_OPENAI_MODEL_BASE__',
+    tools: [getTemperature],
+  },
+})
+```
+
+## رجیسترکردن ایجنت‌های SDK
+
+ایجنت‌های SDK رو مثل ایجنت‌های دیگه توی نمونهٔ Mastra رجیستر کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { claudeSDKAgent } from './agents/claude-sdk-agent'
+import { cursorSDKAgent } from './agents/cursor-sdk-agent'
+import { openaiSDKAgent } from './agents/openai-sdk-agent'
+
+export const mastra = new Mastra({
+  agents: {
+    claudeSDKAgent,
+    cursorSDKAgent,
+    openaiSDKAgent,
+  },
+})
+```
+
+بعد از رجیستر، با `mastra.getAgentById()` صداشون بزن:
+
+```typescript title="src/mastra/run-sdk-agent.ts"
+import { mastra } from './index'
+
+const agent = mastra.getAgentById('cursor-sdk-agent')
+const stream = await agent.stream('Inspect this project and describe the test setup.')
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## ادامهٔ اجرا‌های SDK
+
+ایجنت‌های SDK از `resumeGenerate()` و `resumeStream()` ‏Mastra با دادهٔ resume نیتیو پروایدر پشتیبانی می‌کنن. پیام ادامه‌دادن و شناسهٔ resume‌ای که SDK زیرین استفاده می‌کنه رو بده.
+
+ایجنت‌های Claude SDK می‌تونن سشن شناخته‌شده رو با `sessionId` ادامه بدن:
+
+```typescript title="src/mastra/resume-claude.ts"
+const result = await claudeSDKAgent.resumeGenerate({
+  message: 'Continue the previous task.',
+  sessionId: 'claude-session-id',
+})
+
+console.log(result.text)
+```
+
+ایجنت‌های OpenAI SDK می‌تونن با جواب، گفتگو یا سشن قبلی ادامه بدن:
+
+```typescript title="src/mastra/resume-openai.ts"
+const stream = await openaiSDKAgent.resumeStream({
+  message: 'Continue the previous task.',
+  previousResponseId: 'resp_123',
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+ایجنت‌های Cursor SDK می‌تونن با ایجنت SDK رپ‌شده ادامه بدن. اگه نیاز داری ایجنت Cursor SDK ذخیره‌شده رو با آیدی ادامه بدی، ‏`agentId` رو توی `resumeData` بده.
+
+## خروجی ساختاریافته
+
+ایجنت‌های Claude و OpenAI SDK از `structuredOutput` ‏Mastra از طریق APIهای خروجی ساختاریافتهٔ نیتیو پروایدر پشتیبانی می‌کنن. مقدار اعتبارسنجی‌شده روی `result.object` در دسترسه.
+
+```typescript title="src/mastra/run-openai-structured-output.ts"
+import { z } from 'zod'
+
+const result = await openaiSDKAgent.generate<{ summary: string }>('Summarize this project.', {
+  structuredOutput: {
+    schema: z.object({
+      summary: z.string(),
+    }),
+  },
+})
+
+console.log(result.object.summary)
+```
+
+ایجنت‌های Cursor SDK وقتی `structuredOutput` درخواست بشه خطای واضح پرتاب می‌کنن چون Cursor TypeScript SDK API خروجی محدودبه‌اسکیما اکسپوز نمی‌کنه.
+
+## دیده‌بانی
+
+ایجنت‌های SDK برای فراخوانی‌های `generate()` و `stream()` اسپن‌های ایجنت و مدل Mastra می‌سازن. Mastra مصرف فراهم‌شده توسط SDK، فعالیت ابزار و متادیتای پروایدر رو وقتی SDK وندور اون رویداد‌ها رو اکسپوز می‌کنه ثبت می‌کنه.
+
+اجرا‌های Claude SDK می‌تونن هزینهٔ تخمینی SDK رو از پیام نتیجهٔ Claude شامل کنن. اجرا‌های Cursor SDK مصرف توکن رو از آپدیت‌های تعامل Cursor شامل می‌کنن. اجرا‌های OpenAI SDK مصرف توکن رو از state اجرای OpenAI شامل می‌کنن.
+
+برای ستاپ استوریج و داشبورد [دیده‌بانی](/mastra/observability) رو ببین.
+
+## مرتبط
+
+- [نمای کلی ایجنت‌ها](/mastra/agents)
+- [ابزار‌ها](/mastra/agents/tools)
+- [دیده‌بانی](/mastra/observability)

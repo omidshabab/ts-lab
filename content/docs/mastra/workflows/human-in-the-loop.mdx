@@ -1,0 +1,217 @@
+---
+title: در حلقه — Human-in-the-Loop
+description: ورک‌فلو‌های Mastra رو برای تأیید‌ها، بازبینی‌ها یا ورودی کاربر متوقف کن، بعد با دادهٔ داده‌شده ادامه بده، با bail رد کن، یا تعامل‌های انسانی تکراری رو پشتیبانی کن.
+---
+
+بعضی ورک‌فلو‌ها برای ادامه‌دادن نیاز دارن برای ورودی انسان متوقف بشن. وقتی ورک‌فلو [معلق](/mastra/workflows/suspend-and-resume) می‌شه، می‌تونه پیامی برگردونه که توضیح بده چرا متوقف شده و برای ادامه چی لازمه. بعد ورک‌فلو می‌تونه بر اساس ورودی دریافت‌شده یا [ادامه بده](#ادامه‌دادن-ورک‌فلوها-با-ورودی-انسان) یا [با bail رد کنه](#مدیریت-رد-انسان-با-bail). این رویکرد برای تأیید‌های دستی، رد‌ها، تصمیم‌های گیت‌شده یا هر استپی که نیاز به نظارت انسانی داره خوب کار می‌کنه.
+
+## متوقف‌کردن ورک‌فلو‌ها برای ورودی انسان
+
+ورودی در حلقهٔ انسانی (HITL) خیلی شبیه [متوقف‌کردن ورک‌فلو](/mastra/workflows/suspend-and-resume) با `suspend()` کار می‌کنه. تفاوت کلیدی اینه که وقتی ورودی انسان لازمه، می‌تونی `suspend()` رو با یه پیلود برگردونی که کانتکست یا راهنمایی به کاربر می‌ده که چطور ادامه بده.
+
+```typescript {12-17,22-26} title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: z.object({
+    userEmail: z.string(),
+  }),
+  outputSchema: z.object({
+    output: z.string(),
+  }),
+  resumeSchema: z.object({
+    approved: z.boolean(),
+  }),
+  suspendSchema: z.object({
+    reason: z.string(),
+  }),
+  execute: async ({ inputData, resumeData, suspend }) => {
+    const { userEmail } = inputData
+    const { approved } = resumeData ?? {}
+
+    if (!approved) {
+      return await suspend({
+        reason: 'Human approval required.',
+      })
+    }
+
+    return {
+      output: `Email sent to ${userEmail}`,
+    }
+  },
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'test-workflow',
+  inputSchema: z.object({
+    userEmail: z.string(),
+  }),
+  outputSchema: z.object({
+    output: z.string(),
+  }),
+})
+  .then(step1)
+  .commit()
+```
+
+## دادن فیدبک به کاربر
+
+وقتی ورک‌فلو معلقه، می‌تونی با شناسایی استپ معلق و خواندن `suspendPayload` اون، به پیلود برگشتی از `suspend()` دسترسی پیدا کنی.
+
+```typescript {12} title="src/test-workflow.ts"
+const workflow = mastra.getWorkflow('testWorkflow')
+const run = await workflow.createRun()
+
+const result = await run.start({
+  inputData: {
+    userEmail: 'alex@example.com',
+  },
+})
+
+if (result.status === 'suspended') {
+  const suspendStep = result.suspended[0]
+  const suspendedPayload = result.steps[suspendStep[0]].suspendPayload
+
+  console.log(suspendedPayload)
+}
+```
+
+### خروجی نمونه
+
+دادهٔ برگشتی از استپ می‌تونه شامل یه دلیل باشه و به کاربر کمک کنه بفهمه برای ادامهٔ ورک‌فلو چی لازمه.
+
+```typescript
+{
+  reason: 'Human approval required.'
+}
+```
+
+## ادامه‌دادن ورک‌فلو‌ها با ورودی انسان
+
+مثل [ری‌استارت ورک‌فلو](/mastra/workflows/suspend-and-resume#restarting-a-workflow-with-resume)، از `resume()` با `resumeData` استفاده کن تا بعد از دریافت ورودی از انسان ورک‌فلو رو ادامه بدی. ورک‌فلو از استپی ادامه پیدا می‌کنه که متوقف شده بود.
+
+```typescript {13}
+const workflow = mastra.getWorkflow('testWorkflow')
+const run = await workflow.createRun()
+
+await run.start({
+  inputData: {
+    userEmail: 'alex@example.com',
+  },
+})
+
+const handleResume = async () => {
+  const result = await run.resume({
+    step: 'step-1',
+    resumeData: { approved: true },
+  })
+}
+```
+
+### مدیریت رد انسان با `bail()`
+
+از `bail()` استفاده کن تا اجرای ورک‌فلو رو توی یه استپ بدون تریگرکردن خطا متوقف کنی. این وقتی مفیده که انسان صریحاً یه عمل رو رد می‌کنه. ورک‌فلو با استاتوس `success` کامل می‌شه و هر منطقی بعد از فراخوانی `bail()` رد می‌شه.
+
+```typescript {6-10}
+const step1 = createStep({
+  execute: async ({ inputData, resumeData, suspend, bail }) => {
+    const { userEmail } = inputData
+    const { approved } = resumeData ?? {}
+
+    if (approved === false) {
+      return bail({
+        reason: 'User rejected the request.',
+      })
+    }
+
+    if (!approved) {
+      return await suspend({
+        reason: 'Human approval required.',
+      })
+    }
+
+    return {
+      message: `Email sent to ${userEmail}`,
+    }
+  },
+})
+```
+
+## ورودی انسانی چندنوبتی
+
+برای ورک‌فلوهایی که در چند مرحله نیاز به ورودی دارن، الگوی suspend همون می‌مونه. هر استپ یه `resumeSchema` تعریف می‌کنه و معمولاً یه `suspendSchema` با یه دلیل که می‌تونه برای دادن فیدبک به کاربر استفاده بشه.
+
+```typescript {14-19,24-28} title="src/mastra/workflows/test-workflow.ts" oxfmt:false
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { z } from 'zod';
+
+const step1 = createStep({...});
+
+const step2 = createStep({
+  id: "step-2",
+  inputSchema: z.object({
+    message: z.string()
+  }),
+  outputSchema: z.object({
+    output: z.string()
+  }),
+  resumeSchema: z.object({
+    approved: z.boolean()
+  }),
+  suspendSchema: z.object({
+    reason: z.string()
+  }),
+  execute: async ({ inputData, resumeData, suspend }) => {
+    const { message } = inputData;
+    const { approved } = resumeData ?? {};
+
+    if (!approved) {
+      return await suspend({
+        reason: "Human approval required."
+      });
+    }
+
+    return {
+      output: `${message} - Deleted`
+    };
+  }
+});
+
+export const testWorkflow = createWorkflow({
+  id: "test-workflow",
+  inputSchema: z.object({
+    userEmail: z.string()
+  }),
+  outputSchema: z.object({
+    output: z.string()
+  })
+})
+  .then(step1)
+  .then(step2)
+  .commit();
+```
+
+هر استپ باید پشت سر هم ادامه پیدا کنه، با یه فراخوانی جدا به `resume()` برای هر استپ معلق. این رویکرد کمک می‌کنه تأیید‌های چندمرحله‌ای با فیدبک UI سازگار و هندلینگ ورودی واضح در هر مرحله مدیریت بشن.
+
+```typescript {4,11}
+const handleResume = async () => {
+  const result = await run.resume({
+    step: 'step-1',
+    resumeData: { approved: true },
+  })
+}
+
+const handleDelete = async () => {
+  const result = await run.resume({
+    step: 'step-2',
+    resumeData: { approved: true },
+  })
+}
+```
+
+## مرتبط
+
+- [کنترل جریان](/mastra/workflows/control-flow)
+- [معلق‌کردن و ادامه](/mastra/workflows/suspend-and-resume)

@@ -1,0 +1,201 @@
+---
+title: فیدبک — Feedback
+description: رکورد‌های فیدبک انسانی رو توی دیده‌بانی Mastra بساز، لیست، حذف، تجمیع و اکسپورت کن، با امتیاز‌ها و کامنت‌های لینک‌شده به تریس‌ها و اسپن‌های خاص.
+---
+
+رکورد‌های فیدبک سیگنال‌های در حلقهٔ انسانی مثل لایک‌ها، امتیاز‌ها، کامنت‌ها و تصحیح‌ها رو ثبت می‌کنن. وقتی استفاده‌ش کن که نیاز داری دادهٔ بازبینی کاربر، QA، استودیو یا سیستم رو به تریس یا اسپنی بچسبونی و اون داده رو کنار بقیهٔ سیگنال‌های دیده‌بانی کوئری کنی.
+
+برخلاف متریک‌ها و اسکور‌ها، فیدبک معمولاً توسط شخص یا ورک‌فلوی بازبینی فراهم می‌شه. مقادیر عددی فیدبک می‌تونن تجمیع، گروه‌بندی، در طول زمان چارت و برای پرسنتایل‌ها کوئری بشن.
+
+## کی از فیدبک استفاده کنیم
+
+- جمع امتیاز‌های رضایت کاربر برای جواب‌های ایجنت.
+- ذخیره کامنت‌ها یا تصحیح‌های QA کنار تریسی که بازبینیش می‌کنن.
+- ساخت داشبورد برای امتیاز‌ها بر اساس ایجنت، محیط یا آزمایش.
+
+## اضافه‌کردن فیدبک
+
+از ‏`mastra.observability.addFeedback()` استفاده کن تا از کد اپلیکیشن به تریس یا اسپنی آنوتیت کنی. هلپر روی اینترپوینت دیده‌بانی اختیاری‌ست، پس چک کن پیاده‌سازی دیده‌بانی فعال ازش پشتیبانی کنه. برای همهٔ متد‌های کلاینت [رفرنس دیده‌بانی کلاینت SDK](/reference/client-js/observability) رو ببین.
+
+```typescript title="src/mastra/feedback.ts"
+if (!mastra.observability.addFeedback) {
+  throw new Error('Feedback is not supported by the active observability implementation')
+}
+
+await mastra.observability.addFeedback({
+  traceId: 'trace-123',
+  spanId: 'span-456',
+  feedback: {
+    feedbackSource: 'user',
+    feedbackType: 'rating',
+    value: 1,
+    comment: 'The answer solved my issue.',
+  },
+})
+```
+
+فیدبک به هر اکسپورتر پیکربندی‌شده‌ای می‌ره که پشتیبانی‌ش کنه. هر اکسپورتر مقصد خودش رو مستقل هندل می‌کنه. تریس گمشده توی استوریج لوکال جلوی رسیدن فیدبک به Platform یا اکسپورتر دیگه‌ای رو نمی‌گیره.
+
+‏[`MastraStorageExporter`](/mastra/observability/integrations/exporters/mastra-storage) تریس یا اسپن رو توی استوریج پیکربندی‌شده‌ت قبل از ذخیرهٔ فیدبک لوک‌آپ می‌کنه. اگه تارگت بعد از ریترای‌ها در دسترس‌نشده بمونه هشدار لاگ می‌کنه و رایت لوکال رو رد می‌کنه. قبل از خروج پروسه‌ت ‏`mastra.observability.flush()` یا ‏`shutdown()` رو صدا بزن تا تحویل پندینگ تموم بشه.
+
+## پیداکردن تریس پیام
+
+فیدبک معمولاً در برابر پیامی جمع می‌شه که کاربر از قبل خوندتش، پس نیاز به ‏`traceId` اون پیام داری. پیام‌های دستیار اون رو توی ‏`content.metadata` حمل می‌کنن، هم توی نتیجهٔ استریم و هم وقتی پیام بعدتر از حافظه ریکال بشه:
+
+```typescript title="src/mastra/message-trace.ts"
+const agent = mastra.getAgent('weatherAgent')
+const memory = await agent.getMemory()
+
+const { messages } = await memory!.recall({ threadId, perPage: false })
+
+const message = messages.find(m => m.id === messageId)
+const traceId = message?.content.metadata?.traceId
+```
+
+مقدار همون تریسی‌ست که اجرا به‌صورت ‏`traceId` روی نتیجه‌ش گزارش می‌کنه، پس فیدبک جمع‌شده موقع تولید و فیدبک جمع‌شده بعدتر در برابر پیام ذخیره‌شده به همون تریس لنگر می‌اندازن. پیام‌های تولیدشده در حالی که تریسینگ خاموشه ‏`traceId` ندارن.
+
+### خواندن آیدی تریس توی `useChat`
+
+‏[`chatRoute()`](/reference/ai-sdk/chat-route) و ‏[`handleChatStream()`](/reference/ai-sdk/handle-chat-stream) مقدار ‏`traceId` اجراش رو به کال‌بک ‏`messageMetadata`‌ت پاس می‌دن. روی پارتی ‏`start` برگردونش تا کلاینت بدون لوک‌آپ سرور روی پیام زنده داشته باشتش:
+
+```typescript title="src/mastra/index.ts"
+chatRoute({
+  path: '/chat/:agentId',
+  messageMetadata: ({ part, traceId }) => (part.type === 'start' ? { traceId } : undefined),
+})
+```
+
+```tsx title="app/chat.tsx"
+const { messages } = useChat<UIMessage<{ traceId?: string }>>()
+
+const lastMessage = messages.at(-1)
+const traceId = lastMessage?.role === 'assistant' ? lastMessage.metadata?.traceId : undefined
+```
+
+اگه متادیتا رو با ‏`messageMetadataSchema` اعتبارسنجی می‌کنی، ‏`traceId: z.string().optional()` رو بهش اضافه کن. ‏`traceId` رو با رأی کاربر به روت خودت بفرست، بعد اون‌جا ‏`addFeedback()` رو صدا بزن. قبل از اضافه‌کردن فیدبک چک کن کالر مالک پیامی با اون ‏`traceId` باشه، چون مقدار از کلاینت میاد.
+
+## ساخت فیدبک
+
+هر ‏`createFeedback()` نیاز به ‏`feedbackType` و `value` داره. وقتی فیدبک باید به تریس یا اسپن خاصی لنگر بیفته ‏`traceId` یا ‏`spanId` اضافه کن. از ‏`feedbackSource` به‌عنوان متادیتای رشته‌ای اختیاری استفاده کن، مثل ‏`user`، ‏`qa`، ‏`studio` یا `system`.
+
+برای رایت‌های سطح‌استوریج، ‏`timestamp` رو شامل کن چون متد مستقیم توی استور می‌نویسه.
+
+```typescript
+const observability = await mastra.getStorage()!.getStore('observability')
+
+await observability!.createFeedback({
+  feedback: {
+    feedbackId: 'feedback-rating-1',
+    timestamp: new Date(),
+    traceId: 'trace-123',
+    spanId: 'span-456',
+    feedbackSource: 'user',
+    feedbackType: 'rating',
+    value: 1,
+    comment: 'The answer solved my issue.',
+    tags: ['production'],
+  },
+})
+
+await observability!.createFeedback({
+  feedback: {
+    feedbackId: 'feedback-comment-1',
+    timestamp: new Date(),
+    feedbackSource: 'qa',
+    feedbackType: 'comment',
+    value: 'Needs a citation before shipping.',
+    experimentId: 'support-agent-eval',
+  },
+})
+```
+
+## لیست فیدبک
+
+از ‏`listFeedback()` استفاده کن تا رکورد‌های خام رو پیج کنی یا با حالت دلتا پول کنی.
+
+```typescript
+const result = await observability!.listFeedback({
+  filters: {
+    feedbackType: 'rating',
+    feedbackSource: 'user',
+    timestamp: { start: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
+  },
+  pagination: { page: 0, perPage: 20 },
+  orderBy: { field: 'timestamp', direction: 'DESC' },
+})
+
+console.log(result.feedback, result.pagination?.hasMore)
+```
+
+فیلتر‌ها شامل فیلد‌های تارگت مثل ‏`traceId` و ‏`spanId`، فیلد‌های فیدبک مثل ‏`feedbackType`، ‏`feedbackSource` و ‏`feedbackUserId`، و فیلد‌های کانتکست مشترک مثل ‏`entityName`، ‏`environment`، ‏`experimentId` و `tags` هستن. برای هر فیلد فیلتر [`FeedbackFilter`](/reference/observability/feedback#feedbackfilter) رو ببین. روی HTTP همون فیلد‌ها به‌صورت پارامتر کوئری پاس داده می‌شن، مثلاً ‏`GET /api/observability/feedback?traceId=trace-123&environment=production`. ‏[پارامتر‌های کوئری لیست](/reference/observability/feedback#list-query-parameters) رو ببین.
+
+```typescript
+await observability!.listFeedback({
+  filters: {
+    traceId: 'trace-123',
+    feedbackType: ['rating', 'thumbs'],
+    tags: ['production'],
+  },
+})
+```
+
+## حذف فیدبک
+
+از ‏`deleteFeedback()` استفاده کن تا رکورد‌های فیدبک رو با آیدی حذف کنی. این وقتی مفیده که کامنت شامل دادهٔ حساس باشه. هر ریکوئست حداکثر ۱٬۰۰۰ ‏`feedbackId` قبول می‌کنه و حذف آیدمپوتنته. فیلد اختیاری ‏`organizationId` بر اساس سازمان فیلتر می‌کنه و فیلد اختیاری ‏`resourceId` بر اساس ریسورس فیلتر می‌کنه. می‌تونی هر فیلتر رو مستقل بدی یا هر دو رو با هم استفاده کنی. توی استودیو هر کامنت روی تب **Feedback** تریس یا اسپن اکشن حذف داره. حذف تریس با ‏`deleteTraces()` همچنین فیدبک لینک‌شده بهش رو حذف می‌کنه. [حذف تریس‌ها](/reference/client-js/observability#deleting-traces) رو ببین.
+
+```typescript
+await observability!.deleteFeedback({
+  feedbackIds: ['feedback-1', 'feedback-2'],
+})
+```
+
+رکورد‌های حذف‌شده همچنین از آنالیتیکس فیدبک ناپدید می‌شن. ClickHouse از حذف سبک برای پنهون‌کردن ردیف‌ها بدون تضمین حذف فیزیکی فوری استفاده می‌کنه، پس دیپلوی‌های اوپن‌سورس باید [دورهٔ ریتنشن دیده‌بانی](/reference/storage/retention) پیکربندی کنن تا فیزیکی پرجشون کنن. هر ریکوئست وقتی حذفش موفق بشه اپلاید علامت‌خورده‌ست؛ اگه حذف فیل بشه ریکوئست اپلاید‌نشده می‌مونه، آپدیت‌های فیدبک هنوز قابل‌مشاهده رو بلاک نمی‌کنه و با صدازدن دوبارهٔ API حذف ریترایش می‌کنی. روی ClickHouse آپدیت بازبینی بعدی هم حذف رو ریترای می‌کنه و اگه ریترای موفق بشه فیدبک رو پیدا‌نشده گزارش می‌کنه، یا استاتوس تازه رو ذخیره می‌کنی و خطای حذف رو برمی‌گردونه اگه دوباره فیل بشه. دیپلوی‌های اوپن‌سورس ریکانسایلر پس‌زمینه‌ای ندارن. برای هر سیگنال دیده‌بانی ریتنشن پیکربندی کن تا ریکوئست‌های حذف رو بعد از ردیف‌های سیگنالی که محافظتشون می‌کنن منقضی کنی. اگه هر سیگنالی نامحدوده باشه ریکوئست‌های حذف هم نامحدود می‌مونن تا جلوی بازمعرفی دادهٔ حذف‌شده رو بگیرن. روی ClickHouse ‏APIهای حذف جدول کرسر دلتای جدا رو دست‌نخورده می‌ذارن. ردیف‌هاشون آیدی‌ها رو شامل می‌شن نه پیلود‌های فیدبک و توی دو روز منقضی می‌شن.
+
+## کوئری آنالیتیکس فیدبک
+
+کوئری‌های فیدبک OLAP روی فیلد‌های عددی ‏`value` عمل می‌کنن. ازشون استفاده کن برای امتیاز‌ها، لایک‌های انکودشده به‌صورت ‏`1` و `-1`، اسکور‌های عددی QA یا بقیهٔ تایپ‌های عددی فیدبک.
+
+```typescript
+const rating = await observability!.getFeedbackAggregate({
+  feedbackType: 'rating',
+  feedbackSource: 'user',
+  aggregation: 'avg',
+  comparePeriod: 'previous_day',
+})
+
+const byAgent = await observability!.getFeedbackBreakdown({
+  feedbackType: 'rating',
+  groupBy: ['entityName'],
+  aggregation: 'avg',
+  filters: { environment: 'production' },
+})
+
+const ratingsOverTime = await observability!.getFeedbackTimeSeries({
+  feedbackType: 'rating',
+  aggregation: 'avg',
+  interval: '1h',
+  groupBy: ['feedbackSource'],
+})
+```
+
+برای همهٔ فیلد‌ها، فیلتر‌ها، تایپ‌های برگشتی و پارامتر‌های کوئری پرسنتایل [رفرنس فیدبک](/reference/observability/feedback) رو ببین.
+
+رانتایم لوکال روت لیست رو در ‏`/api/observability/feedback` و آنالیتیکس رو زیر مسیر‌های مرتبطش اکسپوز می‌کنه. ‏[جدول روت‌های HTTP](/reference/observability/feedback#http-routes) و [پارامتر‌های کوئری لیست](/reference/observability/feedback#list-query-parameters) رو ببین. پلتفرم Mastra API کوئری میزبانی‌شدهٔ جدا و بدون نسخه فراهم می‌کنه. [API فیدبک](/mastra/mastra-platform/api#api-فیدبک) رو برای اندپوینت‌های ریجینال، احراز و اسکوپینگ پروژه ببین.
+
+## اکسپورت فیدبک به پلتفرم Mastra
+
+‏[`MastraPlatformExporter`](/reference/observability/tracing/exporters/mastra-platform-exporter) فیدبک رو به پلتفرم Mastra می‌فرسته، که تریس یا اسپن تارگت رو وقتی لازم باشه لوک‌آپ می‌کنه. نیاز به استوریج لوکال تریس نیست. ‏`MastraStorageExporter` رو فقط اضافه کن اگه کپی لوکال هم می‌خوای.
+
+استودیو فیدبک رو به بک‌ندی می‌فرسته که خواندن تریس‌هاش رو سرو می‌کنه. برای ساخت‌های HTTP که سرور OSS‌ت هندل می‌کنه سرور فیدبک رو لوکال ذخیره می‌کنه و اکسپورتر‌های پیکربندی‌شده رو مطلع می‌کنه. چون تحویل اکسپورتر ناهمگامه جواب موفق HTTP تضمین نمی‌کنه رکورد از قبل توی مقصد ریموت قابل‌مشاهده باشه. رایت‌های مستقیم استوریج اکسپورتر‌ها رو دور می‌زنن.
+
+## اکسپورت فیدبک به پلتفرم‌های بیرونی
+
+فیدبک از باس رویداد دیده‌بانی فلو می‌کنه، پس اکسپورترهایی که از فیدبک پشتیبانی می‌کنن خودکار فورواردش می‌کنن. [اکسپورتر PostHog](/reference/observability/tracing/exporters/posthog#feedback-export) فیدبک رو به‌عنوان رویداد‌های نیتیو ‏`$ai_feedback` می‌فرسته که روی تریس لینک‌شده توی PostHog ظاهر می‌شن. ‏[اکسپورتر Datadog](/reference/observability/tracing/exporters/datadog#feedback-export) و ‏[بریج](/reference/observability/tracing/bridges/datadog#feedback-export) اون رو به‌عنوان فیدبک کاربر نهایی روی تریس لینک‌شده توی Datadog LLM Observability می‌فرستن.
+
+## مرتبط
+
+- [نمای کلی دیده‌بانی](/mastra/observability)
+- [استفاده از تریس‌ها](/mastra/observability/tracing)
+- [نمای کلی متریک‌ها](/mastra/observability/metrics)
+- [رفرنس دیده‌بانی کلاینت SDK](/reference/client-js/observability)
+- [رفرنس فیدبک](/reference/observability/feedback)

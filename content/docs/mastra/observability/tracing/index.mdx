@@ -1,0 +1,992 @@
+---
+title: تریسینگ — Tracing
+description: ببین هر درخواست چطور از ایجنت، ورک‌فلو، ابزار و فراخوانی مدل عبور می‌کنه.
+---
+
+تریسینگ (Tracing) یه سیگنال دیده‌بانیه که ثبت می‌کنه یه درخواست چطور از ایجنت‌ها، ورک‌فلو‌ها، ابزار‌ها و فراخوانی‌های مدل عبور می‌کنه. Mastra هر عملیات رو یه اسپن (Span) می‌گیره و اسپن‌های مرتبط رو توی یه تریس (Trace) جمع می‌کنه تا کل مسیر اجرا رو بررسی کنی.
+
+این صفحه روی مفاهیم مخصوص تریس تمرکز داره: نتیجهٔ اجرا، سلسله‌مراتب اسپن، نمونه‌گیری، متادیتا، فیلترکردن، ID تریس و کانتکست تریس بیرونی.
+
+## کِی از تریسینگ استفاده کنیم
+
+- رفتار غیر‌منتظرهٔ ایجنت یا ورک‌فلو رو با دیدن کل مسیر اجرا دیباگ کن.
+- فراخوانی مدل، فراخوانی ابزار و استپ‌های ورک‌فلو رو داخل یه درخواست دنبال کن.
+- متادیتا و تگ مخصوص تریس برای فیلتر و بررسی بذار.
+- تریس‌های Mastra رو به سیستم تریسینگ بیرونی وصل کن.
+
+## شروع
+
+برای شروع، دیده‌بانی رو توی نمونهٔ Mastra تنظیم کن و یه ایجنت یا ورک‌فلو اجرا کن. رفتار رو با این بخش‌ها تنظیم می‌کنی:
+
+- [تنظیمات](https://mastra.ai/docs/observability/overview): تنظیمات پایهٔ دیده‌بانی و چند تنظیم هم‌زمان، به‌همراه flush در serverless
+- [ذخیره‌سازی](https://mastra.ai/docs/observability/overview): مسیردهی تریس، لاگ و متریک به استور
+
+## نتیجهٔ اجرا
+
+اسپن‌ها معنی یه اجرای مشخص رو با سه فیلد بومی گزارش می‌کنن:
+
+- `outcome`: نتیجهٔ اجرا؛ مثل `success`، `error`، `abort`، `interrupted`، `suspend`، `limit`، `blocked` یا `unknown`.
+- `stopReason`: دلیل اختیاری و ماشین‌خوان؛ مثل `max_steps`، `guardrail` یا `observer_failed`.
+- `stopReasonContext`: واقعیت‌های فشرده و اختیاری دربارهٔ همون دلیل؛ مثل کد خطای provider، ID پردازشگر، ID سیگنال یا ID اسپن مرتبط.
+
+`outcome` برابر `null` یا غایب یعنی نتیجه‌ای ثبت نشده. با `endTime` بفهم اسپن تموم شده یا نه. نسخه‌های قدیمی‌تر دیده‌بانی ممکنه روی اسپن‌های تموم‌شده `outcome` برابر `null` نگه دارن. تموم‌شدن روی آخرین استپ مجاز `success` هست؛ نیاز به استپ دیگه بعد از تموم‌شدن سهمیه `limit / max_steps` هست.
+
+تموم‌شدن تنظیم‌شده با `stopWhen` یا هوک تکرار `success` رو با `stop_condition` یا `iteration_hook` ثبت می‌کنه. واگذاری موفق و بعد `bail()` سوپروایزر `success / delegation_bail` ثبت می‌کنه. اگه ورکر واگذارشده شکست بخوره و هوک bail کنه، ورکر شکست خودش رو نگه می‌داره و سوپروایزر `interrupted / delegation_bail` رو با `causeOutcome` و اگه معلوم باشه `causeStopReason` توی `stopReasonContext` ثبت می‌کنه.
+
+لغو از طرف فراخوان `abort / caller_cancelled` رو روی اجرای هدف ثبت می‌کنه. فرزندان ناتمامی که با همون لغو متوقف شدن `interrupted / caller_cancelled` می‌گیرن. مهلت اجرا `limit / timeout` رو روی اجرا ثبت می‌کنه و کار متوقف‌شده با اون مهلت `interrupted / timeout`. اسپن‌های تموم‌شده نتیجهٔ خودشون رو نگه می‌دارن. پاک‌سازی عمومی اسپن‌های دسته‌بندی‌نشده رو `unknown` تموم می‌کنه.
+
+[گاردریلی](https://mastra.ai/docs/agents/guardrails) که با tripwire اجرا رو متوقف کنه `blocked / guardrail` گزارش می‌ده و کانتکستش پردازشگر رو مشخص می‌کنه:
+
+```json
+{
+  "outcome": "blocked",
+  "stopReason": "guardrail",
+  "stopReasonContext": { "processorId": "moderation" }
+}
+```
+
+برای نتیجه‌های تولیدشدهٔ Mastra، `stopReasonContext` یه خلاصهٔ تخت با حداکثر سه فیلد اسکالره. پیام خطای خام، محتوای سیگنال، متادیتای tripwire و علت‌های تودرتو توش نمی‌آد. رشته‌ها حداکثر ۱۲۸ کاراکترن و مقدار‌های بزرگ‌تر حذف می‌شن. واقعیت‌هایی که نیستن هم حذف می‌شن و کانتکستی که هیچ فیلدی نداره `null` هست.
+
+تولیدکننده‌های سفارشی می‌تونن رشتهٔ outcome، stop reason و آبجکت کانتکست خودشون رو بدن. این مقدار‌ها توی به‌روزرسانی اسپن، export و rebuild حفظ می‌شن، با همون محدودیت سریالایز metadata اسپن. allowlist فریم‌ورک فقط برای کانتکست تولیدشدهٔ Mastra اعمال می‌شه.
+
+اسپن‌های چانک مدل محتوا رو بعد از پذیرش یا پاک‌سازی پردازشگر‌های خروجی ثبت می‌کنن. زمان‌بندی و اتمام provider جدا و بدون محتوای خام چانک ثبت می‌شه. ورک‌فلوی منتظر عمدی `suspend` ثبت می‌کنه؛ executor متوقف‌شده که کار ناتمام رو تحویل می‌ده `interrupted` ثبت می‌کنه، حتی اگه وضعیت ذخیره‌شدهٔ ورک‌فلو `waiting` باشه.
+
+وقتی observer شکست بخوره و اجرای اصلی رو متوقف کنه، اسپن خود observer نتیجهٔ خودش رو ثبت می‌کنه و اسپن اصلی `interrupted / observer_failed` گزارش می‌ده. کانتکست با `observerSpanId` به عملیات حافظهٔ observer لینک می‌ده و نتیجه‌اش رو با `causeOutcome` و `causeStopReason` خلاصه می‌کنه. مثلاً تموم‌شدن پنجرهٔ کانتکست روی observer همچنان `limit / context_window_exceeded` می‌مونه؛ برای تشخیص، همون اسپن رو بخون. وقفهٔ سیگنال فقط `signalId` و `signalType` رو نگه می‌داره.
+
+اگه سیاست شکست تنظیم‌شده بذاره اجرای اصلی ادامه بده، می‌تونه هنوز موفق بشه. تلاش دوبارهٔ گاردریلی که جبران بشه، نتیجهٔ نهایی موفق و نتیجهٔ جداگانهٔ تلاش ردشده رو نگه می‌داره.
+
+`MastraStorageExporter` و `MastraPlatformExporter` این فیلد‌ها رو توی رکورد‌های اسپن صادرشده می‌برن. ماندگارکردنشون به پیاده‌سازی ذخیره‌سازی‌ای نیاز داره که از فیلد‌ها پشتیبانی کنه.
+
+اسپن‌های استنتاج مدل (`MODEL_INFERENCE`) اجرای provider رو می‌سنجن و مصرف رو ثبت می‌کنن. اسپن‌های چانک مدل (`MODEL_CHUNK`) محتوا رو بعد از پذیرش یا تبدیل توسط پردازشگر‌های خروجی ثبت می‌کنن. چانک‌ها به استپ منطقی (`MODEL_STEP`) تعلق دارن، پس خروجی بافرشده می‌تونه بعد از اتمام provider برسه بدون اینکه از والدش بیشتر عمر کنه. توی مسیر‌های استریم ایجنت، اسپن‌های استنتاج دیگه خروجی جواب رو ثبت نمی‌کنن؛ از اسپن‌های چانک پردازش‌شده یا خروجی تولید استفاده کن.
+
+اجرای ادامه‌داده‌شدهٔ ورک‌فلو روی هر موتور، تریس اجرای معلق رو ادامه می‌ده: تصمیم نمونه‌گیری اولیه و تنظیمات سطح تریس مثل `hideInput` رو نگه می‌داره، مگر اون‌هایی که خود فراخوانی ادامه تنظیم می‌کنه، و زیر اسپن اجرای معلق می‌شینه. اجرایی که نمونه‌گیری نشده بود موقع ادامه هم ثبت نمی‌شه. snapshot‌های نسخه‌های قبلی فقط ID تریس و اسپن رو دارن و ادامه‌شون دوباره نمونه‌گیری می‌کنه.
+
+## استراتژی‌های نمونه‌گیری
+
+نمونه‌گیری می‌ذاره کنترل کنی کدوم تریس‌ها جمع بشن و بین نیاز دیده‌بانی و هزینهٔ منابع تعادل بذاری. توی پروداکشن پرترافیک، جمع‌کردن همهٔ تریس‌ها گرون و غیر‌لازمه.
+
+نمونه‌گیری رو سطح تنظیمات دیده‌بانی می‌ذاری:
+
+```ts
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      '10_percent': {
+        serviceName: 'my-service',
+        // Sample 10% of traces
+        sampling: {
+          type: 'ratio',
+          probability: 0.1,
+        },
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+Mastra چهار استراتژی نمونه‌گیری داره:
+
+۱. **همیشه نمونه‌گیری**: ۱۰۰٪ تریس‌ها رو جمع می‌کنه. برای توسعه، دیباگ یا ترافیک کم که دید کامل لازم داری.
+
+```ts
+sampling: {
+  type: 'always'
+}
+```
+
+۲. **هرگز نمونه‌گیری**: تریسینگ رو کامل خاموش می‌کنه. برای محیط‌هایی که تریسینگ ارزشی اضافه نمی‌کنه یا وقتی می‌خوای موقتاً بدون حذف تنظیمات خاموشش کنی.
+
+```ts
+sampling: {
+  type: 'never'
+}
+```
+
+۳. **نمونه‌گیری نسبتی**: یه درصد تصادفی از تریس‌ها رو برمی‌داره. برای پروداکشنی که بینش آماری می‌خوای، بدون هزینهٔ تریس کامل. مقدار احتمال از ۰ (هیچ) تا ۱ (همه) هست.
+
+```ts
+sampling: {
+  type: 'ratio',
+  probability: 0.1  // Sample 10% of traces
+}
+```
+
+۴. **نمونه‌گیری سفارشی**: منطق خودت بر اساس کانتکست درخواست، متادیتا یا قاعدهٔ کسب‌وکار. برای حالت‌های پیچیده مثل نمونه‌گیری بر اساس سطح کاربر، نوع درخواست یا شرایط خطا.
+
+```ts
+sampling: {
+  type: 'custom',
+  sampler: (options) => {
+    // Sample premium users at higher rate
+    if (options?.metadata?.userTier === 'premium') {
+      return Math.random() < 0.5; // 50% sampling
+    }
+
+    // Default 1% sampling for others
+    return Math.random() < 0.01;
+  }
+}
+```
+
+## متادیتای سفارشی
+
+با متادیتای سفارشی می‌تونی کانتکست مخصوص اپت رو برای دیباگ مسائل پروداکشن توی تریس ثبت کنی. متادیتا می‌تونه منطق کسب‌وکار و متریک کارایی داشته باشه، یا کانتکست کاربر و هر اطلاعاتی که توضیح می‌ده موقع اجرا چه شد.
+
+با کانتکست تریسینگ به هر اسپن متادیتا اضافه می‌کنی:
+
+```ts
+execute: async (inputData, context) => {
+  const startTime = Date.now()
+  const response = await fetch(inputData.endpoint)
+
+  // Add custom metadata to the current span
+  context?.tracingContext.currentSpan?.update({
+    metadata: {
+      apiStatusCode: response.status,
+      endpoint: inputData.endpoint,
+      responseTimeMs: Date.now() - startTime,
+      userTier: inputData.userTier,
+      region: process.env.AWS_REGION,
+    },
+  })
+
+  return await response.json()
+}
+```
+
+متادیتای این‌جا توی همهٔ exporter‌های تنظیم‌شده دیده می‌شه.
+
+### تگ‌زدن تریس با محیط دیپلوی
+
+فیلد سطح بالای `environment` رو روی Mastra بذار تا محیط دیپلوی خودکار به همهٔ سیگنال‌های دیده‌بانی بچسبه، بدون اینکه هر بار `tracingOptions.metadata.environment` بدی.
+
+```ts
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  environment: 'production',
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+اگه `environment` تنظیم نشده باشه، اجرا‌های شروع‌شده با `mastra dev` مقدار `development` می‌گیرن (هرچند خود سرور dev با `NODE_ENV=production` اجرا می‌شه)؛ توی بقیهٔ موارد Mastra به `process.env.NODE_ENV` برمی‌گرده. اگه هیچ‌کدوم تنظیم نشده باشن، فیلد undefined می‌مونه و حدس زده نمی‌شه.
+
+`tracingOptions.metadata.environment` هر فراخوانی همیشه اولویت داره، پس فراخوانی‌های تکی می‌تونن مقدار رو override کنن.
+
+### متادیتای خودکار از `RequestContext`
+
+به‌جای اضافه‌کردن دستی متادیتا به هر اسپن، می‌تونی Mastra رو طوری تنظیم کنی که مقدار‌ها رو خودکار از RequestContext برداره و به همهٔ اسپن‌های یه تریس بچسبونه. برای پیگیری یکدست شناسهٔ کاربر، اطلاعات محیط، feature flag یا بقیهٔ دادهٔ مخصوص درخواست توی کل تریس خوبه.
+
+#### استخراج سطح تنظیمات
+
+توی تنظیمات تریسینگ بگو کدوم کلید‌های RequestContext استخراج بشن. این کلید‌ها خودکار متادیتای همهٔ اسپن‌های ساخته‌شده با این تنظیمات می‌شن:
+
+```ts
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        requestContextKeys: ['userId', 'environment', 'tenantId'],
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+حالا وقتی ایجنت یا ورک‌فلو رو با RequestContext اجرا کنی، این مقدار‌ها خودکار استخراج می‌شن:
+
+```ts
+const requestContext = new RequestContext()
+requestContext.set('userId', 'user-123')
+requestContext.set('environment', 'production')
+requestContext.set('tenantId', 'tenant-456')
+
+// All spans in this trace automatically get userId, environment, and tenantId metadata
+const result = await agent.generate('Hello', {
+  requestContext,
+})
+```
+
+#### اضافه‌کردن برای هر درخواست
+
+با `tracingOptions.requestContextKeys` کلید مخصوص یه تریس اضافه کن. این‌ها با کلید‌های سطح تنظیمات ادغام می‌شن:
+
+```ts
+const requestContext = new RequestContext()
+requestContext.set('userId', 'user-123')
+requestContext.set('environment', 'production')
+requestContext.set('experimentId', 'exp-789')
+
+const result = await agent.generate('Hello', {
+  requestContext,
+  tracingOptions: {
+    requestContextKeys: ['experimentId'], // Adds to configured keys
+  },
+})
+
+// All spans now have: userId, environment, AND experimentId
+```
+
+#### استخراج مقدار تودرتو
+
+با نقطه، مقدار‌های تودرتو RequestContext رو بگیر:
+
+```ts
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        requestContextKeys: ['user.id', 'session.data.experimentId'],
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+
+const requestContext = new RequestContext()
+requestContext.set('user', { id: 'user-456', name: 'John Doe' })
+requestContext.set('session', { data: { experimentId: 'exp-999' } })
+
+// Metadata will include: { user: { id: 'user-456' }, session: { data: { experimentId: 'exp-999' } } }
+```
+
+#### چطور کار می‌کنه
+
+۱. **محاسبهٔ TraceState**: اول تریس (ساختن اسپن ریشه)، Mastra کلید‌های استخراجی رو از ادغام کلید‌های سطح تنظیمات و سطح درخواست حساب می‌کنه.
+۲. **استخراج خودکار**: اسپن‌های ریشه (اجرای ایجنت، اجرای ورک‌فلو) خودکار متادیتا رو از RequestContext استخراج می‌کنن.
+۳. **استخراج در اسپن فرزند**: اسپن‌های فرزند هم می‌تونن استخراج کنن اگه موقع ساخت `requestContext` بدی.
+۴. **اولویت متادیتا**: متادیتای صریحی که به گزینه‌های اسپن می‌دی همیشه بر متادیتای استخراج‌شده اولویت داره.
+
+### تگ‌زدن تریس‌ها
+
+تگ‌ها برچسب‌های رشته‌ای برای دسته‌بندی و فیلتر تریس‌ها هستن. برخلاف متادیتا که دادهٔ کلید-مقدار ساختاریافته داره، تگ یه رشتهٔ ساده‌ست و برای فیلتر و سازمان‌دهی سریع ساخته شده.
+
+با `tracingOptions.tags` موقع اجرای ایجنت یا ورک‌فلو تگ اضافه کن:
+
+```ts
+// With agents
+const result = await agent.generate('Hello', {
+  tracingOptions: {
+    tags: ['production', 'experiment-v2', 'user-request'],
+  },
+})
+
+// With workflows
+const run = await mastra.getWorkflow('myWorkflow').createRun()
+const result = await run.start({
+  inputData: { data: 'process this' },
+  tracingOptions: {
+    tags: ['batch-processing', 'priority-high'],
+  },
+})
+```
+
+#### تگ‌ها چطور کار می‌کنن
+
+- **فقط اسپن ریشه**: تگ‌ها فقط به اسپن ریشهٔ تریس (اجرای ایجنت یا ورک‌فلو) می‌چسبن.
+- **پشتیبانی گسترده**: بیشتر exporter‌ها تگ رو برای فیلتر و جست‌وجوی تریس پشتیبانی می‌کنن:
+  - **Braintrust**: فیلد بومی `tags`
+  - **Langfuse**: فیلد بومی `tags` روی تریس‌ها
+  - **ArizeExporter**: اتریبیوت `tag.tags` در OpenInference
+  - **OtelExporter**: اتریبیوت span ‏`mastra.tags`
+  - **OtelBridge**: اتریبیوت span ‏`mastra.tags`
+- **قابل ترکیب با متادیتا**: می‌تونی هم `tags` بدی هم `metadata` توی همون `tracingOptions`.
+
+```ts
+const result = await agent.generate([{ role: 'user', content: 'Analyze this' }], {
+  tracingOptions: {
+    tags: ['production', 'analytics'],
+    metadata: { userId: 'user-123', experimentId: 'exp-456' },
+  },
+})
+```
+
+#### الگو‌های رایج تگ
+
+- **محیط**: `"production"`، `"staging"`، `"development"`
+- **feature flag**: `"feature-x-enabled"`، `"beta-user"`
+- **نوع درخواست**: `"user-request"`، `"batch-job"`، `"scheduled-task"`
+- **سطح اولویت**: `"priority-high"`، `"priority-low"`
+- **آزمایش**: `"experiment-v1"`، `"control-group"`، `"treatment-a"`
+
+### نام‌گذاری تریس
+
+هر اجرای همون ایجنت یا ورک‌فلو به‌طور پیش‌فرض همون اسم اسپن ریشه رو می‌گیره؛ مثلاً `workflow run: 'skill-analyze'`. وقتی یه ورک‌فلو روی موضوع‌های زیادی اجرا می‌شه، `rootSpanName` رو توی `tracingOptions` بذار تا هر اجرا برچسب بگیره. این اسم جای اسم اسپن ریشه رو توی لیست تریس Studio و exporter‌هایی که اسم اسپن نشون می‌دن می‌گیره.
+
+```ts
+const run = await mastra.getWorkflow('skillAnalyze').createRun()
+
+await run.start({
+  inputData: { skillId: 'typescript' },
+  tracingOptions: {
+    rootSpanName: 'skill-analyze: typescript',
+  },
+})
+```
+
+اسم فقط به اسپن ریشه می‌چسبه؛ اسپن‌های فرزند اسم پیش‌فرض خودشون رو نگه می‌دارن. فیلتر موجودیت‌ها هم کار می‌کنه، چون ID ایجنت یا ورک‌فلو جدا توی `entityId` و `entityName` ذخیره می‌شه.
+
+exporter‌های مبتنی بر OpenTelemetry و exporter ‏Langfuse اسم اسپن و تریس رو از ID موجودیت می‌سازن، پس اثر نمی‌گیرن. برای نام‌گذاری تریس Langfuse، `metadata.traceName` رو بذار که توی [اینتگریشن Langfuse](https://mastra.ai/integrations/observability/langfuse) توضیح داده شده.
+
+### پنهان‌کردن ورودی و خروجی حساس
+
+موقع کار با دادهٔ حساس، ممکنه نخوای مقدار ورودی و خروجی توی پلتفرم دیده‌بانی لاگ بشه. با `hideInput` و `hideOutput` توی `tracingOptions` این داده رو از همهٔ اسپن‌های تریس بیرون بذار:
+
+```ts
+// Hide input data (e.g., user credentials, PII)
+const result = await agent.generate([{ role: 'user', content: 'Process this sensitive data' }], {
+  tracingOptions: {
+    hideInput: true, // Input will be hidden from all spans
+  },
+})
+
+// Hide output data (e.g., generated secrets, confidential results)
+const result = await agent.generate([{ role: 'user', content: 'Generate API keys' }], {
+  tracingOptions: {
+    hideOutput: true, // Output will be hidden from all spans
+  },
+})
+
+// Hide both input and output
+const result = await agent.generate([{ role: 'user', content: 'Handle confidential request' }], {
+  tracingOptions: {
+    hideInput: true,
+    hideOutput: true,
+  },
+})
+```
+
+#### چطور کار می‌کنه
+
+- **اثر در کل تریس**: وقتی روی اسپن ریشه بذاری، به همهٔ اسپن‌های فرزند (فراخوانی ابزار، تولید مدل و بقیه) اعمال می‌شه.
+- **فیلتر موقع export**: داده موقع اجرا داخلی در دسترس می‌مونه اما موقع فرستادن اسپن به پلتفرم دیده‌بانی حذف می‌شه.
+- **قابل ترکیب**: `hideInput`/`hideOutput` رو می‌شه کنار `tags`، `metadata` و بقیهٔ `tracingOptions` گذاشت.
+
+```ts
+const result = await agent.generate([{ role: 'user', content: 'Sensitive operation' }], {
+  tracingOptions: {
+    hideInput: true,
+    hideOutput: true,
+    tags: ['sensitive-operation', 'pii-handling'],
+    metadata: { operationType: 'credential-processing' },
+  },
+})
+```
+
+برای کنترل دقیق‌تر روی دادهٔ حساس، پردازشگر [فیلتر دادهٔ حساس](https://mastra.ai/reference/observability/tracing/processors/sensitive-data-filter) فیلد‌های مشخص (مثل پسورد، توکن و کلید) رو پاک می‌کنه و بقیهٔ ورودی و خروجی رو نگه می‌داره.
+
+#### span‌های فرزند و استخراج متادیتا
+
+موقع ساختن اسپن فرزند داخل ابزار یا استپ ورک‌فلو، `requestContext` رو بده تا استخراج متادیتا فعال بشه:
+
+```ts
+execute: async (inputData, context) => {
+  // Create child span WITH requestContext - gets metadata extraction
+  const dbSpan = context?.tracingContext.currentSpan?.createChildSpan({
+    type: 'generic',
+    name: 'database-query',
+    requestContext: context?.requestContext, // Pass to enable metadata extraction
+  })
+
+  const results = await db.query('SELECT * FROM users')
+  dbSpan?.end({ output: results })
+
+  // Or create child span WITHOUT requestContext - no metadata extraction
+  const cacheSpan = context?.tracingContext.currentSpan?.createChildSpan({
+    type: 'generic',
+    name: 'cache-check',
+    // No requestContext - won't extract metadata
+  })
+
+  return results
+}
+```
+
+کنترل دقیق داری کدوم اسپن فرزند متادیتای RequestContext بگیره. اسپن‌های ریشه (اجرای ایجنت و ورک‌فلو) همیشه خودکار استخراج می‌کنن، اما اسپن فرزند فقط وقتی که `requestContext` رو صریح بدی.
+
+## ساختن span فرزند
+
+اسپن‌های فرزند می‌ذارن عملیات ریز داخل استپ ورک‌فلو یا ابزار رو دنبال کنی: کوئری دیتابیس، فراخوانی API، عملیات فایل یا محاسبهٔ پیچیده. این ساختار سلسله‌مراتبی کمک می‌کنه گلوگاه کارایی رو پیدا کنی و ترتیب دقیق عملیات رو بفهمی.
+
+```ts
+execute: async (inputData, context) => {
+  // Create another child span for the main database operation
+  const querySpan = context?.tracingContext.currentSpan?.createChildSpan({
+    type: 'generic',
+    name: 'database-query',
+    input: { query: inputData.query },
+    metadata: { database: 'production' },
+  })
+
+  try {
+    const results = await db.query(inputData.query)
+    querySpan?.end({
+      output: results.data,
+      metadata: {
+        rowsReturned: results.length,
+        queryTimeMs: results.executionTime,
+        cacheHit: results.fromCache,
+      },
+    })
+    return results
+  } catch (error) {
+    querySpan?.error({
+      error,
+      metadata: { retryable: isRetryableError(error) },
+    })
+    throw error
+  }
+}
+```
+
+اسپن‌های فرزند کانتکست تریس رو از والدشون به ارث می‌برن و رابطهٔ سلسله‌مراتبی توی پلتفرم دیده‌بانی حفظ می‌شه.
+
+## شکل‌دهی span
+
+Mastra دو راه برای تبدیل دادهٔ اسپن قبل از رسیدن به پلتفرم دیده‌بانی داره: **پردازشگر‌های اسپن** و **فرمت‌کننده‌های سفارشی اسپن**. هر دو اجازه می‌دن دادهٔ تریس رو تغییر بدی، فیلتر کنی یا غنی کنی، اما سطح کارشون و کاربردشون فرق داره.
+
+| ویژگی | پردازشگر‌های اسپن | فرمت‌کننده‌های سفارشی |
+| --- | --- | --- |
+| سطح تنظیمات | تنظیمات دیده‌بانی | هر exporter |
+| روی چه کار می‌کنه | آبجکت داخلی `Span` | دادهٔ صادرشدهٔ `ExportedSpan` |
+| برای چه اعمال می‌شه | همهٔ exporter‌ها | یک exporter |
+| پشتیبانی async | ندارد | داره |
+| کاربرد | امنیت، فیلتر، غنی‌سازی | قالب مخصوص پلتفرم، غنی‌سازی async |
+
+از **پردازشگر‌های اسپن** برای تبدیل همگام که باید روی همهٔ exporter‌ها اعمال بشه استفاده کن (مثل پاک‌کردن دادهٔ حساس). از **فرمت‌کننده‌های سفارشی** وقتی exporter‌های مختلف نمایش متفاوتی از همون داده می‌خوان (مثل متن ساده برای یکی و دادهٔ ساختاریافته برای دیگری) یا وقتی عملیات async مثل گرفتن داده از API بیرونی لازم داری.
+
+### پردازشگر‌های span
+
+پردازشگر‌ها دادهٔ تریس رو قبل از export تبدیل، فیلتر یا غنی می‌کنن. بین ساخت اسپن و export مثل پایپ‌لاین کار می‌کنن و برای امنیت، انطباق یا دیباگ، اسپن‌ها رو تغییر می‌دن. یه بار اجرا می‌شن و روی همهٔ exporter‌ها اثر می‌ذارن.
+
+#### پردازشگر‌های داخلی
+
+- [فیلتر دادهٔ حساس](https://mastra.ai/reference/observability/tracing/processors/sensitive-data-filter) اطلاعات حساس رو پاک می‌کنه و توی تنظیمات پیش‌فرض دیده‌بانی روشنه.
+
+#### ساختن پردازشگر سفارشی
+
+با پیاده‌سازی اینترفیس `SpanOutputProcessor` پردازشگر اسپن سفارشی بساز. مثال پایه که همهٔ متن ورودی اسپن‌ها رو کوچیک می‌کنه:
+
+```ts
+import type { SpanOutputProcessor, AnySpan } from '@mastra/core/observability'
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter, SensitiveDataFilter } from '@mastra/observability'
+
+export class LowercaseInputProcessor implements SpanOutputProcessor {
+  name = 'lowercase-processor'
+
+  process(span: AnySpan): AnySpan {
+    span.input = `${span.input}`.toLowerCase()
+    return span
+  }
+
+  async shutdown(): Promise<void> {
+    // Cleanup if needed
+  }
+}
+
+// Use the custom processor
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      development: {
+        serviceName: 'my-service',
+        spanOutputProcessors: [new LowercaseInputProcessor(), new SensitiveDataFilter()],
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+`process()` باید همون اسپن دریافتی رو تغییر بده و همون نمونه رو برگردونه، یا `undefined` بده تا اسپن حذف بشه. کپی برنگردون (مثلاً `{ ...span, input: '...' }`): `exportSpan()` و `isValid` عضو نمونهٔ اسپن زنده‌ان، پس کپی صادر نمی‌شه. توی این حالت Mastra خطای پردازشگر رو لاگ می‌کنه و اسپن رو حذف می‌کنه.
+
+پردازشگر‌ها به ترتیب تعریف اجرا می‌شن، پس می‌تونی چند تبدیل رو زنجیره کنی. کاربرد‌های رایج: پاک‌کردن دادهٔ حساس (پسورد، توکن، کلید API)، اضافه‌کردن متادیتای مخصوص محیط، فیلتر اسپن‌ها بر اساس معیار، یکدست‌کردن قالب داده و غنی‌کردن اسپن با کانتکست کسب‌وکار.
+
+## فیلترکردن span
+
+فیلتر اسپن می‌ذاره نویز و هزینهٔ هر اسپن رو قبل از رسیدن داده به پلتفرم کم کنی. برای هر نمونهٔ دیده‌بانی جدا تنظیم می‌شه، پس exporter‌ها یا محیط‌های مختلف سطح جزئیات متفاوت نگه می‌دارن.
+
+- `excludeSpanTypes` برای حذف کامل دسته‌های اسپن با حداقل تنظیمات.
+- `spanFilter` وقتی منطق سفارشی بر اساس دادهٔ اسپن صادرشده لازم داری.
+
+مثال پایین هر دو رو توی یه تنظیمات ترکیب می‌کنه:
+
+```ts
+import { Mastra } from '@mastra/core'
+import { SpanType } from '@mastra/core/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+import { LangfuseExporter } from '@mastra/langfuse'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-app',
+        exporters: [new MastraStorageExporter(), new LangfuseExporter()],
+        excludeSpanTypes: [SpanType.MODEL_CHUNK, SpanType.MODEL_STEP],
+        spanFilter: span => {
+          if (span.type === SpanType.TOOL_CALL && span.attributes?.success) {
+            return false
+          }
+
+          return true
+        },
+      },
+    },
+  }),
+})
+```
+
+فیلتر موقع export با این ترتیب انجام می‌شه:
+
+۱. اسپن‌های داخلی حذف می‌شن مگر `includeInternalSpans` برابر `true` باشه.
+۲. `excludeSpanTypes` نوع‌های منطبق رو برمی‌داره.
+۳. `spanOutputProcessors` اسپن‌های باقی‌مانده رو تبدیل می‌کنن.
+۴. `spanFilter` تصمیم می‌گیره اسپن نهایی صادر بشه یا نه.
+
+اگه `spanFilter` خطا بده، Mastra اسپن رو نگه می‌داره و خطا رو لاگ می‌کنه تا داده بی‌صدا از دست نره. فهرست کامل نوع‌های اسپن و مثال بیشتر توی [مرجع فیلتر اسپن](https://mastra.ai/reference/observability/tracing/span-filtering) هست.
+
+### فرمت‌کننده‌های سفارشی span
+
+فرمت‌کننده‌های سفارشی شکل نمایش اسپن توی پلتفرم‌های خاص رو تغییر می‌دن. برخلاف پردازشگر‌ها، برای هر exporter تنظیم می‌شن و قالب‌بندی متفاوت برای مقصد‌های مختلف می‌دن. هم همگام کار می‌کنن هم async.
+
+#### کاربرد‌ها
+
+- **کشیدن متن ساده از پیام‌های AI SDK**: تبدیل آرایهٔ پیام ساختاریافته به متن خوانا
+- **تبدیل قالب ورودی و خروجی**: تغییر نمایش داده توی پلتفرم‌های خاص
+- **نگاشت فیلد مخصوص پلتفرم**: اضافه یا حذف فیلد بر اساس نیاز پلتفرم
+- **غنی‌سازی async**: گرفتن کانتکست اضافه از API یا دیتابیس بیرونی
+
+#### تنظیمات
+
+به هر تنظیمات exporter یه `customSpanFormatter` اضافه کن:
+
+```ts
+import { BraintrustExporter } from '@mastra/braintrust'
+import { LangfuseExporter } from '@mastra/langfuse'
+import { SpanType } from '@mastra/core/observability'
+import type { CustomSpanFormatter } from '@mastra/core/observability'
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+
+// Formatter that extracts plain text from AI messages
+const plainTextFormatter: CustomSpanFormatter = span => {
+  if (span.type === SpanType.AGENT_RUN && Array.isArray(span.input)) {
+    const userMessage = span.input.find(m => m.role === 'user')
+    return {
+      ...span,
+      input: userMessage?.content ?? span.input,
+    }
+  }
+  return span
+}
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        exporters: [
+          // Braintrust gets plain text formatting
+          new BraintrustExporter({
+            customSpanFormatter: plainTextFormatter,
+          }),
+          // Langfuse keeps the original structured format
+          new LangfuseExporter(),
+        ],
+      },
+    },
+  }),
+})
+```
+
+#### زنجیرهٔ چند فرمت‌کننده
+
+با `chainFormatters` چند فرمت‌کننده رو ترکیب کن. زنجیره هم فرمت‌کنندهٔ همگام قبول می‌کنه هم async:
+
+```ts
+import { chainFormatters } from '@mastra/observability'
+
+const inputFormatter: CustomSpanFormatter = span => ({
+  ...span,
+  input: extractPlainText(span.input),
+})
+
+const outputFormatter: CustomSpanFormatter = span => ({
+  ...span,
+  output: extractPlainText(span.output),
+})
+
+const exporter = new BraintrustExporter({
+  customSpanFormatter: chainFormatters([inputFormatter, outputFormatter]),
+})
+```
+
+#### فرمت‌کننده‌های async
+
+فرمت‌کننده‌های سفارشی عملیات async رو پشتیبانی می‌کنن، مثلاً گرفتن داده از API یا دیتابیس برای غنی‌کردن اسپن:
+
+```ts
+import type { CustomSpanFormatter } from '@mastra/core/observability'
+
+// Async formatter that enriches spans with user data
+const userEnrichmentFormatter: CustomSpanFormatter = async span => {
+  const userId = span.metadata?.userId
+  if (!userId) return span
+
+  // Fetch user data from your API or database
+  const userData = await fetchUserData(userId)
+
+  return {
+    ...span,
+    metadata: {
+      ...span.metadata,
+      userName: userData.name,
+      userEmail: userData.email,
+      department: userData.department,
+    },
+  }
+}
+
+// Async formatter that looks up additional context
+const contextEnrichmentFormatter: CustomSpanFormatter = async span => {
+  if (span.type !== SpanType.AGENT_RUN) return span
+
+  // Fetch experiment configuration
+  const experimentConfig = await getExperimentConfig(span.metadata?.experimentId)
+
+  return {
+    ...span,
+    metadata: {
+      ...span.metadata,
+      experimentVariant: experimentConfig?.variant,
+      experimentGroup: experimentConfig?.group,
+    },
+  }
+}
+
+// Use async formatters with an exporter
+const exporter = new BraintrustExporter({
+  customSpanFormatter: userEnrichmentFormatter,
+})
+
+// Or chain sync and async formatters together
+const exporter = new LangfuseExporter({
+  customSpanFormatter: chainFormatters([
+    plainTextFormatter, // sync
+    userEnrichmentFormatter, // async
+    contextEnrichmentFormatter, // async
+  ]),
+})
+```
+
+> **نکته:** فرمت‌کننده‌های async به export اسپن تأخیر اضافه می‌کنن. عملیات async رو سریع نگه دار (زیر ۱۰۰ میلی‌ثانیه) تا اپت کند نشه. برای دادهٔ پرتکرار کش بذار.
+
+## گزینه‌های سریالایز
+
+گزینه‌های سریالایز کنترل می‌کنن دادهٔ اسپن (ورودی، خروجی و اتریبیوت‌ها) قبل از export چطور بریده بشه. برای payload بزرگ، آبجکت تودرتو یا بهینه‌کردن ذخیره‌سازی تریس به کار میاد.
+
+### تنظیمات
+
+`serializationOptions` رو به تنظیمات دیده‌بانی اضافه کن:
+
+```ts
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        serializationOptions: {
+          maxStringLength: 2048, // Maximum length for string values (default: 131072)
+          maxDepth: 10, // Maximum depth for nested objects (default: 8)
+          maxArrayLength: 100, // Maximum number of items in arrays (default: 50)
+          maxObjectKeys: 75, // Maximum number of keys in objects (default: 50)
+        },
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+### گزینه‌های موجود
+
+| گزینه | پیش‌فرض | توضیح |
+| --- | --- | --- |
+| `maxStringLength` | 131072 (128 KB) | حداکثر طول رشته. رشته‌های بلندتر بریده می‌شن. |
+| `maxDepth` | 8 | حداکثر عمق آبجکت تودرتو. سطح‌های عمیق‌تر حذف می‌شن. |
+| `maxArrayLength` | 50 | حداکثر تعداد آیتم آرایه. آیتم‌های بیشتر حذف می‌شن. |
+| `maxObjectKeys` | 50 | حداکثر تعداد کلید آبجکت. کلید‌های بیشتر حذف می‌شن. |
+
+### کاربرد‌ها
+
+**بالا بردن سقف برای دیباگ**: برای سند بزرگ، جواب API و ساختار دادهٔ دیگه، کانتکست بیشتری بگیر:
+
+```ts
+serializationOptions: {
+  maxStringLength: 262144, // Capture longer text content (256 KB)
+  maxDepth: 12,            // Handle deeply nested JSON responses
+  maxArrayLength: 200,     // Keep more items from large lists
+}
+```
+
+**کم‌کردن اندازهٔ تریس برای پروداکشن**: وقتی دید کامل payload لازم نیست مقدار‌ها رو پایین بیار تا هزینهٔ ذخیره‌سازی و کارایی بهتر بشه:
+
+```ts
+serializationOptions: {
+  maxStringLength: 256,   // Truncate strings aggressively
+  maxDepth: 3,            // Shallow object representation
+  maxArrayLength: 10,     // Keep only first few items
+  maxObjectKeys: 20,      // Limit object keys
+}
+```
+
+همهٔ گزینه‌ها اختیاری‌ان؛ ندی، پیش‌فرض بالا اعمال می‌شه.
+
+## گرفتن ID تریس
+
+وقتی ایجنت یا ورک‌فلو رو با تریسینگ روشن اجرا کنی، جواب یه `traceId` داره که با اون کل تریس رو توی پلتفرم دیده‌بانی پیدا می‌کنی. برای دیباگ، پشتیبانی مشتری یا ربط‌دادن تریس به رویداد‌های دیگه سیستم خوبه.
+
+### ID تریس ایجنت
+
+هم `generate` هم `stream` شناسهٔ تریس رو توی جواب برمی‌گردونن:
+
+```ts
+// Using generate
+const result = await agent.generate('Hello')
+
+console.log('Trace ID:', result.traceId)
+
+// Using stream
+const streamResult = await agent.stream('Tell me a story')
+
+console.log('Trace ID:', streamResult.traceId)
+```
+
+### ID تریس ورک‌فلو
+
+اجرای ورک‌فلو هم شناسهٔ تریس برمی‌گردونه:
+
+```ts
+// Create a workflow run
+const run = await mastra.getWorkflow('myWorkflow').createRun()
+
+// Start the workflow
+const result = await run.start({
+  inputData: { data: 'process this' },
+})
+
+console.log('Trace ID:', result.traceId)
+
+// Or stream the workflow
+const { stream, getWorkflowState } = run.stream({
+  inputData: { data: 'process this' },
+})
+
+// Get the final state which includes the trace ID
+const finalState = await getWorkflowState()
+console.log('Trace ID:', finalState.traceId)
+```
+
+### استفاده از ID تریس
+
+با ID تریس می‌تونی:
+
+۱. **در Studio تریس رو پیدا کن**: به نمای تریس‌ها برو و با ID جست‌وجو کن.
+۲. **در پلتفرم بیرونی کوئری بزن**: از ID توی Langfuse، Braintrust، MLflow یا پلتفرم دیده‌بانی خودت استفاده کن.
+۳. **به لاگ وصلش کن**: ID تریس رو توی لاگ اپ بذار تا بین‌شون ارجاع بدی.
+۴. **برای دیباگ به اشتراک بذار**: ID رو به تیم پشتیبانی یا توسعه‌دهنده بده.
+
+ID تریس فقط وقتی هست که تریسینگ روشن باشه. اگه تریسینگ خاموش باشه یا نمونه‌گیری درخواست رو برنداره، `traceId` مقدار `undefined` داره.
+
+## اینتگریشن با سیستم تریسینگ بیرونی
+
+اگه اپت از قبل تریس توزیع‌شده داره، مثل OpenTelemetry یا Datadog، می‌تونی تریس‌های Mastra رو به کانتکست تریس والد وصل کنی. این‌طوری یه درخواست رو توی کل اپ و فراخوانی‌های ایجنت و ورک‌فلو Mastra دنبال می‌کنی.
+
+### فرستادن ID تریس بیرونی
+
+با پارامتر `tracingOptions` کانتکست تریس سیستم والد رو بده:
+
+```ts
+// Get trace context from your existing tracing system
+const parentTraceId = getCurrentTraceId() // Your tracing system
+const parentSpanId = getCurrentSpanId() // Your tracing system
+
+// Execute Mastra operations as part of the parent trace
+const result = await agent.generate('Analyze this data', {
+  tracingOptions: {
+    traceId: parentTraceId,
+    parentSpanId: parentSpanId,
+  },
+})
+
+// The Mastra trace will now appear as a child in your distributed trace
+```
+
+### اینتگریشن OpenTelemetry
+
+اینتگریشن با OpenTelemetry می‌ذاره تریس‌های Mastra مستقیم توی پلتفرم دیده‌بانی موجودت دیده بشن:
+
+```ts
+import { trace } from '@opentelemetry/api'
+
+// Get the current OpenTelemetry span
+const currentSpan = trace.getActiveSpan()
+const spanContext = currentSpan?.spanContext()
+
+if (spanContext) {
+  const result = await agent.generate(userMessage, {
+    tracingOptions: {
+      traceId: spanContext.traceId,
+      parentSpanId: spanContext.spanId,
+    },
+  })
+}
+```
+
+### اینتگریشن ورک‌فلو
+
+ورک‌فلو‌ها هم همین الگوی انتشار تریس رو پشتیبانی می‌کنن:
+
+```ts
+const workflow = mastra.getWorkflow('data-pipeline')
+const run = await workflow.createRun()
+
+const result = await run.start({
+  inputData: { data: '...' },
+  tracingOptions: {
+    traceId: externalTraceId,
+    parentSpanId: externalSpanId,
+  },
+})
+```
+
+### نشاندن اجرا زیر یک اجرای قبلی Mastra
+
+`parentSpanId` می‌تونه به دو نوع اسپن اشاره کنه. اول، اسپن متعلق به سیستم تریسینگ خودت، مثل مثال‌های بالا. Mastra اجرا رو بالای تریسی که export می‌کنه می‌ذاره و اجرا اسم، ورودی، خروجی و تگ‌های تریس رو تعیین می‌کنه.
+
+دوم، اسپن می‌تونه یه اجرای قبلی Mastra توی همون تریس باشه، مثل داور LLM که یه نوبت تموم‌شده رو اسکور می‌کنه. برای این حالت `nestUnderParent: true` بذار. اجرای جدید فرزند اون اسپن می‌شه و تریس اسم، ورودی، خروجی، تگ، کاربر و سشن اجرایی که شروعش کرده رو نگه می‌داره.
+
+```ts
+const turn = await assistant.generate('When does my order ship?')
+
+await judge.generate(`Grade this answer: ${turn.text}`, {
+  tracingOptions: {
+    traceId: turn.traceId,
+    parentSpanId: turn.spanId,
+    nestUnderParent: true,
+  },
+})
+```
+
+هلپر `nestUnderRun()` همین گزینه‌ها رو از نتیجهٔ اجرای قبلی می‌سازه:
+
+```ts
+import { nestUnderRun } from '@mastra/core/observability'
+
+await judge.generate(`Grade this answer: ${turn.text}`, {
+  tracingOptions: nestUnderRun(turn),
+})
+```
+
+هر دو اجرا می‌تونن توی پروسه‌های مختلف باشن. Mastra وقتی `traceId` یا `parentSpanId` نباشه یا معتبر نباشه `nestUnderParent` رو نادیده می‌گیره، و همین‌طور وقتی یه bridge تریسینگ اجرا رو توی تریس دیگه‌ای شروع کنه. exporter‌های [Langfuse](https://mastra.ai/integrations/observability/langfuse) و [Braintrust](https://mastra.ai/integrations/observability/braintrust) این گزینه رو به کار می‌برن. توی بقیهٔ exporter‌ها فقط قاعدهٔ تگ اعمال می‌شه.
+
+### نیازمندی قالب ID
+
+Mastra ID تریس و اسپن رو برای سازگاری اعتبارسنجی می‌کنه:
+
+- **ID تریس**: ۱ تا ۳۲ کاراکتر هگزادسیمال (OpenTelemetry از ۳۲ استفاده می‌کنه)
+- **ID اسپن**: ۱ تا ۱۶ کاراکتر هگزادسیمال (OpenTelemetry از ۱۶ استفاده می‌کنه)
+
+ID نامعتبر بی‌دردسر مدیریت می‌شه؛ Mastra خطا رو لاگ می‌کنه و ادامه می‌ده:
+
+- ID تریس نامعتبر ← ID تریس جدید ساخته می‌شه
+- ID اسپن والد نامعتبر ← رابطهٔ والد نادیده گرفته می‌شه
+
+در نتیجه تریسینگ هرگز اپت رو کرش نمی‌کنه، حتی با ورودی بدشکل.
+
+### مثال: میدل‌ور Express
+
+مثال کامل انتشار تریس توی اپ Express:
+
+```ts
+import { trace } from '@opentelemetry/api'
+import express from 'express'
+
+const app = express()
+
+app.post('/api/analyze', async (req, res) => {
+  // Get current OpenTelemetry context
+  const currentSpan = trace.getActiveSpan()
+  const spanContext = currentSpan?.spanContext()
+
+  const result = await agent.generate(req.body.message, {
+    tracingOptions: spanContext
+      ? {
+          traceId: spanContext.traceId,
+          parentSpanId: spanContext.spanId,
+        }
+      : undefined,
+  })
+
+  res.json(result)
+})
+```
+
+یه تریس توزیع‌شدهٔ واحد می‌سازه که هم مدیریت درخواست HTTP رو داره هم اجرای ایجنت Mastra، و توی پلتفرم دیده‌بانی دلخواهت دیده می‌شه.
+
+### فراخوانی‌های MCP
+
+فراخوانی Model Context Protocol (MCP) بدون هیچ تنظیمی تریس فراخوان و تریس سرور رو به هم لینک می‌کنه. وقتی ایجنت یا ورک‌فلو ابزاری رو با `MCPClient` صدا می‌زنه، `MCPServer` که هندلش می‌کنه تریس خودش رو نگه می‌داره و لینکی به اسپن فراخوانی ابزار ثبت می‌کنه؛ اسپن فراخوانی ابزار هم به اسپن سرور لینک می‌ده. هر طرف تریس، اسپن ریشه و خلاصهٔ تریس خودش رو داره. وقتی سرور از bridge تریسینگ استفاده کنه و اینسترومنت HTTP‌ش تریس فراخوان رو ادامه بده، درخواست به اون تریس می‌پیونده. ذخیره‌سازی Mastra لینک‌ها رو با اسپن‌ها نگه می‌داره و exporter‌هایی که span link دارن هم می‌فرستن.
+
+این با نرم‌افزار غیر Mastra توی هر دو طرف هم کار می‌کنه. جزئیات توی [مرجع `MCPServer`](https://mastra.ai/reference/tools/mcp-server) هست و برای فرستادن کانتکست تریس خودت [مرجع `MCPClient`](https://mastra.ai/reference/tools/mcp-client) رو ببین.
+
+## چه چیزی تریس می‌شه
+
+Mastra خودش برای این‌ها اسپن می‌سازه:
+
+### عملیات ایجنت
+
+- **اجرای ایجنت**: اجرای کامل با دستور‌ها و ابزار‌ها
+- **اجرا‌های تریگرشده با سیگنال**: اسپن ‏`AGENT_RUN` مقدار `id`، `type`، `tagName` و `attributes` سیگنال شروع رو زیر `attributes.signal` ثبت می‌کنه.
+- **آماده‌سازی اجرا**: `agent:load-thread` جست‌وجو و ساخت ترد حافظه رو می‌گیره و `agent:prepare-tools` حل ابزار قبل از اولین فراخوانی مدل رو. خروجی `agent:prepare-tools` مقدار `toolCount` رو گزارش می‌کنه و هر منبع ابزاری که ۱۰۰ میلی‌ثانیه یا بیشتر طول بکشه با مدتش توی `slowSourcesMs` میاد.
+- **فراخوانی LLM**: تعامل مدل با توکن‌ها و پارامتر‌ها
+- **اجرای ابزار**: فراخوانی تابع با ورودی و خروجی
+- **عملیات حافظه**: ترد و بازیابی معنایی
+
+### عملیات ورک‌فلو
+
+- **اجرای ورک‌فلو**: اجرای کامل از شروع تا پایان
+- **استپ‌های جدا**: پردازش استپ با ورودی و خروجی
+- **جریان کنترل**: شرط‌ها، حلقه‌ها، اجرای موازی
+- **عملیات انتظار**: تأخیر و انتظار رویداد
+
+## بیشتر ببین
+
+- [API تنظیمات](https://mastra.ai/reference/observability/tracing/configuration): جزئیات ObservabilityConfig
+- [کلاس‌های تریسینگ](https://mastra.ai/reference/observability/tracing/instances): کلاس‌ها و متد‌های اصلی
+- [اینترفیس اسپن](https://mastra.ai/reference/observability/tracing/spans): نوع‌های اسپن و چرخهٔ عمر
+- [تعریف تایپ‌ها](https://mastra.ai/reference/observability/tracing/interfaces): مرجع کامل اینترفیس‌ها
+- [فیلتر اسپن](https://mastra.ai/reference/observability/tracing/span-filtering): رفتار فیلتر و نوع‌های اسپن، به‌همراه مثال

@@ -1,0 +1,427 @@
+---
+title: Workers
+description: ارکستراسیون ورک‌فلو Mastra، زمان‌بندی‌ها و تسک‌های پس‌زمینهٔ طولانی‌عمر رو توی ورکر‌های اختصاصی اجرا کن تا پروسه‌های API زیر بار پاسخ‌گو بمونن.
+---
+
+> **بتا:** تا وقتی API پایدار بشه، تغییرات شکننده ممکنه بدون بامپ نسخهٔ ماژور اتفاق بیفتن. برای گپ‌های فعلی [محدودیت‌های شناخته‌شده](#محدودیتهای-شناختهشده) رو ببین.
+
+ورکر‌ها پردازش پس‌زمینه رو بیرون چرخهٔ ریکوئست-جوی هندل می‌کنن. اجرای استپ ورک‌فلو، زمان‌بندی مبتنی بر کرون و فراخوانی‌های ابزار طولانی‌عمر همشون توی ورکر‌ها اجرا می‌شن و API رو پاسخ‌گو نگه می‌دارن.
+
+پیش‌فرض ورکر‌ها توی همون پروسهٔ API اجرا می‌شن. برای ورک‌لود‌های پروداکشن می‌تونی اسپلیتشون کنی به پروسه‌ها یا کانتینر‌های جدا و هرکدوم رو مستقل اسکیل کنی.
+
+## کی از ورکر‌ها استفاده کنیم
+
+ورکر‌ها وقتی مهم‌ان که هرکدوم از این‌ها اعمال بشه:
+
+- استپ‌های ورک‌فلو بیش از چند ثانیه طول می‌کشن و نباید جواب‌های API رو بلاک کنن
+- نیاز به پایداری رویداد داری تا کار در حال انجام از ری‌استارت پروسه جون سالم به در ببره
+- بخش‌های مختلف سیستم نیاز به اسکیل مستقل دارن (مثلاً ظرفیت ارکستراسیون بیشتر بدون نمونه‌های API بیشتر)
+- فراخوانی‌های ابزار پس‌زمینه باید روی کامپیوت اختصاصی اجرا بشن
+
+اگه اپلیکیشن‌ت ترافیک سبک هندل می‌کنه و ورک‌فلو‌ها سریع تموم می‌شن ستاپ پیش‌فرض داخل‌پروسه‌ای خوب کار می‌کنه. تا وقتی نیازش داری زیرساخت ورکر رو رد کن.
+
+## تایپ‌های ورکر
+
+Mastra سه تایپ ورکر داخلی داره. هرکدوم جور خاصی از پردازش پس‌زمینه رو هندل می‌کنه.
+
+### ورکر ارکستراسیون
+
+این ورکر روی باس ‏[PubSub](/mastra/server/pubsub) به رویداد‌های ورک‌فلو سابسکرایب می‌کنه و استپ‌های ورک‌فلو رو اجرا می‌کنه. هر ‏`workflow.start` و رویداد lifecycle رو به‌همراه هر ترانزیشن استپی هندل می‌کنه.
+
+توی دیپلوی اسپلیت، ورکر ارکستراتور رویداد‌ها رو از بک‌اند توزیعی PubSub پول می‌کنه و اجرای استپ رو برگشتی به API روی HTTP دلیگیت می‌کنه. داخل پروسه استپ‌ها رو مستقیم اجرا می‌کنه.
+
+ورکر ارکستراتور نیاز به بک‌اند PubSub داره که از حالت پول پشتیبانی کنه (مثلاً ‏[`RedisStreamsPubSub`](/reference/pubsub/redis-streams)، ‏[`ValkeyStreamsPubSub`](/reference/pubsub/valkey-streams) یا [`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub)).
+
+### ورکر اسکجولر
+
+استوریج رو برای زمان‌بندی‌های کرون دیرشده پول می‌کنه و برای هر فایر رویداد ‏`workflow.start` منتشر می‌کنه. فقط تولیدکننده‌ست، یعنی کار برای ورکر ارکستراتور می‌سازه تا برداره:
+
+- **پروسه‌های اسپلیت**: ورک‌فلو‌های زمان‌بندی‌شده روی موتور ایونتِد اجرا می‌شن و ورکر ارکستراتور هر فایر رو استپ‌به‌استپ اجرا می‌کنه.
+- **حالت داخل‌پروسه**: ورک‌فلو‌های زمان‌بندی‌شده روی موتور پیش‌فرض اجرا می‌شن. ورکر ارکستراتور توی همون پروسه هر فایر رو داخل پروسه اجرا می‌کنه، همون‌طوری که ‏`run.start()` مستقیم این کار رو می‌کنه.
+
+اسکجولر فیلد‌های اعلانی `schedule` رو از تعریف‌های ورک‌فلوی‌ت خودکار می‌خونه. برای چطور زمان‌بندی اعلان کنی [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows) رو ببین.
+
+اسکجولر فقط وقتی زمان‌بندی وجود داشته باشه استوریج رو پول می‌کنه. موقع بوت پروسه‌ای بدون زمان‌بندی اعلان‌شده یه چک تکی ‏`listSchedules()` اجرا می‌کنه. اگه اون چک هیچ ردیفی پیدا نکنه حلقهٔ پول هیچ‌وقت شروع نمی‌شه، پس دیپلوی‌های idle هیچ کوئری اسکجولر تکرارشونده‌ای صادر نمی‌کنن و می‌تونن تا صفر اسکیل بشن.
+
+وقتی زمان‌بندی توی رانتایم ساخته بشه Mastra رویداد بیداری روی بک‌اند PubSub منتشر می‌کنه. هر پروسه‌ای که ست پیش‌فرض ورکر رو اجرا می‌کنه در جواب اسکجولرش رو استارت می‌کنه، که همون‌طوریه که ورکر مستقل زمان‌بندی‌های ساخته‌شده توسط پروسهٔ API رو کشف می‌کنه. این نیاز داره هر دو پروسه همون بک‌اند PubSub رو به اشتراک بذارن.
+
+برای پول از استارتاپ صرف‌نظر از اینکه زمان‌بندی وجود داره یا نه (مثلاً وقتی پروسه‌هات بک‌اند PubSub مشترک ندارن)، روی ورکر ‏`scheduler: { enabled: true }` ست کن یا با ‏`MASTRA_WORKERS=scheduler` اجراش کن.
+
+می‌تونی بیش از یه نمونهٔ اسکجولر رو در برابر همون استوریج اجرا کنی. قبل از انتشار هر اسکجولر هر وقوع رو با آپدیت compare-and-swap زمان فایر بعدی زمان‌بندی کلیم می‌کنه. فقط یه نمونه کلیم رو می‌بره و بقیه اون وقوع رو رد می‌کنن. آداپتور‌های استوریج داخلی (PostgreSQL، LibSQL، MySQL، MongoDB، Spanner، Convex) همشون این آپدیت رو اتمیک انجام می‌دن. آداپتور استوریج سفارشی باید توی ‏`updateScheduleNextFire` همون کار رو بکنه، وگرنه نمونه‌ها می‌تونن همون وقوع رو دوبار فایر کنن.
+
+کلیم جلوی انتشار همون وقوع توسط نمونه‌های دیگهٔ اسکجولر رو می‌گیره. فایرکردن رو دقیقاً-یه‌بار نمی‌کنه:
+
+- **کلیم و انتشار یه ترنزکشن نیستن.** اگه نمونه‌ای که کلیم رو برده کرش کنه، یا بعد از سه تلاش توی انتشار فیل بشه، اون وقوع می‌تونه گم بشه. Mastra انتشار ناموفق رو به‌صورت تریگر ‏`failed` با نتیجهٔ انتشار ناشناخته ثبت می‌کنه و خودکار ری‌پلیش نمی‌کنه.
+- **ریترای‌ها می‌تونن وقوع رو دوبار منتشر کنن.** اگه انتشار به بک‌اند PubSub برسه ولی هنوز خطا گزارش بده، ریترای وقوع رو دوباره با همون آیدی اجرا منتشر می‌کنه. برای ورک‌فلو‌های روی موتور پیش‌فرض ورکر برای اجرایی که از قبل وجود داره استارت رو رد می‌کنه، ولی تکراری‌ای که قبل از ذخیره‌شدن اجرای اول برسه هنوز می‌تونه شروعش کنه. ورک‌فلو‌های ایونتِد هم روی آداپتور استوریجی که اجرا‌های ورک‌فلو رو اتمیک آپدیت می‌کنه ردش می‌کنن، مثل PostgreSQL و LibSQL: ورکر استارتی برای اجرایی که استارت دیگه‌ای از قبل گرفته دراپ می‌کنه. روی Redis، Valkey، Elasticsearch و بقیهٔ آداپتور‌ها بدون آپدیت‌های اتمیک ورک‌فلو، استارت تکراری اجرای موجود رو برمی‌گردونه به ‏`running` و دوباره اجراش می‌کنه.
+- **وقوع‌ها می‌تونن هم‌پوشانی داشته باشن.** وقوع تازه سر وقت فایر می‌کنه حتی اگه اجرای قبلیش هنوز تموم نشده باشه.
+
+نمونه‌های اضافی اسکجولر دسترس‌پذیری اضافه می‌کنن، نه توان عملیاتی. هرکدوم روی هر تیک استوریج رو پول می‌کنه.
+
+### ورکر تسک پس‌زمینه
+
+فراخوانی‌های ابزار ایجنتی رو که با ‏`background: { enabled: true }` علامت‌خورده باشن بدون بلاک‌کردن استریم جواب اجرا می‌کنه.
+
+فراخوانی ابزار پس‌زمینه به اجرای ایجنتی که ساختتش گره‌خورده‌ست، پس روی پروسه‌ای اجرا می‌شه که حلقهٔ ایجنت رو اجرا می‌کنه. سرور API با ‏`MASTRA_WORKERS=false` فراخوانی‌های ابزار ایجنت‌هاش رو به ورکر تسک پس‌زمینهٔ اختصاصی نمی‌ده: ایجنت پایدار ابزار رو اینلاین اجرا می‌کنه و ایجنت معمولی خطای دیسپچ رو به‌عنوان نتیجهٔ ابزار برمی‌گردونه مگر اینکه ‏`disableBackgroundTasks: true` بدی. ‏[BackgroundTaskWorker](/reference/workers/overview#backgroundtaskworker) رو ببین.
+
+ورکر تسک پس‌زمینه سقف‌های همزمانی، lifecycle تسک و تحویل نتیجه رو از طریق باس PubSub مدیریت می‌کنه.
+
+## ورکر‌ها چطور اجرا می‌شن
+
+### حالت داخل‌پروسه (پیش‌فرض)
+
+بدون پیکربندی Mastra ورکر‌ها رو داخل پروسهٔ API اجرا می‌کنه. رویداد‌ها از PubSub in-memory فلو می‌کنن و همه یه رانتایم Node.js تکی رو به اشتراک می‌ذارن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+
+export const mastra = new Mastra({
+  // Workers run in-process by default.
+  // No pubsub or worker config needed.
+})
+```
+
+سرور تولیدشده توسط ‏`mastra build` این ورکر‌ها رو خودکار استارت می‌کنه. اگه به‌جاش از [آداپتور سرور](/mastra/server/server-adapters) استفاده می‌کنی فراخوانی ‏`mastra.startWorkers()` رو بعد از شروع گوش‌دادن سرورت اضافه کن. [استارت ورکر‌های پس‌زمینه](/mastra/server/server-adapters#استارت-ورکرهای-پسزمینه) رو ببین.
+
+این ستاپ نیاز به زیرساخت بیرونی فراتر از آداپتور استوریج‌ت نداره. از کرش پروسه جون سالم به در نمی‌بره و نمی‌تونی کامپوننت‌های تکی رو اسکیل کنی.
+
+> **هشدار:** PubSub in-memory رویداد‌ها رو فقط داخل پروسه‌ای تحویل می‌ده که منتشرشون کرده. اجرای چند نمونهٔ Mastra روی یه استوریج با اون برای ورک‌فلو‌ها یا ایجنت‌های ایونتِد پشتیبانی نمی‌شه. هر نمونه موقع بوت اجرا‌های فعال ورک‌فلوی ایونتِد بقیه رو ری‌استارت می‌کنه. دیپلوی چندنمونه‌ای نیاز به بک‌اند PubSub داره که رویداد‌های تأییدنشده رو ریدلیور کنه، آداپتور استوریج با گارد‌های استپ ورک‌فلو، و برای ایجنت‌های ایونتِد کش سروری که هر نمونه به اشتراک بذاره. [ورک‌فلو‌ها و ایجنت‌های ایونتِد](/mastra/server/pubsub#ورک‌فلوها-و-ایجنت‌های-ایونتِد) رو ببین.
+
+### پروسه‌های اسپلیت
+
+برای اجرای ورکر‌ها توی پروسه‌های خودشون بک‌اند توزیعی ‏[PubSub](/mastra/server/pubsub) رو با کش سروری که هر پروسه به اشتراک می‌ذاره پیکربندی کن و از متغیر محیطی ‏`MASTRA_WORKERS` استفاده کن تا کنترل کنی کدوم ورکر‌ها توی هر پروسه شروع بشن.
+
+### Redis Streams + PostgreSQL
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { RedisServerCache } from '@mastra/redis'
+import { PostgresStore } from '@mastra/pg'
+import { Redis } from 'ioredis'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'mastra-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
+  pubsub: new RedisStreamsPubSub({
+    url: process.env.REDIS_URL!,
+  }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+})
+```
+
+### Google Cloud Pub/Sub + LibSQL
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub'
+import { LibSQLStore } from '@mastra/libsql'
+import { RedisServerCache } from '@mastra/redis'
+import { Redis } from 'ioredis'
+
+export const mastra = new Mastra({
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: process.env.DATABASE_URL!,
+  }),
+  pubsub: new GoogleCloudPubSub({
+    projectId: process.env.GCP_PROJECT_ID!,
+  }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+})
+```
+
+هر [بک‌اند استوریج پشتیبانی‌شده](/reference/workers/overview#supported-storage-backends) کار می‌کنه. آداپتور استوریج رو با دیتابیس ترجیحیت سوییچ کن. Google Cloud Pub/Sub کش سرور مچ نداره، پس مثال دوم می‌تونه از هر کشی استفاده کنه که هر پروسه به اشتراک می‌ذاره: ‏`RedisServerCache` از `@mastra/redis` مثل نشون‌داده‌شده، ‏`ValkeyServerCache` از `@mastra/valkey` یا `ConvexServerCache` از `@mastra/convex`.
+
+همون آرتیفکت بیلد رو توی چند کانتینر اجرا کن، هرکدوم با مقدار متفاوتی از ‏[`MASTRA_WORKERS`](/reference/workers/overview#mastra_workers) تا کنترل کنی کدوم ورکر توی هر پروسه شروع می‌شه.
+
+دیپلوی‌های اسپلیت نیاز به بک‌اند توزیعی PubSub ‏([`RedisStreamsPubSub`](/reference/pubsub/redis-streams)، ‏[`ValkeyStreamsPubSub`](/reference/pubsub/valkey-streams) یا [`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub))، ‏[بک‌اند استوریج](/reference/workers/overview#supported-storage-backends) مشترکه، کش سرور مشترکه و کانکتیویتی شبکه بین ورکر ارکستراتور و API دارن. کش رویداد‌های استریم شماره‌دار و رکورد مالکیت هر اجرای ایجنت رو نگه می‌داره، پس کلاینت می‌تونه اجرا رو از طریق هر پروسه‌ای آبزرو و دوباره وصل بشه. پیام‌های فرستاده‌شده به ایجنت ایونتِد در حال اجرا فقط وقتی به اجرایی روی ورکر می‌رسن که حافظهٔ ایجنت از [استوریجی استفاده کنه که سیگنال‌های پندینگ رو بین پروسه‌ها به اشتراک می‌ذاره](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent).
+
+### انتخاب ورکر‌ها
+
+‏[`MASTRA_WORKERS`](/reference/workers/overview#mastra_workers) رو ست کن تا کنترل کنی کدوم ورکر‌ها توی هر پروسه اجرا بشن:
+
+| مقدار | رفتار |
+| - | - |
+| `false` | خاموش‌کردن همهٔ ورکر‌ها. برای پروسهٔ API توی دیپلوی کاملاً اسپلیت استفاده‌ش کن. |
+| `orchestration` | استارت ورکر ارکستراتور. |
+| `scheduler` | استارت ورکر اسکجولر. |
+| `backgroundTasks` | استارت ورکر تسک پس‌زمینه. |
+| `orchestration,backgroundTasks` | استارت چند ورکر از الو‌لیست جداشده با ویرگول. |
+
+همچنین می‌تونی اسم ورکر رو به CLI بدی. دستور ‏`MASTRA_WORKERS` رو توی پروسهٔ اسپاون‌شده ست می‌کنه:
+
+```bash
+mastra worker start orchestration
+```
+
+روی هر پروسه توی دیپلوی اسپلیت ‏`MASTRA_WORKERS` رو ست کن، از جمله ‏`false` روی پروسهٔ API. هر مقداری ورک‌فلوهایی که ‏`schedule` اعلان می‌کنن رو به موتور ایونتِد سوییچ می‌کنه و هر پروسه باید اون ورک‌فلو‌ها رو روی همون موتور اجرا کنه. [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows#موتور-اجرا) رو ببین. ‏`mastra worker start` بدون اسم ورکر ‏`MASTRA_WORKERS` رو ست نمی‌کنه، پس اسم بده یا متغیر رو توی محیط پروسه ست کن.
+
+## معماری شبکه
+
+ورکر‌ها زیرساخت داخلی‌ان. به کاربر‌های نهایی اکسپوز نمی‌شن و نیاز به ساب‌دامین یا URL عمومی خودشون ندارن، از جمله روت HTTP ورودی.
+
+توی دیپلوی اسپلیت:
+
+- **سرور API تنها پروسهٔ روبه‌عمومیه**: همهٔ ریکوئست‌های HTTP کلاینت رو سرو می‌کنه. این ریکوئست‌ها شامل اندپوینت‌های REST و تعامل‌های ایجنت، به‌علاوه تریگر‌های ورک‌فلو و روت‌های سفارشی‌ان.
+- **ورکر‌ها ترافیک کلاینت سرو نمی‌کنن**: رویداد‌ها رو از بک‌اند توزیعی PubSub پول می‌کنن و به دیتابیس استوریج مشترک می‌خونن/می‌نویسن. هر پروسهٔ ورکر همچنین روی ‏`PORT` (پیش‌فرض `4111`) برای هلث‌چک‌های داخلی گوش می‌ده. ‏`/health` ردی‌نس رو گزارش می‌ده و ‏`/config` کانفیگ ورکر رو به کالر‌های مجاز برمی‌گردونه. این پورت رو روی شبکهٔ خصوصی نگه دار.
+- **ورکر ارکستراتور داخلی API رو صدا می‌زنه**: ریکوئست‌های اجرای استپ رو روی شبکهٔ کانتینر با استفاده از ‏`MASTRA_STEP_EXECUTION_URL` به API می‌فرسته. این ارتباط داخلی سرویس-به‌servise، نه اندپوینت عمومی.
+
+هر سه تایپ ورکر (ارکستراتور، اسکجولر، تسک پس‌زمینه) پشت API روی شبکهٔ خصوصی می‌شینن. دسترسی به بک‌اند PubSub و دیتابیس استوریج رو به اشتراک می‌ذارن ولی هیچ‌وقت ترافیک رو مستقیم از کلاینت‌ها دریافت نمی‌کنن. روت‌های HTTP برای قابلیت‌های مرتبط با ورکر روی سرور API اجرا می‌شن نه پروسهٔ ورکر. یه مثال ساختن توکن برای یکپارچگی صوتی‌ست.
+
+## دیپلوی ورکر‌های اسپلیت
+
+آرتیفکت‌های API و ورکر رو بیلد کن:
+
+```bash
+mastra build
+mastra worker build --output-dir .mastra/worker
+```
+
+‏`mastra build` آرتیفکت API رو توی `.mastra/output/` می‌سازه. ‏[`mastra worker build`](/reference/cli/mastra#mastra-worker-build) آرتیفکت ورکر رو توی `.mastra/worker/` می‌سازه. داکرفایل زیر هر دایرکتوری رو قبول می‌کنه:
+
+```dockerfile title="Dockerfile"
+FROM node:22-alpine
+
+ARG MASTRA_OUTPUT=.mastra/output
+
+WORKDIR /app
+
+COPY ${MASTRA_OUTPUT}/package.json ${MASTRA_OUTPUT}/.npmrc* ./
+RUN npm install --omit=dev
+
+COPY ${MASTRA_OUTPUT}/ .
+
+EXPOSE 4111
+CMD ["node", "index.mjs"]
+```
+
+برای اطلاعات بیشتر دربارهٔ خروجی بیلد [دیپلوی سرور Mastra](/mastra/deployment/mastra-server) رو ببین.
+
+### Docker Compose
+
+کانفیگ زیر PostgreSQL، Redis، API و یه پروسه برای هر تایپ ورکر رو اجرا می‌کنه. هر پروسه از زیرساخت مشترک استفاده می‌کنه و پروسه‌های ورکر از آرتیفکت ورکر استفاده می‌کنن.
+
+```yaml title="docker-compose.yml"
+x-worker: &worker
+  build:
+    context: .
+    args:
+      MASTRA_OUTPUT: .mastra/worker
+
+x-mastra-environment: &shared-environment
+  DATABASE_URL: postgres://mastra:${POSTGRES_PASSWORD}@postgres:5432/mastra
+  REDIS_URL: redis://redis:6379
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mastra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: mastra
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U mastra']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      args:
+        MASTRA_OUTPUT: .mastra/output
+    ports:
+      - '4111:4111'
+    environment:
+      <<: *shared-environment
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      MASTRA_WORKERS: 'false'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:4111/api/agents']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  orchestration-worker:
+    <<: *worker
+    environment:
+      <<: *shared-environment
+      MASTRA_WORKERS: orchestration
+      MASTRA_STEP_EXECUTION_URL: http://api:4111/api
+      MASTRA_WORKER_AUTH_TOKEN: ${WORKER_TOKEN}
+    depends_on:
+      api:
+        condition: service_healthy
+
+  scheduler-worker:
+    <<: *worker
+    environment:
+      <<: *shared-environment
+      MASTRA_WORKERS: scheduler
+    depends_on:
+      api:
+        condition: service_healthy
+
+  background-task-worker:
+    <<: *worker
+    environment:
+      <<: *shared-environment
+      MASTRA_WORKERS: backgroundTasks
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+```
+
+سکرت‌ها رو کنار `docker-compose.yml` ست کن، به‌همراه هر کردنشال پروایدر مدلی که اپلیکیشن‌ت نیاز داره:
+
+```bash title=".env"
+POSTGRES_PASSWORD=your-secure-password
+WORKER_TOKEN=your-shared-secret-token
+```
+
+قبل از اکسپوزکردن دیپلوی پروایدر احراز API رو پیکربندی کن تا ‏`WORKER_TOKEN` رو قبول کنه. ورکر ارکستراتور همون مقدار رو از طریق ‏`MASTRA_WORKER_AUTH_TOKEN` می‌فرسته. ورکر‌های اسکجولر و تسک پس‌زمینه توی این توپولوژی پول‌مبنا اندپوینت اجرای استپ رو صدا نمی‌زنن، پس نیاز به اون متغیر ندارن.
+
+استک رو استارت کن و تأیید کن کانتینر‌ها و API در دسترس‌ان:
+
+```bash
+docker compose up -d
+docker compose ps
+curl http://localhost:4111/api/agents
+```
+
+### Kubernetes
+
+> **تیپ Helm:** روی Kubernetes ‏[چارت Helm ‏`mastra-projects`](/integrations/deploy/kubernetes-helm#background-workers) این دیپلوی‌ها رو برات رندر می‌کنه، با ورکر‌ها روی همون ایمیج و محیط سرور. همچنین از نصب ترکیباتی که هر ورکر رو دوبار اجرا می‌کنن امتناع می‌کنه. مانیفست‌های پایین برای نوشتن دستی‌شونن.
+
+برای API، ورکر ارکستراتور، ورکر اسکجولر و ورکر تسک پس‌زمینه Deploymentهای جدا بساز. برای هر Deployment همون ایمیج و Secret رو استفاده کن. فقط متغیر‌های محیطی مخصوص نقش رو مستقیم روی هر کانتینر ست کن.
+
+Deployment ورکر ارکستراتور این شکل رو داره:
+
+```yaml title="k8s/orchestration-worker.yaml"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestration-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orchestration-worker
+  template:
+    metadata:
+      labels:
+        app: orchestration-worker
+    spec:
+      containers:
+        - name: worker
+          image: your-registry/mastra-workers:latest
+          env:
+            - name: MASTRA_WORKERS
+              value: orchestration
+            - name: MASTRA_STEP_EXECUTION_URL
+              value: http://api:4111/api
+          envFrom:
+            - secretRef:
+                name: mastra-secrets
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+```
+
+برای بقیهٔ Deploymentهای ورکر از ‏`MASTRA_WORKERS: scheduler` و ‏`MASTRA_WORKERS: backgroundTasks` استفاده کن. روی Deployment ذکر ‏`MASTRA_WORKERS: 'false'` ست کن و API رو با Service اکسپوز کن. به هر پروسه دسترسی به همون دیتابیس و بک‌اند PubSub بده. پروایدر احراز API رو با توکن ورکر پیکربندی کن، بعد اون توکن رو به‌عنوان ‏`MASTRA_WORKER_AUTH_TOKEN` به ورکر ارکستراتور اکسپوز کن. برای ریسورس‌های پایهٔ Kubernetes [دیپلوی Mastra روی Kubernetes](/integrations/deploy/kubernetes) رو ببین.
+
+مانیفست‌ها رو اعمال کن، بعد پاد‌ها و API رو تأیید کن:
+
+```bash
+kubectl apply -f k8s/
+kubectl get pods
+kubectl port-forward svc/api 4111:4111
+```
+
+توی ترمینال جدا روت API درخوخواست کن:
+
+```bash
+curl http://localhost:4111/api/agents
+```
+
+### URL اجرای استپ
+
+توی دیپلوی کاملاً اسپلیت ورکر ارکستراتور اجرای استپ ورک‌فلو رو روی HTTP به API دلیگیت می‌کنه. ‏`MASTRA_STEP_EXECUTION_URL` رو روی URL داخلی API ست کن، از جمله پیش‌وند ‏`/api`:
+
+```bash
+MASTRA_STEP_EXECUTION_URL=http://api:4111/api
+```
+
+بدون این متغیر ورکر ارکستراتور تلاش می‌کنه استپ‌ها رو توی پروسهٔ خودش اجرا کنه، که توی دیپلوی اسپلیت به رانتایم کامل Mastra دسترسی نداره.
+
+اندپوینت از پایپ‌لاین احراز عادی سرور استفاده می‌کنه. اگه API پروایدر احراز داره ‏`MASTRA_WORKER_AUTH_TOKEN` رو روی توکن برری ست کن که پروایدر قبول می‌کنه. Mastra مقدار رو به‌صورت کردنشال ‏`Authorization: Bearer` فوروارد می‌کنه. پروایدر احراز پیکربندی‌شده توکن رو اعتبارسنجی می‌کنه. برای کانفیگ سرور و فرمت‌های کردنشال دیگه [احراز ورکر](/mastra/auth/workers) رو ببین.
+
+### اسکیل ورکر‌ها
+
+ورکر‌های ارکستراتور و تسک پس‌زمینه می‌تونن افقی اسکیل بشن. گروه‌های کانسومر PubSub رویداد‌ها رو در نمونه‌هاشون توزیع می‌کنن:
+
+```bash
+docker compose up -d --scale orchestration-worker=3
+docker compose up -d --scale background-task-worker=2
+```
+
+برای Kubernetes شمارش رپلیکای Deployment رو دستی عوض کن یا از HorizontalPodAutoscaler استفاده کن:
+
+```bash
+kubectl scale deployment/orchestration-worker --replicas=3
+kubectl scale deployment/background-task-worker --replicas=2
+```
+
+می‌تونی بیش از یه ورکر اسکجولر اجرا کنی. هر وقوع زمان‌بندی توسط یه نمونه کلیم می‌شه، همون‌طور که توی [ورکر اسکجولر](#ورکر-اسکجولر) توصیف شده.
+
+### هلث‌چک‌ها
+
+آرتیفکت‌های بیلد ورکر ‏`GET /health` رو روی ‏`PORT` اکسپوز می‌کنن، یا وقتی ‏`PORT` ست نشده باشه پورت ‏`4111`. اندپوینت در حالی که ‏`startWorkers()` داره مقداردهی می‌کنه ‏`503` برمی‌گردونه و بعد از اینکه هر ورکر انتخاب‌شده موفق شروع بشه ‏`200` برمی‌گردونه. از این اندپوینت برای چک‌های ردی‌نس دیپلوی استفاده کن. اگه برای چک‌های لایونس هم استفاده‌ش می‌کنی استارتاپ پروب یا دیلی اولیه‌ای پیکربندی کن که اجازه بده مقداردهی ورکر تموم بشه.
+
+### ریکاوری کرش
+
+بک‌اند توزیعی PubSub رویداد‌های تأییدنشده رو پایدار می‌کنه، که به ورکر‌های ارکستراتور و تسک پس‌زمینه اجازه می‌ده بعد از ری‌استارت از سر بگیرن. وقتی API در دسترس نباشه ریکوئست ناموفق اجرای استپ باعث می‌شه رویداد دوباره تحویل داده بشه.
+
+وقتی ورکر حین استپ ورک‌فلوی ایونتِد متوقف بشه بروکر رویداد استپ رو بعد از ‏`reclaimIdleMs` (پیش‌فرض ۶۰ ثانیه) با Redis یا Valkey Streams، یا بعد از ددلاین اکناولج با Google Cloud Pub/Sub به ورکر دیگه‌ای ریدلیور می‌کنه، پس نمونه‌هایی که در این فاصله بوت می‌شن اجرا رو ری‌استارت نمی‌کنن.
+
+استپ می‌تونه بیش از یه بار اجرا بشه. اگه ورکر حین استپ متوقف بشه، یا بعد از تموم‌شدن استپ ولی قبل از انتشار نتیجه‌ش، استپ وقتی رویدادش ریدلیور بشه دوباره اجرا می‌شه. استپ‌های با عوارض جانبی رو آیدمپوتنت کن. برای اینکه چطور کلید آیدمپوتنسی برای استپ بسازی [ری‌استارت اجرا‌های فعال ورک‌فلو](/mastra/workflows#ری‌استارت-اجراهای-فعال-ورک‌فلو) رو ببین، و برای ابزار‌های ایجنت [ابزار‌ها رو امن کن برای تکرار](/mastra/harness/durable-agents#ابزارها-رو-امن-کن-برای-تکرار) رو ببین.
+
+اسکجولر زمان فایر بعدی رو بعد از ری‌استارت از زمان فعلی حساب می‌کنه. زمان‌بندی‌هایی رو که در حالی که در دسترس نبوده گذشته باشن ری‌پلی نمی‌کنه.
+
+اگه نمونه‌ای در حالی که اجرای ورک‌فلوی موتور پیش‌فرض در حال اجراست کرش کنه، ‏[حلقهٔ ریکاوری](/mastra/workflows#حلقه-ریکاوری) نمونه‌ای که ورکر ارکستراتور رو اجرا می‌کنه اجرا رو در اولین پاس بعد از انقضای لیز اجراش و گذر ‏`recovery.workflowGraceMs` ری‌استارت می‌کنه. پروسهٔ ‏`mastra worker` روی ‏`SIGTERM` ‏`stopWorkers()` رو صدا می‌زنه و بدون ‏`shutdown()` خارج می‌شه. اجرا‌های موتور پیش‌فرضی که داشت اجراشون می‌کرد مثل نمونهٔ کرش‌کرده منتظر می‌مونن. [محدودیت‌های شناخته‌شده](#محدودیتهای-شناختهشده) و [ریکاوری کرش ایجنت پایدار](/mastra/harness/durable-agents#ریکاوری-کرش) رو ببین.
+
+## محدودیت‌های شناخته‌شده
+
+- **بدون صف نامهٔ مرده**: رویداد‌های ناموفق نَک و ریترای می‌شن، ولی DLQای برای رویدادهایی که بعد از همهٔ ریترای‌ها فیل می‌شن وجود نداره.
+- **وقوع‌های زمان‌بندی می‌تونن گم بشن**: اگه اسکجولر کرش کنه یا بعد از کلیم وقوع نتونه منتشر کنه، اون وقوع ممکنه فایر نشه و Mastra خودکار ری‌پلیش نمی‌کنه.
+- **اجرا‌های گیرکرده توی "running" بعد از کرش API**: کرش حین اجرای استپ ورک‌فلو اجرا رو توی استاتوس ‏`running` بدون ریترای خودکار جا می‌ذاره. برای [ایجنت‌های پایدار](/mastra/harness/durable-agents)، ‏`recovery.durableAgents: 'auto'` پیکربندی کن تا ری‌استارت سرور خودکار اجرا‌های یتیم رو دوباره درایو کنه. برای جزئیات [ریکاوری کرش](/mastra/harness/durable-agents#ریکاوری-کرش) رو ببین.
+
+## مرتبط
+
+- [احراز ورکر](/mastra/auth/workers): امن‌کردن ارتباط ورکر-به-API
+- [رفرنس ورکر‌ها](/reference/workers/overview): جزئیات متغیر‌های محیطی ورکر و تایپ‌ها، با لیست بک‌اند‌های استوریج پشتیبانی‌شده
+- [رفرنس CLI](/reference/cli/mastra#mastra-worker-build): ‏`mastra worker build` و `mastra worker start`
+- [PubSub](/mastra/server/pubsub): بک‌اند‌های تحویل رویداد
+- [Kubernetes (Helm)](/integrations/deploy/kubernetes-helm#background-workers): دیپلوی نقش‌های ورکر با چار[t] رسمی
+- [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows): اعلان زمان‌بندی‌های کرون روی ورک‌فلو‌ها

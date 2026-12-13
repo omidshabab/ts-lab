@@ -1,0 +1,173 @@
+---
+title: شروع — Get Started
+description: توی چند دقیقه اولین ایجنتت رو با Mastra بساز.
+---
+
+Mastra یه فریم‌ورک TypeScript برای ساختن ایجنت و اپ هوش مصنوعیه. با یه دستور اولین ایجنتت رو می‌سازی و از همون‌جا شروع می‌کنی.
+
+## نصب سریع
+
+اگه یه ایجنت کدنویس داری که به فایل‌ها دسترسی داره، اول اسکیل‌های Mastra (Skill) رو نصب کن تا راهنمای به‌روز داشته باشه:
+
+```sh
+npx skills add mastra-ai/skills
+```
+
+## یک پروژه از صفر
+
+یه فایل `package.json` با `{ "type": "module" }` بساز. بعد وابستگی‌ها رو نصب کن:
+
+```bash
+npm install @mastra/core@latest zod@latest typescript@latest @types/node@latest mastra@latest
+```
+
+یه `tsconfig.json` بساز:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "outDir": "dist"
+  },
+  "include": ["src/**/*"]
+}
+```
+
+### یه ابزار بساز
+
+ابزار‌ها همیشه باید با `createTool()` ساخته بشن و `id`، `description`، `inputSchema` (با zod) و `execute()` داشته باشن. اگه ابزار رو به شکل یه آبجکت ساده تعریف کنی، بی‌صدا اجرا نمی‌شه.
+
+```ts
+// src/mastra/tools/weather-tool.ts
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const weatherTool = createTool({
+  id: 'get-weather',
+  description: 'Get current weather for a location',
+  inputSchema: z.object({
+    location: z.string().describe('City name'),
+  }),
+  outputSchema: z.object({
+    location: z.string(),
+    temperatureCelsius: z.number(),
+    conditions: z.string(),
+  }),
+  execute: async ({ location }) => {
+    return {
+      location,
+      temperatureCelsius: 21,
+      conditions: 'sunny',
+    }
+  },
+})
+```
+
+### یه ایجنت بساز
+
+ایجنت با `new Agent()` ساخته می‌شه و `id`، `name`، `instructions` و `model` می‌گیره. مدل رو به شکل رشته و با قالب `provider/model` بنویس، مثلاً `openai/gpt-6.2-sol`. برای OpenAI از `openai/<model>` استفاده کن، نه `openai:<model>`، و آبجکت provider رو import نکن.
+
+وقتی مدل رو با قالب `provider/model` تعریف می‌کنی، Mastra خودش دنبال متغیر محیطی اون provider می‌گرده. برای OpenAI یعنی `OPENAI_API_KEY`، برای Anthropic یعنی `ANTHROPIC_API_KEY` و برای Google یعنی `GOOGLE_API_KEY`.
+
+```ts
+// src/mastra/agents/weather-agent.ts
+import { Agent } from '@mastra/core/agent'
+import { weatherTool } from '../tools/weather-tool.ts'
+
+export const weatherAgent = new Agent({
+  id: 'weather-agent',
+  name: 'Weather Agent',
+  instructions: `
+      You are a helpful weather assistant that provides accurate weather information.
+
+      Your primary function is to help users get weather details for specific locations. When responding:
+      - Include relevant details like humidity, wind conditions, and precipitation
+      - Keep responses concise but informative
+
+      Use the weatherTool to fetch current weather data.
+`,
+  model: 'openai/gpt-6.2-sol',
+  tools: { weatherTool },
+})
+```
+
+### نقطهٔ ورود رو بساز
+
+یه فایل `src/mastra/index.ts` بساز و ایجنت رو اون‌جا ثبت کن:
+
+```ts
+import { Mastra } from '@mastra/core'
+import { weatherAgent } from './agents/weather-agent.ts'
+
+export const mastra = new Mastra({
+  agents: { weatherAgent },
+})
+```
+
+این نمونهٔ Mastra از حافظهٔ درون‌حافظه‌ای استفاده می‌کنه، پس موقع اجرا یه هشدار می‌بینی و داده‌ها با ری‌استارت پاک می‌شن. اگه می‌خوای داده‌ها بمونن، یه [آداپتور ذخیره‌سازی پایدار](/mastra/storage) تنظیم کن.
+
+### اجرا
+
+حالا می‌تونی ایجنت رو مستقیم اجرا کنی. نمونهٔ Mastra رو import کن و بعد از گرفتن ایجنت با id، `agent.generate()` رو صدا بزن. Node.js از نسخهٔ 22.18.0 به بعد فایل‌های TypeScript رو مستقیم اجرا می‌کنه. موقع import فایل‌های محلی، پسوند فایل رو یادت نره.
+
+```ts
+// run.mjs
+import { mastra } from './src/mastra/index.ts'
+
+const agent = mastra.getAgentById('weather-agent')
+const response = await agent.generate('Weather in SF')
+
+console.log(response.text)
+console.log(response.toolCalls.map(call => call.payload.toolName))
+```
+
+آخرین `console.log` وقتی ایجنت یک‌بار ابزار رو صدا زده باشه، `[ 'weatherTool' ]` چاپ می‌کنه، به ازای هر فراخوانی یه آیتم. اگه می‌خوای همهٔ فراخوانی‌ها، حتی ناموفق‌ها، لاگ بشن، یه [هوک `afterToolCall`](/mastra/agents/tools) به ایجنت اضافه کن. فراخوانی‌هایی که هوک `beforeToolCall` بلاک می‌کنه اصلاً اجرا نمی‌شن و لاگ هم نمی‌شن.
+
+## با یه دستور بساز
+
+این دستور یه هارنس (Harness) ایجنت همه‌کاره می‌سازه: ورک‌اسپیس محلی، ابزار‌های شل، حافظه، تسک‌ترکینگ، دسترسی وب و زمان‌بندی تکرارشونده. اسکیل‌های Mastra رو هم برای ایجنت کدنویس‌ت نصب می‌کنه تا از همون اول بتونی پرامپت بدی و تغییرش بدی.
+
+```bash
+npm create mastra@latest
+```
+
+بعدش می‌تونی [Studio](https://mastra.ai/docs/studio/overview) رو باز کنی؛ یه رابط تعاملی برای پروژهٔ Mastra.
+
+## اضافه‌کردن به پروژهٔ فعلی
+
+Mastra رو به یه پروژهٔ موجود اضافه کن، یا با فریم‌ورک دلخواهت یه اپ جدید بساز:
+
+- [Next.js](https://mastra.ai/integrations/frameworks/next-js)
+- [React + Vite](https://mastra.ai/integrations/frameworks/vite-react)
+- [Astro](https://mastra.ai/integrations/frameworks/astro)
+- [Express](https://mastra.ai/integrations/frameworks/express)
+- [SvelteKit](https://mastra.ai/integrations/frameworks/sveltekit)
+- [Hono](https://mastra.ai/integrations/frameworks/hono)
+
+برای بقیهٔ فریم‌ورک‌ها، [راهنمای اینتگریشن](https://mastra.ai/integrations) رو ببین.
+
+## چند کاربرد رایج
+
+- **ایجنت داخل محصول:** قابلیت‌های AI رو به پلتفرمت اضافه کن تا کاربرات با ایجنت کار کنن.
+- **دستیار پشتیبانی:** ایجنتی که سؤال جواب می‌ده، وقت می‌ذاره، یادآوری می‌فرسته و داخل چت، واتس‌اپ یا تماس صوتی کمک می‌کنه.
+- **کارخانهٔ نرم‌افزار:** چند ایجنت کدنویس رو هماهنگ کن تا از یه issue به کد تست‌شده و pull request برسی.
+- **کوپایلوت داخلی:** کارمندا سریع‌تر کار می‌کنن، با AI‌ای که دامنهٔ تو رو می‌فهمه؛ از سؤال منابع انسانی تا تولید سند.
+- **عملیات حساس و پشت‌دفتر:** کاری رو خودکار کن که جواب غلط توش گرونه و یه نفر باید تأیید کنه؛ مثل بررسی هویت، تطبیق فاکتور یا مقایسهٔ سیاست‌ها.
+- **ایجنت تحلیل داده:** کاربرا با زبان طبیعی از دیتابیس و داشبورد سؤال می‌پرسن و جواب، نمودار یا گزارش می‌گیرن.
+
+اگه دنبال نمونهٔ آماده می‌گردی، [قالب‌های Mastra](https://mastra.ai/templates) رو ببین.
+
+## قدم بعدی
+
+- [ایجنت‌ها](/mastra/agents) رو بشناس.
+- [ورک‌فلو‌ها](/mastra/workflows) رو یاد بگیر.
+- [حافظه](/mastra/memory) رو اضافه کن تا ایجنت گفتگو رو یادش بمونه.

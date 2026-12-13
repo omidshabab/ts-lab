@@ -1,0 +1,575 @@
+---
+title: کانتکست درخواست — Request Context
+description: مقادیر رانتایم مخصوص ریکوئست رو از طریق RequestContext ‏Mastra پاس بده تا ایجنت‌ها، ورک‌فلو‌ها، ابزار‌ها، مدل‌ها، استوریج و دستور‌ها رو برای هر ریکوئست پیکربندی کنی.
+---
+
+ایجنت‌ها، ابزار‌ها و ورک‌فلو‌ها همشون می‌تونن `RequestContext` رو به‌عنوان پارامتر قبول کنن، که مقادیر مخصوص ریکوئست رو برای پری‌میتیو‌های زیرین در دسترس می‌کنه.
+
+## کی از `RequestContext` استفاده کنیم
+
+وقتی رفتار پری‌میتیو باید بر اساس شرایط رانتایم عوض بشه از `RequestContext` استفاده کن. مثلاً ممکنه بر اساس اتریبیوت‌های کاربر مدل‌ها یا بک‌اند‌های استوریج رو سوییچ کنی، یا به‌جای اون دستور‌ها و انتخاب ابزار رو بر اساس زبان تنظیم کنی.
+
+> **نکته:** ‏`RequestContext` عمدتاً برای پاس‌دادن داده به ریکوئست‌های خاص استفاده می‌شه. از حافظهٔ ایجنت متمایزه که تاریخچهٔ گفتگو و پایداری state رو در فراخوانی‌های متعدد هندل می‌کنه.
+
+## ست‌کردن مقادیر
+
+‏`requestContext` رو به فراخوانی ایجنت، شبکه، ورک‌فلو یا ابزار بده تا مقادیر رو برای همهٔ پری‌میتیو‌های زیرین حین اجرا در دسترس کنی. قبل از فراخوانی با `.set()` مقادیر رو تعریف کن.
+
+متد `.set()` دو آرگومان می‌گیره:
+
+1. **کلید**: اسمی که برای شناسایی مقدار استفاده می‌شه.
+1. **مقدار**: داده‌ای که به اون کلید وصل می‌شه.
+
+```typescript
+import { RequestContext } from '@mastra/core/request-context'
+
+export type UserTier = {
+  'user-tier': 'enterprise' | 'pro'
+}
+
+const requestContext = new RequestContext<UserTier>()
+requestContext.set('user-tier', 'enterprise')
+
+const agent = mastra.getAgent('weatherAgent')
+await agent.generate("What's the weather in London?", {
+  requestContext,
+})
+
+const routingAgent = mastra.getAgent('routingAgent')
+routingAgent.network("What's the weather in London?", {
+  requestContext,
+})
+
+const run = await mastra.getWorkflow('weatherWorkflow').createRun()
+await run.start({
+  inputData: {
+    location: 'London',
+  },
+  requestContext,
+})
+await run.resume({
+  resumeData: {
+    city: 'New York',
+  },
+  requestContext,
+})
+
+await weatherTool.execute({ location: 'London' }, { requestContext })
+```
+
+### استفاده از کلید‌های فقط‌رانتایم
+
+وقتی تایپ یا `requestContextSchema` بدی، متد‌های `get`، ‏`set`، ‏`has` و `delete` فقط کلید‌های اعلان‌شده رو قبول می‌کنن. این کلید‌های غلط‌تایپ‌شده رو می‌گیره و مقادیر اعلان‌شده رو تایپ‌دار نگه می‌داره.
+
+برای کلید‌های زیرساخت یا میدل‌ور که جزئی از اسکیما نیستن از `getRaw`، ‏`setRaw`، ‏`hasRaw` و `deleteRaw` استفاده کن. مقادیر خام از تایپ `unknown` استفاده می‌کنن، پس قبل از استفاده نروشون کن.
+
+```typescript
+const requestContext = new RequestContext<{ userId: string }>()
+
+requestContext.set('userId', 'user-123')
+requestContext.setRaw('session.cache', { hits: 0 })
+
+const cache = requestContext.getRaw('session.cache')
+
+if (typeof cache === 'object' && cache !== null && 'hits' in cache) {
+  console.log(cache.hits)
+}
+```
+
+کلید‌های اعلان‌شده در اسکیما رو برای دادهٔ اپلیکیشن ترجیح بده. فقط وقتی استفاده‌شون کن که کلید باید بیرون اسکیمای کانتکست ریکوئست بمونه.
+
+### ست‌کردن مقادیر بر اساس هدر‌های ریکوئست
+
+می‌تونی `requestContext` رو توی میدل‌ور سرور رانتایم با استخراج اطلاعات از ریکوئست پر کنی. توی این مثال، ‏`temperature-unit` بر اساس هدر `CF-IPCountry` ‏Cloudflare ست می‌شه تا مطمئن بشی جواب‌ها با لوکال کاربر مچ می‌شن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RequestContext } from '@mastra/core/request-context'
+import { testWeatherAgent } from './agents/test-weather-agent'
+
+export const mastra = new Mastra({
+  agents: { testWeatherAgent },
+  server: {
+    middleware: [
+      async (context, next) => {
+        const country = context.req.header('CF-IPCountry')
+        const requestContext = context.get('requestContext')
+
+        requestContext.set('temperature-unit', country === 'US' ? 'fahrenheit' : 'celsius')
+
+        await next()
+      },
+    ],
+  },
+})
+```
+
+برای اینکه چطور از میدل‌ور سرور استفاده کنی [میدل‌ور](/mastra/server/middleware) رو ببین.
+
+## استودیو
+
+وقتی لوکال توسعه می‌دی، می‌تونی پریست‌ها رو توی فایل JSON تعریف کنی و با فلگ CLI ‏[`--request-context-presets`](/reference/cli/mastra#--request-context-presets) توی [استودیو](/mastra/studio) لودشون کنی. این دراپ‌داونی به ادیتور کانتکست ریکوئست توی استودیو اضافه می‌کنه تا بین کانفیگ‌ها بدون ویرایش دستی JSON هر بار سوییچ کنی.
+
+```bash
+mastra dev --request-context-presets ./presets.json
+```
+
+```json title="presets.json"
+{
+  "development": { "userId": "dev-user", "env": "development" },
+  "production": { "userId": "prod-user", "env": "production" }
+}
+```
+
+وقتی پریستی رو از دراپ‌داون انتخاب می‌کنی، ادیتور JSON با مقادیر اون پریست پر می‌شه. ویرایش دستی JSON دراپ‌داون رو برمی‌گردونه به **"Custom"**.
+
+## دسترسی به مقادیر با ایجنت‌ها
+
+می‌تونی آرگومان `requestContext` رو از هر آپشن پیکربندی پشتیبانی‌شده توی ایجنت‌ها دسترسی داشته باشی. این توابع می‌تونن همگام یا `async` باشن. با متد `.get()` مقادیر رو از `requestContext` بخون.
+
+```typescript title="src/mastra/agents/weather-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
+export type UserTier = {
+  'user-tier': 'enterprise' | 'pro'
+}
+
+export const weatherAgent = new Agent({
+  id: 'weather-agent',
+  name: 'Weather Agent',
+  instructions: async ({ requestContext }) => {
+    const userTier = requestContext.get('user-tier') as UserTier['user-tier']
+
+    if (userTier === 'enterprise') {
+    }
+  },
+  model: ({ requestContext }) => {},
+  tools: ({ requestContext }) => {},
+  memory: ({ requestContext }) => {},
+})
+```
+
+همچنین می‌تونی از `requestContext` با آپشن‌های دیگه‌ای مثل `agents`، ‏`workflows`، ‏`scorers`، ‏`inputProcessors` و `outputProcessors` استفاده کنی.
+
+### دسترسی به کاربر احرازشده
+
+وقتی [احراز هویت سرور](/mastra/auth) پیکربندی بشه، همون کال‌بک‌های پیکربندی آرگومان اختیاری `user` رو می‌گیرن: کاربر نهایی احرازشده، نرمال‌شده به شکل پایدار `MastraUser` ‏(`{ id: string, name?: string, email?: string, avatarUrl?: string, role?: string }`). ازش استفاده کن تا دستور‌ها، مدل‌ها یا ابزار‌ها رو شخصی کنی بدون اینکه خودت کلید‌های احراز رو از `requestContext` بخونی.
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createTool } from '@mastra/core/tools'
+import { getRequestUser } from '@mastra/core/utils'
+import { z } from 'zod'
+
+const accountTool = createTool({
+  id: 'get-account',
+  description: "Look up the signed-in user's account",
+  inputSchema: z.object({}),
+  execute: async (inputData, context) => {
+    const user = getRequestUser(context?.requestContext)
+    return { userId: user?.id, email: user?.email }
+  },
+})
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  instructions: ({ user }) =>
+    user
+      ? `You are helping ${user.name ?? user.id}. Be personable.`
+      : 'You are a helpful assistant.',
+  model: ({ user }) =>
+    user?.role === 'admin' ? '__GATEWAY_OPENAI_MODEL__' : '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: ({ user }) => (user ? { accountTool } : {}),
+})
+```
+
+`user` وقتی ریکوئست احرازنشده باشه یا پروایدر احراز پیکربندی نشده باشه برابر `undefined` هست. توسط میدل‌ور احراز سرور Mastra پر می‌شه، پس ریکوئست‌هایی که از طریق `MCPServer` سرو می‌شن دریافتش نمی‌کنن. شکل نرمال‌شده توسط متد `toMastraUser()` پروایدر احراز تولید می‌شه، که می‌تونی [روی پروایدر‌های سفارشی اوردرایتش کنی](/mastra/auth/custom-auth-provider). آبجکت خام مخصوص پروایدر کاربر با `requestContext.get('mastra__user')` در دسترس می‌مونه.
+
+### دستور‌های داینامیک
+
+دستور‌های ایجنت رو از طریق تابع ناهمگام بده تا پرامپت‌ها رو رانتایم resolve کنی. به‌همراه `requestContext`، این از الگوهایی مثل این‌ها پشتیبانی می‌کنه:
+
+- **شخصی‌سازی**: دستور‌ها رو بر اساس اتریبیوت‌ها، ترجیح‌ها یا سطح کاربر تیْلر کن
+- **لوکالایزیشن**: لحن، زبان یا رفتار رو بر اساس لوکال تنظیم کن
+- **تست A/B**: واریانت‌های متفاوت پرامپت رو برای آزمایش سرو کن
+- **مدیریت بیرونی پرامپت**: پرامپت‌ها رو از سرویس‌های رجیستری بدون ریدپلوی بگیر
+
+```typescript title="src/mastra/agents/dynamic-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
+export const dynamicAgent = new Agent({
+  id: 'dynamic-agent',
+  name: 'Dynamic Agent',
+  instructions: async ({ requestContext }) => {
+    const userTier = requestContext?.get('user-tier')
+    const locale = requestContext?.get('locale')
+
+    // Personalize based on user tier
+    const basePrompt =
+      userTier === 'enterprise'
+        ? 'You are a premium support agent. Provide detailed, thorough responses with technical depth.'
+        : 'You are a helpful assistant. Be concise and friendly.'
+
+    // Localize behavior
+    const localeInstructions = locale === 'ja' ? 'Respond in Japanese using formal keigo.' : ''
+
+    return `${basePrompt} ${localeInstructions}`.trim()
+  },
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+```
+
+#### گرفتن از رجیستری پرامپت
+
+اگه سازمانت برای مدیریت متمرکز پرامپت از سرویس رجیستری پرامپت استفاده می‌کنه، می‌تونی دستور‌ها رو رانتایم بگیری. پرامپت‌ها رو بدون ریدپلوی آپدیت کنی و آزمایش‌ها رو با واریانت‌ها اجرا کنی، به‌علاوه مصرف پرامپت رو در ایجنت‌هات ترک کنی.
+
+```typescript title="src/mastra/agents/registry-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
+// Your prompt registry client
+import { promptRegistry } from '../lib/prompt-registry'
+
+export const registryAgent = new Agent({
+  id: 'registry-agent',
+  name: 'Registry Agent',
+  instructions: async ({ requestContext }) => {
+    const prompt = await promptRegistry.getPrompt({
+      promptId: 'customer-support-agent',
+      // Pass context for variant selection or tracking
+      variant: requestContext?.get('experiment-variant'),
+      userId: requestContext?.get('user-id'),
+    })
+
+    return prompt.content
+  },
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی [ایجنت](/reference/agents/agent) رو ببین.
+
+## دسترسی به مقادیر از استپ‌های ورک‌فلو
+
+می‌تونی آرگومان `requestContext` رو از تابع `execute` استپ ورک‌فلو دسترسی داشته باشی. این تابع می‌تونه همگام یا ناهمگام باشه. با متد `.get()` مقادیر رو از `requestContext` بخون.
+
+```typescript title="src/mastra/workflows/weather-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+
+export type UserTier = {
+  'user-tier': 'enterprise' | 'pro'
+}
+
+const stepOne = createStep({
+  id: 'step-one',
+  execute: async ({ requestContext }) => {
+    const userTier = requestContext.get('user-tier') as UserTier['user-tier']
+
+    if (userTier === 'enterprise') {
+    }
+  },
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی [createStep()](/reference/workflows/step) رو ببین.
+
+## دسترسی به مقادیر با ابزار‌ها
+
+می‌تونی آرگومان `requestContext` رو از تابع `execute` ابزار دسترسی داشته باشی. این تابع `async` هست. با متد `.get()` مقادیر رو از `requestContext` بخون.
+
+```typescript title="src/mastra/tools/weather-tool.ts"
+import { createTool } from '@mastra/core/tools'
+
+export type UserTier = {
+  'user-tier': 'enterprise' | 'pro'
+}
+
+export const weatherTool = createTool({
+  id: 'weather-tool',
+  execute: async (inputData, context) => {
+    const userTier = context?.requestContext?.get('user-tier') as UserTier['user-tier'] | undefined
+
+    if (userTier === 'enterprise') {
+    }
+  },
+})
+```
+
+برای لیست کامل آپشن‌های پیکربندی [createTool()](/reference/tools/create-tool) رو ببین.
+
+## کلید‌های رزروشده
+
+Mastra کلید‌های خاص کانتکست رو برای خواندن سرور رزرو می‌کنه. کلید‌های resource و thread بر مقادیر داده‌شده توسط کلاینت اولویت دارن: سرور مالکیت رو اعتبارسنجی می‌کنه و وقتی کاربر‌ها تلاش کنن به ریسورس‌هایی که مالکشون نیستن دسترسی داشته باشن خطای ۴۰۳ برمی‌گردونه.
+
+ساده‌ترین راه ست‌کردن `MASTRA_RESOURCE_ID_KEY` از طریق کال‌بک `mapUserToResourceId` توی کانفیگ احرازه:
+
+```typescript oxfmt:false
+auth: {
+  authenticateToken: async token => verifyToken(token),
+  mapUserToResourceId: user => user.id,
+}
+```
+
+وقتی آیدی resource این‌طوری مشتق بشه، کلاینت‌ها می‌تونن `memory.resource` رو از بادی‌های ریکوئست generate و stream ایجنت حذف کنن. مقدار مشتق‌شدهٔ سرور به‌جاش استفاده می‌شه و همیشه بر مقدار داده‌شده توسط کلاینت اولویت داره. اگه ریکوئستی از حافظه استفاده کنه و نه بادی نه کانتکست ریکوئست آیدی resource بده، سرور با خطای ۴۰۰ جواب می‌ده.
+
+همچنین می‌تونی این کلید‌ها رو دستی توی میدل‌ور ست کنی:
+
+```typescript
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '@mastra/core/request-context'
+
+// In middleware: force memory operations to use authenticated user's ID
+requestContext.set(MASTRA_RESOURCE_ID_KEY, user.id)
+
+// In middleware: set validated thread ID
+requestContext.set(MASTRA_THREAD_ID_KEY, threadId)
+```
+
+| کلید | هدف |
+| - | - |
+| `MASTRA_RESOURCE_ID_KEY` | همهٔ عملیات‌های حافظه رو مجبور می‌کنه از این آیدی resource استفاده کنن. سرور اعتبارسنجی می‌کنه ترد‌های دسترس‌یافته متعلق به این resource‌ان و اگه نه ۴۰۳ برمی‌گردونه. |
+| `MASTRA_THREAD_ID_KEY` | عملیات‌های ترد رو مجبور می‌کنه از این آیدی ترد استفاده کنن، مقادیر داده‌شده توسط کلاینت رو اوردرایت می‌کنه. دادن `memory.thread` به فراخوانی ایجنت این کلید رو ست‌نشده می‌ذاره، پس جایی که روش تکیه می‌کنی خودت ست‌ش کن، مثلاً برای ریسولور ورک‌اسپیس. ابزار‌ها می‌تونن ترد اجرای فعلی رو به‌جاش از `context.agent.threadId` بخونن. |
+| `MASTRA_SCOPES_KEY` | [scopeهایی](/mastra/memory#شناسایی-حافظه-با-scope) رو ست می‌کنه که اجرای ایجنت به‌عنوانشون عمل می‌کنه، به‌صورت آرایه‌ای از رشته‌های `<type>:<value>`. ترکیب‌شده با `scopes` هر فراخوانی؛ لیست `scopes` ایجنت بهشون اضافه می‌کنه، و تابع `scopes` جایگزینشون می‌کنه. اسکوپ `resource:` یا `thread:` که با مقدار resource یا thread دیگه‌ای تداخل کنه خطای ۴۰۰ برمی‌گردونه. |
+| `MASTRA_MESSAGE_AUTHOR_KEY` | نام می‌بره کی پیام کاربر رو فرستاده به‌صورت `{ id, name?, avatarUrl? }`. سشن‌های کنترلر ایجنت اون رو توی `content.metadata.signal.author` پایدار می‌کنن و به `providerMetadata.mastra.author` برای سازگاری میرور می‌کنن، پس تردی که بین چند نفر مشترکه می‌تونه نشون بده کی چی نوشته. |
+
+چک‌های مالکیت سرور فقط `MASTRA_RESOURCE_ID_KEY` و `MASTRA_THREAD_ID_KEY` رو می‌خونن. اگه میدل‌ورت هویت رو از طریق `MASTRA_SCOPES_KEY` ست می‌کنه و اون چک‌ها رو می‌خوای، ‏`MASTRA_RESOURCE_ID_KEY` رو هم ست کن:
+
+```typescript
+import {
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  MASTRA_SCOPES_KEY,
+} from '@mastra/core/request-context'
+
+requestContext.set(MASTRA_SCOPES_KEY, [`org:${user.orgId}`, `resource:${user.id}`])
+requestContext.set(MASTRA_RESOURCE_ID_KEY, user.id)
+```
+
+همین برای اسکوپ `thread:` اعمال می‌شه: هویت ترد اجرا رو ست می‌کنه، ولی فقط `MASTRA_THREAD_ID_KEY` چک‌های ترد سرور رو درایو می‌کنه، پس وقتی میدل‌ور ترد رو پین می‌کنه هر دو رو ست کن:
+
+```typescript
+requestContext.set(MASTRA_SCOPES_KEY, [`resource:${user.id}`, `thread:${threadId}`])
+requestContext.set(MASTRA_RESOURCE_ID_KEY, user.id)
+requestContext.set(MASTRA_THREAD_ID_KEY, threadId)
+```
+
+scopeهای کانتکست ریکوئست و `scopes` هر فراخوانی نیاز به نسخهٔ `@mastra/server` دارن که رزروشون کنه. سرور‌های قدیمی‌تر این مقادیر رو از بادی‌های ریکوئست به ایجنت پاس می‌دن، پس در حالی که یکی رجیستر شده باشه ایجنت‌ها به‌جای استفاده‌شون خطای `AGENT_SCOPES_SERVER_OUTDATED` پرتاب می‌کنن. آپشن `scopes` خود ایجنت هنوز اعمال می‌شه.
+
+این کلید‌ها برای پیاده‌سازی ایزولاسیون کاربر توی اپ‌های چندتننتی استفاده می‌شن. برای مثال‌های استفاده [میدل‌ور مجوزدهی](/mastra/server/middleware#مجوزدهی-ایزولاسیون-کاربر) رو ببین.
+
+## پشتیبانی TypeScript
+
+وقتی پارامتر تایپ به `RequestContext` بدی، همهٔ متد‌ها کاملاً تایپ‌دار می‌شن:
+
+```typescript
+import { RequestContext } from '@mastra/core/request-context'
+
+type MyContext = {
+  userId: string
+  maxTokens: number
+  isPremium: boolean
+}
+
+const ctx = new RequestContext<MyContext>()
+
+// set() enforces correct value types
+ctx.set('userId', 'user-123') // ✓ valid
+ctx.set('maxTokens', 4096) // ✓ valid
+ctx.set('maxTokens', 'wrong') // ✗ TypeScript error: expected number
+
+// get() returns the correct type automatically
+const tokens = ctx.get('maxTokens') // inferred as number
+const id = ctx.get('userId') // inferred as string
+
+// keys() returns typed keys
+for (const key of ctx.keys()) {
+  // key is "userId" | "maxTokens" | "isPremium"
+}
+
+// entries() supports type narrowing
+for (const [key, value] of ctx.entries()) {
+  if (key === 'maxTokens') {
+    // TypeScript knows value is number here
+    console.log(value.toFixed(2))
+  }
+  if (key === 'userId') {
+    // TypeScript knows value is string here
+    console.log(value.toUpperCase())
+  }
+}
+```
+
+## اعتبارسنجی اسکیما
+
+از `requestContextSchema` استفاده کن تا [Standard JSON Schema](https://standardschema.dev/json-schema) ‏( [Zod](https://zod.dev/)، ‏[Valibot](https://valibot.dev/)، ‏[ArkType](https://arktype.io/) و غیره) تعریف کنی که مقادیر کانتکست ریکوئست رو رانتایم اعتبارسنجی می‌کنه. این مقادیر گمشده یا نامعتبر کانتکست رو زود می‌گیره و پیام‌های خطای واضح می‌ده، به‌علاوه استنتاج تایپ توی کامپوننت‌ت می‌ده.
+
+### اعتبارسنجی اسکیمای ایجنت
+
+وقتی `requestContextSchema` رو روی ایجنت تعریف کنی کانتکست در شروع `generate()` یا `stream()` اعتبارسنجی می‌شه. اگه اعتبارسنجی فیل بشه ایجنت قبل از هر فراخوانی LLM خطای `MastraError` پرتاب می‌کنه.
+
+```typescript title="src/mastra/agents/validated-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { z } from 'zod'
+
+export const validatedAgent = new Agent({
+  id: 'validated-agent',
+  name: 'Validated Agent',
+  requestContextSchema: z.object({
+    userId: z.string(),
+    apiKey: z.string(),
+  }),
+  instructions: ({ requestContext }) => {
+    // Access all values as a typed object
+    const { userId, apiKey } = requestContext.all
+    // { userId: string; apiKey: string }
+
+    // Or retrieve individual values with .get()
+    const id = requestContext.get('userId')
+    // string
+
+    return `You are helping user ${userId}`
+  },
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+```
+
+وقتی اعتبارسنجی فیل بشه خطا شامل آیدی ایجنت و جزئیات اینکه کدوم فیلد‌ها فیل شدن می‌شه:
+
+```text
+Request context validation failed for agent 'validated-agent':
+- apiKey: Required
+```
+
+### اعتبارسنجی اسکیمای ابزار
+
+وقتی `requestContextSchema` رو روی ابزار تعریف کنی کانتکست قبل از اجرای `execute()` اعتبارسنجی می‌شه. برخلاف ایجنت‌ها ابزار‌ها به‌جای پرتاب آبجکت خطای اعتبارسنجی برمی‌گردونن:
+
+```typescript title="src/mastra/tools/validated-tool.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const validatedTool = createTool({
+  id: 'validated-tool',
+  description: 'A tool that requires authenticated context',
+  inputSchema: z.object({
+    query: z.string(),
+  }),
+  requestContextSchema: z.object({
+    userId: z.string(),
+  }),
+  execute: async (inputData, context) => {
+    // Access all values as a typed object
+    const { userId } = context.requestContext?.all ?? {}
+    // { userId: string }
+
+    // Or retrieve individual values with .get()
+    const id = context.requestContext?.get('userId')
+    // string | undefined
+
+    return { result: `Processed for ${userId}` }
+  },
+})
+```
+
+وقتی اعتبارسنجی فیل بشه ابزار آبجکت خطا برمی‌گردونه به‌جای پرتاب:
+
+```json
+{
+  "error": true,
+  "message": "Request context validation failed for validated-tool. Please fix the following errors and try again:\n- userId: Required\n\nProvided context: {}"
+}
+```
+
+### اعتبارسنجی اسکیمای ورک‌فلو
+
+وقتی `requestContextSchema` رو روی ورک‌فلو تعریف کنی کانتکست در شروع `run.start()` اعتبارسنجی می‌شه. اگه اعتبارسنجی فیل بشه ورک‌فلو قبل از اجرای هر استپی خطا پرتاب می‌کنه.
+
+```typescript title="src/mastra/workflows/validated-workflow.ts"
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+// Define schema once and share between workflow and steps
+const workflowContextSchema = z.object({
+  tenantId: z.string(),
+})
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ result: z.string() }),
+  // Add schema to step for type inference
+  requestContextSchema: workflowContextSchema,
+  execute: async ({ inputData, requestContext }) => {
+    // Access all values as a typed object
+    const { tenantId } = requestContext.all
+    // { tenantId: string }
+
+    // Or retrieve individual values with .get()
+    const id = requestContext.get('tenantId')
+    // string
+
+    return { result: `Processed for tenant ${tenantId}` }
+  },
+})
+
+export const validatedWorkflow = createWorkflow({
+  id: 'validated-workflow',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ result: z.string() }),
+  requestContextSchema: workflowContextSchema,
+})
+  .then(step1)
+  .commit()
+```
+
+وقتی اعتبارسنجی فیل بشه ورک‌فلو خطا پرتاب می‌کنه:
+
+```text
+Request context validation failed for workflow 'validated-workflow':
+- tenantId: Required
+```
+
+استپ‌ها همچنین می‌تونن `requestContextSchema` خودشون رو برای اعتبارسنجی سطح‌استپ تعریف کنن. اعتبارسنجی استپ قبل از تابع `execute()` استپ اجرا می‌شه.
+
+### رفتار اعتبارسنجی
+
+| کامپوننت | پراپرتی | زمان اعتبارسنجی | روی فیلر |
+| - | - | - | - |
+| ایجنت | `requestContextSchema` | شروع `generate()` / `stream()` | پرتاب `MastraError` |
+| ابزار | `requestContextSchema` | قبل از `execute()` | برگرداندن آبجکت خطا |
+| ورک‌فلو | `requestContextSchema` | شروع `run.start()` | پرتاب `Error` |
+| استپ | `requestContextSchema` | قبل از `execute()` استپ | فیل استپ با خطا |
+
+### بهترین عمل‌ها
+
+**میدل‌ورت رو مچ کن**: همون فیلد‌های لازم رو توی اسکیمات تعریف کن که میدل‌ورت ست می‌کنه. در نتیجه، قرارداد بین میدل‌ور و کامپوننت‌ها صریحه و اعتبارسنجی می‌شه.
+
+```typescript
+// Middleware sets these fields
+requestContext.set('userId', user.id)
+requestContext.set('tenantId', tenant.id)
+
+// Schema validates they exist
+requestContextSchema: z.object({
+  userId: z.string(),
+  tenantId: z.string(),
+})
+```
+
+**از فیلد‌های اختیاری برای کانتکست شرطی استفاده کن**: برای مقادیری که ممکنه همیشه حاضر نباشن از `.optional()` استفاده کن.
+
+```typescript
+requestContextSchema: z.object({
+  userId: z.string(), // Always required
+  experimentVariant: z.string().optional(), // May not be set
+})
+```
+
+**خطا‌های اعتبارسنجی ابزار رو هندل کن**: چون ابزار‌ها به‌جای پرتاب آبجکت خطا برمی‌گردونن وقتی اجرای ابزار حیاتیه توی منطق ایجنت یا ورک‌فلوت خطا‌ها رو چک کن.
+
+## مرتبط
+
+- [چرخهٔ عمر ایجنت](/mastra/guides/agent-lifecycle): بفهم مقادیر کانتکست کی حین اجرای ایجنت قابل‌مشاهده می‌شن
+- [کانتکست ریکوئست ایجنت](/mastra/memory#سوییچ-حافظه-به‌ازای-ریکوئست)
+- [کانتکست ریکوئست ورک‌فلو](/mastra/workflows#استفاده-از-requestcontext)
+- [میدل‌ور سرور](/mastra/server/middleware)
+- [میدل‌ور مجوزدهی](/mastra/server/middleware#مجوزدهی-ایزولاسیون-کاربر)

@@ -1,0 +1,236 @@
+---
+title: اعلان‌ها — Notifications
+description: رکورد‌های نوتیفیکیشن پایدار Mastra بساز، پالیسی تحویل رو resolve کن و نوتیفیکیشن‌ها یا خلاصه‌ها رو به ترد ایجنت تحویل بده.
+---
+
+نوتیفیکیشن (Notification) رویدادی رو برای عملی ثبت می‌کنه که ایجنت باید انجام بده، مثل بیلد ناموفق، کامنت پول ریکوئست یا جاب پس‌زمینهٔ کامل‌شده. Mastra توی اینباکس پایداری جدا از پیام‌های گفتگو ذخیره‌ش می‌کنه. رویداد حتی اگه ایجنت موقع رسیدنش مشغول باشه در دسترس می‌مونه.
+
+پالیسی تحویل تصمیم می‌گیره رویداد رو فوری بفرسته، با رویداد‌های دیگه خلاصه‌ش کنه، یا برای بعد بذاردش. ایجنت از اینباکس برای خواندن، دیس‌میس یا آرشیو رکورد‌ها استفاده می‌کنه. تحویل می‌تونه فیل بشه و پالیسی‌ها می‌تونن رویداد‌ها رو دور بندازن، پس ذخیرهٔ رکورد تضمین نمی‌کنه ایجنت روش عمل کنه. [رفرنس اعلان‌ها](/reference/signals/notifications) چرخهٔ رکورد و آپشن‌های پالیسی رو توصیف می‌کنه.
+
+برای رویدادهایی که نیاز به این اینباکس و رفتار تحویل دارن از نوتیفیکیشن‌ها استفاده کن. برای ورودی کاربر از [`sendMessage()`](/reference/agents/agent#sendmessagemessage-options) استفاده کن، برای کانتکست متغیر اپلیکیشن از [سیگنال state](/mastra/signals/state-signals) استفاده کن، یا برای کانتکست لازم یه ریکوئست مدل از [سیگنال واکنشی گذرا](/mastra/signals/sending-signals#فرستادن-کانتکست-از-سیستم) استفاده کن. [`sendSignal({ type: 'notification' })`](/reference/agents/agent#sendsignalsignal-options) کانتکست رویداد رو بدون ساخت رکورد اینباکس یا فراهم‌کردن ریترای‌هاش می‌فرسته.
+
+## شروع سریع
+
+[`agent.sendNotificationSignal()`](/reference/agents/agent#sendnotificationsignalnotification-options) رو صدا بزن تا رکورد بسازی و پالیسی تحویلش رو اعمال کنی. برای اینکه ایجنت بتونه رکورد‌های پندینگ رو بخونه، [`createNotificationInboxTool()`](/reference/signals/create-notification-inbox-tool) رو اضافه کن همون‌طور که توی [کار با اینباکس](#کار-با-اینباکس) نشون داده شده.
+
+رکورد‌ها نیاز به آداپتور استوریج با دامنهٔ `notifications` دارن. این مثال از libSQL استفاده می‌کنه، اول به ترد سابسکرایب می‌کنه، بعد فیلر CI با اولویت بالا می‌فرسته:
+
+```typescript title="src/mastra/notifications.ts"
+import { Mastra } from '@mastra/core'
+import { Agent } from '@mastra/core/agent'
+import { LibSQLStore } from '@mastra/libsql'
+import { Memory } from '@mastra/memory'
+
+const storage = new LibSQLStore({
+  id: 'mastra',
+  url: 'file:./mastra.db',
+})
+
+const ciAgent = new Agent({
+  id: 'ci-agent',
+  name: 'CI Agent',
+  instructions: 'Triage CI failures and explain what broke.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
+})
+
+const mastra = new Mastra({
+  agents: { ciAgent },
+  storage,
+})
+
+const agent = mastra.getAgent('ciAgent')
+const thread = {
+  resourceId: 'user_123',
+  threadId: 'thread_456',
+}
+
+const subscription = await agent.subscribeToThread(thread)
+
+const { record, decision } = await agent.sendNotificationSignal(
+  {
+    source: 'github',
+    kind: 'ci-status',
+    priority: 'high',
+    summary: 'CI failed on main: 3 tests failed in the API suite.',
+    payload: {
+      repository: 'acme/app',
+      branch: 'main',
+      runId: '123456',
+    },
+    dedupeKey: 'github:acme/app:main:ci',
+  },
+  thread,
+)
+
+console.log(record.status, decision.action)
+
+for await (const chunk of subscription.stream) {
+  console.log(chunk)
+
+  if (chunk.type === 'finish') break
+}
+```
+
+روی ترد idle، نوتیفیکیشن با اولویت بالا فوری تحویل داده می‌شه و اجرا شروع می‌کنه. روی ترد فعال، Mastra اول خلاصه‌ش می‌کنه، بعد نوتیفیکیشن کامل رو وقتی ترد idle باشه تحویل می‌ده. سابسکریپشن هم خلاصه و هم نوتیفیکیشن کامل رو به‌صورت چانک‌های [استریم ترد](/mastra/signals/thread-streams) دریافت می‌کنه.
+
+## رکورد‌های نوتیفیکیشن
+
+وقتی نوتیفیکیشنی می‌رسه، `sendNotificationSignal()` رکورد می‌سازه یا توی رکورد پندینگ مچ‌شونده‌ای مرجش می‌کنه. بعدش پالیسی تحویل رو چک می‌کنه. اگه تحویل برای بعد زمان‌بندی شده باشه، دیسپچر رکورد رو وقتی دیرشده می‌خونه و نوتیفیکیشن یا خلاصه رو می‌فرسته.
+
+رکورد ذخیره‌شده شامل روتینگ، اولویت، استاتوس، تلاش‌های تحویل و `payload` اصلی می‌شه. مدل المان XML ساخته‌شده از `summary` و اتریبیوت‌ها دریافت می‌کنه. `payload` رو خودکار دریافت نمی‌کنه.
+
+استاتوس رکورد می‌تونه `pending`، ‏`delivered`، ‏`seen`، ‏`dismissed`، ‏`archived`، ‏`discarded` یا `failed` باشه. رکورد خلاصه‌شده `pending` می‌مونه، چون خلاصه به مدل می‌گه رکورد‌ها وجود دارن بدون علامت‌زدن تحویل‌شده. رفرنس هر [فیلد رکورد](/reference/signals/notifications#notification-records) و [استاتوس](/reference/signals/notifications#priorities-and-statuses) رو لیست می‌کنه.
+
+## ساخت و کولِس رکورد‌ها
+
+`sendNotificationSignal()` یه نوتیفیکیشن یا آرایه‌ای قبول می‌کنه. هر آیتم مستقل ساخته می‌شه، بعد استوریج تصمیم می‌گیره آیا می‌تونه توی رکورد پندینگ موجودی مرج بشه یا نه.
+
+از `dedupeKey` استفاده کن تا یه رویداد رو شناسایی کنی که ممکنه بیش از یه بار برسه. از `coalesceKey` استفاده کن تا رویداد‌های مرتبط رو توی یه رکورد پندینگ واحد گروه کنی، پروسه‌ای که کولِسینگ نامیده می‌شه. هر دو کلید از همون قوانین مچینگ استفاده می‌کنن.
+
+مرج فقط رکورد‌هایی رو در نظر می‌گیره که روی همون ترد، سورس، کایند، ایجنت و resource هستن و هنوز پندینگ‌ان. [رفرنس اعلان‌ها](/reference/signals/notifications#coalescing-pending-records) فیلدهایی رو که مرج می‌شن و اولویت‌شون رو مستند می‌کنه.
+
+## ستاپ استوریج و دیسپچر
+
+رکورد‌های نوتیفیکیشن نیاز به آداپتور استوریج با دامنهٔ `notifications` دارن: [libSQL](/integrations/databases/libsql)، [PostgreSQL](/integrations/databases/postgresql) یا [MongoDB](/integrations/databases/mongodb). بدون اون، `sendNotificationSignal()` به‌جای دور‌انداختن بی‌صدای رکورد پرتاب می‌کنه.
+
+دیسپچ زمان‌بندی‌شده پیش‌فرض فعاله و از طریق اسکجولر ورک‌فلو اجرا می‌شه. روی نمونهٔ `Mastra` پیکربندیش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  agents: { ciAgent },
+  storage,
+  notifications: {
+    dispatch: {
+      enabled: true,
+      cron: '*/1 * * * *',
+      batchSize: 100,
+    },
+  },
+})
+```
+
+پیش‌فرض‌ها `enabled: true`، ‏`cron: '*/1 * * * *'` (یه بار در دقیقه) و `batchSize: 100` هستن. فقط اپ‌هایی که نوتیفیکیشن رو عقب می‌ندازن یا خلاصه می‌کنن زمان‌بندی دیسپچ تنبل رو می‌سازن و اسکجولر ورک‌فلو رو باهاش فعال می‌کنن. `enabled: false` ست کن تا آپت‌اوت کنی.
+
+## پالیسی تحویل
+
+هر رکورد موقع دریافت تصمیمی می‌گیره و ممکنه موقع دیسپچ دوباره. پالیسی داخلی از اولویت و state ترد استفاده می‌کنه:
+
+| اولویت | ترد idle | ترد فعال |
+| - | - | - |
+| `urgent` | فوری تحویل بده | فوری تحویل بده |
+| `high` | فوری تحویل بده | حالا خلاصه کن، بعد وقتی idle شد تحویل بده |
+| `medium` | فوری تحویل بده | توی خلاصه بچ کن |
+| `low` | توی خلاصه بچ کن | توی خلاصه بچ کن |
+
+وقتی پیش‌فرض‌ها جا نمی‌شن روی ایجنت پالیسی پیکربندی کن. قوانین سورس قبل از قوانین اولویت اجرا می‌شن، پس سورس پرنویز می‌تونه خلاصه بشه در حالی که بقیه همه‌چیز تحویل داده می‌شن:
+
+```typescript title="src/mastra/agents/ci-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+// storage from the Quickstart
+export const ciAgent = new Agent({
+  id: 'ci-agent',
+  name: 'CI Agent',
+  instructions: 'Triage CI failures and explain what broke.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
+  notifications: {
+    deliveryPolicy: {
+      sources: {
+        github: 'summarize',
+      },
+      priorities: {
+        urgent: 'deliver',
+        low: 'discard',
+      },
+    },
+  },
+})
+```
+
+Mastra پالیسی رو به این ترتیب ارزیابی می‌کنه:
+
+1. تابع سفارشی `decide()`.
+2. `sources`، مچ‌شده در برابر `record.source`.
+3. `priorities`، مچ‌شده در برابر `record.priority`.
+4. `default`.
+5. پالیسی اولویت داخلی.
+
+`decide()` موقع دریافت و دوباره موقع تحویل برای رکوردهایی اجرا می‌شه که تصمیم اول‌شون عقب انداخته‌شون یا خلاصه زمان‌بندی کرده. زمان‌بندی ذخیره‌شده فیکس می‌کنه کی و چطور تحویل داده می‌شن. تحویل فقط `streamOptions` و `hold` رو از تصمیم تازه افتخار می‌کنه. `decide()` رو بدون عوارض جانبی نگه دار.
+
+## دیسپچ
+
+دیسپچر رکورد‌های دیرشده رو می‌خونه، خلاصه‌ها رو با `agentId`، ‏`resourceId` و `threadId` گروه می‌کنه و سیگنال‌ها رو از طریق رانتایم ترد صادر می‌کنه.
+
+| تصمیم | نتیجه |
+| - | - |
+| `deliver` | نوتیفیکیشن کامل رو فوری بفرست |
+| `queue` | رکورد رو برای پاس دیسپچ دیرتر پندینگ نگه دار |
+| `summarize` | خلاصه رو حالا یا در `summaryAt` بفرست |
+| `defer` | رکورد رو تا `deliverAt` پندینگ نگه دار |
+| `persist` | رکورد رو بدون فرستادن سیگنال ذخیره کن |
+| `discard` | رکورد رو دورانداخته‌شده علامت بزن |
+
+تصمیم با `hold` رکورد رو برای دیسپچر پروسهٔ دیگه‌ای می‌ذاره بدون شمردن تلاش تحویل.
+
+### خلاصه‌ها
+
+خلاصه‌ها جلوی ترد مشغول از دریافت انفجاری از نوتیفیکیشن‌های تکی رو می‌گیرن. مدل دایجست فشرده می‌بینه:
+
+```xml
+<notification-summary pending="10">github: 3, email: 5, slack: 2</notification-summary>
+```
+
+نوتیفیکیشن کامل خلاصهٔ رکورد رو به‌عنوان محتواش تحویل می‌ده:
+
+```xml
+<notification source="github" kind="ci-status" priority="high" status="delivered">CI failed on main: 3 tests failed in the API suite.</notification>
+```
+
+خلاصه `summaryAt` رو پاک می‌کنه و `summarySignalId` رو ست می‌کنه. رکورد‌ها `pending` و خواندنی می‌مونن. نوتیفیکیشن کامل `deliveredSignalId` رو ست می‌کنه و رکورد رو `delivered` علامت می‌کنه.
+
+خلاصه‌ها رکورد‌ها رو تحویل‌شده علامت نمی‌زنن. وقتی ایجنت نیاز به محتوای کامل داره، رکورد‌ها رو از طریق اینباکس می‌خونه؛ خواندن می‌تونه سیگنال کامل رو تزریق کنه و رکورد رو `seen` علامت بزنه و جلوی تحویل تکراری دیرتر رو بگیره.
+
+### ریترای‌ها و فیلر‌ها
+
+تلاش ناموفق `deliveryAttempts` رو زیاد می‌کنه و `lastDeliveryAttemptAt` و `lastDeliveryError` رو ثبت می‌کنه. رکورد پندینگ می‌مونه و در پاس دیسپچ بعدی دوباره دیر می‌شه.
+
+بعد از پنج تلاش ناموفق، رکورد به `failed` می‌ره و دیگه دیر دانسته نمی‌شه. سقف به‌صورت `MAX_NOTIFICATION_DELIVERY_ATTEMPTS` اکسپورت می‌شه. `hold` اون رو بدون شمردن تلاش پندینگ می‌ذاره، پس دیسپچر دیگه‌ای می‌تونه برش داره.
+
+اگه پالیسی سفارشی وقتی نوتیفیکیشن اول می‌رسه پرتاب کنه، رکورد با `deliverAt` فوری و تلاش ناموفق پندینگ می‌مونه، پس دیسپچر می‌تونه ریترایش کنه.
+
+## کار با اینباکس
+
+ابزار اینباکس رو به ایجنت بده تا بتونه رکورد‌ها رو بدون اکسپوز APIهای استوریج بازبینی کنه:
+
+```typescript title="src/mastra/agents/ci-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createNotificationInboxTool } from '@mastra/core/notifications'
+
+const notificationsStorage = await storage.getStore('notifications')
+
+export const ciAgent = new Agent({
+  // ...id, instructions, model, memory, and notifications from the policy example
+  tools: {
+    notificationInbox: createNotificationInboxTool({ storage: notificationsStorage }),
+  },
+})
+```
+
+ابزار از `list`، ‏`read`، ‏`search`، ‏`markSeen`، ‏`dismiss` و `archive` پشتیبانی می‌کنه. `list`، ‏`search` و `read` بدون `id` پیش‌فرض صفحات قدیمی‌ترین-اول برمی‌گردونن. `order: 'newest'` ست کن تا به‌جای آخرین آپدیت مرتب کنی. صفحات فقط رکورد‌های خونده‌نشدهٔ برگشتی رو `seen` علامت می‌کنن. `list` و `read` پیش‌فرض رکورد‌های پندینگ، تحویل‌شده و ناموفق هستن. `search` همهٔ استاتوس‌ها رو پوشش می‌ده. خلاصه‌ها رکورد‌ها رو تا وقتی ایجنت می‌بیندشون خونده‌نشده می‌ذارن.
+
+صفحات پیش‌فرض ۲۰ رکوردن. `nextCursor` برگشتی رو به‌عنوان `cursor` با همون ترتیب و فیلتر‌ها بده تا صفحهٔ بعدی رو بگیری. عوض‌کردن ترتیب نیاز به شروع بدون کرسر داره. `hasMore` نشون می‌ده آیا صفحهٔ دیگه‌ای وجود داره. توی ترتیب تازه‌ترین-اول، آپدیت‌های همزمان می‌تونن رکورد‌ها رو جلو کرسر جابه‌جا کنن، پس بدون کرسر ری‌استارت کن تا فعالیت تازه رو چک کنی.
+
+پیش‌فرض قدیمی‌ترین-اول روی ابزار اینباکس اعمال می‌شه. فراخوانی‌های مستقیم استوریج `listNotifications()` پیش‌فرض تازه‌ترین-اول با `updatedAt` هستن، بعد نزولی آیدی. `order: 'oldest'` رو بده برای ترتیب زمان ساخت توی فراخوانی‌های استوریج.
+
+از `read` با آیدی نوتیفیکیشن استفاده کن تا محتوای کامل اون رکورد رو به‌صورت سیگنال نوتیفیکیشن تحویل بدی. این بعد از دیدن صفحه‌ش هم کار می‌کنه، هرچند رکورد حالا `seen` هست. رکوردهایی با تحویل کامل ثبت‌شده دوباره تحویل داده نمی‌شن. رکورد‌های دیس‌میس، آرشیو و دورانداخته‌شده بسط داده نمی‌شن.
+
+## سطوح ایجنت و کلاینت
+
+[`agent.sendNotificationSignal()`](/reference/agents/agent#sendnotificationsignalnotification-options) راه کانونیکال ساخت رکورد‌های نوتیفیکیشن پایداره. رکورد و تصمیم پالیسی رو برمی‌گردونه و وقتی سیگنالی صادر شده باشه `accepted`، ‏`signal` و `persisted` رو هم شامل می‌کنه، مچ با بقیهٔ متد‌های سیگنال توصیف‌شده توی [فرستادن سیگنال‌ها](/mastra/signals/sending-signals).
+
+کلاینت SDK جاوااسکریپت می‌تونه کانتکست به شکل نوتیفیکیشن رو از طریق [`client.getAgent().sendSignal()`](/reference/client-js/agents#sendsignal) بفرسته. اون مسیر استوریج اینباکس رو دور می‌زنه، پس فقط وقتی استفاده‌ش کن که رویداد نیاز به رکورد، ریترای یا خواندن دیرتر نداره. رکورد‌های پایدار روی HTTP از طریق روت نوتیفیکیشن `Session` کنترلر ایجنت میرن، که به `sendNotificationSignal()` فوروارد می‌کنه. [رفرنس Session](/reference/agent-controller/session) و [کنترلر ایجنت](/mastra/harness/agent-controller) رو ببین.

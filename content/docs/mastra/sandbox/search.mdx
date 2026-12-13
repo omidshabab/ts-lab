@@ -1,0 +1,415 @@
+---
+title: جست‌وجو و ایندکس — Search and Indexing
+description: محتوای فایل‌سیستم یا اپلیکیشن رو توی ورک‌اسپیس‌های Mastra ایندکس کن و با حالت‌های بازیابی کلیدواژه BM25، معنایی برداری یا هیبرید جست‌وجوش کن.
+---
+
+جست‌وجو راه سریعی به ایجنت‌ها می‌ده تا محتوای مرتبط رو بدون خواندن همهٔ فایل‌ها پیدا کنن. با [دسترسی مستقیم فایل‌سیستم](/mastra/sandbox/filesystem#دسترسی-مستقیم-فایل‌سیستم) و [`mounts`](/mastra/sandbox/filesystem#مانت‌ها) کار می‌کنه، ولی محتوای قابل‌جست‌وجو رو توی ایندکس جدایی ذخیره می‌کنه.
+
+کوئری‌ها اون ایندکس رو می‌خونن، نه فایل‌سیستم زنده رو. این جدایی بهت اجازه می‌ده محتوا رو از دیتابیس‌ها، APIها یا سورس‌های دیگهٔ اپلیکیشن هم ایندکس کنی.
+
+## شروع سریع
+
+جست‌وجوی کلیدواژه BM25 رو فعال کن، سند به ایندکس اضافه کن و جست‌وجوش کن:
+
+```typescript title="src/mastra/workspaces.ts"
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: true,
+})
+
+await workspace.index('/docs/guide.md', 'Reset passwords from the account settings page.')
+
+const results = await workspace.search('password reset')
+
+for (const result of results) {
+  console.log(`${result.id}: ${result.score}`)
+  console.log(result.content)
+}
+```
+
+آرگومان اول `workspace.index()` آیدی سندیه که توی نتیجه‌های جست‌وجو برگردونده می‌شه. توی این مثال شبیه مسیر فایله، ولی `index()` اون فایل رو نمی‌خونه یا نمی‌سازه.
+
+پیکربندی جست‌وجو همچنین به ایجنت‌ها ابزار‌های جست‌وجو و ایندکس می‌ده. برای کنترلشون [ابزار‌های ایجنت](#ابزارهای-ایجنت) رو ببین.
+
+## انتخاب حالت جست‌وجو
+
+Mastra سه حالت جست‌وجو پشتیبانی می‌کنه:
+
+| حالت | بهترین برای | مثال کوئری‌ها |
+| - | - | - |
+| `bm25` | اصطلاح‌های دقیق، کوئری‌های فنی و کد | "useState hook"، "404 error"، "config.yaml" |
+| `vector` | مفاهیم و سؤال‌های زبان طبیعی | "how to handle user authentication" |
+| `hybrid` | میکسی از کوئری‌های دقیق و مفهومی | بیشتر کیس‌های جست‌وجوی ایجنت |
+
+اگه به `workspace.search()` حالتی ندی، وقتی هم BM25 و هم جست‌وجوی برداری پیکربندی شده باشن Mastra از جست‌وجوی هیبرید استفاده می‌کنه. وگرنه از حالت پیکربندی‌شده استفاده می‌کنه.
+
+### جست‌وجوی کلیدواژه BM25
+
+BM25 سند‌ها رو بر اساس فرکانس اصطلاح و طول سند اسکور می‌کنه. نیاز به سرویس بیرونی یا مدل امبدینگ نداره. `bm25: true` بده تا از پیش‌فرض‌های شروع سریع استفاده کنی.
+
+برای تیون‌کردن اشباع فرکانس اصطلاح و نرمال‌سازی طول سند، `k1` و `b` بده:
+
+```typescript title="src/mastra/workspaces.ts"
+import { Workspace, LocalFilesystem } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: {
+    k1: 1.5,
+    b: 0.75,
+  },
+})
+```
+
+### جست‌وجوی برداری
+
+جست‌وجوی برداری از امبدینگ‌ها استفاده می‌کنه تا محتوای معنایی مشابه رو پیدا کنه. استور برداری و تابعی پیکربندی کن که یه رشته رو هر بار امبد کنه:
+
+```typescript title="src/mastra/workspaces.ts"
+import { openai } from '@ai-sdk/openai'
+import { Workspace, LocalFilesystem } from '@mastra/core/workspace'
+import { PineconeVector } from '@mastra/pinecone'
+import { embed } from 'ai'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  vectorStore: new PineconeVector({
+    id: 'workspace-search',
+    apiKey: process.env.PINECONE_API_KEY!,
+  }),
+  embedder: async (text: string) => {
+    const { embedding } = await embed({
+      model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
+      value: text,
+    })
+    return embedding
+  },
+})
+```
+
+#### امبدینگ بچ
+
+امبدِر تک‌متنی برای هر سند فراخوانی پروایدر جدا می‌کنه. برای ایندکس‌های بزرگ از API بچ پروایدر استفاده کن تا چند سند رو توی یه فراخوانی امبد کنی.
+
+امبدِر بچ باید:
+
+- آرایه‌ای از رشته‌ها قبول کنه.
+- به‌ازای هر رشته یه امبدینگ، به همون ترتیب، برگردونه.
+- پراپرتی `batch: true` داشته باشه تا Mastra رانتایم تشخیصش بده.
+- اختیاری `maxBatchSize` رو روی بزرگ‌ترین آرایه‌ای ست کنه که پروایدر قبول می‌کنه.
+
+Mastra ست‌های ایندکس بزرگ‌تر رو بر اساس `maxBatchSize` اسپلیت می‌کنه و می‌تونه گروه‌های نتیجه رو همزمان پردازش کنه. این مقدار رو روی سقف مستند پروایدر ست کن:
+
+| پروایدر | حداکثر ورودی‌ها |
+| - | - |
+| OpenAI | 2048 |
+| Cohere | 96 |
+| Voyage | 128 |
+
+اگه `maxBatchSize` رو حذف کنی، Mastra از سایز بچ داخلی خودش استفاده می‌کنه.
+
+امبدِر تک‌متنی رو با امبدِر بچ جایگزین کن:
+
+```typescript title="src/mastra/workspaces.ts"
+import { openai } from '@ai-sdk/openai'
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+import { PineconeVector } from '@mastra/pinecone'
+import { embedMany } from 'ai'
+
+const model = openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__')
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  vectorStore: new PineconeVector({
+    id: 'workspace-search',
+    apiKey: process.env.PINECONE_API_KEY!,
+  }),
+  embedder: Object.assign(
+    async (texts: string[]) => {
+      const { embeddings } = await embedMany({ model, values: texts })
+      return embeddings
+    },
+    { batch: true as const, maxBatchSize: 2048 },
+  ),
+})
+```
+
+`Object.assign()`، ‏`batch` و `maxBatchSize` رو به‌عنوان پراپرتی روی تابع اضافه می‌کنه. Mastra اونا رو به‌عنوان متادیتا می‌خونه و به پروایدر پاس نمی‌ده. امبدِر‌های تک‌متنی با سیگنچر `(text: string) => Promise<number[]>` همچنان پشتیبانی می‌شن.
+
+### امبدینگ‌های سمت سرور
+
+بعضی استور‌های برداری امبدینگ‌ها رو خودشون تولید می‌کنن. با یکی از اونا، `embedder` رو جا بنداز: Mastra متن فایل رو می‌فرسته و دیتابیس موقع رایت امبدش می‌کنه و موقع کوئری رشتهٔ جست‌وجو رو امبد می‌کنه.
+
+MongoDB این کار رو از طریق [امبدینگ خودکار](/integrations/vectors/mongodb#automated-embedding) می‌کنه. مدل Voyage AI رو روی استور برداری نام ببر:
+
+```typescript title="src/mastra/workspaces.ts"
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+import { MongoDBVector } from '@mastra/mongodb'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  vectorStore: new MongoDBVector({
+    id: 'workspace-search',
+    uri: process.env.MONGODB_URI!,
+    dbName: process.env.MONGODB_DB_NAME!,
+    // highlight-next-line
+    autoEmbed: { model: 'voyage-4' },
+  }),
+})
+```
+
+MongoDB سند‌های تازه رو توی پس‌زمینه امبد می‌کنه، پس محتوایی که لحظاتی پیش ایندکس شده ممکنه هنوز توی نتیجه‌های جست‌وجو نیاد. برای اینکه امبدینگ خودکار چی نیاز داره [رفرنس MongoDB](/integrations/vectors/mongodb#automated-embedding) رو ببین.
+
+هر استور دیگه‌ای انتظار داره اپلیکیشن‌ت بردار‌ها رو فراهم کنه و هنوز نیاز به `embedder` داره.
+
+### جست‌وجوی هیبرید
+
+هم BM25 و هم جست‌وجوی برداری رو پیکربندی کن تا نتیجه‌های کلیدواژه و معنایی رو ترکیب کنی:
+
+```typescript title="src/mastra/workspaces.ts"
+import { Workspace, LocalFilesystem } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: true,
+  vectorStore: pineconeVector,
+  embedder: embedderFn,
+})
+```
+
+### اسم ایندکس سفارشی
+
+اسم ایندکس برداری پیش‌فرض نسخهٔ سانتایز‌شدهٔ آیدی ورک‌اسپیسه که بعدش `_search` میاد، یا `_search_selfembed` وقتی استور برداری امبدینگ‌ها رو تولید می‌کنه. وقتی اسم پایدار یا مشترک نیاز داری `searchIndexName` ست کن:
+
+```typescript title="src/mastra/workspaces.ts"
+import { Workspace, LocalFilesystem } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  vectorStore: pineconeVector,
+  embedder: embedderFn,
+  // highlight-next-line
+  searchIndexName: 'my_workspace_vectors',
+})
+```
+
+اسم باید با حرف یا `_` شروع بشه، فقط حرف، عدد یا `_` داشته باشه، و حداکثر ۶۳ کاراکتر داشته باشه.
+
+## ایندکس‌کردن محتوا
+
+از `workspace.index()` استفاده کن تا متن داده‌شده رو به ایندکس جست‌وجو اضافه کنی. Mastra محتوا رو برای جست‌وجوی BM25 توکنایز می‌کنه و وقتی جست‌وجوی برداری پیکربندی شده باشه امبدینگ تولید می‌کنه.
+
+آیدی سند نیازی نداره توی فایل‌سیستم وجود داشته باشه. وقتی نتیجه‌ها نیاز به فیلتر یا کانتکست بیشتر دارن متادیتا اضافه کن:
+
+```typescript
+await workspace.index('/docs/guide.md', 'Content of the guide...')
+
+await workspace.index('/docs/api.md', apiDocContent, {
+  metadata: {
+    category: 'api',
+    version: '2.0',
+  },
+})
+```
+
+ایندکس‌کردن دستی برای رکورد‌های دیتابیس و جواب‌های API خوب کار می‌کنه، یا وقتی نیاز داری خودت محتوا رو پیش‌پردازش، چانک یا آنوتیت کنی.
+
+### ایندکس‌کردن محتوای اپلیکیشن
+
+ورک‌اسپیس حتی وقتی اپلیکیشن‌ت محتوا رو می‌خونه و به `workspace.index()` می‌ده، به پروایدر `filesystem`، ‏`sandbox` یا `skills` نیاز داره. بدون یکی از اونا، کانستراکتور `Workspace` خطای `Workspace requires at least a filesystem, sandbox, or skills` پرتاب می‌کنه.
+
+پیکربندی فایل‌سیستم یعنی ایجنت باید ازش استفاده کنه نیست. پیش‌فرض، ایجنتی با این ورک‌اسپیس همچنین ابزار‌های فایل مثل `mastra_workspace_read_file` و `mastra_workspace_write_file` می‌گیره. برای اکسپوزکردن فقط جست‌وجو، همهٔ ابزار‌های ورک‌اسپیس رو خاموش کن و ابزار جست‌وجو رو دوباره روشن کن:
+
+```typescript title="src/mastra/workspaces.ts"
+import { LocalFilesystem, Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: true,
+  tools: {
+    enabled: false,
+    [WORKSPACE_TOOLS.SEARCH.SEARCH]: { enabled: true },
+  },
+})
+
+for (const document of documents) {
+  await workspace.index(document.id, document.content)
+}
+```
+
+اپلیکیشن‌ت مستقیم `workspace.index()` رو صدا می‌زنه. ستینگ‌های ابزار فقط کنترل می‌کنن ایجنت چی رو می‌تونه صدا بزنه.
+
+### همگام نگه‌داشتن فایل‌ها و ایندکس
+
+میوتیشن‌های فایل‌سیستم و ایندکس مستقل‌ان. نوشتن، ویرایش یا حذف فایل محتوای ایندکس‌شده‌ش رو آپدیت نمی‌کنه و `workspace.index()` فایلی رو نمی‌خونه یا عوض نمی‌کنه.
+
+برای اینکه فایلی بنویسی و قابل‌جست‌وجوش کنی، هر دو عملیات رو انجام بده:
+
+```typescript
+const path = 'notes/launch.md'
+const content = '# Launch notes\n\nShip the new dashboard on Friday.'
+const filesystem = workspace.filesystem
+
+if (!filesystem) {
+  throw new Error('This operation requires a static filesystem')
+}
+
+await filesystem.writeFile(path, content)
+await workspace.index(path, content)
+```
+
+بعد از ویرایش فایل، محتوای کامل آپدیت‌شده‌ش رو دوباره ایندکس کن. حذف فایل سند ایندکس‌شده‌ش رو سر جاش می‌ذاره و Mastra الان متد عمومی‌ای برای حذف یه سند ایندکس‌شدهٔ تکی اکسپوز نمی‌کنه. وقتی ایجنت باید state فعلی فایل‌سیستم رو بدون نگه‌داشتن ایندکس جدا جست‌وجو کنه به‌جاش از ابزار فایل `grep` استفاده کن.
+
+## جست‌وجوی محتوا
+
+از `workspace.search()` استفاده کن تا سند‌ها رو بر اساس مرتبط‌بودن رتبه‌بندی‌شده برگردونی:
+
+```typescript
+const results = await workspace.search('authentication flow', {
+  topK: 10,
+  mode: 'hybrid',
+  vectorWeight: 0.5,
+})
+```
+
+| آپشن | توضیح |
+| - | - |
+| `topK` | حداکثر تعداد نتیجه‌ها. فراخوانی‌های مستقیم API پیش‌فرضشان ۱۰ هست. ابزار جست‌وجوی ایجنت پیش‌فرضش ۵ هست. |
+| `mode` | حالت جست‌وجو: ‏`'bm25'`، ‏`'vector'` یا `'hybrid'`. پیش‌فرض بهترین حالت در دسترس برای کانفیگ ورک‌اسپیسه. |
+| `minScore` | نتیجه‌های پایین‌تر از این اسکور رو حذف می‌کنه. اسکیل به حالت، پروایدر برداری و محتوای ایندکس‌شده وابسته‌ست. |
+| `vectorWeight` | توی حالت هیبرید، وزنی که به اسکور‌های برداری داده می‌شه. `0` به اسکور‌های برداری وزن صفر می‌ده، `1` به اسکور‌های BM25 وزن صفر می‌ده و `0.5` هر دو رو مساوی وزن می‌ده. |
+| `filter` | فیلتر متادیتای استور برداری که بازیابی برداری استفاده می‌کنه. توی حالت هیبرید، نتیجه‌های فقط-BM25 رو فیلتر نمی‌کنه. سینتکس به استور برداری پیکربندی‌شده وابسته‌ست. |
+
+هر نتیجه محتوای مچ‌شونده و اسکورش رو داره:
+
+```typescript
+interface SearchResult {
+  id: string
+  content: string
+  score: number
+  lineRange?: {
+    start: number
+    end: number
+  }
+  metadata?: Record<string, unknown>
+  scoreDetails?: {
+    vector?: number
+    bm25?: number
+  }
+}
+```
+
+اسکیل‌های اسکور قابل‌جایگزینی نیستن:
+
+- جست‌وجوی مستقل BM25 اسکور‌های خام BM25 برمی‌گردونه که محدود به ۰ تا ۱ نیستن.
+- معنای اسکور برداری به استور برداری پیکربندی‌شده وابسته‌ست.
+- جست‌وجوی هیبرید BM25 رو برای محاسبهٔ وزنی‌ش مین‌مکس نرمال می‌کنه ولی اسکور پروایدر برداری رو بدون تغییر استفاده می‌کنه. اسکور ترکیبی به ۰ تا ۱ کلمپ نمی‌شه.
+- `scoreDetails` اسکور‌های خام کامپوننت‌ها رو نگه می‌داره، از جمله اسکور BM25 نرمال‌نشده.
+- `minScore` رو برای حالت فعال، پروایدر برداری و محتوای ایندکس‌شده تیون کن به‌جای اینکه یه آستانه رو بین ایندکس‌ها دوباره استفاده کنی.
+
+## ابزار‌های ایجنت
+
+وقتی جست‌وجو پیکربندی بشه ایجنت‌ها `mastra_workspace_search` و `mastra_workspace_index` رو می‌گیرن. مستقل با `WORKSPACE_TOOLS.SEARCH` پیکربندیشون کن.
+
+وقتی ایجنت باید محتوای موجود رو بدون تغییر ایندکس جست‌وجو کنه ایندکس‌کردن رو خاموش کن:
+
+```typescript title="src/mastra/workspaces.ts"
+import { LocalFilesystem, Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: true,
+  tools: {
+    [WORKSPACE_TOOLS.SEARCH.INDEX]: {
+      enabled: false,
+    },
+  },
+})
+```
+
+ابزار ایندکس همون `path`، ‏`content` و متادیتای اختیاری داده‌شده رو قبول می‌کنه که `workspace.index()` قبول می‌کنه. چون می‌تونه فراخوانی‌های امبدینگ و رایت‌های استور برداری تریگر کنه، وقتی ایجنت‌ها نباید بدون بازبینی ایندکس رو تغییر بدن تأیید لازم کن:
+
+```typescript title="src/mastra/workspaces.ts"
+import { Workspace, LocalFilesystem, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: true,
+  tools: {
+    [WORKSPACE_TOOLS.SEARCH.INDEX]: {
+      requireApproval: true,
+    },
+  },
+})
+```
+
+`requireReadBeforeWrite` روی ابزار‌های نوشتن فایل‌سیستم اعمال می‌شه، نه روی میوتیشن‌های ایندکس. Mastra همچنین وقتی فایل‌سیستم استاتیک فقط‌خواندنیه ابزار ایندکس رو مستثنی می‌کنه، هرچند ایندکس‌کردن روی اون فایل‌سیستم نمی‌نویسه.
+
+[رفرنس ابزار جست‌وجو](/reference/workspace/workspace-class#search-tools) رو برای لیست کامل ابزار‌ها و [رفرنس پیکربندی ابزار](/reference/workspace/workspace-class#tool-configuration) رو برای ستینگ‌های مشترک ببین.
+
+## آتوایندکسینگ
+
+از `autoIndexPaths` استفاده کن تا حین استارتاپ اپلیکیشن از محتوای استاتیک فایل‌سیستم ایندکس بسازی.
+
+> **هشدار:** `autoIndexPaths` جزئی از `workspace.init()` اجرا می‌شه. دادن ورک‌اسپیس به `new Mastra({ workspace })` رجیسترش می‌کنه ولی اینیشالایزش نمی‌کنه یا ایندکس رو نمی‌سازه. `workspace.init()` رو صدا بزن و awaitش کن مگر اینکه رانتایم دیگه‌ای، مثل `AgentController`، مالک اینیشالایز ورک‌اسپیس باشه.
+
+```typescript
+await workspace.init()
+```
+
+وقتی اپلیکیشن‌ت مالک اینیشالایزه، یه بار حین استارتاپ قبل از سرو ریکوئست‌ها صداش بزن.
+
+توی اپلیکیشن معمول Mastra، اول `Mastra` رو بساز تا لاگرش برای ورک‌اسپیس در دسترس باشه. بعد ورک‌اسپیس رو موقع استارتاپ ماژول اینیشالایز کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: true,
+  autoIndexPaths: ['docs', 'support/faq'],
+})
+
+export const mastra = new Mastra({ workspace })
+
+await workspace.init()
+```
+
+تاپ‌لول `await` استارتاپ ماژول رو تا تموم‌شدن اینیشالایز پندینگ نگه می‌داره. وقتی `init()` resolve بشه، Mastra تلاش کرده هر فایل مچ‌شونده رو بخونه و ایندکس کنه.
+
+هر ورودی `autoIndexPaths` می‌تونه فایل، دایرکتوری یا الگوی گلاب باشه. تراورسال بازگشتی دایرکتوری و گلاب به ده سطح محدوده:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Workspace, LocalFilesystem } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  bm25: true,
+  autoIndexPaths: ['docs/**/*.md', 'support/**/*.txt'],
+})
+
+export const mastra = new Mastra({ workspace })
+
+await workspace.init()
+```
+
+آتوایندکسینگ از `filesystem` استاتیک یا `mounts` پشتیبانی می‌کنه. پیش‌وند‌های مانت رو توی مسیر‌ها شامل کن، مثل `/docs/**/*.md`. از ریسولور فایل‌سیستم پشتیبانی نمی‌کنه چون وقتی ورک‌اسپیس اینیشالایز می‌شه هیچ پروایدری انتخاب نشده. به‌جاش محتوای پشت‌ریسولور رو دستی ایندکس کن.
+
+اینیشالایز یه اسکن انجام می‌ده و تغییر‌های دیرتر رو واچ نمی‌کنه. فایل‌های بزرگ رو قبل از ایندکس‌کردن به چانک‌ها اسپلیت می‌کنه و توی حالت برداری امبدینگ تولید می‌کنه.
+
+مسیر‌های پیکربندی‌شده رو باریک نگه دار و از دایرکتوری‌های وابستگی یا خروجی اجتناب کن. درخت‌های فایل باینری رو شامل نکن. برای ایندکس‌های برداری بزرگ از امبدِر بچ استفاده کن.
+
+صدازدن دوبارهٔ `workspace.init()` مسیر‌ها رو دوباره اسکن می‌کنه و ایندکس BM25 لوکال‌پروسه رو قبل از بازسازی پاک می‌کنه. از فراخوانی ایجنت، ابزار، استپ ورک‌فلو یا هندلر ریکوئست صداش نزن.
+
+ایندکس برداری پایدار متفاوت رفتار می‌کنه. آتوایندکسینگ فایل‌هایی رو که می‌خونه جایگزین می‌کنه ولی می‌تونه سندهایی رو برای فایل‌های حذف‌شده قبل از اسکن دیرتر نگه داره. وقتی بردار‌ها باید از ری‌استارت پروسه جون سالم به در ببرن از آیدی پایدار ورک‌اسپیس یا `searchIndexName` استفاده کن، و دور رفتار پایداری استور برداری برای پاک‌سازی برنامه‌ریزی کن.
+
+## مرتبط
+
+- [سندباکس‌ها](/mastra/sandbox)
+- [فایل‌سیستم](/mastra/sandbox/filesystem)
+- [نمای کلی بازیابی‌افزوده با تولید](/reference/rag/overview)
+- [رفرنس کانفیگ ورک‌اسپیس](/reference/workspace/workspace-class)

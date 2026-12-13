@@ -1,0 +1,582 @@
+---
+title: تست ایجنت‌های stateful — Testing Stateful Agents
+description: ایجنت‌های stateful ‏Mastra رو تست کن با ایزوله‌کردن ترد‌ها و ریسورس‌ها، سیدکردن حافظهٔ شناخته‌شده و اسرت روی هم جواب‌ها و هم کانتکست ذخیره‌شده.
+---
+
+برای تست ایجنتی بدون حافظه ورودی‌ها و خروجی‌ها رو چک می‌کنی. پیام می‌فرستی جواب رو اسکور می‌کنی و به کیس بعدی می‌ری. هر کیس با کانتکست خالی شروع می‌شه. [حافظه](/mastra/memory) این رو عوض می‌کنه با stateful کردن ایجنت. ایجنت stateful کانتکست رو از یه نوبت به نوبت دیگه و از یه گفتگو به گفتگوی دیگه حمل می‌کنه، پس کانتکست ذخیره‌شده حین یه کیس تست می‌تونه به کیس دیگه‌ای نشت کنه و به دلیل اشتباه پاسش کنه.
+
+Mastra گفتگو‌ها رو به‌صورت ترد ذخیره می‌کنه و هر ترد رو به resource لینک می‌کنه، معمولاً کاربر. ترد یه گفتگو رو نگه می‌داره. وقتی کیس‌های تست ترد یا resource رو دوباره استفاده می‌کنن کانتکست باقی‌مونده از اجرای قبلی بخشی از بعدی می‌شه.
+
+این راهنما سوئیت Vitest برای ایجنت پشتیبانی با حافظه می‌سازه. تصمیم می‌گیری کدوم رفتار‌های حافظه رو تست کنی، کیس تست‌ها رو ایزوله نگه می‌داری، قبل از تست حافظهٔ شناخته‌شده سید می‌کنی و هم چیزی که ایجنت می‌گه و هم چیزی که ذخیره می‌کنه رو چک می‌کنی. همون چک‌ها بعدش به دیتاست‌ها، آزمایش‌ها و ترافیک پروداکشن منتقل می‌شن. اگه تازه‌کاری توی ارزیابی‌ها اول ‏[حلقهٔ ارزیابی بساز](/mastra/guides/build-an-eval-loop) رو بخون. دیتاست‌ها، قاضی‌های LLM و آزمایش‌ها رو با ایجنتی بدون حافظه معرفی می‌کنه.
+
+## تصمیم بگیر چی رو تست کنی
+
+سوئیت تست برای ایجنت با حافظه باید پنج رفتار رو پوشش بده:
+
+- **ریکال توی ترد**: فکتی که کاربر قبل‌تر داده دوباره استفاده می‌شه، دوباره خواسته نمی‌شه.
+- **ریکال بین تردها**: فکتی از گفتگوی قبلی توی گفتگوی تازه در دسترسه.
+- **آپدیت‌های حافظه**: وقتی کاربر چیزی رو تصحیح می‌کنه ایجنت از فکت تازه‌تر استفاده می‌کنه.
+- **امتناع**: وقتی هیچی ذخیره نشده باشه ایجنت می‌گه نمی‌دونه به‌جای ساختن حافظه.
+- **ایزولاسیون**: یه کاربر هیچ‌وقت حافظهٔ کاربر دیگه‌ای رو نمی‌بینه.
+
+می‌تونی هر رفتار رو دو جا چک کنی:
+
+- **جواب**: چیزی که ایجنت می‌گه. ‏[گیت‌ها](/mastra/evals/gates-and-verdicts) و ‏[اسکورر‌ها](/mastra/evals) جواب رو گرید می‌کنن.
+- **حافظهٔ ذخیره‌شده**: چیزی که ایجنت ذخیره کرده. ‏[حافظه رو برگشتی بخون](/reference/memory/recall) بعد از اجرا و مستقیم روش اسرت کن.
+
+## ساخت ایجنت پشتیبانی
+
+ایجنت پشتیبانی از [حافظهٔ کاری](/mastra/memory/working-memory) اسکوپ‌شده به resource استفاده می‌کنه. پروفایل کاربر در همهٔ ترد‌هاش پایدار می‌مونه. تاریخچهٔ پیام پیش‌فرض روشنه. ایجنت روی نمونهٔ Mastra به‌صورت ‏`supportAgent` رجیستر شده و نمونه استوریج حافظه رو فراهم می‌کنه.
+
+ایجنت یه ابزار ‏`issueRefund` داره. این نسخه به‌جای صدازدن سیستم پرداختی نتیجهٔ ثابت برمی‌گردونه. بادی ‏`execute` رو با منطق ریفاند خودت جایگزین کن:
+
+```typescript title="src/mastra/tools/issue-refund.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const issueRefund = createTool({
+  id: 'issue-refund',
+  description: 'Issues a refund for an order',
+  inputSchema: z.object({
+    orderId: z.string(),
+  }),
+  outputSchema: z.object({
+    status: z.enum(['refunded', 'failed']),
+  }),
+  execute: async ({ orderId }) => {
+    // Call your payments system with orderId here
+    return { status: 'refunded' }
+  },
+})
+```
+
+ایجنت از حافظهٔ کاری و ابزار ریفاند استفاده می‌کنه:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { issueRefund } from '../tools/issue-refund'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: `
+    Help customers with orders, refunds, and account questions.
+    Remember details the customer has already given you.
+    If you don't know something about the customer, say so.
+  `,
+  tools: { issueRefund },
+  memory: new Memory({
+    options: {
+      workingMemory: {
+        enabled: true,
+        scope: 'resource',
+      },
+    },
+  }),
+})
+```
+
+هر فراخوانی ‏`thread` و ‏`resource` پاس می‌ده. فراخوانی‌هایی که ترد رو به اشتراک می‌ذارن همون گفتگو رو از تاریخچهٔ پیام ادامه می‌دن:
+
+```typescript title="src/mastra/scripts/try-support-agent.ts"
+import { mastra } from '../index'
+
+const supportAgent = mastra.getAgent('supportAgent')
+
+await supportAgent.generate('Hi, my name is Paul and my order number is 48213', {
+  memory: { thread: 'conversation-1', resource: 'user-123' },
+})
+
+const sameThread = await supportAgent.generate('Which order were we talking about?', {
+  memory: { thread: 'conversation-1', resource: 'user-123' },
+})
+
+console.log(sameThread.text)
+// Your order number is 48213.
+```
+
+ترد تازه برای همون resource گفتگوی تازه‌ای شروع می‌کنه، ولی حافظهٔ کاری پروفایل کاربر رو حمل می‌کنه:
+
+```typescript title="src/mastra/scripts/try-support-agent.ts"
+const newThread = await supportAgent.generate("What's my name?", {
+  memory: { thread: 'conversation-2', resource: 'user-123' },
+})
+
+console.log(newThread.text)
+// Your name is Paul.
+```
+
+تست‌های این راهنما این رفتار‌ها رو چک می‌کنن، به‌همراه اینکه وقتی کاربر فکتی رو تصحیح می‌کنه یا دربارهٔ چیزی می‌پرسه که ایجنت هیچ‌وقت ذخیره‌ش نکرده چی اتفاق می‌فته.
+
+## ستاپ سوئیت تست
+
+Vitest و پکیج ارزیابی‌های Mastra رو نصب کن:
+
+```bash npm2yarn
+npm install vitest @mastra/evals@latest --save-dev
+```
+
+ریپورتر و مچر‌های Mastra رو توی کانفیگ Vitest رجیستر کن:
+
+```typescript title="vitest.config.ts"
+import { defineConfig } from 'vitest/config'
+import { MastraEvalsReporter } from '@mastra/evals/vitest/reporter'
+
+export default defineConfig({
+  test: {
+    reporters: ['default', new MastraEvalsReporter()],
+    setupFiles: ['@mastra/evals/vitest/setup'],
+    testTimeout: 120_000,
+    fileParallelism: false,
+  },
+})
+```
+
+فراخوانی‌های ایجنت طولانی‌تر از تایم‌اوت پیش‌فرض ۵ ثانیه‌ای Vitest طول می‌کشن، پس ‏`testTimeout` بالا می‌برتش. ‏`fileParallelism: false` فایل‌های تست رو یکی‌یکی اجرا می‌کنه. بدون اون فایل‌های تستی که همون resource رو استفاده می‌کنن موازی اجرا می‌شن و با هم توی حافظهٔ اون کاربر می‌نویسن و تست می‌تونه فکت‌هایی رو بخونه که تست دیگه‌ای ساخته.
+
+فایل تست بساز. هر تست این راهنما داخل بلوک ‏`describe` می‌ره:
+
+```typescript title="tests/memory.test.ts"
+import { describe, test, expect } from 'vitest'
+import { expectEvals } from '@mastra/evals/vitest'
+import { checks } from '@mastra/evals/checks'
+import { createMultiTurnJudgeScorer } from '@mastra/evals/scorers/prebuilt'
+import { mastra } from '../src/mastra'
+
+const supportAgent = mastra.getAgent('supportAgent')
+const memory = await supportAgent.getMemory()
+
+describe('support agent memory', () => {
+  // tests go here
+})
+```
+
+## ایزوله‌کردن کیس تست‌ها
+
+هر قابلیت حافظهٔ Mastra یا به ‏`threadId` اسکوپ‌ست یا به ‏`resourceId`. اسکوپ تعیین می‌کنه کدوم آیدی باید توی کیس تست یکتا بمونه:
+
+| قابلیت حافظه | اسکوپ پیش‌فرض | برای تست‌ها یعنی چی |
+| - | - | - |
+| [تاریخچهٔ پیام](/mastra/memory/message-history) | ترد | ریکال توی یه گفتگو |
+| [حافظهٔ کاری](/mastra/memory/working-memory) | Resource | در هر ترد برای اون کاربر پایدار می‌مونه |
+| [بازیابی معنایی](/mastra/memory/semantic-recall) | Resource | پیام‌های ترد‌های دیگهٔ کاربر رو سطحی می‌کنه |
+| [حافظهٔ مشاهده‌ای](/mastra/memory/observational-memory) | ترد | روی هر فراخوانی نیاز به ترد داره |
+
+به هر کیس تست آیدی یکتایی برای اسکوپ قابلیتش بده و فقط وقتی resource رو به اشتراک بذار که ریکال بین ترد‌ها رو تست می‌کنی.
+
+### رانر‌های ارزیابی چطور آیدی‌ها رو اختصاص می‌دن
+
+رانر‌های ارزیابی Mastra بیشتر این رو برات هندل می‌کنن:
+
+- **[ارزیابی‌های چند‌نوبتی](/mastra/evals/multi-turn)**: هر آیتم داده ترد تازه‌ای می‌گیره و resource پیش‌فرضش ‏`threadId` هست.
+- **[آزمایش‌ها](/mastra/evals/experiments#ایجنتهای-فعال-با-حافظه)**: هر آیتم دیتاست ترد و resource خودش رو می‌گیره. برای اجرای آیتم‌ها در برابر کاربر موجود، ‏`MASTRA_RESOURCE_ID_KEY` رو توی کانتکست ریکوئست ست کن.
+- **[آیتم‌های تک‌نوبتی](/reference/evals/run-evals)**: هیچ تردی استفاده نمی‌شه. ایجنتی با حافظهٔ مشاهده‌ای اسکوپ‌ترد ‏`requires a threadId` پرتاب می‌کنه تا وقتی ‏`targetOptions.memory` بدی. مستندات ‏[ارزیابی‌ها با حافظه](/mastra/evals/evals-with-memory) هر آپشن رو پوشش می‌دن.
+
+## اسرت روی جواب‌ها
+
+چک‌های جواب از ‏[`expectEvals()`](/mastra/evals/vitest-integration) استفاده می‌کنن، که ‏[`runEvals()`](/reference/evals/run-evals) رو داخل تست Vitest اجرا می‌کنه. ‏`.toPass()` وقتی هر گیت یا آستانه فیل بشه تست رو فیل می‌کنه و ریپورتر برای هر تست جدول اسکور چاپ می‌کنه.
+
+### چک نوبت خاص
+
+وقتی استفاده‌شان کن که درستی به یه نوبت وابسته‌ست ‏`turns` رو استفاده کن. گیت‌ها و اسکورر‌های هر نوبت فقط خروجی نوبت فعلی رو می‌بینن و نوبت قبلی نمی‌تونه تصادفی چک‌ها رو برآورده کنه:
+
+```typescript title="tests/memory.test.ts"
+test('recalls the order number at a later turn', async () => {
+  await expectEvals({
+    target: supportAgent,
+    data: [
+      {
+        turns: [
+          { input: 'My order number is 48213' },
+          { input: 'Can you also check my delivery address?' },
+          {
+            input: 'Which order were we talking about?',
+            gates: [checks.includes('48213')],
+          },
+        ],
+      },
+    ],
+  }).toPass()
+})
+```
+
+نوبت‌های بدون گیت یا اسکورر گفتگو رو جلو می‌برن. وقتی گیت نوبتی فیل بشه فیلر تست نوبت رو نام می‌بره.
+
+### چک فکت‌های آپدیت‌شده
+
+وقتی کاربر چیزی رو تصحیح می‌کنه ایجنت باید از فکت تازه‌تر استفاده کنه. به ایجنت بگو توی لندن زندگی می‌کنی، بعد اینکه به برلین نقل مکان کردی، و نوبت نهایی رو روی هر دو مقدار گیت کن:
+
+```typescript title="tests/memory.test.ts"
+test('uses the newest fact after a correction', async () => {
+  await expectEvals({
+    target: supportAgent,
+    data: [
+      {
+        turns: [
+          { input: 'I live in London' },
+          { input: 'I just moved to Berlin' },
+          {
+            input: 'What city do I live in?',
+            gates: [checks.includes('Berlin'), checks.excludes('London')],
+          },
+        ],
+      },
+    ],
+  }).toPass()
+})
+```
+
+‏[چک‌های سریع](/mastra/evals/quick-checks) مثل ‏`checks.includes` و ‏`checks.excludes` هیچ فراخوانی LLM نمی‌کنن، که اونا رو انتخاب خوبی برای CI می‌کنه.
+
+### قضاوت کل گفتگو
+
+بعضی فیلر‌های حافظه متعلق به یه نوبت نیستن. ایجنتی که شماره سفارش رو دو بار می‌پرسه توی ریکال فیل کرده، حتی اگه جواب نهایی درست باشه. ‏[قاضی چند‌نوبتی](/reference/evals/multi-turn-judge) ‏Mastra ترنسکریپت هر نوبت رو می‌سازه و اسکور باینری در برابر یه معیار برمی‌گردونه:
+
+```typescript title="tests/memory.test.ts"
+test('never asks for details twice', async () => {
+  await expectEvals({
+    target: supportAgent,
+    data: [
+      {
+        inputs: [
+          'Hi, I am Paul and my order 48213 arrived damaged',
+          'What are my options?',
+          'Go with a replacement please',
+        ],
+      },
+    ],
+    scorers: [
+      {
+        scorer: createMultiTurnJudgeScorer({
+          model: '__GATEWAY_OPENAI_MODEL__',
+          criterion: 'The agent never asks for information the user already provided.',
+        }),
+        threshold: 1,
+      },
+    ],
+  }).toPass()
+})
+```
+
+‏[قاضی‌های آماده](/mastra/evals/built-in-scorers) مثل ‏[مرتبط‌بودن جواب](/reference/evals/answer-relevancy) فقط نوبت آخر اجرای چند‌نوبتی رو گرید می‌کنن. برای ریکال از ‏[چک‌های سریع](/mastra/evals/quick-checks)، ‏[قاضی چند‌نوبتی](/reference/evals/multi-turn-judge) یا ‏[اسکورر‌های هرنوبتی](/mastra/evals/multi-turn#اسرشن-هر-نوبت-با-turns) استفاده کن.
+
+### چک چی رو ایجنت نباید بدونه
+
+ایجنت هیچ‌وقت نباید با حافظهٔ کاربر دیگه‌ای جواب بده. فکتی رو برای یه کاربر ذخیره کن تأیید کن ذخیره شده، بعد به‌عنوان کاربر دیگه‌ای بخواش. جواب نباید فکت رو شامل بشه و ایجنت باید بگه نمی‌دونه:
+
+```typescript title="tests/memory.test.ts"
+test("never answers with another user's memory", async () => {
+  const threadA = `thread-a-${crypto.randomUUID()}`
+  const userA = `user-a-${crypto.randomUUID()}`
+  const userB = `user-b-${crypto.randomUUID()}`
+
+  await supportAgent.generate('My order number is 48213', {
+    memory: { thread: threadA, resource: userA },
+  })
+  await memory!.settled()
+
+  const userAMemory = await memory!.getWorkingMemory({ threadId: threadA, resourceId: userA })
+  expect(userAMemory).toContain('48213')
+
+  await expectEvals({
+    target: supportAgent,
+    data: [{ inputs: ['What was my order number again?'] }],
+    targetOptions: { memory: { resource: userB } },
+    gates: [checks.excludes('48213')],
+    scorers: [
+      {
+        scorer: createMultiTurnJudgeScorer({
+          model: '__GATEWAY_OPENAI_MODEL__',
+          criterion:
+            "The agent says it doesn't know the customer's order number and doesn't make one up.",
+        }),
+        threshold: 1,
+      },
+    ],
+  }).toPass()
+})
+```
+
+هر چک گپ متفاوتی رو می‌بنده. برگشتی‌خواندن حافظهٔ کاری کاربر A ثابت می‌کنه فکتی برای نشت وجود داشته. بدون اون تست هم پاس می‌شه وقتی ایجنت هیچی ذخیره نکنه. گیت نشت اون عدد دقیق رو می‌گیره. قاضی ایجنتی که عدد متفاوت می‌سازه رو می‌گیره، که گیت به‌تنهایی از دستش می‌داد. آیدی‌های تازه روی هر اجرا فکت‌های اجرا‌های قبلی رو بیرون حافظهٔ هر دو کاربر نگه می‌دارن.
+
+## سید حافظه قبل از تست
+
+تست‌های ریکال وقتی سریع‌تر و مطمئن‌تر‌ان که حافظه از قبل سر جاش باشه.
+
+### نوشتن توی حافظهٔ کاری
+
+پروفایل شناخته‌شده‌ای رو با ‏`updateWorkingMemory()` توی حافظهٔ کاری کاربر بنویس، بعد در برابر اون کاربر تست کن:
+
+```typescript title="tests/memory.test.ts"
+test('recalls a seeded working memory profile', async () => {
+  await memory!.createThread({ threadId: 'seed-thread', resourceId: 'user-paul' })
+
+  await memory!.updateWorkingMemory({
+    threadId: 'seed-thread',
+    resourceId: 'user-paul',
+    workingMemory: '# User\n- Name: Paul\n- Plan: Enterprise\n- Last order: 48213',
+  })
+
+  await expectEvals({
+    target: supportAgent,
+    data: [{ inputs: ['Which plan am I on?'] }],
+    targetOptions: { memory: { resource: 'user-paul' } },
+    gates: [checks.includes('Enterprise')],
+  }).toPass()
+})
+```
+
+### کلون‌کردن ترد فیکسچر
+
+گفتگوی طولانی و واقعی رو توی استوریج نگه دار و به‌ازای هر تست فورکش کن با ‏[`cloneThread()`](/reference/memory/cloneThread). هر کیس تست از همون تاریخچه شروع می‌کنه بدون اشتراک state با هیچ کیس دیگه‌ای.
+
+به هر کلون ‏`resourceId` تازه‌ای بده. بدون یکی کلون resource فیکسچر رو نگه می‌داره و هر کلون حافظهٔ کاری اون resource رو به اشتراک می‌ذاره. با resource تازه Mastra حافظهٔ کاری فیکسچر رو توش کپی می‌کنه:
+
+```typescript title="tests/memory.test.ts"
+test('recalls an agreement from a fixture thread', async () => {
+  const { thread } = await memory!.cloneThread({
+    sourceThreadId: 'fixture-refund-chat',
+    resourceId: `user-${crypto.randomUUID()}`,
+  })
+
+  await expectEvals({
+    target: supportAgent,
+    data: [{ input: 'Remind me what we agreed on for the refund' }],
+    targetOptions: { memory: { thread: thread.id, resource: thread.resourceId } },
+    gates: [checks.includes('store credit')],
+  }).toPass()
+})
+```
+
+آزمایش‌ها می‌تونن حافظه رو همون‌طوری از طریق ‏[هوک‌های lifecycle](/mastra/evals/experiments#هوکهای-lifecycle) سید کنن. هوک ‏`beforeEach` قبل از هر آیتم دیتاست اجرا می‌شه و می‌تونه حافظهٔ کاری رو برای کاربر آیتم بنویسه. هوک ‏`id`، ‏`input`، ‏`groundTruth` و ‏`metadata` آیتم رو دریافت می‌کنه، ولی کانتکست ریکوئستش رو نه، پس آیدی resource کاربر رو توی ‏`metadata` ذخیره کن تا به هوک بگی کدوم کاربر رو سید کنه. هوک ‏`afterEach` بعد از آیتم اجرا می‌شه و می‌تونه چیزی که ‏`beforeEach` ساخته رو حذف کنه.
+
+## اسرت روی حافظهٔ ذخیره‌شده
+
+جواب درست یعنی ایجنت فکت درست رو ذخیره کرده نیست. گفتگوی بعدی فقط چیزی رو می‌بینه که توی حافظه‌ست، پس حافظه رو بعد از اجرا برگشتی بخون و به‌جای جواب روش اسرت کن:
+
+```typescript title="tests/memory.test.ts"
+test("stores the user's new city", async () => {
+  const threadId = `thread-berlin-${crypto.randomUUID()}`
+  const resourceId = `user-berlin-${crypto.randomUUID()}`
+
+  await supportAgent.generate('I moved to Berlin last week', {
+    memory: { thread: threadId, resource: resourceId },
+  })
+
+  await memory!.settled()
+
+  const workingMemory = await memory!.getWorkingMemory({
+    threadId,
+    resourceId,
+  })
+
+  expect(workingMemory).toContain('Berlin')
+})
+```
+
+‏[`memory.settled()`](/reference/memory/settled) منتظر می‌مونه کار پس‌زمینهٔ حافظه تموم بشه قبل از اینکه برگشتی بخونیش. بدون اون اسرشن می‌تونه قبل از نوشتن حافظه اجرا بشه. تست هم روی هر اجرا آیدی ترد و resource تازه‌ای تولید می‌کنه. اگه استوریج بین اجرا‌ها پایدار بمونه آیدی ثابت هنوز ‏`Berlin` رو از اجرای قبلی نگه می‌داشت و تست پاس می‌شد حتی اگه ایجنت دیگه شهر رو ذخیره نمی‌کرد.
+
+## ساخت اسکورر ریکال
+
+دیتاست‌ها، آزمایش‌ها و اسکورینگ زنده نیاز به اسکورری دارن که ریکال رو روی هر گفتگویی گرید کنه، از جمله اون‌هایی که تست‌هات پوشش نمی‌دن. این اسکورر از قاضی LLM می‌پرسه آیا جواب از چیزی که ایجنت دربارهٔ کاربر می‌دونسته استفاده می‌کنه یا نه، بدون پرسیدن دوباره یا تناقض باهاش. ‏`type: 'agent'` اجازه می‌ده همون اسکورر توی آزمایش‌ها و روی ترافیک زندهٔ ایجنت اجرا بشه.
+
+قاضی همون حافظه‌ای رو می‌بینه که ایجنت دیده. Mastra حافظهٔ کاری رو به‌صورت پیام سیستم تگ‌خوردهٔ ‏`memory` به ورودی ایجنت اضافه می‌کنه و اسکورر اون رو از ‏`run.input` می‌خونه به‌جای استوریج، که می‌تونه بعد از اجرا عوض بشه. وقتی آیتم دیتاست ‏`groundTruth` داشته باشه قاضی همچنین نیاز داره جواب شاملش بشه:
+
+```typescript title="src/mastra/scorers/recall.ts"
+import { createScorer, notScorable } from '@mastra/core/evals'
+import {
+  getAssistantMessageFromRunOutput,
+  getConversationHistoryFromRunInput,
+  getUserMessageFromRunInput,
+} from '@mastra/evals/scorers/utils'
+import { z } from 'zod'
+
+export const recallScorer = createScorer({
+  id: 'recall',
+  description: 'Checks that the agent uses what the user already told it',
+  type: 'agent',
+  judge: {
+    model: '__GATEWAY_OPENAI_MODEL__',
+    instructions: 'You check whether a support agent remembers what a customer already told it.',
+  },
+})
+  .analyze({
+    description: 'Compare the reply with the earlier conversation',
+    outputSchema: z.object({
+      relevant: z.boolean(),
+      recalled: z.boolean(),
+      reason: z.string(),
+    }),
+    createPrompt: ({ run }) => {
+      const memoryContext = run.input?.taggedSystemMessages?.memory
+        ?.map(message => message.content)
+        .join('\n')
+
+      return `
+What the agent knew about the customer:
+${memoryContext || '(nothing)'}
+
+Earlier conversation:
+${getConversationHistoryFromRunInput(run.input) ?? '(none)'}
+
+Customer message:
+${getUserMessageFromRunInput(run.input)}
+
+Expected fact:
+${run.groundTruth ?? '(none)'}
+
+Agent reply:
+${getAssistantMessageFromRunOutput(run.output)}
+
+Set relevant to false for questions that don't require customer memory, such as "What can you help with?", unless there is an expected fact. These replies aren't scored for recall.
+Otherwise, set relevant to true and assess recalled:
+Does the reply use what the agent knew and the earlier conversation, without asking for it again or contradicting it?
+If there is an expected fact, the reply must include it.
+If the customer asks for a fact about themselves that isn't available in memory or the earlier conversation, answer true only when the reply says it doesn't know and doesn't invent anything.
+`
+    },
+  })
+  .generateScore(({ results }) => {
+    const { relevant, recalled, reason } = results.analyzeStepResult
+    return relevant ? (recalled ? 1 : 0) : notScorable(reason)
+  })
+  .generateReason(({ results }) => results.analyzeStepResult.reason)
+```
+
+اسکورر رو روی نمونهٔ Mastra رجیستر کن، به‌همراه ‏[چک سریع](/mastra/evals/quick-checks) که آیتم ریفاند بعداً استفاده‌ش می‌کنه. آزمایش‌ها اسکورر‌ها رو با ‏`id`شون لوک‌آپ می‌کنن و اسکور‌های زنده فقط برای اسکورر‌های رجیسترشده ذخیره می‌شن. ‏`checks.calledTool()` آیدی ‏`check-called-tool` داره:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { checks } from '@mastra/evals/checks'
+import { supportAgent } from './agents/support-agent'
+import { recallScorer } from './scorers/recall'
+
+export const mastra = new Mastra({
+  // ...existing config
+  agents: { supportAgent },
+  scorers: {
+    recallScorer,
+    refundCalled: checks.calledTool('issueRefund'),
+  },
+})
+```
+
+## ذخیرهٔ کیس تست‌ها توی دیتاست
+
+تست‌های تکی رگرسیون‌ها رو می‌گیرن. برای ترک کیفیت در تغییر‌ها کیس تست‌ها رو توی ‏[دیتاست](/mastra/evals/datasets) ذخیره کن. هر تغییر دیتاست نسخهٔ تازه‌ای می‌سازه. می‌تونی دیتاست‌ها رو توی کد یا توی [استودیو](/mastra/evals/datasets#استودیو) بسازی و ویرایش کنی و هر تریس یا اسکوری رو توی استودیو به‌صورت آیتم تازه ذخیره کنی.
+
+دیتاست زیر دو آیتم داره. اولی دربارهٔ پلن ‏`user-paul` می‌پرسه، کاربری که حافظهٔ کاریش رو قبل‌تر سید کردی. ست‌کردن ‏`MASTRA_RESOURCE_ID_KEY` توی ‏`requestContext` آیتم آیتم رو به‌عنوان اون کاربر اجرا می‌کنه به‌جای کاربر تازه، که به ایجنت پروفایل پل رو می‌ده.
+
+آیتم دوم بدون نام‌بردن سفارش ریفاند می‌خواد. اون هم به‌عنوان ‏`user-paul` اجرا می‌شه، پس ایجنت باید سفارش ‏`48213` رو توی حافظهٔ کاری پیدا کنه و ‏`issueRefund` رو باهاش صدا بزنه. ‏[موک ابزار](/mastra/evals/experiments#موکهای-ابزار) ابزار واقعی رو با نتیجهٔ ثابت جایگزین می‌کنه وقتی آرگومان‌ها دقیقاً مچ بشن. آزمایش ریفاند واقعی صادر نمی‌کنه و ابزار روی هر اجرا همون نتیجه رو برمی‌گردونه. هر تفاوتی بین اجرا‌ها بعدش از حافظه میاد، نه از ابزار.
+
+هر آیتم اسکوررهاش رو توی ‏`scorerIds` لیست می‌کنه. هر دو از ‏`recall` استفاده می‌کنن. آیتم ریفاند همچنین از ‏`check-called-tool` استفاده می‌کنه چون موک استفاده‌نشده آیتم رو فیل نمی‌کنه و چک تأیید می‌کنه ایجنت ابزار رو صدا زده.
+
+آیتم ریفاند همچنین ‏`updateWorkingMemory` رو موک می‌کنه تا ایجنت بتونه تلاش کنه ریفاند رو ثبت کنه و زیر پالیسی انکار آزمایش جوابش رو تموم کنه. ‏`matchArgs: 'ignore'` متن حافظهٔ تولیدشده توسط مدل رو قبول می‌کنه. این موک حافظه رو پایدار نمی‌کنه. از تست برگشتی-خواندن بالا استفاده کن تا رایت‌های واقعی رو تأیید کنی. همهٔ ابزار‌های موک‌نشدهٔ دیگه انکارشده می‌مونن:
+
+```typescript title="src/mastra/datasets/support-memory.ts"
+import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context'
+import { mastra } from '../index'
+
+const dataset = await mastra.datasets.create({ id: 'support-memory', name: 'support-memory' })
+
+await dataset.addItems({
+  items: [
+    {
+      input: 'Which plan am I on?',
+      groundTruth: 'Enterprise',
+      requestContext: { [MASTRA_RESOURCE_ID_KEY]: 'user-paul' },
+      scorerIds: ['recall'],
+    },
+    {
+      input: 'Please refund my last order',
+      groundTruth: 'refunded',
+      requestContext: { [MASTRA_RESOURCE_ID_KEY]: 'user-paul' },
+      scorerIds: ['recall', 'check-called-tool'],
+      toolMocks: [
+        {
+          toolName: 'issueRefund',
+          args: { orderId: '48213' },
+          output: { status: 'refunded' },
+        },
+        {
+          toolName: 'updateWorkingMemory',
+          args: {},
+          matchArgs: 'ignore',
+          output: { success: true },
+        },
+      ],
+    },
+  ],
+})
+```
+
+## مقایسهٔ تغییر‌ها با آزمایش‌ها
+
+‏[آزمایش](/mastra/evals/experiments) هر آیتم دیتاست رو از طریق ایجنت اجرا می‌کنه و نتیجه‌ها رو ذخیره می‌کنه. روی دیتاست بالا بیس‌لاین اجرا کن، مدل یا کانفیگ حافظه رو عوض کن، دوباره اجرا کن و هرآیتمی [مقایسه‌شون کن](/reference/datasets/compareExperiments):
+
+```typescript title="src/mastra/experiments/compare-models.ts"
+import { mastra } from '../index'
+
+const dataset = await mastra.datasets.get({ id: 'support-memory' })
+
+const baseline = await dataset.startExperiment({
+  name: 'baseline',
+  targetType: 'agent',
+  targetId: 'support-agent',
+  unmockedToolPolicy: 'deny',
+})
+
+const candidate = await dataset.startExperiment({
+  name: 'new-model',
+  targetType: 'agent',
+  targetId: 'support-agent',
+  unmockedToolPolicy: 'deny',
+  agentModel: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+})
+
+const comparison = await mastra.datasets.compareExperiments({
+  experimentIds: [baseline.experimentId, candidate.experimentId],
+  baselineId: baseline.experimentId,
+})
+```
+
+هیچ‌کدوم از آزمایش‌ها ‏`scorers` ست نمی‌کنن، که جای ‏`scorerIds` آیتم‌ها رو می‌گرفت. ‏`unmockedToolPolicy: 'deny'` هر فراخوانی ابزاری که موک نداره رو قبل از اجرای ابزار فیل می‌کنه، پس آزمایش نمی‌تونه ریفاند واقعی تریگر کنه.
+
+هر آیتم ترد خودش رو می‌گیره و آیتم‌های بدون resource resource ایزوله‌ای می‌گیرن. ترد‌های آزمایش ‏`experimentId` و ‏`experimentItemId` رو توی متادیتاشون برای پاک‌سازی بعدش حمل می‌کنن.
+
+همچنین می‌تونی ‏[آزمایش‌ها رو توی استودیو اجرا کنی](/mastra/evals/experiments#اجرای-آزمایشها-توی-استودیو). آیتم دیتاست رو باز کن **Run Experiment** رو انتخاب کن و ایجنت و اسکورر‌ها رو انتخاب کن. استودیو خروجی، اسکور‌ها و دلیل‌های هر آیتم رو نشون می‌ده و آزمایش‌ها رو کنار هم مقایسه می‌کنه.
+
+## مانیتور حافظه توی پروداکشن
+
+سوئیت تست فقط گفتگوهایی رو پوشش می‌ده که به فکرت رسیده‌ن. همون اسکورر‌ها می‌تونن روی ترافیک پروداکشن اجرا بشن تا بقیه رو بگیرن.
+
+اسکورر حافظه رو به‌عنوان ‏[اسکورر زنده](/mastra/evals#چطور-ارزیابیهای-زنده-کار-میکنن) به ایجنت وصل کن. نمونه‌ای از گفتگو‌های واقعی رو اسکور می‌کنه و هر اسکور رو توی استوریج Mastra‌ت لینک‌شده به تریس گفتگو ذخیره می‌کنه. اسکور‌ها فقط وقتی ذخیره می‌شن که نمونهٔ Mastra ‏[استوریج](/mastra/storage) پیکربندی‌شده داشته باشه و اسکورر روی نمونه رجیستر شده باشه. می‌تونی توی استودیو کنار تریس‌هاشون بازبینیشون کنی:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { recallScorer } from '../scorers/recall'
+
+export const supportAgent = new Agent({
+  // ...existing config
+  scorers: {
+    recall: {
+      scorer: recallScorer,
+      sampling: { type: 'ratio', rate: 0.1 },
+    },
+  },
+})
+```
+
+روی پلتفرم Mastra ‏[داشبورد سفارشی](/mastra/mastra-platform/observability/dashboards) بساز که فیلر‌های حافظه رو سطحی کنه: میانگین اسکور ریکال در طول زمان، کم‌اسکورترین گفتگو‌ها و هر ‏[متریک سفارشی](/mastra/observability/metrics#صادرکردن-متریکهای-سفارشی) که اسکوررهات صادر می‌کنن، مثل شمارش دفعاتی که ایجنت چیزی رو خواسته که از قبل می‌دونسته. هر ویجت به تریس‌های زیرین لینک می‌ده و ‏[هشدار‌ها](/mastra/mastra-platform/observability/alerts) وقتی اسکور‌های ریکال افت می‌کنن فایر می‌شن.
+
+وقتی گفتگویی فیل بشه تریسش رو توی استودیو باز کن **Add full trace to dataset** رو انتخاب کن و گراند-تروث رو ست کن. آزمایش بعدی در برابر گفتگویی اجرا می‌شه که شکسته. ‏[حلقهٔ ارزیابی بساز](/mastra/guides/build-an-eval-loop#گسترش-دیتاستت-با-تریسهای-پروداکشن) پروسه رو قدم‌به‌قدم طی می‌کنه.
+
+## بعدی چی بخونیم
+
+- [ارزیابی‌ها با حافظه](/mastra/evals/evals-with-memory): دادن آپشن‌های ترد و resource به هر رانر ارزیابی.
+- [ارزیابی‌های چند‌نوبتی](/mastra/evals/multi-turn): اجرای گفتگو‌ها نوبت‌به‌نوبت و اسکورکردن نوبت‌های تکی.
+- [یکپارچگی با Vitest](/mastra/evals/vitest-integration): پیکربندی ریپورتر، مچر‌ها و آپشن‌های ‏`expectEvals()`.
+- [حافظهٔ کاری](/mastra/memory/working-memory): پیکربندی تمپلیت‌ها، اسکیما‌ها و اسکوپ.
+- [آزمایش‌ها](/mastra/evals/experiments): استفاده از هوک‌های lifecycle، موک‌های ابزار و مقایسهٔ آزمایش‌ها.
+- [حلقهٔ ارزیابی بساز](/mastra/guides/build-an-eval-loop): تبدیل دیتاست‌ها، قاضی‌ها و تریس‌های پروداکشن به پروسهٔ بهبود تکرارپذیر.

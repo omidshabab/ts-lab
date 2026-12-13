@@ -1,0 +1,204 @@
+---
+title: ایجنت‌ها و ابزار‌ها — Agents and Tools
+description: از استپ‌های ورک‌فلو ایجنت‌ها و ابزار‌های Mastra رو صدا بزن، مستقیم با createStep ترکیب‌شون کن و بین تابع‌های execute و ترکیب تایپ‌دار استپ انتخاب کن.
+---
+
+استپ‌های ورک‌فلو می‌تونن ایجنت‌ها رو برای استفاده از استدلال LLM صدا بزنن یا ابزار‌ها رو برای منطق تایپ‌سیف. یا می‌تونی از داخل تابع `execute()` یه استپ فراخوانی‌شون کنی یا مستقیم به‌صورت استپ با `createStep()` ترکیب‌شون کنی.
+
+## استفاده از ایجنت‌ها در ورک‌فلو‌ها
+
+وقتی نیاز به استدلال، تولید زبان یا بقیهٔ تسک‌های مبتنی بر LLM داری از ایجنت‌ها توی استپ‌های ورک‌فلو استفاده کن. از داخل تابع `execute()` یه استپ صدا بزن تا کنترل بیشتری روی فراخوانی ایجنت داشته باشی (مثلاً ترک تاریخچهٔ پیام یا برگردوندن خروجی ساختاریافته). وقتی نیازی نداری چطور ایجنت فراخوانی می‌شه رو تغییر بدی، ایجنت‌ها رو به‌صورت استپ ترکیب کن.
+
+### صدازدن ایجنت‌ها
+
+ایجنت‌ها رو داخل تابع `execute()` یه استپ با `.generate()` یا `.stream()` صدا بزن. این بهت اجازه می‌ده فراخوانی ایجنت رو تغییر بدی و جواب رو هندل کنی قبل از دادن به استپ بعدی.
+
+```typescript {8-16} title="src/mastra/workflows/test-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+
+const step1 = createStep({
+  execute: async ({ inputData, mastra }) => {
+    const { message } = inputData
+
+    const testAgent = mastra.getAgentById('test-agent')
+    const response = await testAgent.generate(
+      `Convert this message into bullet points: ${message}`,
+      {
+        memory: {
+          thread: 'user-123',
+          resource: 'test-123',
+        },
+      },
+    )
+
+    return {
+      list: response.text,
+    }
+  },
+})
+```
+
+### ایجنت‌ها به‌عنوان استپ
+
+وقتی نیازی نداری فراخوانی ایجنت رو تغییر بدی، یه ایجنت رو با `createStep()` به‌صورت استپ ترکیب کن. از `.map()` استفاده کن تا خروجی استپ قبلی رو به یه `prompt` تبدیل کنی که ایجنت بتونه استفاده کنه.
+
+```typescript {1,3,6-11} title="src/mastra/workflows/test-workflow.ts"
+import { testAgent } from '../agents/test-agent'
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+const step1 = createStep(testAgent)
+
+export const testWorkflow = createWorkflow({})
+  .map(async ({ inputData }) => {
+    const { message } = inputData
+    return {
+      prompt: `Convert this message into bullet points: ${message}`,
+    }
+  })
+  .then(step1)
+  .then(step2)
+  .commit()
+```
+
+برای اطلاعات بیشتر [مپینگ دادهٔ ورودی](/mastra/workflows/control-flow#input-data-mapping) رو ببین.
+
+وقتی آپشن `structuredOutput` داده نشه، ایجنت‌های Mastra از یه اسکیمای پیش‌فرض استفاده می‌کنن که یه رشتهٔ `prompt` به‌عنوان ورودی انتظار داره و یه رشتهٔ `text` به‌عنوان خروجی برمی‌گردونه:
+
+```typescript oxfmt:false
+{
+  inputSchema: {
+    prompt: string
+  },
+  outputSchema: {
+    text: string
+  }
+}
+```
+
+### ایجنت‌ها با خروجی ساختاریافته
+
+وقتی نیاز داری ایجنت به‌جای متن ساده دادهٔ ساختاریافته برگردونه، آپشن `structuredOutput` رو به `createStep()` بده. اسکیمای خروجی استپ با اسکیمایی که می‌دی مچ می‌شه و زنجیره‌زنی تایپ‌سیف به استپ‌های بعدی رو ممکن می‌کنه.
+
+```typescript {11} title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const articleSchema = z.object({
+  title: z.string(),
+  summary: z.string(),
+  tags: z.array(z.string()),
+})
+
+const agentStep = createStep(testAgent, {
+  structuredOutput: { schema: articleSchema },
+})
+
+// Next step receives typed structured data
+const processStep = createStep({
+  id: 'process',
+  inputSchema: articleSchema, // Matches agent's outputSchema
+  outputSchema: z.object({ tagCount: z.number() }),
+  execute: async ({ inputData }) => ({
+    tagCount: inputData.tags.length, // Fully typed
+  }),
+})
+
+export const testWorkflow = createWorkflow({})
+  .map(async ({ inputData }) => ({
+    prompt: `Generate an article about: ${inputData.topic}`,
+  }))
+  .then(agentStep)
+  .then(processStep)
+  .commit()
+```
+
+آپشن `structuredOutput.schema` هر Standard JSON Schema رو قبول می‌کنه. ایجنت خروجی‌ای مطابق این اسکیما تولید می‌کنه و `outputSchema` استپ خودکار ست می‌شه تا مچ بشه. برای آپشن‌های بیشتر مثل استراتژی‌های مدیریت خطا و استریم با خروجی ساختاریافته، [خروجی ساختاریافته](/mastra/agents/structured-output) رو ببین.
+
+### میان‌بر `.agent()`
+
+یه ایجنت رو مستقیم با `.agent()` اضافه کن به‌جای اینکه توی `createStep()` رپش کنی. همون آپشن‌های `createStep(agent, options)` رو قبول می‌کنه، به‌علاوهٔ یه رشتهٔ آیدی ایجنت به‌جای نمونه:
+
+```typescript {9} title="src/mastra/workflows/test-workflow.ts"
+import { testAgent } from '../agents/test-agent'
+import { createWorkflow } from '@mastra/core/workflows'
+
+export const testWorkflow = createWorkflow({})
+  .map(async ({ inputData }) => ({
+    prompt: `Generate an article about: ${inputData.topic}`,
+  }))
+  .agent(testAgent, { structuredOutput: { schema: articleSchema } })
+  .commit()
+```
+
+`.agent()` یه ورودی اعلانی (declarative) توی گراف ورک‌فلو ثبت می‌کنه به‌جای یه استپ نامرئی (opaque)، پس ورک‌فلوهایی که این‌طوری ساخته می‌شن می‌تونن به‌صورت [ورک‌فلو‌های داینامیک](/mastra/workflows/dynamic-workflows) پایدار بشن. برای همهٔ پارامتر‌ها [Workflow.agent()](/reference/workflows/workflow-methods/agent) رو ببین.
+
+## استفاده از ابزار‌ها در ورک‌فلو‌ها
+
+برای استفاده از منطق ابزار‌های موجود، ابزار‌ها رو توی استپ‌های ورک‌فلو استفاده کن. وقتی نیاز داری کانتکست آماده کنی یا جواب‌ها رو پردازش کنی از داخل تابع `.execute()` یه استپ صداشون بزن. وقتی نیازی نداری چطور ابزار استفاده می‌شه رو تغییر بدی، ابزار‌ها رو به‌صورت استپ ترکیب کن.
+
+### صدازدن ابزار‌ها
+
+ابزار‌ها رو داخل تابع `.execute()` یه استپ صدا بزن. کنترل بیشتری روی کانتکست ورودی ابزار می‌گیری، یا جوابش رو پردازش می‌کنی قبل از دادن به استپ بعدی.
+
+```typescript title="src/mastra/workflows/test-workflow.ts"
+import { testTool } from '../tools/test-tool'
+import { isValidationError } from '@mastra/core/tools'
+import { createStep } from '@mastra/core/workflows'
+
+const step2 = createStep({
+  execute: async ({ inputData, requestContext }) => {
+    const { text } = inputData
+
+    const response = await testTool.execute?.({ text }, { requestContext })
+
+    if (!response || isValidationError(response)) {
+      throw new Error('testTool did not return a result')
+    }
+
+    return {
+      emphasized: response.emphasized,
+    }
+  },
+})
+```
+
+### ابزار‌ها به‌عنوان استپ
+
+وقتی خروجی استپ قبلی با کانتکست ورودی ابزار مچ می‌شه، یه ابزار رو با `createStep()` به‌صورت استپ ترکیب کن. اگه مچ نمی‌شن می‌تونی از `.map()` استفاده کنی تا خروجی استپ قبلی رو تبدیل کنی.
+
+```typescript {1,4,8-13} title="src/mastra/workflows/test-workflow.ts"
+import { testTool } from '../tools/test-tool'
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+
+const step2 = createStep(testTool)
+
+export const testWorkflow = createWorkflow({})
+  .then(step1)
+  .map(async ({ inputData }) => {
+    const { formatted } = inputData
+    return {
+      text: formatted,
+    }
+  })
+  .then(step2)
+  .commit()
+```
+
+برای اطلاعات بیشتر [مپینگ دادهٔ ورودی](/mastra/workflows/control-flow#input-data-mapping) رو ببین.
+
+### میان‌بر `.tool()`
+
+یه ابزار رو مستقیم با `.tool()` اضافه کن به‌جای اینکه توی `createStep()` رپش کنی. یه نمونهٔ ابزار یا یه رشتهٔ آیدی ابزار رجیسترشده رو قبول می‌کنه، به‌علاوهٔ `retries` و `metadata` سطح استپ:
+
+```typescript {6} title="src/mastra/workflows/test-workflow.ts"
+import { testTool } from '../tools/test-tool'
+import { createWorkflow } from '@mastra/core/workflows'
+
+export const testWorkflow = createWorkflow({}).then(step1).tool(testTool).commit()
+```
+
+مثل `.agent()`، میان‌بر `.tool()` یه ورودی اعلانی ثبت می‌کنه، پس ورک‌فلو می‌تونه به‌صورت یه [ورک‌فلو داینامیک](/mastra/workflows/dynamic-workflows) پایدار بشه. برای همهٔ پارامتر‌ها [Workflow.tool()](/reference/workflows/workflow-methods/tool) رو ببین.
+
+## مرتبط
+
+- [استفاده از ایجنت‌ها](/mastra/agents)
+- [نمای کلی MCP](/mastra/connections/mcp)

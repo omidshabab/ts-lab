@@ -1,0 +1,262 @@
+---
+title: ارزیابی چند‌نوبتی — Multi-turn Evals
+description: ایجنت‌های Mastra رو در گفتگو‌های چند‌نوبتی ارزیابی کن با فرستادن ورودی‌های پشت سر هم روی یه ترد حافظه و اسکورکردن نوبت‌های تکی یا کل تبادل.
+---
+
+ارزیابی‌های چند‌نوبتی رفتار ایجنت رو در یه گفتگو تست می‌کنن. به‌جای ‏`input` تکی، آرایهٔ ‏`inputs` فراهم می‌کنی. هر ورودی به‌صورت پشت سر هم روی همون ترد به ایجنت فرستاده می‌شه و اسکورر‌ها خروجی انباشته از همهٔ نوبت‌ها رو می‌بینن.
+
+## کی از ارزیابی‌های چند‌نوبتی استفاده کنیم
+
+- ایجنت از حافظه استفاده می‌کنه و باید کانتکست نوبت‌های قبلی رو به یاد بیاره
+- ایجنت سؤال‌های پیگیری وابسته به جواب‌های قبلی رو هندل می‌کنه
+- نیاز داری توالی‌های فراخوانی ابزار رو در گفتگو تأیید کنی
+- ایجنت ورک‌فلوی چندمرحله‌ای اجرا می‌کنه (جست‌وجو، تأیید، اجرا)
+
+## شروع سریع
+
+```typescript title="src/evals/conversation-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+import { weatherAgent } from '../agents'
+
+const result = await runEvals({
+  data: [
+    {
+      inputs: [
+        'What is the weather in Brooklyn?',
+        'What about tomorrow?',
+        'Compare the two forecasts.',
+      ],
+    },
+  ],
+  target: weatherAgent,
+  scorers: [checks.calledTool('get_weather', { times: 2 }), checks.includes('Brooklyn')],
+})
+```
+
+هر نوبت ‏`agent.generate()` رو با همون آیدی ترد اجرا می‌کنه. ایجنت تاریخچهٔ کامل گفتگو رو می‌بینه. اسکورر‌ها پیام‌های خروجی انباشته از همهٔ نوبت‌ها رو دریافت می‌کنن.
+
+> **هشدار قاضی‌های LLM آماده یه نوبت رو گرید می‌کنن:** اسکورر‌های آمادهٔ قاضی-LLM (روبریک، مرتبط‌بودن جواب، وفاداری و بقیهٔ لیست‌شده توی [سازگاری اسکورر](#سازگاری-اسکورر)) پیام تکی دستیار رو می‌خونن، پس با ‏`inputs` فقط جواب نوبت آخر رو گرید می‌کنن. برای گریدینگ معنایی در گفتگو از ‏[`createMultiTurnJudgeScorer()`](/reference/evals/multi-turn-judge) استفاده کن، که هر نوبت دستیار رو در برابر یه معیار گرید می‌کنه، یا ‏[`turns[].scorers`](#اسرشن-هر-نوبت-با-turns) هرنوبتی، جایی که هر نوبت خروجی خودش رو گرید می‌کنه.
+
+## حافظه برای ریکال بین‌نوبتی لازمه
+
+ریکال چند‌نوبتی وابسته‌ست به اینکه ایجنت **استور حافظه پیکربندی‌شده** داشته باشه. آیدی ترد مشترک همون چیزی‌ست که به هر نوبت اجازه می‌ده قبلی‌ها رو ببینه، ولی ترد فقط وقتی تاریخچه پایدار می‌کنه که ایجنت حافظه داشته باشه. اگه ایجنت حافظه پیکربندی‌شده نداشته باشه نوبت‌ها هنوز پشت سر هم اجرا می‌شن و خروجی‌هاشون هنوز برای اسکورینگ انباشته می‌شن، ولی ایجنت نوبت‌های قبلی رو به یاد نمیاره (هر ورودی ایزوله اجرا می‌شه). ‏`runEvals` وقتی از ‏`inputs` روی ایجنتی بدون حافظه استفاده کنی هشدار لاگ می‌کنه.
+
+‏`runEvals` هویت گفتگو رو با تولید ‏`threadId` مشترک و تزریق ‏`resourceId` مدیریت می‌کنه. حافظهٔ Mastra پیام‌ها رو بر اساس resource و ترد اسکوپ می‌کنه، پس ریکال نیاز به هر دو مقدار داره. پیش‌فرض مشتق‌کردن resource از ترد تولیدشده هر گفتگو رو ایزوله می‌کنه. ‏`targetOptions.memory.resource` رو بده تا resource رو پین کنی، مثلاً وقتی از حافظهٔ کاربر موجود دوباره استفاده می‌کنی؛ ‏`runEvals` هنوز مالک ترده، پس تو یکی فراهم نمی‌کنی:
+
+```typescript
+await runEvals({
+  target: weatherAgent,
+  data: [{ inputs: ['What is the weather in Brooklyn?', 'What about tomorrow?'] }],
+  scorers: [checks.similarity('weather forecast')],
+  targetOptions: { memory: { resource: 'user-42' } },
+})
+```
+
+برای چطور استور حافظه پیکربندی کنی [حافظه](/mastra/memory) رو ببین.
+
+## چطور کار می‌کنه
+
+وقتی آیتم داده آرایهٔ ‏`inputs` داشته باشه ‏`runEvals`:
+
+1. ترد تازه‌ای (‏`threadId` یکتا) و resource برای گفتگو می‌سازه (‏`targetOptions.memory.resource` داده‌شده توسط کالر حفظ می‌شه)
+1. هر ورودی رو پشت سر هم از طریق ‏`agent.generate()` روی اون ترد می‌فرسته
+1. همهٔ پیام‌های خروجی در نوبت‌ها رو انباشته می‌کنه
+1. خروجی انباشتهٔ کامل رو برای ارزیابی به اسکورر‌ها پاس می‌ده
+
+اسکورر‌ها خروجی کامل گفتگو رو می‌بینن، از جمله هر نوبت.
+
+## سمانتیک اسکورینگ
+
+این جزئیات وقتی اسکورر برای آیتم‌های چند‌نوبتی می‌نویسی مهم‌ان:
+
+- **`run.output` خروجی انباشته از هر نوبتی‌ست.** اسکورر‌های مبتنی بر خروجی: ‏`checks.includes`، ‏`checks.calledTool`، ‏`checks.similarity` و مشابه: کل گفتگو رو ارزیابی می‌کنن. مثلاً ‏`checks.calledTool('get_weather', { times: 2 })` فراخوانی‌ها رو در همهٔ نوبت‌ها می‌شماره.
+- **`run.input` فقط ورودی نوبت اوله.** اسکوررهایی که ورودی رو با خروجی مقایسه می‌کنن (وفاداری، مرتبط‌بودن جواب و بقیهٔ اسکورر‌های LLM ورودی-نسبی) فقط اولین پیام کاربر رو می‌بینن، نه کل گفتگو رو. چک‌های مبتنی بر خروجی رو برای چندنوبتی ترجیح بده، یا اسکوررهایی بساز که ‏`run.output` انباشته رو مستقیم می‌خونن.
+
+### سازگاری اسکورر
+
+خروجی انباشته فقط وقتی کمک می‌کنه که اسکورر همه‌ش رو بخونه:
+
+| اسکورر | با ‏`inputs` چی می‌بینه |
+| - | - |
+| [چک‌های سریع](/mastra/evals/quick-checks): ‏`checks.calledTool`، ‏`checks.includes`، ‏`checks.similarity`، ‏`checks.noToolErrors` و بقیه | کل گفتگو. چک‌های فراخوانی ابزار فراخوانی‌ها رو در هر نوبتی می‌شمرن و چک‌های متنی همهٔ متن دستیار رو جست‌وجو می‌کنن |
+| [اسکورر قاضی چند‌نوبتی](/reference/evals/multi-turn-judge) | هر نوبت دستیار، گریدشده با هم در برابر یه معیار زبان ساده |
+| اسکورر‌های آمادهٔ قاضی-LLM: روبریک، مرتبط‌بودن جواب، شباهت جواب، وفاداری، توهم، بایاس، سمیت، دقت کانتکست، ریکال کانتکست، مرتبط‌بودن کانتکست، حساسیت نویز، هم‌راستایی پرامپت، خلاصه‌سازی | فقط آخرین پیام دستیاری که متن حمل می‌کنه. قاضی‌های ورودی-نسبی همچنین فقط ورودی نوبت اول رو می‌بینن |
+| اسکورر‌های ترجکتوری (`AgentScorerConfig.trajectory`) | وقتی تریس‌ها در دسترس باشن اسپن نوبت آخر، وگرنه فراخوانی‌های ابزار از همهٔ پیام‌های انباشته |
+| اسکورر‌های سفارشی | هرچیزی که خودشون از ‏`run.output` می‌خونن |
+
+### گرید‌کردن کل گفتگو
+
+برای قضاوت هر نوبت با هم، از ‏[`createMultiTurnJudgeScorer()`](/reference/evals/multi-turn-judge) استفاده کن. ترنسکریپتی از هر نوبت دستیار می‌سازه و از مدل قاضی می‌پرسه آیا گفتگو یه معیار زبان ساده رو برآورده می‌کنه یا نه، با اسکور ‏`1` یا `0`:
+
+```typescript title="src/evals/trip-planning-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createMultiTurnJudgeScorer } from '@mastra/evals/scorers/prebuilt'
+import { weatherAgent } from '../agents'
+
+const result = await runEvals({
+  data: [
+    {
+      inputs: [
+        "How's the weather in London?",
+        'And Paris?',
+        'Should I pack an umbrella for London?',
+      ],
+    },
+  ],
+  target: weatherAgent,
+  scorers: [
+    {
+      scorer: createMultiTurnJudgeScorer({
+        model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+        criterion:
+          'The agent provided forecasts for London and Paris, and gave weather-appropriate packing advice.',
+      }),
+      threshold: 1,
+    },
+  ],
+})
+```
+
+برای گریدکردن چیزی که معیار نمی‌تونه بیانش کنه اسکورر خودت رو بنویس که پیام‌های دستیار رو از ‏`run.output` می‌خونه. ‏[`extractAgentResponseMessages()`](/reference/evals/scorer-utils#extractagentresponsemessages) متن هر پیام دستیار رو به ترتیب برمی‌گردونه:
+
+```typescript title="src/evals/conversation-judge.ts"
+import { createScorer } from '@mastra/core/evals'
+import { extractAgentResponseMessages } from '@mastra/evals/scorers/utils'
+import { z } from 'zod'
+
+export const conversationJudge = createScorer({
+  id: 'conversation-judge',
+  name: 'Conversation Judge',
+  description: 'Grades every assistant turn in a conversation against one criterion',
+  type: 'agent',
+  judge: {
+    model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+    instructions: 'You grade multi-turn assistant transcripts against a single criterion.',
+  },
+})
+  .analyze({
+    description: 'Judge the transcript as a whole',
+    outputSchema: z.object({ satisfied: z.boolean(), reason: z.string() }),
+    createPrompt: ({ run }) => {
+      const transcript = extractAgentResponseMessages(run.output)
+        .map((text, index) => `Turn ${index + 1}: ${text}`)
+        .join('\n\n')
+
+      return `Grade this conversation:\n\n${transcript}\n\nCriterion: the assistant keeps the forecast consistent across turns.`
+    },
+  })
+  .generateScore(({ results }) => (results.analyzeStepResult?.satisfied ? 1 : 0))
+  .generateReason(({ results }) => results.analyzeStepResult?.reason ?? '')
+```
+
+مثل هر اسکورر دیگه‌ای به ‏`runEvals` بدهش. برای پایپ‌لاین کامل ‏`createScorer()` ‏[اسکورر‌های سفارشی](/mastra/evals/custom-scorers) رو ببین.
+
+## اسرشن هر نوبت با `turns`
+
+فرم ‏`inputs` خروجی **انباشته** رو به‌صورت کل اسکور می‌کنه، یه اسکور تکی روی خروجی هر نوبت. این می‌تونه فیلر‌های هرنوبتی رو پنهون کنه: چک مبتنی بر خروجی مثل ‏`checks.includes('Brooklyn')` پاس می‌شه اگه _هر_ نوبتی بروکلین رو منشن کنه، حتی وقتی نوبت پیگیری خرابه.
+
+وقتی نیاز داری اسرت کنی که **نوبت خاصی** درست رفتار کرده از ‏`turns` به‌جاش استفاده کن. هر نوبت آبجکتی‌ست با ‏`input` خودش و ‏`gates`/`scorers` اختیاری که **فقط ورودی و خروجی اون نوبت** رو ارزیابی می‌کنن:
+
+```typescript title="src/evals/per-turn-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+import { weatherAgent } from '../agents'
+
+const result = await runEvals({
+  data: [
+    {
+      turns: [
+        {
+          input: 'What is the weather in Brooklyn?',
+          gates: [checks.calledTool('get_weather')],
+        },
+        {
+          // The follow-up must call the tool again — it can't be satisfied
+          // by the first turn's tool call.
+          input: 'What about tomorrow?',
+          gates: [checks.calledTool('get_weather')],
+          scorers: [{ scorer: checks.similarity('tomorrow forecast'), threshold: 0.5 }],
+        },
+      ],
+    },
+  ],
+  target: weatherAgent,
+})
+
+result.verdict // 'passed' | 'scored' | 'failed'
+result.turnResults // per-turn gate/threshold/scorer outcomes
+```
+
+سمانتیک‌ها:
+
+- گیت یا اسکورر هرنوبتی فقط ‏`run.input` و ‏`run.output` **اون نوبت** رو دریافت می‌کنه، نه گفتگوی انباشته رو. خروجی نوبت دیگه‌ای نمی‌تونه چک رو برآورده کنه و ‏`run.input` شامل ورودی نوبتی‌ست که ارزیابی می‌شه.
+- خروجی‌های هرنوبتی به [حکم](/mastra/evals/gates-and-verdicts) تا می‌شن: گیت ناموفق نوبت حکم رو ‏`failed` می‌کنه. آستانهٔ ازدست‌رفتهٔ نوبت (با پاس‌شدن گیت‌ها) اون رو ‏`scored` می‌کنه.
+- ‏`result.turnResults[i]` ‏`gateResults`، ‏`thresholdResults` و ‏`scores` هر نوبت رو گزارش می‌ده. فیلر دقیقاً به نوبت اشاره می‌کنه. در گفتگو‌های متعدد نتیجه‌های نوبت بر اساس ایندکس نوبت میانگین گرفته می‌شن.
+- نوبتی بدون ‏`gates` یا ‏`scorers` گفتگو رو جلو می‌بره.
+- ‏`scorers`/`gates` سطح‌بالا هنوز به‌صورت کل روی خروجی انباشته اجرا می‌شن، پس می‌تونی «این نوبت باید ابزار رو صدا بزنه» رو با «جواب بروکلین رو منشن می‌کنه» ترکیب کنی.
+- وقتی ایجنت استوریج پیکربندی‌شده داره هر نتیجهٔ اسکورر/گیت هرنوبتی مثل اسکور‌های سطح‌بالا پایدار می‌شه، پس خروجی‌های هرنوبتی توی استور اسکور‌هات ظاهر می‌شن. هر اسکور هرنوبتی ذخیره‌شده از ایندکس نوبتش به‌عنوان لیبل استفاده می‌کنه (‏`metadata.turnIndex`) و ‏`threadId` گفتگو رو به اشتراک می‌ذاره. همچنین لینکی به اسپن تریس اون نوبت شامل می‌کنه.
+
+وقتی اسکور تکی کل-گفتگو روی کل گفتگو کافیه از ‏`inputs` استفاده کن. وقتی درستی به نوبت‌های تکی وابسته‌ست از ‏`turns` استفاده کن. ‏`turns` نمی‌تونه با ‏`input` یا ‏`inputs` توی همون آیتم داده ترکیب بشه.
+
+## ترکیب با گیت‌ها و آستانه‌ها
+
+آیتم‌های دادهٔ چند‌نوبتی با [گیت‌ها و حکم‌ها](/mastra/evals/gates-and-verdicts) کار می‌کنن. از اسکورر‌های مبتنی بر خروجی استفاده کن تا گیتینگ کل گفتگو رو منعکس کنه:
+
+```typescript title="src/evals/memory-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+
+const result = await runEvals({
+  data: [
+    {
+      inputs: ['My favorite city is Brooklyn.', 'What is the weather in my favorite city?'],
+    },
+  ],
+  target: weatherAgent,
+  gates: [checks.calledTool('get_weather')],
+  scorers: [{ scorer: checks.similarity('Brooklyn weather forecast'), threshold: 0.5 }],
+})
+
+result.verdict // 'passed' | 'scored' | 'failed'
+```
+
+## میکس تک‌نوبتی و چند‌نوبتی
+
+فراخوانی تکی ‏`runEvals` می‌تونه هم آیتم‌های تک‌نوبتی و هم چند‌نوبتی شامل بشه:
+
+```typescript title="src/evals/mixed-eval.ts"
+const result = await runEvals({
+  data: [
+    { input: 'What is the weather in Brooklyn?' },
+    {
+      inputs: ['My favorite city is Brooklyn.', 'What is the weather in my favorite city?'],
+    },
+  ],
+  target: weatherAgent,
+  scorers: [checks.includes('Brooklyn')],
+})
+```
+
+آیتم‌های تک‌نوبتی مثل معمول از ‏`input` استفاده می‌کنن. آیتم‌های چند‌نوبتی از ‏`inputs` استفاده می‌کنن، ‏`input` می‌تونه کلاً حذف بشه.
+
+## اعتبارسنجی
+
+‏`runEvals` اگه ‏`inputs` حاضر ولی خالی باشه ‏`MastraError` پرتاب می‌کنه:
+
+```typescript
+// Throws: 'inputs' must be a non-empty array
+await runEvals({
+  data: [{ inputs: [] }],
+  target: myAgent,
+  scorers: [myScorer],
+})
+```
+
+## مرتبط
+
+- [رفرنس `runEvals()`](/reference/evals/run-evals): API کامل پارامتر‌ها و برگشتی‌های ‏`runEvals`
+- [گیت‌ها و حکم‌ها](/mastra/evals/gates-and-verdicts): اعمال نیاز‌های سخت و آستانه‌های کیفیت
+- [چک‌های سریع](/mastra/evals/quick-checks): میکرواسکورر‌های ترکیب‌پذیر صفر-LLM
+- [یوتیل‌های اسکورر](/reference/evals/scorer-utils): هلپر‌ها برای خواندن پیام‌ها از اجرای اسکورر
+- [اسکورر قاضی چند‌نوبتی](/reference/evals/multi-turn-judge): قاضی LLM که هر نوبت دستیار رو با هم گرید می‌کنه

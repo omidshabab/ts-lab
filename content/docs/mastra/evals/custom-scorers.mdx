@@ -1,0 +1,553 @@
+---
+title: اسکورر‌های سفارشی — Custom Scorers
+description: اسکورر‌های سفارشی Mastra رو با createScorer بساز با استفاده از توابع JavaScript یا پرامپت‌های LLM در استپ‌های preprocess، analyze، generateScore و generateReason.
+---
+
+از ‏`createScorer` استفاده کن تا منطق ارزیابی سفارشی بسازی. هر استپ می‌تونه تابع JavaScript یا آبجکت پرامپت مبتنی بر LLM باشه، بسته به اینکه چی رو ارزیابی می‌کنی.
+
+## پایپ‌لاین چهاراستپی
+
+همهٔ اسکورر‌ها توی Mastra پایپ‌لاین ارزیابی چهاراستپی سازگاری رو دنبال می‌کنن:
+
+1. **preprocess** (اختیاری): آماده‌سازی یا تبدیل دادهٔ ورودی/خروجی
+1. **analyze** (اختیاری): انجام آنالیز ارزیابی و جمع‌آوری بینش‌ها
+1. **generateScore** (لازم): تبدیل آنالیز به اسکور عددی
+1. **generateReason** (اختیاری): تولید توضیح‌های خوانای انسانی
+
+**توابع** و **آبجکت‌های پرامپت** رو توی اسکورر ترکیب کن تا برای بعضی استپ‌ها از چک‌های قطعی و برای بقیه از ارزیابی مبتنی بر LLM استفاده کنی.
+
+## توابع در برابر آبجکت‌های پرامپت
+
+**توابع** از JavaScript برای منطق قطعی استفاده می‌کنن. برای این‌ها ایده‌آلن:
+
+- ارزیابی‌های الگوریتمی با معیار‌های واضح
+- سناریو‌های حیاتی از نظر پرفورمنس
+- یکپارچگی با کتابخانه‌های موجود
+- نتیجه‌های سازگار و بازتولیدپذیر
+
+**آبجکت‌های پرامپت** از LLMها به‌عنوان قاضی برای ارزیابی استفاده می‌کنن. برای این‌ها عالی‌ان:
+
+- ارزیابی‌های ذهنی نیازمند داوری شبیه انسان
+- معیار‌های پیچیده‌ای که کد الگوریتمی‌شون سخته
+- تسک‌های فهم زبان طبیعی
+- ارزیابی کانتکست ظریف
+
+**منظور «آبجکت پرامپت» چیه:** به‌جای تابع، استپ آبجکتی‌ست با ‏`description` + ‏`createPrompt` ‏(و ‏`outputSchema` برای ‏`preprocess`/`analyze`). اون آبجکت به Mastra می‌گه LLM قاضی رو برای استپ اجرا کنه و خروجی ساختاریافته رو توی ‏`results.<step>StepResult` ذخیره کنه.
+
+می‌تونی رویکرد‌ها رو توی اسکورر تکی میکس و مچ کنی - مثلاً از تابع برای پیش‌پردازش داده و از LLM برای آنالیز کیفیت استفاده کنی.
+
+## مقداردهی اسکورر
+
+هر اسکورر با تابع فکتوری ‏`createScorer` شروع می‌شه، که نیاز به آیدی و توضیح داره و اختیاری مشخصهٔ تایپ و کانفیگ قاضی رو قبول می‌کنه.
+
+```typescript oxfmt:false
+import { createScorer } from '@mastra/core/evals';
+
+const glutenCheckerScorer = createScorer({
+  id: 'gluten-checker',
+  description: 'Check if recipes contain gluten ingredients',
+  judge: {                    // Optional: for prompt object steps
+    model: '__GATEWAY_OPENAI_MODEL__',
+    instructions: 'You are a Chef that identifies if recipes contain gluten.'
+  }
+})
+// Chain step methods here
+.preprocess(...)
+.analyze(...)
+.generateScore(...)
+.generateReason(...)
+```
+
+کانفیگ قاضی فقط اگه برنامه داری توی هر استپی از آبجکت پرامپت استفاده کنی لازمه. استپ‌های تکی می‌تونن این کانفیگ پیش‌فرض رو با ستینگ‌های قاضی خودشون اوردرایت کنن.
+
+اگه همهٔ استپ‌ها تابع‌بنیاد باشن قاضی هیچ‌وقت صدا زده نمی‌شه و خروجی قاضی‌ای وجود نداره. برای دیدن خروجی LLM حداقل یه استپ رو به‌صورت آبجکت پرامپت تعریف کن و نتیجهٔ استپ متناظر رو بخون (مثلاً ‏`results.analyzeStepResult`).
+
+### مثال مینیمال قاضی (آبجکت پرامپت)
+
+این مثال توی ‏`analyze` از آبجکت پرامپت استفاده می‌کنه، پس قاضی اجرا می‌شه و خروجی ساختاریافته‌ش به‌صورت ‏`results.analyzeStepResult` در دسترسه.
+
+```typescript
+import { createScorer } from '@mastra/core/evals'
+import { z } from 'zod'
+
+const quoteSourcesScorer = createScorer({
+  id: 'quote-sources',
+  description: 'Check if the response includes sources',
+  judge: {
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    instructions: 'You are a strict evaluator.',
+  },
+})
+  .analyze({
+    description: 'Detect whether sources are present',
+    outputSchema: z.object({
+      hasSources: z.boolean(),
+      sources: z.array(z.string()),
+    }),
+    createPrompt: ({ run }) => `
+Does the response contain sources? Extract them as a list.
+
+Response:
+${run.output}
+`,
+  })
+  .generateScore(({ results }) => (results.analyzeStepResult.hasSources ? 1 : 0))
+
+// Run the scorer and inspect judge output
+const result = await quoteSourcesScorer.run({
+  input: 'What is the capital of France?',
+  output: 'Paris is the capital of France [1]. Source: [1] Wikipedia',
+})
+
+console.log(result.score) // 1
+console.log(result.analyzeStepResult) // { hasSources: true, sources: ["Wikipedia"] }
+```
+
+### تایپ ایجنت برای ارزیابی ایجنت
+
+برای ایمنی تایپ و سازگاری با هم اسکورینگ زندهٔ ایجنت و هم اسکورینگ تریس، وقتی اسکورر برای ارزیابی ایجنت می‌سازی از ‏`type: 'agent'` استفاده کن. همون اسکورر می‌تونه ایجنت رو ارزیابی کنه و تریس‌ها رو اسکور کنه:
+
+```typescript
+const myScorer = createScorer({
+  type: 'agent', // Automatically handles agent input/output types
+}).generateScore(({ run, results }) => {
+  // run.output is automatically typed as ScorerRunOutputForAgent
+  // run.input is automatically typed as ScorerRunInputForAgent
+})
+```
+
+## بریک‌داون استپ‌به‌استپ
+
+### استپ `preprocess` (اختیاری)
+
+دادهٔ ورودی/خروجی رو آماده می‌کنه وقتی نیاز داری المنت‌های خاص رو استخراج کنی یا محتوا رو فیلتر کنی، یا به‌جای اون ساختار‌های دادهٔ پیچیده رو تبدیل کنی.
+
+**توابع:** ‏`({ run, results }) => any`
+
+```typescript oxfmt:false
+const glutenCheckerScorer = createScorer(...)
+.preprocess(({ run }) => {
+  // Extract and clean recipe text
+  const recipeText = run.output.text.toLowerCase();
+  const wordCount = recipeText.split(' ').length;
+
+  return {
+    recipeText,
+    wordCount,
+    hasCommonGlutenWords: /flour|wheat|bread|pasta/.test(recipeText)
+  };
+})
+```
+
+**آبجکت‌های پرامپت:** از ‏`description`، ‏`outputSchema` و ‏`createPrompt` استفاده کن تا پیش‌پردازش مبتنی بر LLM رو ساختار بدی.
+
+```typescript oxfmt:false
+const glutenCheckerScorer = createScorer(...)
+.preprocess({
+  description: 'Extract ingredients from the recipe',
+  outputSchema: z.object({
+    ingredients: z.array(z.string()),
+    cookingMethods: z.array(z.string())
+  }),
+  createPrompt: ({ run }) => `
+    Extract all ingredients and cooking methods from this recipe:
+    ${run.output.text}
+
+    Return JSON with ingredients and cookingMethods arrays.
+  `
+})
+```
+
+**فلو داده:** نتیجه‌ها به‌صورت ‏`results.preprocessStepResult` برای استپ‌های دیرتر در دسترسن
+
+### استپ `analyze` (اختیاری)
+
+آنالیز ارزیابی هسته رو انجام می‌ده و بینش‌هایی جمع می‌کنه که تصمیم اسکورینگ رو اطلاع می‌دن.
+
+**توابع:** ‏`({ run, results }) => any`
+
+```typescript oxfmt:false
+const glutenCheckerScorer = createScorer({...})
+.preprocess(...)
+.analyze(({ run, results }) => {
+  const { recipeText, hasCommonGlutenWords } = results.preprocessStepResult;
+
+  // Simple gluten detection algorithm
+  const glutenKeywords = ['wheat', 'flour', 'barley', 'rye', 'bread'];
+  const foundGlutenWords = glutenKeywords.filter(word =>
+    recipeText.includes(word)
+  );
+
+  return {
+    isGlutenFree: foundGlutenWords.length === 0,
+    detectedGlutenSources: foundGlutenWords,
+    confidence: hasCommonGlutenWords ? 0.9 : 0.7
+  };
+})
+```
+
+**آبجکت‌های پرامپت:** از ‏`description`، ‏`outputSchema` و ‏`createPrompt` برای آنالیز مبتنی بر LLM استفاده کن.
+
+```typescript oxfmt:false
+const glutenCheckerScorer = createScorer({...})
+.preprocess(...)
+.analyze({
+  description: 'Analyze recipe for gluten content',
+  outputSchema: z.object({
+    isGlutenFree: z.boolean(),
+    glutenSources: z.array(z.string()),
+    confidence: z.number().min(0).max(1)
+  }),
+  createPrompt: ({ run, results }) => `
+    Analyze this recipe for gluten content:
+    "${results.preprocessStepResult.recipeText}"
+
+    Look for wheat, barley, rye, and hidden sources like soy sauce.
+    Return JSON with isGlutenFree, glutenSources array, and confidence (0-1).
+  `
+})
+```
+
+**فلو داده:** نتیجه‌ها به‌صورت ‏`results.analyzeStepResult` برای استپ‌های دیرتر در دسترسن
+
+### استپ `generateScore` (لازم)
+
+نتیجه‌های آنالیز رو به اسکور عددی تبدیل می‌کنه. این تنها استپ لازم توی پایپ‌لاینه.
+
+**توابع:** ‏`({ run, results }) => number`
+
+```typescript oxfmt:false
+const glutenCheckerScorer = createScorer({...})
+.preprocess(...)
+.analyze(...)
+.generateScore(({ results }) => {
+  const { isGlutenFree, confidence } = results.analyzeStepResult;
+
+  // Return 1 for gluten-free, 0 for contains gluten
+  // Weight by confidence level
+  return isGlutenFree ? confidence : 0;
+})
+```
+
+**آبجکت‌های پرامپت:** برای جزئیات استفاده از آبجکت‌های پرامپت با ‏generateScore [رفرنس API ‏`createScorer`](/reference/evals/create-scorer) رو ببین. آبجکت پرامپت نیاز به ‏`description` و تابع ‏`createPrompt` داره و قاضی اسکور عددی رو برمی‌گردونه.
+
+**فلو داده:** اسکور به‌صورت پارامتر ‏`score` برای ‏generateReason در دسترسه
+
+### استپ `generateReason` (اختیاری)
+
+توضیح‌های خوانای انسانی برای اسکور تولید می‌کنه، مفید برای دیباگ، شفافیت یا فیدبک کاربر.
+
+**توابع:** ‏`({ run, results, score }) => string`
+
+```typescript oxfmt:false
+const glutenCheckerScorer = createScorer({...})
+.preprocess(...)
+.analyze(...)
+.generateScore(...)
+.generateReason(({ results, score }) => {
+  const { isGlutenFree, glutenSources } = results.analyzeStepResult;
+
+  if (isGlutenFree) {
+    return `Score: ${score}. This recipe is gluten-free with no harmful ingredients detected.`;
+  } else {
+    return `Score: ${score}. Contains gluten from: ${glutenSources.join(', ')}`;
+  }
+})
+```
+
+**آبجکت‌های پرامپت:** از ‏`description` و ‏`createPrompt` برای توضیح‌های تولیدشده با LLM استفاده کن.
+
+```typescript oxfmt:false
+const glutenCheckerScorer = createScorer({...})
+.preprocess(...)
+.analyze(...)
+.generateScore(...)
+.generateReason({
+  description: 'Explain the gluten assessment',
+  createPrompt: ({ results, score }) => `
+    Explain why this recipe received a score of ${score}.
+    Analysis: ${JSON.stringify(results.analyzeStepResult)}
+
+    Provide a clear explanation for someone with dietary restrictions.
+  `
+})
+```
+
+## فیلترینگ ورودی
+
+گفتگو‌های ایجنت می‌تونن صد‌ها پیام داشته باشن که فراخوانی‌های ابزار و پارتی‌های داده‌شون با متادیتای سیستم همراهن. بیشتر اسکورر‌ها فقط نیاز به زیرمجموعه‌ای دارن. قبل از اجرای پایپ‌لاین اسکورر آپشن ‏`prepareRun` دادهٔ اجرا رو تبدیل می‌کنه تا نویز کم بشه و هر اسکورر متمرکز بمونه.
+
+### فیلترینگ اعلانی با `filterRun()`
+
+یوتیلیتی ‏[`filterRun()`](/reference/evals/filter-run) تابع ‏`prepareRun` رو از آپشن‌های اعلانی می‌سازه:
+
+```typescript title="src/mastra/scorers/tool-scorer.ts"
+import { createScorer, filterRun } from '@mastra/core/evals'
+
+const toolScorer = createScorer({
+  id: 'tool-quality',
+  description: 'Evaluates tool usage quality',
+  type: 'agent',
+  prepareRun: filterRun({
+    partTypes: ['tool-invocation', 'text'],
+    maxRememberedMessages: 20,
+  }),
+}).generateScore(({ run }) => {
+  // run.input.rememberedMessages has only tool and text messages, max 20
+  return 1
+})
+```
+
+آپشن‌های رایج شامل این‌ان:
+
+- `partTypes`: نگه‌دار فقط پیام‌هایی با تایپ پارتی مچ‌شونده (مثلاً ‏`'tool-invocation'`، ‏`'text'`، ‏`'reasoning'`)
+- `toolNames`: نگه‌دار فقط پیام‌هایی شامل ابزار‌های خاص (مثلاً ‏`['write_file', 'execute_command']`)
+- `maxRememberedMessages`: محدودکردن سایز پنجرهٔ کانتکست
+- `dropRequestContext`، ‏`dropGroundTruth`، ‏`dropExpectedTrajectory`: حذف فیلد‌های استفاده‌نشده
+
+برای لیست کامل آپشن‌ها [رفرنس `filterRun()`](/reference/evals/filter-run) رو ببین.
+
+### توابع ‏`prepareRun` سفارشی
+
+برای منطقی که ‏`filterRun()` پوشش نمی‌ده تابع ‏`prepareRun` رو مستقیم بنویس:
+
+```typescript
+import { createScorer } from '@mastra/core/evals'
+
+const customScorer = createScorer({
+  id: 'recent-output',
+  description: 'Scores only the last response',
+  type: 'agent',
+  prepareRun: run => ({
+    ...run,
+    output: run.output.slice(-1), // Keep only the last message
+    requestContext: undefined,
+  }),
+}).generateScore(({ run }) => {
+  return run.output.length > 0 ? 1 : 0
+})
+```
+
+تابع ‏`prepareRun` همچنین می‌تونه ناهمگام باشه.
+
+> **نکته پیام‌های سیستم همیشه حفظ می‌شن:** ‏`filterRun()` هیچ‌وقت ‏`systemMessages` یا ‏`taggedSystemMessages` رو فیلتر نمی‌کنه. این‌ها شامل دستور‌های ایجنت می‌شن و کانتکست حیاتی برای اسکورینگ‌ان.
+
+## ردکردن اجرا‌هایی که اسکور نمی‌شن
+
+بعضی اسکورر‌ها فقط روی زیرمجموعه‌ای از اجرا‌ها اعمال می‌شن. اسکورری که قضاوت می‌کنه ریفاند چقدر خوب هندل شده دربارهٔ اجرایی که هیچ ریفاندی درخوخواست نشده حرفی نداره.
+
+از استپ تابعی ‏[`notScorable()`](/reference/evals/not-scorable) برگردون تا اعلان کنی اجرا چیزی برای ارزیابی نداره. استپ‌های باقی‌مونده رد می‌شن و اجرا از تجمیع‌های اسکورر جا گذاشته می‌شه:
+
+```typescript title="src/mastra/scorers/refund-judge.ts"
+import { createScorer, notScorable } from '@mastra/core/evals'
+import { extractToolCalls } from '@mastra/evals/scorers/utils'
+
+export const refundJudge = createScorer({
+  id: 'refund-judge',
+  description: 'Judges how well refund requests were handled',
+  type: 'agent',
+  judge: {
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    instructions: 'You are a strict QA reviewer for customer-support refund handling.',
+  },
+})
+  .preprocess(({ run }) => {
+    const { tools } = extractToolCalls(run.output)
+    return tools.includes('refundCustomer')
+      ? { tools }
+      : notScorable('refundCustomer was not called')
+  })
+  .generateScore({
+    description: 'Score the refund handling from 0 to 1',
+    createPrompt: ({ run }) =>
+      `Rate this refund handling from 0 to 1:\n${JSON.stringify(run.output)}`,
+  })
+```
+
+چک رو توی ‏`preprocess` بذار تا قبل از هر استپ قاضی اجرا بشه. ‏`notScorable()` با [فیلتر واجدشرایط](/mastra/evals#چطور-ارزیابیهای-زنده-کار-میکنن) متفاوته: فیلتر‌ها از کانتکست ریکوئست تصمیم می‌گیرن اسکورر اصلاً اجرا بشه یا نه، در حالی که ‏`notScorable()` به اسکورر اجازه می‌ده اول ورودی و خروجی اجرا رو بازبینی کنه.
+
+برای شکل نتیجه و اینکه اسکورینگ زنده، ‏`runEvals()` و آزمایش‌ها با اجرای ردشده چطور رفتار می‌کنن [رفرنس `notScorable()`](/reference/evals/not-scorable) رو ببین.
+
+## لنگرکردن اسکیل اسکور قاضی
+
+استپ ‏`generateScore` آبجکت پرامپتی از قاضی ‏`{ score: number }` می‌خواد. Mastra هر عددی که برمی‌گرده رو بدون کلمپ یا نرمال‌سازی فوروارد می‌کنه، پس پرامپت تنها چیزی‌ست که اسکیل‌ت رو تعریف می‌کنه:
+
+```typescript title="src/mastra/scorers/refund-judge.ts" oxfmt:false
+.generateScore({
+  description: 'Score the refund handling from 0 to 1',
+  createPrompt: ({ run }) => `Rate this refund handling:
+- 1.0: refund issued correctly, no policy breach
+- 0.5: refund issued but policy explained poorly or a step was missed
+- 0.0: refund not issued, or issued against policy
+
+${JSON.stringify(run.output)}`,
+})
+```
+
+فقط ‏`Rate this refund handling from 0 to 1` وسط اسکیل رو تعریف‌نشده می‌ذاره و قاضی‌ها اون گپ رو بین فراخوانی‌ها متفاوت پر می‌کنن. اندپوینت‌ها رو نام ببر و حداقل یه مقدار میانی توصیف کن. فرمت خروجی رو بیرون پرامپت بذار: استپ از قبل از قاضی ‏`{ score: number }` می‌خواد و پرامپتی که می‌گه «فقط عدد رو برگردون» قاضی رو وادار می‌کنه توی شکلی جواب بده که استپ نمی‌تونه بخونتش. اگه اسکوررت نباید بیرون رنج دریفت کنه مقدار رو توی استپ تابعی کلمپ یا رد کن به‌جای اعتماد به قاضی.
+
+این بیشتر برای [گیت‌ها](/mastra/evals/gates-and-verdicts) مهمه، که آستانه‌هاشون باید بین ۰ و ۱ باشن هرچند عدد قاضی دقیقاً همون‌طوری که برگشته ذخیره می‌شه. پرامپتی که اسکور ۱ تا ۱۰ می‌خواد ‏`2` ناموفق رو از هر آستانه‌ای که مجاز داری ست کنی پاس می‌کنه. گیت بعدش هیچ‌وقت فایر نمی‌کنه.
+
+## مثال: ساخت اسکورر سفارشی
+
+اسکورر سفارشی توی Mastra از ‏`createScorer` با چهار کامپوننت هسته استفاده می‌کنه:
+
+1. [**کانفیگ قاضی**](#کانفیگ-قاضی)
+1. [**استپ آنالیز**](#استپ-آنالیز)
+1. [**تولید اسکور**](#تولید-اسکور)
+1. [**تولید دلیل**](#تولید-دلیل)
+
+با هم، این کامپوننت‌ها بهت اجازه می‌دن منطق ارزیابی سفارشی رو با استفاده از LLMها به‌عنوان قاضی تعریف کنی. برای API کامل و آپشن‌های پیکربندی [createScorer](/reference/evals/create-scorer) رو ببین.
+
+```typescript title="src/mastra/scorers/gluten-checker.ts"
+import { createScorer } from '@mastra/core/evals'
+import { z } from 'zod'
+
+export const GLUTEN_INSTRUCTIONS = `You are a Chef that identifies if recipes contain gluten.`
+
+export const generateGlutenPrompt = ({
+  output,
+}: {
+  output: string
+}) => `Check if this recipe is gluten-free.
+
+Check for:
+- Wheat
+- Barley
+- Rye
+- Common sources like flour, pasta, bread
+
+Example with gluten:
+"Mix flour and water to make dough"
+Response: {
+  "isGlutenFree": false,
+  "glutenSources": ["flour"]
+}
+
+Example gluten-free:
+"Mix rice, beans, and vegetables"
+Response: {
+  "isGlutenFree": true,
+  "glutenSources": []
+}
+
+Recipe to analyze:
+${output}
+
+Return your response in this format:
+{
+  "isGlutenFree": boolean,
+  "glutenSources": ["list ingredients containing gluten"]
+}`
+
+export const generateReasonPrompt = ({
+  isGlutenFree,
+  glutenSources,
+}: {
+  isGlutenFree: boolean
+  glutenSources: string[]
+}) => `Explain why this recipe is${isGlutenFree ? '' : ' not'} gluten-free.
+
+${glutenSources.length > 0 ? `Sources of gluten: ${glutenSources.join(', ')}` : 'No gluten-containing ingredients found'}
+
+Return your response in this format:
+"This recipe is [gluten-free/contains gluten] because [explanation]"`
+
+export const glutenCheckerScorer = createScorer({
+  id: 'gluten-checker',
+  description: 'Check if the output contains any gluten',
+  judge: {
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    instructions: GLUTEN_INSTRUCTIONS,
+  },
+})
+  .analyze({
+    description: 'Analyze the output for gluten',
+    outputSchema: z.object({
+      isGlutenFree: z.boolean(),
+      glutenSources: z.array(z.string()),
+    }),
+    createPrompt: ({ run }) => {
+      const { output } = run
+      return generateGlutenPrompt({ output: output.text })
+    },
+  })
+  .generateScore(({ results }) => {
+    return results.analyzeStepResult.isGlutenFree ? 1 : 0
+  })
+  .generateReason({
+    description: 'Generate a reason for the score',
+    createPrompt: ({ results }) => {
+      return generateReasonPrompt({
+        glutenSources: results.analyzeStepResult.glutenSources,
+        isGlutenFree: results.analyzeStepResult.isGlutenFree,
+      })
+    },
+  })
+```
+
+### کانفیگ قاضی
+
+مدل LLM رو ستاپ می‌کنه و نقشش رو به‌عنوان متخصص دامنه تعریف می‌کنه.
+
+```typescript oxfmt:false
+judge: {
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  instructions: GLUTEN_INSTRUCTIONS,
+}
+```
+
+### استپ آنالیز
+
+تعریف می‌کنه LLM چطور باید ورودی رو آنالیز کنه و چه خروجی ساختاریافته‌ای برگردونه.
+
+استپ آنالیز از آبجکت پرامپت استفاده می‌کنه تا:
+
+- توضیح واضحی از تسک آنالیز فراهم کنه
+- ساختار خروجی موردانتظار رو با Standard JSON Schema تعریف کنه (هم نتیجهٔ بولیئن و هم لیست سورس‌های گلوتن)
+- پرامپت‌های رانتایم رو بر اساس محتوای ورودی تولید کنه
+
+### تولید اسکور
+
+آنالیز ساختاریافتهٔ LLM رو به اسکور عددی تبدیل می‌کنه.
+
+تابع تولید اسکور نتیجه‌های آنالیز رو می‌گیره و منطق بیزینس اعمال می‌کنه تا اسکور تولید کنه. توی این کیس LLM مستقیماً تعیین می‌کنه آیا دستور بدون گلوتنه یا نه، پس اسکورر از اون نتیجهٔ بولیئن استفاده می‌کنه: ۱ برای بدون گلوتن، ۰ برای حاوی گلوتن.
+
+### تولید دلیل
+
+توضیح‌های خوانای انسانی برای اسکور با استفاده از فراخوانی LLM دیگه‌ای فراهم می‌کنه.
+
+استپ تولید دلیل توضیح‌هایی می‌سازه که کمک می‌کنه کاربر‌ها بفهمن چرا اسکور اختصاص داده شده، با استفاده از هم نتیجهٔ بولیئن و هم سورس‌های خاص گلوتنی که استپ آنالیز شناسایی کرده.
+
+## مثال بدون‌گلوتن بالا
+
+```typescript title="src/example-high-gluten-free.ts"
+const result = await glutenCheckerScorer.run({
+  input: [{ role: 'user', content: 'Mix rice, beans, and vegetables' }],
+  output: { text: 'Mix rice, beans, and vegetables' },
+})
+
+console.log('Score:', result.score)
+console.log('Gluten sources:', result.analyzeStepResult.glutenSources)
+console.log('Reason:', result.reason)
+```
+
+خروجی:
+
+```typescript oxfmt:false
+{
+  score: 1,
+  analyzeStepResult: {
+    isGlutenFree: true,
+    glutenSources: []
+  },
+  reason: 'This recipe is gluten-free because rice, beans, and vegetables are naturally gluten-free ingredients that are safe for people with celiac disease.'
+}
+```
+
+مثال جزئی و کم بدون‌گلوتن همون الگو با ‏`score: 0` و سورس‌های گلوتن تشخیص‌داده‌شده در ‏`analyzeStepResult.glutenSources` برمی‌گردونن.
+
+**مثال‌ها و ریسورس‌ها:**
+
+- [رفرنس API ‏createScorer](/reference/evals/create-scorer): مستندات فنی کامل
+- [کد سورس اسکورر‌های آماده](https://github.com/mastra-ai/mastra/tree/main/packages/evals/src/scorers): پیاده‌سازی‌های واقعی برای رفرنس

@@ -1,0 +1,482 @@
+---
+title: تاریخچهٔ پیام — Message History
+description: تاریخچهٔ پیام‌ها، ترد‌ها و resource‌ها رو ببین و مدیریت کن.
+---
+
+تاریخچهٔ پیام (Message History) ساده‌ترین و مهم‌ترین شکل حافظه (Memory) هست. به LLM نمایی از پیام‌های اخیر توی پنجرهٔ کانتکست (Context) می‌ده تا ایجنت بتونه به تبادل‌های قبلی اشاره کنه و منسجم جواب بده.
+
+می‌تونی تاریخچه رو بگیری و گفتگو‌های قبلی رو توی UI نشون بدی.
+
+> **نکته:** هر پیام به یه ترد (Thread) یعنی یه گفتگو، و یه resource (کاربر یا موجودیتی که پیام بهش مربوطه) تعلق داره.
+
+## ترد‌ها و resource‌ها
+
+Mastra گفتگو‌ها رو با دو شناسه سازمان می‌ده:
+
+- **Thread**: یه سشن گفتگو شامل توالی پیام‌ها.
+- **Resource**: موجودیتی که صاحب ترده؛ مثل کاربر، سازمان، پروژه یا موجودیت دیگر توی اپ تو.
+
+Studio خودش thread ID و resource ID می‌سازه. وقتی خودت `stream()` یا `generate()` رو صدا می‌زنی، این شناسه‌ها رو صریح بده.
+
+## شروع
+
+ماژول حافظهٔ Mastra و یه [آداپتور ذخیره‌سازی](/mastra/storage) برای دیتابیست نصب کن. مثال‌های پایین از `@mastra/libsql` استفاده می‌کنن که داده رو محلی توی فایل `mastra.db` نگه می‌داره.
+
+```bash
+npm install @mastra/memory@latest @mastra/libsql@latest
+```
+
+همین دستور رو با `pnpm add`، `yarn add` یا `bun add` هم می‌زنی.
+
+ایجنت رو با نمونهٔ [`Memory`](https://mastra.ai/reference/memory/memory-class) بساز. برای اجرای مثال `OPENAI_API_KEY` رو تنظیم کن یا مدلی از [provider دیگر](https://mastra.ai/models/environment-variables) بردار.
+
+```typescript
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+
+export const agent = new Agent({
+  id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: 'openai/gpt-6.2-sol',
+  memory: new Memory({
+    options: {
+      lastMessages: 10,
+    },
+  }),
+})
+```
+
+ایجنت رو روی نمونهٔ Mastra ثبت کن و آداپتور ذخیره‌سازی رو برای ماندن گفتگو‌ها تنظیم کن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+import { agent } from './agents/test-agent'
+
+export const mastra = new Mastra({
+  agents: { agent },
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db',
+  }),
+})
+```
+
+ایجنت ثبت‌شده رو با `mastra.getAgent("agent")` بگیر. وقتی با thread و resource صدا بزنیش، Mastra پیام‌ها رو توی دیتابیس ذخیره می‌کنه:
+
+**‏`.generate()`:**
+
+```typescript
+await agent.generate('Hello', {
+  memory: {
+    thread: {
+      id: 'thread-123',
+      title: 'Support conversation',
+      metadata: { category: 'billing' },
+    },
+    resource: 'user-456',
+  },
+})
+```
+
+**‏`.stream()`:**
+
+```typescript
+await agent.stream('Hello', {
+  memory: {
+    thread: {
+      id: 'thread-123',
+      title: 'Support conversation',
+      metadata: { category: 'billing' },
+    },
+    resource: 'user-456',
+  },
+})
+```
+
+وقتی `generate()` یا `stream()` رو با تردی صدا می‌زنی که هنوز نیست، Mastra با `title` و `metadata` داده‌شده می‌سازش. اگه از قبل باشه، `metadata` رو سطحی توی metadata ذخیره‌شده ادغام می‌کنه: کلید‌های جدید اضافه می‌شن، کلید‌هایی که می‌دی مقدار ذخیره‌شده رو بازنویسی می‌کنن و کلید‌هایی که نمی‌دی می‌مونن. دادن `title` ترد موجود رو تغییرنام نمی‌ده؛ برای تغییرنام `memory.updateThread({ id, title })` رو صدا بزن. تولید عنوان ترد جداست و با `generateTitle` روشن، Mastra می‌تونه هنوز روی ترد موجودِ بی‌عنوان، عنوان بذاره. حافظهٔ مشاهده‌ای هم می‌تونه عنوان رو عوض کنه؛ با `metadata.titlePinned: true` نگهش دار. این ادغام فقط برای فراخوانی ایجنت هست؛ `memory.createThread()` با ID موجود، ترد ذخیره‌شده رو جایگزین می‌کنه.
+
+> **نکته:** ترد‌ها و پیام‌ها با `agent.generate()` یا `agent.stream()` خودکار ساخته می‌شن، اما می‌تونی دستی هم با [`createThread()`](https://mastra.ai/reference/memory/createThread) و [`saveMessages()`](https://mastra.ai/reference/memory/memory-class) بسازیشون.
+
+این تاریخچه رو به دو شکل استفاده کن:
+
+- **درج خودکار**: Mastra پیام‌های اخیر رو خودکار توی پنجرهٔ کانتکست می‌ذاره. پیش‌فرض 10 پیام، ایجنت رو توی گفتگو نگه می‌داره. با `lastMessages` تنظیمش کن.
+- **کوئری دستی**: برای کنترل بیشتر، ترد‌ها و پیام‌ها رو مستقیم با `recall()` بگیر و از نتیجه انتخاب کن کدوم حافظه‌ها به کانتکست برن یا تاریخچه رو توی UI نشون بدی.
+
+> **نکته:** `lastMessages` هر پیام ذخیره‌شده رو می‌شماره، شامل فراخوانی ابزار، نتیجهٔ ابزار و [سیگنال‌ها](https://mastra.ai/docs/signals/sending-signals) از هر نوع، پس یه نوبت می‌تونه چند پیام به شمارش اضافه کنه. پنجره هر درخواست هم جلو می‌ره: وقتی ترد از سقف بگذره، هر نوبت قدیمی‌ترین پیام از کانتکست خارج می‌شه، ابتدای پرامپت عوض می‌شه و prompt cache ارائه‌دهنده بی‌اعتبار می‌شه. برای گفتگو‌های طولانی از [حافظهٔ مشاهده‌ای](https://mastra.ai/docs/memory/observational-memory) استفاده کن که پیشوند پرامپت رو پایدار نگه می‌داره.
+
+### فرستادن پیام از کلاینت
+
+وقتی با کلاینت حافظه داری، **فقط پیام جدید** رو بفرست، نه کل تاریخچهٔ گفتگو. Mastra پیام‌های قبلی رو از ذخیره‌سازی لود می‌کنه.
+
+برای نمونهٔ AI SDK، [استفاده از حافظهٔ Mastra](https://mastra.ai/integrations/agentic-ui/ai-sdk-ui) رو ببین.
+
+<details>
+<summary>فرستادن کل تاریخچهٔ ورودی</summary>
+
+Mastra تاریخچه‌ای رو که کلاینت برمی‌گردونه، قبل از لود پیام‌های ذخیره‌شده فیلتر می‌کنه. وقتی ID پیام‌ها یکی باشه، نسخهٔ ذخیره‌شده رو پایه می‌گیره و زمان و متادیتای provider ذخیره‌شده رو نگه می‌داره و نتیجهٔ ابزار جدید رو هم حفظ می‌کنه.
+
+اگه ورودی درخواست رو خودت می‌چینی و می‌خوای دقیقاً همون‌طور که فرستادی پردازش بشه، برای اون فراخوانی `retainFullInput: true` رو روی `memory.options` بذار یا توی گزینه‌های سازندهٔ حافظه برای کل ایجنت. این فیلتر ورودی رو خاموش می‌کنه، اما تاریخچهٔ ذخیره‌شده هنوز لود می‌شه. هر پیام ورودی که ذخیره نشده باشه توی ترد ذخیره می‌شه، شامل نمونه‌های few-shot.
+
+</details>
+
+### محدودکردن تاریخچه با توکن
+
+تعداد پیام معیار خوبی برای اندازهٔ کانتکست نیست: یه نتیجهٔ ابزار می‌تونه چند توکن یا چند هزار توکن باشه. با `messageHistory` تاریخچهٔ اخیر رو توی یه بودجهٔ توکن نگه دار:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const agent = new Agent({
+  id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: 'openai/gpt-6.2-sol',
+  memory: new Memory({
+    options: {
+      messageHistory: { maxTokens: 8_000, atMaxRemoveTokens: 2_000 },
+    },
+  }),
+})
+```
+
+Mastra کل پرامپت رو با `maxTokens` می‌شماره، شامل تاریخچهٔ یادآوری‌شده، دستور‌های سیستمی، کانتکست و نوبت فعلی. وقتی پرامپت از بودجه بگذره، قدیمی‌ترین پیام‌های یادآوری‌شده رو حذف می‌کنه تا پرامپت حداکثر `maxTokens - atMaxRemoveTokens` بشه. `atMaxRemoveTokens` پیش‌فرض 25٪ از `maxTokens` هست. حذف تکه‌ای تاریخچه پیشوند پرامپت رو چند نوبت پایدار نگه می‌داره و کمک می‌کنه prompt cache ارائه‌دهنده گرم بمونه.
+
+پیام‌های سیستمی، کانتکست، ورودی نوبت فعلی و جواب‌های ایجنت هرگز هرس نمی‌شن. فراخوانی و نتیجهٔ ابزارِ به‌هم‌پیوسته با هم حذف می‌شن. اگه محتوای محافظت‌شده خودش از `maxTokens` بگذره، Mastra همهٔ تاریخچهٔ یادآوری‌شده رو حذف می‌کنه و محتوای محافظت‌شده رو نگه می‌داره.
+
+پیام‌های هرس‌شده توی ذخیره‌سازی می‌مونن. حین اجرای ایجنت، Mastra یه مرز مخصوص هر ترد ذخیره می‌کنه تا از نوبت‌های بعد حذف بشن. تنظیم `messageHistory` بدون `lastMessages` سقف پیش‌فرض 10 پیام رو خاموش می‌کنه. هر دو رو بذار تا سقف تعداد و بودجهٔ توکن با هم باشن. `maxTokens` رو `0` کن تا تاریخچهٔ پیام خاموش بشه.
+
+### فشرده‌سازی OpenAI Responses
+
+مدل‌های OpenAI Responses می‌تونن کانتکست provider رو توی گفتگو‌های طولانی فشرده کنن. برای یه فراخوانی با `providerOptions.openai.contextManagement` روشنش کن:
+
+```typescript
+await agent.stream('Continue the conversation', {
+  memory: {
+    thread: 'thread-123',
+    resource: 'user-456',
+  },
+  providerOptions: {
+    openai: {
+      store: false,
+      contextManagement: [{ type: 'compaction', compactThreshold: 10_000 }],
+    },
+  },
+})
+```
+
+وقتی OpenAI یه آیتم فشرده‌سازی برمی‌گردونه، Mastra اون رو با ترد ذخیره می‌کنه و توی حلقه‌های ابزار و فراخوانی‌های بعدی بازپخش می‌کنه. با `store: false`، محتوای رمزنگاری‌شدهٔ فشرده‌سازی رو نگه می‌داره. با Responses ذخیره‌شده، آیتمی با ID آیتم OpenAI می‌تونه به‌شکل `item_reference` بازپخش بشه.
+
+وضعیت فشرده‌سازی مخصوص provider هست. وقتی ترد به provider ناسازگار سوییچ کنه، Mastra آیتم‌های فشرده‌سازی OpenAI رو حذف می‌کنه. بقیهٔ پیام‌های ذخیره‌شده دست‌نخورده می‌مونن.
+
+وقتی تاریخچهٔ انتخاب‌شده یه checkpoint فشرده‌سازی داره، Mastra کل گفتگو رو توی حافظه نگه می‌داره اما به OpenAI فقط آخرین checkpoint، دستور‌های سیستمی و پیام‌های بعد از اون checkpoint رو می‌فرسته. کنترل‌های `lastMessages` و `messageHistory` همچنان تعیین می‌کنن قبل از اعمال فشرده‌سازی کدوم پیام‌ها انتخاب بشن.
+
+> **نکته:** وقتی حافظه روشنه، [Studio](https://mastra.ai/docs/studio/overview) از تاریخچهٔ پیام برای نمایش گفتگو‌های قبلی توی سایدبار چت استفاده می‌کنه.
+
+## تولید عنوان ترد
+
+وقتی `generateTitle` روشن باشه، Mastra می‌تونه از متن گفتگو عنوان توصیفی برای ترد بسازه. این گزینه وقتی به کار میاد که رابط چتی می‌سازی که عنوان گفتگو‌ها رو توی لیست ترد یا سایدبار نشون می‌ده.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support agent',
+  instructions: 'Answer customer support questions.',
+  model: 'openai/gpt-6.2-sol',
+  memory: new Memory({
+    options: {
+      generateTitle: true,
+    },
+  }),
+})
+```
+
+تولید عنوان بعد از جواب ایجنت و به‌صورت async اجرا می‌شه و روی زمان پاسخ اثر نداره.
+
+روی رانتایم‌های serverless، پلتفرم می‌تونه به‌محض فرستادن جواب درخواست رو ببنده و کار پس‌زمینه لغو بشه. سرور Mastra مقدار `waitUntil` پلتفرم رو به اجرای ایجنت می‌ده تا تولید عنوان تموم بشه: دیپلوی‌های Cloudflare Workers، Netlify و Vercel این کار رو خودکار انجام می‌دن. وقتی ایجنت رو مستقیم داخل handler serverless خودت صدا می‌زنی، `serverless: { waitUntil }` رو توی گزینه‌های اجرا بده.
+
+### استریم عنوان تولیدشده
+
+پیش‌فرض تولید عنوان توی پس‌زمینه اجرا می‌شه و استریم اجرا منتظرش نمی‌مونه، پس کلاینت HTTP عنوان رو فقط توی دریافت بعدی ترد می‌بینه. با `emitEvent: true` عنوان روی استریم اجرا می‌رسه: استریم منتظر عنوان می‌مونه و قبل از `finish` یه چانک موقت `data-thread-title` می‌فرسته.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support agent',
+  instructions: 'Answer customer support questions.',
+  model: 'openai/gpt-6.2-sol',
+  memory: new Memory({
+    options: {
+      generateTitle: {
+        emitEvent: true,
+      },
+    },
+  }),
+})
+```
+
+مصرف‌کنندهٔ استریم چانک رو با عنوان ذخیره‌شده می‌گیره، پس UI چت می‌تونه بدون polling اسم ترد رو توی لیست عوض کنه:
+
+```typescript
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'data-thread-title') {
+    renameThreadInSidebar(chunk.data.threadId, chunk.data.title)
+  }
+}
+```
+
+چانک موقته: به مصرف‌کنندهٔ استریم می‌رسه اما هرگز جزو پیام‌های گفتگو ذخیره نمی‌شه. چون استریم منتظر عنوان می‌مونه، `emitEvent` پایان استریم رو توی نوبتی که عنوان تولید می‌شه عقب می‌ندازه: نوبت اول یه ترد، یا نوبت بعدی وقتی `minMessages` آستانهٔ بالاتری گذاشته. برای اینکه تولید عنوان کاملاً غیر‌بلاک باشه، روشنش نکن.
+
+> **نکته:** `emitEvent` روی اجرا‌های `stream()` کار می‌کنه. `generate()` جواب JSON می‌ده و نمی‌تونه چانک رو ببره، پس تولید عنوان غیر‌بلاک می‌مونه. [ایجنت‌های پایدار و رویدادمحور](https://mastra.ai/docs/harness/durable-agents) هنوز این چانک رو نمی‌فرستن. توی همهٔ این حالت‌ها عنوان تولید و ذخیره می‌شه.
+
+برای بهینه‌کردن هزینه یا رفتار، یه [`model`](https://mastra.ai/models) کوچک‌تر و `instructions` سفارشی بده:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support agent',
+  instructions: 'Answer customer support questions.',
+  model: 'openai/gpt-6.2-sol',
+  memory: new Memory({
+    options: {
+      generateTitle: {
+        model: 'openai/gpt-6-luna',
+        instructions: 'Generate a one-word title.',
+      },
+    },
+  }),
+})
+```
+
+## دسترسی به حافظه
+
+برای توابع کوئری، کلون یا حذف ترد‌ها و پیام‌ها، روی ایجنت `getMemory()` رو صدا بزن:
+
+```typescript
+const agent = mastra.getAgentById('test-agent')
+const memory = await agent.getMemory()
+```
+
+از نمونهٔ `Memory` برای کوئری ترد‌ها و پیام‌های ذخیره‌شده یا کلون گفتگو استفاده کن.
+
+## کوئری
+
+با این متد‌ها ترد‌ها و پیام‌ها رو برای نمایش تاریخچه توی UI یا منطق بازیابی سفارشی بگیر.
+
+> **هشدار:** سیستم حافظه کنترل دسترسی اعمال نمی‌کنه. قبل از هر کوئری، توی منطق اپت مطمئن شو کاربر فعلی مجاز به دسترسی به `resourceId` مورد کوئری هست.
+
+### ترد‌ها
+
+با [`listThreads()`](https://mastra.ai/reference/memory/listThreads) ترد‌های یه resource رو بگیر:
+
+```typescript
+const result = await memory.listThreads({
+  filter: { resourceId: 'user-123' },
+  perPage: false,
+})
+```
+
+صفحه‌بندی ترد‌ها:
+
+```typescript
+const result = await memory.listThreads({
+  filter: { resourceId: 'user-123' },
+  page: 0,
+  perPage: 10,
+})
+
+console.log(result.threads) // thread objects
+console.log(result.hasMore) // more pages available?
+```
+
+با metadata هم فیلتر کن و ترتیب مرتب‌سازی رو کنترل کن:
+
+```typescript
+const result = await memory.listThreads({
+  filter: {
+    resourceId: 'user-123',
+    metadata: { status: 'active' },
+  },
+  orderBy: { field: 'createdAt', direction: 'DESC' },
+})
+```
+
+برای گرفتن یه ترد با ID از [`getThreadById()`](https://mastra.ai/reference/memory/getThreadById) استفاده کن:
+
+```typescript
+const thread = await memory.getThreadById({ threadId: 'thread-123' })
+```
+
+### پیام‌ها
+
+وقتی ترد رو داری، با [`recall()`](https://mastra.ai/reference/memory/recall) پیام‌هایش رو بگیر. صفحه‌بندی، [جست‌وجوی معنایی](https://mastra.ai/docs/memory/semantic-recall) و فیلتر تاریخ داره.
+
+تاریخچهٔ ترد رو بدون صفحه‌بندی بگیر. recall پیش‌فرض سیگنال‌های یادآور رو پنهان می‌کنه؛ `hideSignals: false` برای دیدنشان، `true` برای پنهان‌کردن همهٔ سیگنال‌های شناخته‌شده یا یه آرایه برای حذف انواع انتخابی. قواعد تطبیق توی [دیده‌شدن سیگنال‌ها](https://mastra.ai/reference/memory/recall) هست.
+
+```typescript
+const { messages } = await memory.recall({
+  threadId: 'thread-123',
+  perPage: false,
+})
+```
+
+صفحه‌بندی پیام‌ها:
+
+```typescript
+const { messages } = await memory.recall({
+  threadId: 'thread-123',
+  page: 0,
+  perPage: 50,
+})
+```
+
+فیلتر بازهٔ تاریخ:
+
+```typescript
+const { messages } = await memory.recall({
+  threadId: 'thread-123',
+  filter: {
+    dateRange: {
+      start: new Date('2025-01-01'),
+      end: new Date('2025-06-01'),
+    },
+  },
+})
+```
+
+فیلتر metadata سطحی پیام:
+
+```typescript
+const { messages } = await memory.recall({
+  threadId: 'thread-123',
+  filter: {
+    metadata: {
+      category: 'billing',
+      escalated: true,
+      priority: 2,
+      archivedAt: null,
+    },
+  },
+})
+```
+
+فیلتر metadata فقط مقدار‌های اسکالر سطحی رو می‌گیره: `string`، `number` متناهی، `boolean` و `null`.
+
+همهٔ کلید‌های metadata با منطق AND اعمال می‌شن. فیلتر `null` فقط مقدار `null` صریح رو می‌گیره. کلید metadata غایب جور نیست.
+
+کلید‌های metadata باید با حرف یا زیرخط شروع بشن و فقط حروف و عدد داشته باشن. حداکثر 128 کاراکتر و بدون کلید‌های رزروشدهٔ prototype مثل `__proto__`، `constructor` یا `prototype`.
+
+کارایی به بک‌اند ذخیره‌سازی بستگی داره. بعضی بک‌اند‌ها بخشی از فیلتر رو به دیتابیس می‌دن و بعضی پیام‌های کاندید رو بعد از اعمال محدودیت ترد، resource و تاریخ، اما قبل از صفحه‌بندی، اسکن می‌کنن.
+
+گرفتن یه پیام با ID:
+
+```typescript
+const { messages } = await memory.recall({
+  threadId: 'thread-123',
+  include: [{ id: 'msg-123' }],
+})
+```
+
+گرفتن چند پیام با کانتکست اطراف:
+
+```typescript
+const { messages } = await memory.recall({
+  threadId: 'thread-123',
+  include: [
+    { id: 'msg-123' },
+    {
+      id: 'msg-456',
+      withPreviousMessages: 3,
+      withNextMessages: 1,
+    },
+  ],
+})
+```
+
+جست‌وجو بر اساس معنا (تنظیمات در [بازیابی معنایی](https://mastra.ai/docs/memory/semantic-recall)):
+
+```typescript
+const { messages } = await memory.recall({
+  threadId: 'thread-123',
+  vectorSearchString: 'project deadline discussion',
+  threadConfig: {
+    semanticRecall: true,
+  },
+})
+```
+
+### قالب UI
+
+کوئری پیام‌ها `MastraDBMessage[]` برمی‌گردونه. برای نمایش توی فرانت‌اند شاید لازم باشه به قالبی که کتابخانهٔ UI‌ت می‌خواد تبدیلشون کنی. مثلاً [`toAISdkV5Messages`](https://mastra.ai/reference/ai-sdk/to-ai-sdk-v5-messages) پیام‌ها رو به قالب UI ‏AI SDK تبدیل می‌کنه.
+
+## شاخه‌های گفتگو
+
+کلون‌کردن ترد یه کپی از ترد موجود با پیام‌هایش می‌سازه. برای شاخه‌کردن گفتگو، ساختن checkpoint قبل از عملیات مخرب یا تست نسخه‌های مختلف گفتگو خوبه.
+
+شاخهٔ تاریخچهٔ مشترک فرق داره: یه ترد فرزند می‌سازه که با یه نقطهٔ fork شامل، به پیام‌های جدش اشاره می‌کنه. فرزند فقط دم متفاوتش رو ذخیره می‌کنه، پس ساخت شاخه ردیف‌های پیام ارث‌برده یا embedding‌های بازیابی معنایی رو کپی نمی‌کنه.
+
+وقتی می‌خوای مسیر اصلی دست‌نخورده بمونه، از [`branchThread()`](https://mastra.ai/reference/memory/branchThread) استفاده کن. Mastra ID فرزند رو می‌سازه و مالکیت resource مبدأ رو نگه می‌داره.
+
+### ویرایش یک نوبت قبلی کاربر
+
+روی پیامی fork کن که بلافاصله قبل از نوبت کاربریه که می‌خوای عوض کنی. پیام کاربر ویرایش‌شده رو به فرزند اضافه کن و بعد روی ترد فرزند جواب بگیر:
+
+```typescript
+const { thread: editedThread } = await memory.branchThread({
+  threadId: 'thread-123',
+  branchPointMessageId: 'message-before-user-turn',
+  title: 'Edited request',
+})
+
+await agent.generate('Use the annual plan instead', {
+  memory: {
+    thread: editedThread.id,
+    resource: editedThread.resourceId,
+  },
+})
+```
+
+### تولید دوبارهٔ جواب دستیار
+
+روی پیام کاربر قبلش fork کن و بعد روی فرزند جواب بگیر، بدون اینکه دوباره اون پیام کاربر رو اضافه کنی:
+
+```typescript
+const { thread: regeneratedThread } = await memory.branchThread({
+  threadId: 'thread-123',
+  branchPointMessageId: 'preceding-user-message',
+})
+
+await agent.generate([], {
+  memory: {
+    thread: regeneratedThread.id,
+    resource: regeneratedThread.resourceId,
+  },
+})
+```
+
+هر دو جریان غیر‌مخرب‌اند. اگه ساخت شاخه یا تولید جواب شکست بخوره، ترد اصلی و پیام‌هایش سالم می‌مونن. Mastra ابزار promote، merge، اشاره‌گر شاخهٔ فعال، UI درخت شاخه یا helper مخرب regenerate نداره.
+
+شاخه‌های تودرتو پشتیبانی می‌شن. خواندن روی فرزند فقط مسیر ریشه تا فعلی رو resolve می‌کنه، شامل پیام دقیق نقطهٔ fork. پیام‌های والدِ ساخته‌شده بعد از fork و پیام‌های شاخه‌های خواهر قابل دسترسی نیستن.
+
+[ناوبری شاخه](https://mastra.ai/reference/memory/branch-utilities) رو برای API‌های والد، لیست فرزند و تاریخچهٔ ریشه تا فعلی ببین.
+
+## کپی‌های مستقل ترد
+
+وقتی به‌جای تاریخچهٔ مشترک یه snapshot مستقل لازم داری، از [`cloneThread()`](https://mastra.ai/reference/memory/cloneThread) یا [`copyThread()`](https://mastra.ai/reference/memory/copyThread) استفاده کن. هر دو مسیر منطقی انتخاب‌شده رو با ID پیام و embedding معنایی تازه می‌سازن؛ حتی وقتی مبدأ یه شاخهٔ تاریخچهٔ مشترک باشه.
+
+`cloneThread()` پیام‌های کپی‌شده رو برمی‌گردونه. `copyThread()` payload پیام‌ها رو برنمی‌گردونه و توی دیتابیس‌های پشتیبانی‌شده ردیف‌ها رو کپی می‌کنه، اما ردیف‌های پیام مستقل می‌سازه. [ابزار‌های کلون](https://mastra.ai/reference/memory/clone-utilities) رو برای API‌های رابطهٔ کلون ببین.
+
+## حذف پیام‌ها
+
+برای حذف پیام‌ها از ترد از [`deleteMessages()`](https://mastra.ai/reference/memory/deleteMessages) استفاده کن. با ID پیام حذف کن یا همهٔ پیام‌های ترد رو پاک کن.

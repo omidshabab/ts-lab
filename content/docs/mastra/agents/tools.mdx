@@ -1,0 +1,730 @@
+---
+title: ابزار‌ها — Tools
+description: به ایجنت توانایی صدا زدن API، کوئری زدن دیتابیس و اجرای کد خودت را بده.
+---
+
+ایجنت (Agent) با ابزار (Tool) API صدا می‌زنه یا به دیتابیس کوئری می‌فرسته. می‌تونه تابع‌های سفارشی کد تو را هم اجرا کنه. ابزار چیزی به ایجنت می‌ده که تولید متن خالی ازش بی‌بهره‌ست: دسترسی ساختاریافته به داده و اجرای کار‌های مشخص.
+
+می‌توانی ابزار‌ها را از [سرور‌های MCP](https://mastra.ai/docs/connections/mcp) هم لود کنی و توانایی ایجنت را بیشتر کنی. برای سرویس‌هایی مثل Linear، Slack و GitHub، بخش [Connect](https://mastra.ai/docs/mastra-platform/connect) در پلتفرم Mastra ابزار‌های آماده با اعتبارنامهٔ مدیریت‌شده می‌ده که می‌توانی با ابزار‌های خودت ترکیب کنی.
+
+## کِی از ابزار استفاده کنیم
+
+وقتی ایجنت به کانتکست یا اطلاعات بیشتری از منابع بیرونی نیاز دارد، یا باید کدی را برای یک عملیات مشخص اجرا کنه، ابزار لازم است. کار‌هایی هم که مدل به‌تنهایی نمی‌تونه با اطمینان انجامشون بده، همین‌جا جا می‌گیرن؛ مثل گرفتن دادهٔ زنده یا برگردوندن یه خروجی دقیق و ثابت.
+
+## شروع سریع
+
+[`createTool`](https://mastra.ai/reference/tools/create-tool) را از `@mastra/core/tools` import کن و ابزار را با `id`، `description`، `inputSchema`، `outputSchema` و تابع `execute` تعریف کن.
+
+این مثال ابزاری می‌سازه که دادهٔ هوا را از یک API می‌گیره. `execute` فقط یک امضا داره: `execute(inputData, context)`. پارامتر اول ورودی معتبرشده با `inputSchema` است. پارامتر دوم را رانتایم همیشه می‌ده و کانتکست اجراست، اما اگر لازمش نداری می‌توانی از امضای تابع حذفش کنی. فیلد‌های ورودی را می‌شه مستقیم در امضای تابع destructure کرد.
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const weatherTool = createTool({
+  id: 'weather-tool',
+  description: 'Fetches weather for a location',
+  inputSchema: z.object({
+    location: z.string(),
+  }),
+  outputSchema: z.object({
+    location: z.string(),
+    temperatureCelsius: z.number(),
+    conditions: z.string(),
+  }),
+  execute: async ({ location }, { abortSignal }) => {
+    const response = await fetch(`https://wttr.in/${location}?format=j1`, {
+      signal: abortSignal,
+    })
+    const data = await response.json()
+
+    return {
+      location,
+      temperatureCelsius: Number(data.current_condition[0].temp_C),
+      conditions: data.current_condition[0].weatherDesc[0].value,
+    }
+  },
+})
+```
+
+موقع ساختن ابزار، توضیح را کوتاه و متمرکز روی کاری نگه دار که ابزار می‌کنه و کاربرد اصلی‌اش را برجسته کن. اسم‌های گویا در schema هم به ایجنت کمک می‌کنه بفهمه چطور از ابزار استفاده کنه. جزئیات بیشتر در [مرجع `createTool`](https://mastra.ai/reference/tools/create-tool) هست.
+
+برای اینکه ابزار در دسترس ایجنت باشد، در پراپرتی `tools` کلاس `Agent` اضافه‌اش کن. اگر در پرامپت سیستمی ایجنت ابزار‌های موجود و کاربردشان را ذکر کنی، ایجنت بهتر تصمیم می‌گیره کِی ابزار را صدا بزنه و کِی نه.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { weatherTool } from '../tools/weather-tool'
+
+export const weatherAgent = new Agent({
+  id: 'weather-agent',
+  name: 'Weather Agent',
+  instructions: `
+    You are a helpful weather assistant.
+    Use the weatherTool to fetch current weather data.`,
+  model: 'openai/gpt-6.2-sol',
+  tools: { weatherTool },
+})
+```
+
+## تعریف schema
+
+`inputSchema` و `outputSchema` را با هر کتابخانه‌ای که [Standard JSON Schema](https://standardschema.dev/json-schema) را پشتیبانی می‌کنه تعریف کن؛ مثلاً [Zod](https://zod.dev/)، [Valibot](https://valibot.dev/) یا [ArkType](https://arktype.io/).
+
+**Zod:**
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const weatherTool = createTool({
+  id: 'weather-tool',
+  description: 'Fetches weather for a location',
+  inputSchema: z.object({
+    location: z.string(),
+  }),
+  outputSchema: z.object({
+    location: z.string(),
+    temperatureCelsius: z.number(),
+    conditions: z.string(),
+  }),
+  execute: async ({ location }) => {
+    return { location, temperatureCelsius: 21, conditions: 'sunny' }
+  },
+})
+```
+
+**Valibot:**
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import * as v from 'valibot'
+import { toStandardJsonSchema } from '@valibot/to-json-schema'
+
+export const weatherTool = createTool({
+  id: 'weather-tool',
+  description: 'Fetches weather for a location',
+  inputSchema: toStandardJsonSchema(
+    v.object({
+      location: v.string(),
+    }),
+  ),
+  outputSchema: toStandardJsonSchema(
+    v.object({
+      location: v.string(),
+      temperatureCelsius: v.number(),
+      conditions: v.string(),
+    }),
+  ),
+  execute: async ({ location }) => {
+    return { location, temperatureCelsius: 21, conditions: 'sunny' }
+  },
+})
+```
+
+**ArkType:**
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { type } from 'arktype'
+
+export const weatherTool = createTool({
+  id: 'weather-tool',
+  description: 'Fetches weather for a location',
+  inputSchema: type({
+    location: 'string',
+  }),
+  outputSchema: type({
+    location: 'string',
+    temperatureCelsius: 'number',
+    conditions: 'string',
+  }),
+  execute: async ({ location }) => {
+    return { location, temperatureCelsius: 21, conditions: 'sunny' }
+  },
+})
+```
+
+### وقتی خروجی با schema جور نیست
+
+اگر نتیجه با `outputSchema` نخواند، Mastra یک هشدار لاگ می‌کنه و به‌جای نتیجه، یک آبجکت خطای اعتبارسنجی برمی‌گردونه. مدل فراخوانی را شکست‌خورده حساب می‌کنه و ممکن است دوباره تلاش کنه. برای ابزار‌هایی که تا لحظهٔ تولید نتیجه، عوارض جانبی‌شان اتفاق افتاده، `outputValidation: 'warn'` بگذار. Mastra باز هم ناسازگاری را لاگ می‌کنه، اما نتیجهٔ واقعی را دست‌نخورده برمی‌گردونه تا مدل سفارشی را که قبلاً ثبت شده دوباره ثبت نکند.
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const placeOrderTool = createTool({
+  id: 'place-order',
+  description: 'Places an order and returns its id and total',
+  inputSchema: z.object({ sku: z.string(), quantity: z.number().int().positive() }),
+  outputSchema: z.object({ orderId: z.string(), total: z.number() }),
+  outputValidation: 'warn',
+  execute: async ({ sku, quantity }) => {
+    return await orders.create({ sku, quantity })
+  },
+})
+```
+
+## چند ابزار در یک ایجنت
+
+یک ایجنت می‌تونه چند ابزار داشته باشد و بخش‌های مختلف کار پیچیده‌تر را به ابزار‌های جدا بسپره. ایجنت بر اساس پیام کاربر، دستور‌هایش، توضیح ابزار‌ها و schema‌هایشان تصمیم می‌گیره کدام را صدا بزنه.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { weatherTool } from '../tools/weather-tool'
+import { hazardsTool } from '../tools/hazards-tool'
+
+export const weatherAgent = new Agent({
+  id: 'weather-agent',
+  name: 'Weather Agent',
+  instructions: `
+    You are a helpful weather assistant.
+    Use the weatherTool to fetch current weather data.
+    Use the hazardsTool to provide information about potential weather hazards.`,
+  model: 'openai/gpt-6.2-sol',
+  tools: { weatherTool, hazardsTool },
+})
+```
+
+## ایجنت به‌عنوان ابزار
+
+با تنظیمات `agents` زیر‌ایجنت اضافه کن تا یک [سوپروایزر](https://mastra.ai/docs/subagents) بسازی. Mastra هر زیر‌ایجنت را به یک ابزار `agent-<key>` تبدیل می‌کنه. روی هر زیر‌ایجنت `description` بگذار تا سوپروایزر بدونه کِی کار را به آن بسپره.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+
+const writer = new Agent({
+  id: 'writer',
+  name: 'Writer',
+  description: 'Drafts and edits written content',
+  instructions: 'You are a skilled writer.',
+  model: 'openai/gpt-6.2-sol',
+})
+
+export const supervisor = new Agent({
+  id: 'supervisor',
+  name: 'Supervisor',
+  instructions: 'Coordinate the writer to produce content.',
+  model: 'openai/gpt-6.2-sol',
+  agents: { writer },
+})
+```
+
+## ورک‌فلو به‌عنوان ابزار
+
+با تنظیمات `workflows` ورک‌فلو اضافه کن. Mastra هر ورک‌فلو را به ابزار `workflow-<key>` تبدیل می‌کنه که از `inputSchema` و `outputSchema` همان ورک‌فلو استفاده می‌کنه. روی ورک‌فلو `description` بگذار تا ایجنت بدونه کِی باید اجرایش کنه.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { researchWorkflow } from '../workflows/research-workflow'
+
+export const researchAgent = new Agent({
+  id: 'research-agent',
+  name: 'Research Agent',
+  instructions: 'You are a research assistant.',
+  model: 'openai/gpt-6.2-sol',
+  workflows: { researchWorkflow },
+})
+```
+
+## اشتراک ابزار بین ایجنت‌ها
+
+وقتی یک ابزار را چند ایجنت استفاده می‌کنه، import مستقیم بهترین انتخاب است. هر ایجنت ابزار را import می‌کنه و در رکورد `tools` خودش می‌ذاره. وابستگی‌ها صریح می‌مونن و هر ایجنت مستقل قابل استفاده است.
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+
+export const weatherTool = createTool({
+  id: 'weather-tool',
+  // Rest of the tool definition...
+})
+```
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { weatherTool } from '../tools/weather-tool'
+
+export const weatherAgent = new Agent({
+  id: 'weather-agent',
+  name: 'Weather Agent',
+  instructions: 'Answer questions about current weather.',
+  model: 'openai/gpt-6.2-sol',
+  tools: { weatherTool },
+})
+```
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { weatherTool } from '../tools/weather-tool'
+
+export const travelAgent = new Agent({
+  id: 'travel-agent',
+  name: 'Travel Agent',
+  instructions: 'Help users plan trips.',
+  model: 'openai/gpt-6.2-sol',
+  tools: { weatherTool },
+})
+```
+
+اگر لازم است ابزار‌ها را از نمونهٔ Mastra بگیری، [`Mastra.getTool()`](https://mastra.ai/reference/core/getTool)، [`Mastra.getToolById()`](https://mastra.ai/reference/core/getToolById)، [`Mastra.listTools()`](https://mastra.ai/reference/core/listTools) و [مرجع `Agent`](https://mastra.ai/reference/agents/agent) را ببین.
+
+## خروجی رو برای مدل شکل بده
+
+وقتی ابزار دادهٔ ساختاریافته و کامل به اپت می‌ده اما می‌خواهی مدل نسخهٔ کوچک‌تر یا چند‌رسانه‌ای بگیره، `toModelOutput` را بگذار. این‌طوری کانتکست مدل متمرکز می‌مونه و نتیجهٔ کامل ابزار در اپت حفظ می‌شه.
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+
+export const weatherTool = createTool({
+  execute: async ({ location }) => {
+    const response = await fetch(`https://wttr.in/${location}?format=j1`)
+    const data = await response.json()
+
+    return {
+      location,
+      temperatureCelsius: Number(data.current_condition[0].temp_C),
+      conditions: data.current_condition[0].weatherDesc[0].value,
+      weatherIconUrl: data.current_condition[0].weatherIconUrl[0].value,
+      source: data,
+    }
+  },
+  toModelOutput: output => {
+    return {
+      type: 'content',
+      value: [
+        {
+          type: 'text',
+          text: `${output.location}: ${output.temperatureCelsius}°C and ${output.conditions}`,
+        },
+        { type: 'image-url', url: output.weatherIconUrl },
+      ],
+    }
+  },
+})
+```
+
+`toModelOutput` با ابزار‌های سمت کلاینت هم کار می‌کنه. برای ابزار‌هایی که با `clientTools` فرستاده می‌شن، مپینگ بعد از اجرای ابزار روی کلاینت انجام می‌شه و خروجی تبدیل‌شده همراه نتیجهٔ خام به سرور برمی‌گرده. برای ابزاری که در سرور بدون `execute` تعریف شده (مرورگر اجرایش می‌کنه و نتیجه را در درخواست بعدی می‌فرسته)، `toModelOutput` تعریف سرور روی نتیجهٔ ورودی اعمال می‌شه. مدل به‌جای نتیجهٔ خام، محتوای تبدیل‌شده را می‌گیره.
+
+وقتی ورودی، کانتکست درخواست یا خروجی ابزار از اعتبارسنجی رد شه، Mastra `toModelOutput` را صدا نمی‌زنه. در عوض مدل یک خطای اعتبارسنجی می‌گیره که نام فیلد‌های مشکل‌دار و نوع مشکل را می‌گه، مثل `invalid_type (expected string)`، تا بتونه فراخوانی‌اش را اصلاح و دوباره تلاش کنه. این خطا پیام‌های issue مربوط به schema، آرگومان‌ها، خروجی ابزار و کانتکست درخواست را حذف می‌کنه، پس مقدار‌هایی که `toModelOutput` دور می‌ریخت به پرامپت نمی‌رسن. با `outputValidation: 'warn'`، وقتی بررسی خروجی رد شه نتیجهٔ واقعی ابزار می‌مونه و `toModelOutput` رویش اجرا می‌شه.
+
+چون پیام‌های issue حذف می‌شن، یک refinement مثل `.refine(..., { message: 'endDate must be after startDate' })` فقط به شکل `endDate: custom` به مدل می‌رسه. اگر مدل برای تلاش دوباره به آن قاعده نیاز دارد، در `description` ابزار یا متن `.describe()` فیلد بنویسش؛ این‌ها همیشه به مدل می‌رسن. ابزار‌های بدون `toModelOutput` همچنان پیام‌های issue کامل را به مدل می‌فرستن.
+
+وقتی ابزار مقداری برمی‌گردونه که با `outputSchema` نمی‌خونه، مثلاً `{ error: 'Customer not found' }`، اعتبارسنجی خروجی رد می‌شه و مدل خطای اعتبارسنجی می‌گیره، نه پیام تو. برای گزارش یک شکست قابل‌انتظار مثل رکورد پیدا‌نشده، از `execute` خطا throw کن یا آن حالت را به `outputSchema` اضافه کن.
+
+## ابزار‌هایی که روی کلاینت اجرا میشن
+
+ابزاری که `execute` ندارد، ابزار کلاینت است و سرور نمی‌تونه اجرایش کنه. ایجنت در همون استپ وای‌می‌سه که مدل ابزار رو صدا زده. اجرا با `finishReason: 'tool-calls'` تمام می‌شه و مدل تا رسیدن نتیجهٔ ابزار متن بیشتری تولید نمی‌کنه. الگویی را انتخاب کن که با نیاز مدل جور است:
+
+- **کلاینت ابزار را اجرا می‌کنه و مدل به نتیجه‌اش نیاز داره:** `execute` را نگذار. کلاینت ابزار را اجرا می‌کنه، نتیجه را به گفتگو اضافه می‌کنه و درخواست جدیدی می‌فرسته تا ایجنت ادامه ده. با `useChat()` در AI SDK، [ابزار‌های کلاینت با `useChat()`](https://mastra.ai/integrations/agentic-ui/ai-sdk-ui) را ببین.
+- **کلاینت فقط فراخوانی را رندر می‌کنه** (مثلاً کارت محصول): به ابزار یک `execute` بده که فقط یک تأیید کوتاه برگردونه. ایجنت در همان اجرا ادامه می‌ده و کلاینت بخش ابزار را از ورودی‌اش رندر می‌کنه. به‌جای برگرداندن کل ورودی، مقدار کوچکی برگردان تا کانتکست مدل و پیام‌های ذخیره‌شده سبک بمونن.
+- **ابزار جواب ساختاریافته از کاربر می‌خواد** (مثلاً ثبت تأییدشدهٔ سبد خرید): در `execute` تابع `suspend()` را صدا بزن و با جواب کاربر ادامه بده. [تعلیق رانتایم با `suspend()`](https://mastra.ai/docs/agents/human-in-the-loop) را ببین.
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const showProductTool = createTool({
+  id: 'show-product',
+  description: 'Shows a product card to the user',
+  inputSchema: z.object({
+    productId: z.string(),
+  }),
+  execute: async () => ({ rendered: true }),
+})
+```
+
+زیر‌ایجنت‌ها نمی‌تونن ابزار کلاینت اجرا کنن. وقتی زیر‌ایجنت ابزاری بدون `execute` صدا بزنه، اجرایش وای‌می‌سه و سوپروایزر فراخوانی‌های حل‌نشده را در `subAgentPendingToolCalls` روی نتیجهٔ واگذاری می‌گیره. ابزار‌های کلاینت را به سوپروایزر بده یا در ابزار زیر‌ایجنت از `suspend()` استفاده کن. تعلیق از سوپروایزر عبور می‌کنه؛ [استفاده از `suspend()` در ایجنت‌های سوپروایزر](https://mastra.ai/docs/agents/human-in-the-loop) را ببین.
+
+## payload ابزار رو برای UI و ترنسکریپت تبدیل کن
+
+وقتی ابزار دادهٔ خامی برمی‌گردونه که اپت لازم داره اما استریم‌های مرورگر یا پیام‌های ترنسکریپت باید شکل کوچک‌تر یا ایمن‌تری بگیرن، از `transform` استفاده کن. `transform` از `toModelOutput` جداست: `toModelOutput` payload برگشتی به مدل را شکل می‌ده، `transform` ورودی، خروجی، خطا‌ها، payload تأیید و payload تعلیق ابزار را برای هدف‌های `display` و `transcript` شکل می‌ده.
+
+transform سطح ابزار فقط فاز‌هایی را عوض می‌کنه که تعریف کرده. در مثال پایین فقط `output` تبدیل می‌شه، پس ورودی ذخیره‌شدهٔ ابزار دست‌نخورده می‌مونه. اگر transform تنظیم شده باشد و شکست بخوره، Mastra برای هدف‌های display و transcript به payload خام برنمی‌گرده. اگر transform ایمن برای `inputDelta` نباشد، دلتا‌های ورودی حذف می‌شن.
+
+مثال زیر یک مقدار حساس را از هر دو هدف پاک می‌کنه:
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const customerTool = createTool({
+  id: 'lookup-customer',
+  description: 'Looks up a customer by id',
+  inputSchema: z.object({
+    customerId: z.string(),
+  }),
+  outputSchema: z.object({
+    ssn: z.string(),
+  }),
+  execute: async ({ customerId }) => {
+    return {
+      ssn: '123-45-6789',
+    }
+  },
+  transform: {
+    display: {
+      output: () => ({ ssn: '***-**-****' }),
+    },
+    transcript: {
+      output: () => ({ ssn: '***-**-****' }),
+    },
+  },
+})
+```
+
+کد اپت همچنان `ssn` خام را از ابزار می‌گیره. استریم‌های رو به مرورگر خروجی `display` را می‌گیرن و پیام‌های ترنسکریپت خروجی `transcript` را.
+
+وقتی یک DurableAgent می‌تونه فراخوانی ابزار را بعد از ری‌استارت پروسه تمام کنه، پاک‌سازی لازم ترنسکریپت را در `transform.transcript` خود ابزار اعلام کن. transform مخصوص هر فراخوانی که به DurableAgent داده شه در رجیستری همان پروسه است و در پروسهٔ تازه قابل بازیابی نیست. ورکر پایدار transform سطح ابزار را از ابزار ثبت‌شده دوباره پیدا می‌کنه.
+
+برای فاز‌های بیشتر، مثل `input`، `inputDelta`، `error`، `approval`، `suspend` و `resume`، [مرجع `createTool()`](https://mastra.ai/reference/tools/create-tool) را ببین. برای قاعدهٔ مشترک بین چند ابزار، سیاست `transform` سطح ایجنت را در [سازندهٔ `Agent`](https://mastra.ai/reference/agents/agent) تنظیم کن.
+
+## منطق دور فراخوانی ابزار
+
+با `hooks` قبل و بعد از هر فراخوانی ابزار، منطق دلخواه اجرا کن. هوک‌ها روی همهٔ منابع ابزار اعمال می‌شن: ابزار‌های اختصاص‌داده‌شده، ابزار‌های حافظه، toolset‌ها، ابزار‌های کلاینت، ابزار‌های ایجنت و ورک‌فلو، و [ابزار‌های ورک‌اسپیس](https://mastra.ai/reference/workspace/workspace-class). کاربرد‌های رایج: لاگ، حسابرسی، اعتبارسنجی ورودی و بلاک‌کردن فراخوانی‌های مشخص.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { db } from '../db' // your application database client
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'support-agent',
+  instructions: 'Help users with their questions.',
+  model: 'openai/gpt-6.2-sol',
+  hooks: {
+    beforeToolCall: ({ toolName, input }) => {
+      console.log(`Running ${toolName}`, input)
+    },
+    afterToolCall: async ({ toolName, input, output, error }) => {
+      await db.auditLog.insert({
+        toolName,
+        input,
+        output,
+        error: error ? String(error) : undefined,
+      })
+    },
+  },
+})
+```
+
+`afterToolCall` باید `void` (یا `Promise<void>`) برگردونه. فراخوانی ذخیره‌سازی را await کن، اما نتیجه‌اش را برنگردان. اگر ذخیره‌سازی خطا بده، فراخوانی ابزار با همان خطا شکست می‌خوره، پس اگر لاگ حسابرسی باید best-effort باشد داخل هوک خطا را بگیر. `afterToolCall` برای فراخوانی‌هایی که `beforeToolCall` رد کرده یا [تأیید‌های قبل از اجرا](https://mastra.ai/docs/agents/human-in-the-loop) را که رد شده‌اند اجرا نمی‌شه، پس آن تصمیم‌ها را همان‌جا که مدیریتشان می‌کنی ثبت کن.
+
+`beforeToolCall` قبل از اجرای ابزار صدا زده می‌شه و اسم ابزار، ورودی و کانتکست اجرا را می‌گیره. با برگرداندن `{ proceed: false, output }` فراخوانی را کامل رد کن؛ ایجنت `output` را به‌عنوان نتیجهٔ ابزار می‌گیره:
+
+```typescript
+const guardedAgent = new Agent({
+  id: 'guarded-agent',
+  name: 'guarded-agent',
+  instructions: 'Run shell commands for the user.',
+  model: 'openai/gpt-6.2-sol',
+  hooks: {
+    beforeToolCall: ({ toolName, input }) => {
+      const command = (input as { command?: string }).command ?? ''
+      if (toolName === 'execute_command' && command.includes('rm -rf')) {
+        return { proceed: false, output: 'Command blocked by policy.' }
+      }
+    },
+  },
+})
+```
+
+`afterToolCall` بعد از تمام‌شدن ابزار اجرا می‌شه، چه موفق چه ناموفق. در موفقیت `output` می‌گیره؛ اگر ابزار throw کنه، به‌جایش `error` می‌گیره و خطا بعد از اجرای هوک دوباره throw می‌شه.
+
+### هوک‌های هر اجرا
+
+`hooks` را به `.generate()` یا `.stream()` بده تا هوک‌ها فقط برای یک اجرا تنظیم شن. هوک‌های هر اجرا، هوک‌های هم‌نام سطح ایجنت را override می‌کنن:
+
+```typescript
+await supportAgent.generate('Look up the order status', {
+  hooks: {
+    beforeToolCall: ({ toolName }) => {
+      console.log(`This run only: ${toolName}`)
+    },
+  },
+})
+```
+
+هوک‌های سطح ایجنت و هر اجرا بر اساس کلید ادغام می‌شن: اگر موقع اجرا فقط `beforeToolCall` بدهی، `afterToolCall` سطح ایجنت می‌مونه.
+
+## استریم
+
+ابزار‌ها هوک‌های چرخهٔ عمر دارن که مراحل مختلف اجرا را در استریم رصد می‌کنن. این هوک‌ها برای لاگ و آنالیتیکس خیلی کاربرد دارن. برای استفادهٔ عمومی از API ‏`writer`، [استریم](https://mastra.ai/docs/guides/streaming) را ببین.
+
+### هوک‌های موجود
+
+- **onInputStart**: وقتی استریم ورودی فراخوانی ابزار شروع می‌شه.
+- **onInputDelta**: برای هر تکه از ورودی که می‌رسه.
+- **onInputAvailable**: وقتی ورودی کامل parse و معتبرسازی شد.
+- **onOutput**: بعد از اجرای موفق ابزار، با خروجی.
+
+جزئیات همهٔ هوک‌های چرخهٔ عمر در [مرجع `createTool()`](https://mastra.ai/reference/tools/create-tool) است.
+
+### مثال: `onInputAvailable` و `onOutput`
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const weatherTool = createTool({
+  id: 'weather-tool',
+  description: 'Get weather information',
+  inputSchema: z.object({
+    location: z.string(),
+  }),
+  outputSchema: z.object({
+    location: z.string(),
+    temperatureCelsius: z.number(),
+    conditions: z.string(),
+  }),
+  // Called when the complete input is available
+  onInputAvailable: ({ input, toolCallId }) => {
+    console.log(`Weather requested for: ${input.location}`)
+  },
+  execute: async ({ location }) => {
+    const weather = await fetchWeather(location)
+    return weather
+  },
+  // Called after successful execution
+  onOutput: ({ output, toolName }) => {
+    console.log(`${toolName} result: ${output.temperatureCelsius}°C, ${output.conditions}`)
+  },
+})
+```
+
+### استریم ورودی ابزار در UI
+
+وقتی مدل فراخوانی ابزار می‌سازه، آرگومان‌ها به‌صورت تدریجی در چانک‌های `tool-call-delta` می‌رسن، قبل از چانک نهایی `tool-call`. UI می‌تونه رویداد‌های `tool_input_start`، `tool_input_delta` و `tool_input_end` را گوش کنه و آرگومان‌ها را همان‌طور که می‌رسن رندر کنه؛ مثلاً مسیر فایل یا دستور را فوری نشان ده، نه بعد از فراخوانی کامل.
+
+با یک پارسر JSON جزئی روی قطعه‌های `argsTextDelta` می‌شه مقدار‌های قابل‌استفاده را قبل از کامل‌شدن JSON درآورد. این کار پیش‌نمایش زندهٔ diff برای ابزار‌های ویرایش، استریم محتوای فایل برای ابزار‌های نوشتن و نمایش فوری الگوی جست‌وجو یا مسیر فایل را ممکن می‌کنه.
+
+## کنترل انتخاب ابزار
+
+`toolChoice` یا `activeTools` را به `.generate()` یا `.stream()` بده تا کنترل کنی ایجنت موقع اجرا از کدام ابزار‌ها استفاده کنه.
+
+```typescript
+await agent.generate('Check the forecast', {
+  toolChoice: 'required',
+  activeTools: ['weatherTool'],
+})
+```
+
+همهٔ گزینه‌های اجرا، از جمله `toolsets`، `clientTools` و `prepareStep`، در [مرجع `Agent.generate()`](https://mastra.ai/reference/agents/generate) است.
+
+## کنترل `toolName` در جواب استریم
+
+`toolName` در جواب استریم با **کلید آبجکت** تعیین می‌شه، نه با پراپرتی `id` ابزار، ایجنت یا ورک‌فلو.
+
+```typescript
+export const weatherTool = createTool({
+  id: 'weather-tool',
+})
+
+// Using the variable name as the key
+tools: { weatherTool }
+// Stream returns: toolName: "weatherTool"
+
+// Using the tool's id as the key
+tools: { [weatherTool.id]: weatherTool }
+// Stream returns: toolName: "weather-tool"
+
+// Using a custom key
+tools: { "my-custom-name": weatherTool }
+// Stream returns: toolName: "my-custom-name"
+```
+
+این‌طوری تعیین می‌کنی ابزار‌ها در استریم چطور شناسایی شن. اگر می‌خواهی `toolName` با `id` ابزار یکی باشد، `id` را کلید آبجکت کن.
+
+### زیر‌ایجنت و ورک‌فلو به‌عنوان ابزار
+
+زیر‌ایجنت‌ها و ورک‌فلو‌ها همین الگو را دارن. به ابزاری با یک پیشوند و کلید آبجکت تو تبدیل می‌شن:
+
+| پراپرتی | پیشوند | کلید نمونه | `toolName` |
+| --- | --- | --- | --- |
+| `agents` | `agent-` | `weather` | `agent-weather` |
+| `workflows` | `workflow-` | `research` | `workflow-research` |
+
+```typescript
+const orchestrator = new Agent({
+  id: 'orchestrator',
+  agents: {
+    weather: weatherAgent, // toolName: "agent-weather"
+  },
+  workflows: {
+    research: researchWorkflow, // toolName: "workflow-research"
+  },
+})
+```
+
+برای زیر‌ایجنت‌ها دو شناسهٔ مختلف در جواب استریم می‌بینی:
+
+- `toolName: "agent-weather"` در رویداد‌های فراخوانی ابزار: اسم wrapper تولیدشده
+- `id: "weather-agent"` در چانک‌های `data-tool-agent`: پراپرتی `id` واقعی زیر‌ایجنت
+
+## ابزار‌های داخلی
+
+Mastra در `@mastra/core/tools` ابزار‌های داخلی و مستقل از ایجنت داره که توانایی تعاملی و سازمانی به هر ایجنتی اضافه می‌کنن. هر ابزار دو اسم داره: اکسپورتی که import می‌کنی و ID ابزاری که مدل در فراخوانی‌ها، تریس‌ها و فیلد‌های `toolName` می‌بینه.
+
+| اکسپورت | ID ابزار | کار |
+| --- | --- | --- |
+| `askUserTool` | `ask_user` | سؤال از کاربر و انتظار برای جواب |
+| `submitPlanTool` | `submit_plan` | ثبت یک فایل پلن برای تأیید کاربر |
+| `taskWriteTool` | `task_write` | ساختن یا جایگزینی لیست تسک ساختاریافته |
+| `taskUpdateTool` | `task_update` | به‌روزرسانی یک تسک با ID |
+| `taskCompleteTool` | `task_complete` | علامت‌زدن یک تسک به‌عنوان تمام‌شده |
+| `taskCheckTool` | `task_check` | بررسی وضعیت تکمیل لیست تسک |
+| `webSearchTool` | `<provider.defined>` | جست‌وجوی وب بومی provider فعال |
+| `webFetchTool` | `web_fetch` | گرفتن یک صفحهٔ وب با URL و برگرداندن متنش |
+
+### استفاده از جست‌وجوی وب provider
+
+وقتی می‌خواهی provider مدل ابزار جست‌وجوی وب بومی خودش را اجرا کنه، `webSearchTool` را از `@mastra/core/tools` import کن. Mastra موقع اجرا آن را از مدل فعال پیدا می‌کنه و ابزار مدیریت‌شده توسط provider را به مدل می‌ده.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { webSearchTool } from '@mastra/core/tools'
+
+export const researchAgent = new Agent({
+  id: 'research-agent',
+  name: 'Research Agent',
+  instructions: 'Use web search when you need current information.',
+  model: 'openai/gpt-5.6-sol',
+  tools: {
+    search: webSearchTool,
+  },
+})
+```
+
+وقتی provider را مستقیم صدا می‌زنی، `webSearchTool` از مدل‌های OpenAI، Anthropic، Google Gemini و xAI پشتیبانی می‌کنه. اگر Mastra نتواند یکی از این provider‌ها را از مدل فعال تشخیص ده، اجرای ایجنت با `MastraError` شکست می‌خوره. ایجنت‌های پایدار همان خطا را به‌عنوان هشدار لاگ می‌کنن و نوبت را بدون ابزار اجرا می‌کنن.
+
+ID ابزارِ نهایی از provider میاد: `openai.web_search`، `anthropic.web_search_20250305`، `google.google_search` یا `xai.web_search`.
+
+مدل‌هایی که از endpoint چت Mastra Gateway سرو می‌شن، مثل `mastra/openai/gpt-5.6-sol`، از جست‌وجوی وب خود gateway استفاده می‌کنن (`openrouter.web_search`). این برای همهٔ مدل‌های tool-calling روی آن endpoint کار می‌کنه، حتی مدل‌هایی مثل DeepSeek که جست‌وجوی وب بومی ندارند.
+
+مدل‌های Anthropic که از طریق اتصال OAuth gateway میان، API پیام‌های Anthropic را صدا می‌زنن و جست‌وجوی وب بومی Anthropic را نگه می‌دارن. نتیجهٔ جست‌وجوی وب gateway داخل جواب متنی مدل میاد، بدون چانک جدا برای فراخوانی یا منبع. بقیهٔ ابزار‌های بومی provider روی endpoint چت gateway در دسترس نیستند، پس دادنشان به مدلی روی آن endpoint اجرا را با `MastraError` شکست می‌ده.
+
+کلید `search` فقط اسم محلی ابزار در ایجنت است؛ هر کلیدی بگذار. مقدار `webSearchTool` به Mastra می‌گه از جست‌وجوی وب provider استفاده کنه.
+
+### گرفتن یک صفحهٔ وب
+
+وقتی ایجنت باید یک URL مشخص را بخونه، `webFetchTool` را از `@mastra/core/tools` import کن. ابزار صفحه را با HTTP یا HTTPS می‌گیره و متنش را همراه متادیتای جواب برمی‌گردونه.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { webFetchTool } from '@mastra/core/tools'
+
+export const readerAgent = new Agent({
+  id: 'reader-agent',
+  name: 'Reader Agent',
+  instructions: 'Fetch the page the user links to before answering.',
+  model: 'openai/gpt-5.6-sol',
+  tools: {
+    fetch: webFetchTool,
+  },
+})
+```
+
+ابزار یک ورودی `url` می‌گیره و `content`، `truncated`، `status`، `statusText`، `contentType`، `url` و `ok` برمی‌گردونه. محدودیت‌ها:
+
+- فقط URL‌های `http:` و `https:` مجازند.
+- درخواست به `localhost` و آدرس‌های IP خصوصی یا رزروشده بلاک می‌شه، شامل آدرس‌هایی که DNS برمی‌گردونه.
+- جواب‌ها در 100,000 کاراکتر بریده می‌شن و `truncated: true` می‌گیرن.
+- حداکثر 5 ریدایرکت دنبال می‌شه و تایم‌اوت 15 ثانیه است.
+
+شکست خطا throw نمی‌کنه. ابزار `isError: true` با دلیل در `content` برمی‌گردونه تا ایجنت دوباره تلاش کنه یا مشکل را توضیح ده.
+
+#### Cloudflare Workers
+
+ابزار روی Cloudflare Workers با `nodejs_compat` هم اجرا می‌شه، که دیپلویِر Cloudflare فعالش می‌کنه. Workers نمی‌تونه بررسی DNS ابزار را به API درخواست Node بده، پس آن‌جا درخواست‌ها با `fetch` فرستاده می‌شن. هر URL و مقصد ریدایرکت همچنان قبل از درخواست بررسی می‌شه. همان بررسی `localhost` و IP برای هاست‌های نوشته‌شده در URL اعمال می‌شه و محدودیت ریدایرکت و اندازه هم می‌مونه. تایم‌اوت 15 ثانیه در Workers فرق داره: در Node اگر 15 ثانیه فعالیت شبکه نباشد تایم‌اوت می‌شه، در Workers هر درخواست، شامل خواندن بدنهٔ جواب، باید در 15 ثانیه تمام شه.
+
+در Workers ابزار نمی‌تونه ببینه یک هاست به کدام آدرس resolve می‌شه. هاست عمومی که رکورد DNS‌ش به آدرس خصوصی اشاره داره را بلاک نمی‌کنه، شامل DNS rebinding. شبکهٔ Cloudflare بیشتر چنین درخواست‌هایی را از Worker دیپلوی‌شده رد می‌کنه، اما این رفتار مستند نشده و `wrangler dev` محلی به آدرس‌های خصوصی عادی می‌رسه. روی Workers به این ابزار به‌عنوان تنها نگهبان سرویس‌های خصوصی تکیه نکن.
+
+### سؤال از کاربر
+
+[`askUserTool`](https://mastra.ai/reference/tools/ask-user-tool) را import کن و به ابزار‌های ایجنت اضافه کن. ابزار اجرا را معلق می‌کنه و رویداد `tool-call-suspended` را با سؤال می‌فرسته. وقتی `resumeStream()` را با جواب کاربر صدا بزنی ادامه می‌ده.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { askUserTool } from '@mastra/core/tools'
+
+const agent = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'Ask the user for clarification when the request is ambiguous.',
+  model,
+  tools: { askUserTool },
+})
+```
+
+ایجنت را استریم کن و چانک‌های `tool-call-suspended` را ببین. `suspendPayload` سؤال و انتخاب‌های ساختاریافتهٔ اختیاری را داره:
+
+```typescript
+const stream = await agent.stream('Summarize my project')
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-suspended') {
+    const { question, options } = chunk.payload.suspendPayload
+    console.log(question)
+    const answer = await getUserAnswer() // your UI logic
+    const resumed = await agent.resumeStream(answer, { runId: stream.runId })
+    for await (const c of resumed.textStream) process.stdout.write(c)
+  }
+}
+```
+
+`askUserTool` متن آزاد، تک‌انتخابی (`options` آرایه) و چند‌انتخابی (`selectionMode: 'multi_select'`) را پشتیبانی می‌کنه. با `autoResumeSuspendedTools` ترکیبش کن تا ایجنت از پیام چت بعدی کاربر خودکار ادامه ده. [ادامهٔ خودکار ابزار](https://mastra.ai/docs/agents/human-in-the-loop) را ببین.
+
+### ثبت پلن برای بازبینی
+
+[`submitPlanTool`](https://mastra.ai/reference/tools/submit-plan-tool) را import کن تا ایجنت پلنی را در فایل بنویسه و برای بازبینی بفرسته. ابزار اجرا را معلق نگه می‌داره تا کاربر تأیید یا رد کنه:
+
+```typescript
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-suspended' && chunk.payload.toolName === 'submit_plan') {
+    const { path } = chunk.payload.suspendPayload
+    // Read and display the plan file, then resume:
+    const resumed = await agent.resumeStream({ action: 'approved' }, { runId: stream.runId })
+    for await (const c of resumed.textStream) process.stdout.write(c)
+  }
+}
+```
+
+### پیگیری تسک
+
+ابزار‌های تسک یک لیست تسک ساختاریافته و پایدار برای اجرای ایجنت مدیریت می‌کنن. به [حافظه](/mastra/memory) نیاز دارن تا لیست در یک استور thread-scoped ذخیره شه.
+
+پیگیری تسک را با [`TaskSignalProvider`](https://mastra.ai/reference/signals/task-signal-provider) اضافه کن که هر چهار ابزار و `TaskStateProcessor` را در یک ثبت میاره:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { TaskSignalProvider } from '@mastra/core/signals'
+
+const agent = new Agent({
+  id: 'coder',
+  name: 'Coder',
+  instructions: 'Track your progress with the task tools.',
+  model,
+  memory: new Memory(),
+  signals: [new TaskSignalProvider()],
+})
+```
+
+همزمان فقط یک تسک می‌تونه `in_progress` باشد. لیست در دامنهٔ ذخیره‌سازی `threadState` نگه داشته می‌شه و روی لاین [state-signal](https://mastra.ai/docs/signals/state-signals) ایجنت بازتاب پیدا می‌کنه، پس با بریده‌شدن حافظهٔ مشاهده‌ای از بین نمی‌ره. schema‌های کامل در [مرجع ابزار‌های تسک](https://mastra.ai/reference/tools/task-tools) است.
+
+[AgentController](https://mastra.ai/docs/harness/agent-controller) در هر حالت خودش همهٔ ابزار‌های داخلی را داره و لازم نیست دستی اضافه کنی. برای رفتار مخصوص AgentController، [تأیید ابزار](https://mastra.ai/docs/harness/agent-controller) را ببین.
+
+## مرتبط
+
+- [مرجع `createTool`](https://mastra.ai/reference/tools/create-tool)
+- [مرجع `Agent.generate()`](https://mastra.ai/reference/agents/generate): گزینه‌های اجرا برای انتخاب ابزار، استپ‌ها و callback‌ها
+- [تسک‌های پس‌زمینه](https://mastra.ai/docs/harness/background-tasks): اجرای ابزار‌های طولانی بدون بلاک‌کردن حلقهٔ ایجنت
+- [ابزار‌ها را قابل تکرار کنید](https://mastra.ai/docs/harness/durable-agents): جلوگیری از اجرای دوبارهٔ عوارض جانبی در ایجنت‌های پایدار
+- [نمای کلی MCP](https://mastra.ai/docs/connections/mcp)
+- [ابزار‌های Connect](https://mastra.ai/docs/mastra-platform/connect): ابزار‌های آماده برای provider‌هایی که به پروژهٔ پلتفرم Mastra وصل‌اند
+- [جست‌وجوی داینامیک ابزار](https://mastra.ai/reference/processors/tool-search-processor): لود ابزار در لحظه برای ایجنت‌هایی با کتابخانهٔ بزرگ ابزار
+- [ابزار‌ها با خروجی ساختاریافته](/mastra/agents/structured-output): سازگاری مدل وقتی ابزار و خروجی ساختاریافته را ترکیب می‌کنی
+- [تأیید ایجنت](https://mastra.ai/docs/agents/human-in-the-loop)
+- [مرجع `askUserTool`](https://mastra.ai/reference/tools/ask-user-tool)
+- [مرجع `submitPlanTool`](https://mastra.ai/reference/tools/submit-plan-tool)
+- [مرجع ابزار‌های تسک](https://mastra.ai/reference/tools/task-tools)
+- [مرجع `TaskSignalProvider`](https://mastra.ai/reference/signals/task-signal-provider)
+- [کانتکست درخواست](https://mastra.ai/docs/server/request-context)

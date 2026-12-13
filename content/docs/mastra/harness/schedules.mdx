@@ -1,0 +1,270 @@
+---
+title: زمان‌بندی‌ها — Schedules
+description: ایجنت‌های Mastra رو با عبارت‌های کرون زمان‌بندی کن، با پرامپت‌های تکرارشونده، تحویل اختیاری به ترد، هوک‌های lifecycle و APIهایی برای مدیریت اجرا‌های زمان‌بندی‌شده.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.50.0`
+
+یه زمان‌بندی (Schedule) یه ایجنت رو روی یه کادنس کرون اجرا می‌کنه. در هر فایر، Mastra یه پرامپت رو یا به‌صورت [سیگنال](/mastra/signals/sending-signals) توی یه ترد یا به‌صورت یه اجرای [`agent.generate()`](/reference/agents/generate) بدون ترد می‌فرسته. از زمان‌بندی‌ها برای کار‌های تکرارشونده مثل خلاصه‌های روزانه و چک‌های دوره‌ای استفاده کن، از جمله ناج‌های زمان‌بندی‌شده به یه گفتگو.
+
+زمان‌بندی‌ها پایدار می‌شن، پس از ری‌استارت‌ها و ری‌دپلوی‌ها جون سالم به در می‌برن. رانتایم با [`mastra.schedules`](/reference/schedules/overview) مدیریت‌شون کن، سطح کانونیکال ساخت، خواندن، آپدیت و حذف (CRUD). همون سطح [زمان‌بندی‌های ورک‌فلو](/mastra/workflows/scheduled-workflows) رو هم مدیریت می‌کنه (`workflowId` رو به‌جای `agentId` بده تا یه ورک‌فلو رو زمان‌بندی کنی).
+
+> **نکته:** زمان‌بندی‌ها به یه آداپتور [استوریج](/mastra/storage) نیاز دارن که دامنهٔ زمان‌بندی‌ها رو پیاده کنه. برای آداپتور‌های پشتیبانی‌شده و رفتار API، رفرنس [`mastra.schedules`](/reference/schedules/overview) رو ببین.
+
+پایدارکردن یه زمان‌بندی تحویل هر وقوع رو تضمین نمی‌کنه. انتشار best effort هست: اسکجولر تا سه تلاش انتشار انجام می‌ده، ولی تلاش‌های تمام‌شده یا کرش پابلیشر می‌تونن یه وقوع رو رد کنن. وقوع‌های ردشده ری‌پلی نمی‌شن، در حالی که فایر‌های تکرارشوندهٔ دیرتر می‌تونن ادامه پیدا کنن. برای گزارش فیلر و احتیاط‌های ران‌منوال دوباره، [تضمین‌های تحویل زمان‌بندی](/reference/schedules/overview#delivery-guarantees) رو ببین.
+
+## شروع سریع
+
+زمان‌بندی زیر ایجنت `pinger` رو هر ساعت اجرا می‌کنه. ترد نداره، پس هر فایر یه اجرای ایزولهٔ `agent.generate()` هست.
+
+```typescript title="src/mastra/schedules.ts"
+import { Mastra } from '@mastra/core'
+import { Agent } from '@mastra/core/agent'
+import { LibSQLStore } from '@mastra/libsql'
+
+const pinger = new Agent({
+  id: 'pinger',
+  name: 'Pinger',
+  instructions: 'Report the current system status in one sentence.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+const mastra = new Mastra({
+  agents: { pinger },
+  storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
+})
+
+await mastra.schedules.create({
+  agentId: 'pinger',
+  cron: '0 * * * *',
+  prompt: 'Give me a status update.',
+})
+```
+
+زمان‌بندی‌ها فقط توی پروسه‌ای فایر می‌شن که [ورکر‌های](/mastra/deployment/workers) پس‌زمینهٔ Mastra در حال اجرا باشن. سروری که `mastra dev` و `mastra build` تولید می‌کنن برات استارت‌شون می‌کنه. با [آداپتور سرور](/mastra/server/server-adapters) یا اسکریپت خودت، خودت `mastra.startWorkers()` رو صدا بزن، وگرنه زمان‌بندی‌ها ذخیره می‌شن ولی هیچ‌وقت فایر نمی‌کنن. [استارت ورکر‌های پس‌زمینه](/mastra/server/server-adapters#start-background-workers) رو ببین.
+
+## کادنس
+
+زمان‌بندی‌ها روی یه عبارت کرون فایر می‌شن. فیلد `cron` یه عبارت کرون استاندارد ۵، ۶ یا ۷ قسمتی رو قبول می‌کنه و وقتی زمان‌بندی رو می‌سازی یا آپدیت می‌کنی اعتبارسنجی می‌شه.
+
+نیک‌نیم‌های `croner` هم کار می‌کنن، مثلاً `@hourly`، `@daily`، `@weekly`، `@monthly` و `@midnight`. برای ترکیب‌های روز و زمان، فیلد کرون رو مستقیم بنویس:
+
+```typescript
+// Every weekday at 9am
+await mastra.schedules.create({
+  agentId: 'pinger',
+  cron: '0 9 * * 1-5',
+  prompt: 'Start-of-day check.',
+})
+```
+
+`timezone` رو روی یه تایم‌زون IANA ست کن، مثلاً `America/New_York`، تا زمان‌های فایر به لوکال هاست وابسته نباشن. وقتی حذف بشه، کرون در برابر تایم‌زون لوکال هاست resolve می‌شه.
+
+برای ساخت کرون خواناتر، می‌تونی از یه بیلدر یوزرلند مثل [`cron-time-generator`](https://www.npmjs.com/package/cron-time-generator) استفاده کنی و خروجی‌ش رو به `cron` بدی.
+
+## زمان‌بندی‌های بدون ترد و با ترد
+
+یه زمان‌بندی ایجنت توی یکی از دو حالت فایر می‌شه، که با اینکه `threadId` می‌دی یا نه تصمیم گرفته می‌شه.
+
+### بدون ترد
+
+بدون `threadId`، هر فایر یه اجرای ایزولهٔ `agent.generate()` هست. هیچی توی یه ترد گفتگو نوشته نمی‌شه. این ساده‌ترین حالته و برای چک‌های استاتوس، گزارش‌ها و بقیهٔ کاری که نیاز به کانتکست گفتگو نداره مناسبه.
+
+### با ترد
+
+با `threadId`، زمان‌بندی یه [سیگنال](/mastra/signals/sending-signals) به اون ترد می‌فرسته. پرامپت به گفتگوی ایجنت می‌پیونده. زمان‌بندی‌های با ترد نیاز به یه `resourceId` کنار `threadId` دارن.
+
+```typescript title="src/mastra/schedules.ts"
+await mastra.schedules.create({
+  agentId: 'pinger',
+  cron: '0 9 * * *',
+  prompt: 'Summarize anything new since yesterday.',
+  threadId: 'thread-123',
+  resourceId: 'user-456',
+})
+```
+
+زمان‌بندی‌های با ترد فیلد‌های اضافه‌ای قبول می‌کنن که کنترل می‌کنن سیگنال چطور رفتار کنه، از جمله تایپ سیگنال، تگ XML، اتریبیوت‌های تگ و رفتار تحویل فعال-یا-ایدل. اونا آپشن‌هایی رو میرور می‌کنن که [`agent.sendSignal()`](/mastra/signals/sending-signals) قبول می‌کنه و JSON-سریالایزپذیر می‌مونن تا با زمان‌بندی پایدار بشن.
+
+این فیلد‌ها نیاز به `threadId` دارن. برای شکل کامل ورودی با ترد، [رفرنس ورودی زمان‌بندی ایجنت](/reference/schedules/overview#createinput) رو ببین.
+
+```typescript
+await mastra.schedules.create({
+  agentId: 'pinger',
+  cron: '0 9 * * *',
+  prompt: 'Summarize anything new since yesterday.',
+  threadId: 'thread-123',
+  resourceId: 'user-456',
+  tagName: 'check-in', // renders as <check-in>…</check-in>
+  attributes: { source: 'cron' },
+  ifActive: { behavior: 'discard' }, // skip if the thread is mid-stream
+  ifIdle: {
+    behavior: 'wake', // wake the agent if the thread is idle
+    streamOptions: { requestContext: { locale: 'en-US' } },
+  },
+})
+```
+
+`providerOptions`ها در هر فایر توی پیلود سیگنال مرج می‌شن و روی هر دو زمان‌بندی با ترد و بدون ترد اعمال می‌شن.
+
+## مدیریت زمان‌بندی‌ها
+
+از `mastra.schedules` برای همهٔ عملیات زمان‌بندی استفاده کن. سرویس می‌تونه زمان‌بندی‌ها رو بسازه، بخونه، آپدیت کنه، متوقف کنه، ادامه بده، دستی اجرا کنه و حذف کنه.
+
+```typescript
+const schedule = await mastra.schedules.create({
+  agentId: 'pinger',
+  cron: '0 * * * *',
+  prompt: 'Status check.',
+})
+
+await mastra.schedules.pause(schedule.id)
+await mastra.schedules.resume(schedule.id)
+await mastra.schedules.run(schedule.id) // Fire once now, off-schedule
+```
+
+`pause` و `resume` پایدارن. `run` زمان‌بندی رو یه بار فوری فایر می‌کنه بدون اثر روی کادنسش. برای لیست کامل متد‌ها، فیلتر‌ها و فیلد‌های پچ، رفرنس [`mastra.schedules`](/reference/schedules/overview) رو ببین.
+
+### زمان‌بندی‌های ورک‌فلو
+
+همون سرویس زمان‌بندی‌هایی می‌سازه که به‌جای ایجنت یه ورک‌فلو اجرا می‌کنن. `workflowId` و فیلد‌های ورک‌فلو-شکل رو بده:
+
+```typescript
+await mastra.schedules.create({
+  workflowId: 'daily-report',
+  cron: '0 9 * * *',
+  inputData: { userId: 'system' },
+})
+```
+
+زمان‌بندی‌های ورک‌فلوی ساخته‌شده این‌طوری مستقل از فیلد اعلانی `schedule` روی `createWorkflow` هستن، برای فرم اعلانی و نما‌های استودیو [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows) رو ببین.
+
+### آیدی‌های سفارشی
+
+وقتی نیاز به یه هندل قابل‌پیش‌بینی داری تا بعداً لوک‌آپ، آپدیت یا حذف کنی `id` بده.
+
+```typescript
+await mastra.schedules.create({
+  id: 'nightly-summary',
+  agentId: 'pinger',
+  cron: '0 9 * * *',
+  prompt: 'Summarize anything new since yesterday.',
+})
+```
+
+برای قوانین نرمال‌سازی آیدی و رفتار آیدی تکراری، رفرنس [`create(input)`](/reference/schedules/overview#createinput) رو ببین.
+
+### از کلاینت
+
+همون عملیات‌ها از `@mastra/client-js` روی روت‌های `/api/schedules` هم در دسترسن، پس می‌تونی زمان‌بندی‌ها رو از یه پروسهٔ جدا یا یه UI مدیریت کنی. برای لیست متد‌های کلاینت، رفرنس [زمان‌بندی‌های ایجنت client-js](/reference/client-js/agents#agent-schedules) رو ببین.
+
+## هوک‌های lifecycle
+
+هوک‌ها بهت اجازه می‌دن توی نقاط کلیدی lifecycle یه زمان‌بندی ایجنت کد اجرا کنی، مثلاً برای حساب‌کردن پارامتر‌های زمان فایر یا واکنش به نتیجه. روی کانستراکتور `Mastra` زیر `schedules` پیکربندی‌شون کن. هوک‌ها یه باندل تخت واحد هستن که برای زمان‌بندی‌های هر ایجنتی اجرا می‌شه؛ هر کانتکست هوک `agentId` فایرکننده رو حمل می‌کنه، پس وقتی رفتار هرایجنت نیاز داری روش برنچ بزن. هوک‌ها در سطح `Mastra` زندگی می‌کنن تا روی هم ایجنت‌های تعریف‌شده با کد و هم ایجنت‌های ذخیره‌شده اعمال بشن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+
+const mastra = new Mastra({
+  agents: { pinger },
+  storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
+  schedules: {
+    prepare: async ({ agentId, schedule, trigger }) => {
+      // Return overrides, null to skip this fire, or undefined for defaults
+      return { prompt: `Status as of ${trigger.firedAt.toISOString()}` }
+    },
+    onFinish: async ({ agentId, outcome, runId }) => {
+      // Runs on any non-error, non-abort outcome. For a threaded schedule, this is the hand-off, not the end of the run
+    },
+    onError: async ({ agentId, phase, error }) => {
+      // Runs when prepare or the signal threw, or a threadless run failed without aborting
+    },
+    onAbort: async ({ agentId, runId }) => {
+      // Runs when a threadless run was aborted
+    },
+  },
+})
+```
+
+هوک‌ها این‌ها هستن:
+
+- `prepare`: قبل از فایر اجرا می‌شه. یه آبجکت برگردون تا پارامتر‌های زمان فایر مثل `prompt` یا `threadId` رو اوردرایت کنی، `null` تا فایر رد بشه، یا `undefined` تا از پیش‌فرض‌های ذخیره‌شده استفاده کنی.
+- `onFinish`: یه بار برای هر تریگری اجرا می‌شه که به یه نتیجهٔ غیرخطا و غیرابورت رسیده. وقتی یه زمان‌بندی با ترد یه اجرای تازه شروع می‌کنه، با `outcome: 'succeeded'` به‌محض شروع اجرا اجرا می‌شه، نه وقتی تموم می‌شه.
+- `onError`: بعد از فیلر توی `prepare` یا سیگنال اجرا می‌شه. برای زمان‌بندی بدون `threadId`، وقتی اجرای ایجنت با خطایی که ابورت نیست فیل بشه هم اجرا می‌شه.
+- `onAbort`: وقتی اجرای یه زمان‌بندی بدون `threadId` ابورت شده باشه اجرا می‌شه.
+
+برای زمان‌بندی با `threadId`، ورکر پرامپت رو به ترد می‌فرسته و منتظر اجرا نمی‌مونه. خطا‌ها و ابورت‌ها بعد از شروع اجرا روی اجرای اون ترد ظاهر می‌شن، نه از طریق `onError` یا `onAbort`.
+
+اگه نیاز داری به اجرای کامل‌شده واکنش نشون بدی، از یه زمان‌بندی بدون ترد استفاده کن. برای state lifecycle، پاک‌سازی، ریترای‌ها یا چند استپ، از یه [ورک‌فلوی زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows) استفاده کن.
+
+هر کانتکست هوک شامل `agentId` (ایجنتِ که زمان‌بندی براش فایر شده) کنار `schedule` و `trigger` می‌شه.
+
+استثنا‌های هوک گرفته و لاگ می‌شن. هیچ‌وقت ورکر رو ریراوت نمی‌کنن یا هوک دیگه‌ای تریگر نمی‌کنن.
+
+## پرامپت‌های تکرارشونده توی Mastra Code
+
+Mastra Code فرمان `/schedules` رو داره، که یه پرامپت تکرارشونده رو به ترد گفتگوی فعلی وصل می‌کنه. برخلاف `mastra.schedules`، این زمان‌بندی‌ها فقط توی پروسهٔ Mastra Code که ساختتشون زندگی می‌کنن: هیچی توی استوریج نوشته نمی‌شه و هر فایر مستقیم با `agent.sendSignal()` به ترد فرستاده می‌شه.
+
+`/schedules` رو اجرا کن تا منویی با **Create schedule** و یه ردیف برای هر زمان‌بندی روی ترد فعلی باز بشه. ساخت یه زمان‌بندی این استپ‌ها رو طی می‌کنه:
+
+1. انتخاب کن هر فایر چی بفرسته: یه **Prompt**، یه **Prompt file** که در هر فایر دوباره خونده می‌شه، یا یه **Script** که در هر فایر اجرا می‌شه.
+2. متن پرامپت یا مسیر فایل رو وارد کن. مسیر‌ها از روت پروژه resolve می‌شن. برای اسکریپت، می‌تونی یه پرامپت اضافه کنی که بعد از خروجی اسکریپت فرستاده می‌شه.
+3. یه کادنس از `1m` تا `1d` انتخاب کن، یا یکی مثل `20m` یا `3h` تایپ کن. استپ‌های دقیقه باید یه ساعت رو تقسیم کنن و استپ‌های ساعت باید یه روز رو تقسیم کنن.
+4. تأیید کن.
+
+اسکریپت‌ها از روت پروژه با تایم‌اوت ۶۰ ثانیه اجرا می‌شن و stdout و stderr و کد خروج‌شون پرامپت می‌شن. پرامپت اضافه هیچ‌وقت به اسکریپت پاس داده نمی‌شه.
+
+انتخاب یه زمان‌بندی موجود **Run now**، **Pause** یا **Resume** و **Delete** رو پیشنهاد می‌ده. **Run now** زمان‌بندی رو یه بار فایر می‌کنه بدون تغییر کادنسش، روی زمان‌بندی‌های متوقف‌شده کار می‌کنه و در حالی که فایر همون زمان‌بندی هنوز در حال اجراست رد می‌شه.
+
+هر فایر روی ترد به‌صورت یه سیگنال تایپ `user` می‌رسه و توی ترنسکریپت به‌صورت یه ورودی `schedule` با آیدی، کادنس، سورس و استاتوس خروج اسکریپت زمان‌بندی نشون داده می‌شه. اگه ترد مشغوله، ایجنت در حال اجرا پرامپت رو به‌عنوان ورودی بعدی خودش می‌گیره، درست مثل پیامی که وسط اجرا تایپ می‌کنی. اگه ترد ایدله، بیدار می‌شه و اجرا می‌شه. زمان‌بندی‌ها روی هر تردی توی پروسه فایر می‌شن، نه فقط اونی که توی ترمینال فوکوسه. بعد از `/new`، یه زمان‌بندی تازه به ترد تازه گره می‌خوره.
+
+چیزهایی که باید بدونیشون:
+
+- **اسکوپ سشن.** زمان‌بندی‌ها فقط توی پروسهٔ Mastra Code که ساختتشون وجود دارن و وقتی خارج بشه متوقف می‌شن. پروسه‌های دیگهٔ Mastra Code که همون دیتابیس رو به اشتراک می‌ذارن هیچ‌وقت نمی‌بینن و فایرشون نمی‌کنن.
+- **مرز‌های ساعت.** `5m` در :00، :05، :10 و غیره فایر می‌کنه، نه پنج دقیقه بعد از ساخت، و `1d` در نیمه‌شب لوکال فایر می‌کنه. کادنس‌های ساعت و روز از زمان وال‌کلاک در تغییرات ساعت تابستانی پیروی می‌کنن، مثل کرون. فایری که در حالی که ماشین خواب بوده از دست رفته، یا فایری که تایمرش بیش از یه دقیقه دیر کرده، رد می‌شه و زمان‌بندی در مرز بعدی ادامه پیدا می‌کنه.
+- **فایر‌های هم‌پوشان رد می‌شن.** اگه اسکریپت وقتی مرز بعدی می‌رسه هنوز در حال اجراست، اون فایر اجرا نمی‌شه.
+
+### ابزار‌های زمان‌بندی ایجنت
+
+روشن‌کردن **Experimental schedule tools** توی `/settings` (نیاز به ری‌استارت) به ایجنت ابزارهایی می‌ده که همون زمان‌بندی‌ها رو مدیریت می‌کنن: `schedule_create`، `schedule_list`، `schedule_update` (پاز یا حذف)، `schedule_resume` و `schedule_run`. ابزار‌ها فقط زمان‌بندی‌های روی ترد اجرای صدازننده رو می‌بینن و تغییر می‌دن. چون یه زمان‌بندی می‌تونه در هر فایر یه اسکریپت اجرا کنه، `schedule_create`، `schedule_resume` و `schedule_run` نیاز به همون تأیید اجرای دستور شل دارن مگر حالت YOLO روشن باشه. زمان‌بندی‌هایی که ایجنت می‌سازه توی ترنسکریپت `created by agent` علامت می‌خورن.
+
+## تیک از بیرون پروسه
+
+پیش‌فرض، اسکجولر داخل پروسه استوریج رو با تایمر پول می‌کنه و زمان‌بندی‌های دیرشده رو فایر می‌کنه. هاستی که تننت‌های زیادی رو از یه دیتابیس سرو می‌کنه، یا بدون پروسهٔ طولانی‌عمر اجرا می‌شه، می‌تونه به‌جاش تیک‌ها رو خودش درایو کنه، مثلاً از یه جاب کرون که هر دقیقه یه روت HTTP رو صدا می‌زنه.
+
+به هر تننت یه ویو از استور با `forTenant()` بده. یه ویو فقط زمان‌بندی‌ها و تریگر‌های اون تننت رو می‌خونه و می‌نویسه، پس آیدی‌های زمان‌بندی فقط نیاز دارن به‌ازای هر تننت یکتا باشن:
+
+```typescript
+const schedules = await mastra.getStorage()!.getStore('schedules')
+const project = schedules!.forTenant('org_1:project_1')
+
+await project.createSchedule(schedule)
+```
+
+در هر تیک، `runScheduleTick()` رو با استور روت صدا بزن. زمان‌بندی‌های دیرشدهٔ تننت‌ها رو در همهٔ تننت‌ها لیست می‌کنه، هر وقوع رو به `dispatch` پاس می‌ده و فقط بعدش زمان‌بندی رو جلو می‌بره:
+
+```typescript
+import { runScheduleTick } from '@mastra/core/workflows'
+
+await runScheduleTick({
+  store: schedules!,
+  now: Date.now(),
+  dispatch: fire => queue.enqueue({ name: fire.runId, payload: fire }),
+  onError: (error, schedule) =>
+    logger.error('Schedule dispatch failed', { scheduleId: schedule.id, error }),
+})
+```
+
+- **دی‌دوپ روی `runId`.** `runId` برای هر تلاش یه وقوع یکیه. اگه پروسه بعد از `dispatch` ولی قبل از جلو رفتن زمان‌بندی بمره، تیک بعدی همون `runId` رو دوباره دیسپچ می‌کنه، پس `dispatch` باید روش آیدمپوتنت باشه، مثلاً با نام‌بردن تسک صف بعد از اون.
+- **`onError` رو هندل کن.** یه دیسپچ ناموفق زمان‌بندی رو دیرشده می‌ذاره، پس در تیک بعدی ریترای می‌شه. دیسپچی که هی فیل می‌کنه در هر تیک فیل می‌کنه و `onError` تنها جاییه که گزارش می‌شه.
+- **فقط زمان‌بندی‌های تننت.** `runScheduleTick()` هیچ‌وقت زمان‌بندی‌های بدون تننت رو فایر نمی‌کنه. اونا مال اسکجولر داخل پروسه‌ان، پس این دو هیچ‌وقت یه وقوع رو فایر نمی‌کنن.
+- **کلیم‌کردن یه فایر.** برای جلو بردن یه زمان‌بندی تکی که خودت از قبل دیسپچش کردی، `claimScheduleFire({ store, schedule, now })` رو صدا بزن. وقوع کلیم‌شده رو برمی‌گردونه، یا `undefined` اگه تیک دیگه‌ای اول کلیمش کرده باشه.
+
+ویو‌های تننت توسط استور in-memory، `@mastra/pg` و `@mastra/libsql` پشتیبانی می‌شن. استور‌های دیگه از `forTenant()` پرتاب می‌کنن. تاریخچهٔ تریگر رو از استور روت پرون کن. یه ویو تننت `prune()` رو رد می‌کنه.
+
+## مرتبط
+
+- [`mastra.schedules`](/reference/schedules/overview): رفرنس API برای ساخت و مدیریت زمان‌بندی‌ها.
+- [سیگنال‌ها](/mastra/signals/sending-signals): مکانیزم تحویل پشت زمان‌بندی‌های با ترد.
+- [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows): یه زمان‌بندی کرون روی تعریف ورک‌فلو اعلان کن.

@@ -1,0 +1,288 @@
+---
+title: میدل‌ور — Middleware
+description: به سرور Mastra میدل‌ور برای احراز هویت، مجوزدهی، CORS، لاگ ریکوئست، بلاک روت و تزریق کانتکست مخصوص ریکوئست اضافه کن.
+---
+
+سرور‌های Mastra می‌تونن توابع میدل‌ور سفارشی رو قبل یا بعد از صدازده‌شدن هندلر روت API اجرا کنن. این برای کارهایی مثل احراز هویت، لاگ، تزریق کانتکست مخصوص ریکوئست یا اضافه‌کردن هدر‌های CORS مفیده.
+
+میدل‌ور ‏`Context` ‏Hono ‏(`c`) و تابع `next` رو دریافت می‌کنه. اگه `Response` برگردونه ریکوئست کوتاه‌مدار می‌شه. صدازدن `next()` پردازش رو به میدل‌ور بعدی یا هندلر روت ادامه می‌ده.
+
+> **نکته:** هندلر‌های میدل‌ور از امضای Hono استفاده می‌کنن، پس روی مسیر‌های سرو مبتنی بر Hono اجرا می‌شن: ‏`mastra dev` و `mastra build`، [آداپتور Hono](/reference/server/hono-adapter) و آداپتور‌های ساخته‌شده روش مثل `@mastra/next` و `@mastra/tanstack-start`. آداپتور‌های فریم‌ورک‌های دیگه (Elysia، Express، Fastify، Koa، NestJS) نمی‌تونن هندلر‌های Hono رو اجرا کنن و وقتی میدل‌ور پیکربندی بشه موقع استارتاپ هشدار لاگ می‌کنن. اون‌جا به‌جاش میدل‌ور رو با API خود فریم‌ورک رجیستر کن.
+>
+> میدل‌ور کاربر هیچ‌وقت روی روت‌هایی که با `requiresAuth: false` عمومی اعلان شدن اجرا نمی‌شه، پس نمی‌تونه اندپوینت‌هایی رو بلاک کنه که فریم‌ورک نیاز داره دسترس‌پذیر بمونن، مثل روت‌های ساین‌این استودیو.
+
+```typescript
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    middleware: [
+      {
+        handler: async (c, next) => {
+          // Example: Add authentication check
+          const authHeader = c.req.header('Authorization')
+          if (!authHeader) {
+            return new Response('Unauthorized', { status: 401 })
+          }
+
+          await next()
+        },
+        path: '/api/*',
+      },
+      // Add a global request logger
+      async (c, next) => {
+        console.log(`${c.req.method} ${c.req.url}`)
+        await next()
+      },
+    ],
+  },
+})
+```
+
+برای چسباندن میدل‌ور به روت تکی آپشن `middleware` رو به `registerApiRoute` بده:
+
+```typescript
+registerApiRoute('/my-custom-route', {
+  method: 'GET',
+  middleware: [
+    async (c, next) => {
+      console.log(`${c.req.method} ${c.req.url}`)
+      await next()
+    },
+  ],
+  handler: async c => {
+    const mastra = c.get('mastra')
+    return c.json({ message: 'Hello, world!' })
+  },
+})
+```
+
+## مثال‌های رایج
+
+### بلاک‌کردن گروه‌روت‌های داخلی
+
+Mastra آپشن کانفیگی برای حذف یا الو‌لیست‌کردن روت‌های داخلی فراهم نمی‌کنه. روی مسیر‌های سرو مبتنی بر Hono می‌تونی گروه‌روت‌های منتخب رو با برگردوندن جواب بدون صدازدن `next()` در دسترس‌نبوده کنی:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+const notFound = async () => new Response('Not Found', { status: 404 })
+
+export const mastra = new Mastra({
+  server: {
+    middleware: [
+      { path: '/api/memory/*', handler: notFound },
+      { path: '/api/logs/*', handler: notFound },
+      { path: '/api/observability/*', handler: notFound },
+    ],
+  },
+})
+```
+
+هر الگوی وایلدکارد هم خود گروه‌روت و هم روت‌های تودرتویش رو بلاک می‌کنه. مثلاً `/api/logs/*`، ‏`/api/logs` و `/api/logs/transports` رو بلاک می‌کنه. گروه‌روت‌های دیگه در دسترس می‌مونن.
+
+سرور‌های تولیدشده `server.apiPrefix` رو به آپشن کانستراکتور [`prefix`](/reference/server/hono-adapter#constructor-parameters) آداپتور Hono می‌دن، که روت‌های داخلی رو پیش‌وند می‌کنه. مسیر‌های میدل‌ور بدون تغییر رجیستر می‌شن، پس باید صریحاً پیش‌وند پیکربندی‌شده رو شامل کنن. مثلاً با `apiPrefix: '/api/v2'` از `/api/v2/memory/*` استفاده کن. روت‌های API سفارشی باید بیرون پیش‌وند API پیکربندی‌شده زندگی کنن و با این الگو‌ها بلاک نمی‌شن.
+
+این رویکرد نمی‌تونه روت‌هایی اعلان‌شده با `requiresAuth: false` رو بلاک کنه، چون Mastra میدل‌ور کاربر رو برای اون روت‌ها رد می‌کنه. با آداپتور سرور غیر-Hono به‌جاش میدل‌ور معادل رو با فریم‌ورک سرور رجیستر کن.
+
+حین `mastra dev` لیست کامل روت‌های داخلی، از جمله روت‌های MCP، رو توی [اسپک OpenAPI](http://localhost:4111/api/openapi.json) بازبینی کن. برای اکسپلور API و ستینگ‌های پروداکشن [نمای کلی سرور](/mastra/server#rest-api) رو ببین.
+
+اگه برای احراز هویت بدون `server.auth` از میدل‌ور استفاده می‌کنی، ترجیح بده میدل‌ور پیش‌فرض‌انکار که ریکوئست‌ها رو قبل از اجازهٔ دسترسی احراز می‌کنه، به‌جای شمردن مسیر‌های محافظت‌شده. پیش‌وند کامل API رو شامل کن تا روت‌های REST کنار ترنسپورت‌های MCP پوشش داده بشن.
+
+### استفاده از `RequestContext`
+
+می‌تونی `RequestContext` رو توی میدل‌ور سرور رانتایم با استخراج اطلاعات از ریکوئست پر کنی. توی این مثال، ‏`temperature-unit` بر اساس هدر `CF-IPCountry` ‏Cloudflare ست می‌شه تا مطمئن بشی جواب‌ها با لوکال کاربر مچ می‌شن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RequestContext } from '@mastra/core/request-context'
+import { testWeatherAgent } from './agents/test-weather-agent'
+
+export const mastra = new Mastra({
+  agents: { testWeatherAgent },
+  server: {
+    middleware: [
+      async (context, next) => {
+        const country = context.req.header('CF-IPCountry')
+        const requestContext = context.get('requestContext')
+
+        requestContext.set('temperature-unit', country === 'US' ? 'fahrenheit' : 'celsius')
+
+        await next()
+      },
+    ],
+  },
+})
+```
+
+### احراز هویت
+
+```typescript oxfmt:false
+{
+  handler: async (c, next) => {
+    const authHeader = c.req.header('Authorization');
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return new Response('Unauthorized', { status: 401 });
+    }
+
+    // Validate token here
+    await next();
+  },
+  path: '/api/*',
+}
+```
+
+### مجوزدهی (ایزولاسیون کاربر)
+
+احراز هویت تأیید می‌کنه کاربر کیه، در حالی که مجوزدهی کنترل می‌کنه به چی می‌تونه دسترسی داشته باشه.
+
+بدون اسکوپ resource اجبارشده توسط سرور یا پالیسی مجوزدهی دیگه‌ای، کالر‌های احرازشده می‌تونن ترد‌ها رو در ریسورس‌ها لیست کنن و به پیام‌ها و حافظهٔ کاریشون دسترسی داشته باشن. کالر‌ها نیازی نداره آیدی ترد‌ها رو حدس بزنن: لیستینگ بدون اسکوپ می‌تونه اکسپوزشون کنه. برای حافظهٔ خصوصی هرکاربر یا هرتننت، ‏`mapUserToResourceId` رو پیکربندی کن یا آیدی resource مورداعتماد رو توی میدل‌ور ست کن.
+
+دسترسی بین‌ریسورس می‌تونه توی اپ‌های اشتراکی عمدی باشه. آیدی resource می‌تونه کاربر، تننت، پروژه یا گروه‌دیگه‌ای رو شناسایی کنه. پالیسی مجوزدهی‌ای انتخاب کن که با اینکه کی می‌تونه به اون ریسورس‌ها دسترسی داشته باشه مچ بشه.
+
+ساده‌ترین راه اسکوپ‌کردن حافظه و ترد‌ها به کاربر احرازشده کال‌بک `mapUserToResourceId` توی کانفیگ احرازه:
+
+```typescript
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    auth: {
+      authenticateToken: async token => {
+        return verifyToken(token) // { id: 'user-123', orgId: 'org-456', ... }
+      },
+      mapUserToResourceId: user => user.id,
+    },
+  },
+})
+```
+
+بعد از احراز موفق، `mapUserToResourceId` با آبجکت کاربر احرازشده صدا زده می‌شه. مقدار برگشتی به‌عنوان `MASTRA_RESOURCE_ID_KEY` روی کانتکست ریکوئست ست می‌شه، که در همهٔ آداپتور‌های سرور کار می‌کنه (Hono، Express، Next.js و غیره).
+
+وقتی پیکربندی بشه، کال‌بک باید رشتهٔ غیرخالی برگردونه. اگه پرتاب کنه یا `null`، ‏`undefined`، رشتهٔ خالی یا فقط‌فاصله یا مقدار غیررشته‌ای برگردونه، میدل‌ور احراز قبل از اجرای روت ریکوئست رو با خطای ۵۰۰ رد می‌کنه. این روی همهٔ ریکوئست‌هایی اعمال می‌شه که احراز رو اجرا می‌کنن، از جمله روت‌های غیرحافظه‌ای. آیدی resource داده‌شده توسط کلاینت نمی‌تونه مپینگ ناموفرق رو اوردرایت کنه.
+
+با `CompositeAuth`، این نیاز روی پروایدری اعمال می‌شه که ریکوئست رو احراز کرده. پروایدری بدون مپر رفتار موجودش رو نگه می‌داره، حتی اگه پروایدر دیگه‌ای توی کامپوزیت مپر داشته باشه. همون اعتبارسنجی روی مپر‌های احراز استودیوی پیکربندی‌شده هم اعمال می‌شه.
+
+بدون مپر، احراز ایزولاسیون کاربر رو فعال نمی‌کنه: تو مسئولی آیدی resource مورداعتماد رو توی میدل‌ور ست کنی یا به‌صورت دیگه‌ای مجوزدهی رو اعمال کنی.
+
+آیدی resource لازم نیست `user.id` باشه. الگو‌های رایج:
+
+```typescript
+// Per-user within an organization
+mapUserToResourceId: user => `${user.orgId}:${user.id}`
+
+// From a JWT claim
+mapUserToResourceId: user => user.tenantId
+
+// Composite key
+mapUserToResourceId: user => `${user.workspaceId}:${user.projectId}:${user.id}`
+```
+
+با ست‌شدن آیدی resource، سرور خودکار:
+
+- **لیست ترد‌ها رو فیلتر می‌کنه** تا فقط ترد‌های توی اسکوپ resource پیکربندی‌شده برگردن
+- **دسترسی به ترد رو اعتبارسنجی می‌کنه** و اگه به تردی متعلق به resource دیگه‌ای دسترسی بخوای ۴۰۳ برمی‌گردونه
+- **ساخت ترد رو مجبور می‌کنه** از آیدی resource پیکربندی‌شده استفاده کنه
+- **عملیات‌های پیام رو اعتبارسنجی می‌کنه** از جمله حذف، تا مطمئن بشه پیام‌ها متعلق به ترد‌های توی اسکوپ resource پیکربندی‌شده‌ان
+
+حتی اگه کلاینت `?resourceId=other-resource-id` بده، مقدار ست‌شدهٔ سرور اولویت داره. تلاش‌ها برای دسترسی به ترد‌ها یا پیام‌های متعلق به resource دیگه‌ای خطای ۴۰۳ برمی‌گردونن. کاربرهایی که به همون آیدی resource مپ شدن اون اسکوپ resource رو به اشتراک می‌ذارن.
+
+#### پیشرفته: ست‌کردن آیدی resource توی میدل‌ور
+
+برای سناریو‌های پیچیده‌تر (مثلاً لوک‌آپ آیدی resource از دیتابیس)، می‌تونی `MASTRA_RESOURCE_ID_KEY` رو مستقیم توی میدل‌ور ست کنی:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context'
+import { getAuthenticatedUser } from '@mastra/server/auth'
+
+export const mastra = new Mastra({
+  server: {
+    auth: {
+      authenticateToken: async token => verifyToken(token),
+    },
+    middleware: [
+      {
+        path: '/api/*',
+        handler: async (c, next) => {
+          const token = c.req.header('Authorization')
+          if (!token) {
+            return c.json({ error: 'Unauthorized' }, 401)
+          }
+
+          const user = await getAuthenticatedUser<{ id: string }>({
+            mastra: c.get('mastra'),
+            token,
+            request: c.req.raw,
+          })
+          const requestContext = c.get('requestContext')
+
+          if (!user) {
+            return c.json({ error: 'Unauthorized' }, 401)
+          }
+
+          requestContext.set(MASTRA_RESOURCE_ID_KEY, user.id)
+          return next()
+        },
+      },
+    ],
+  },
+})
+```
+
+`server.middleware` قبل از چک‌های احراز هرروت Mastra اجرا می‌شه. وقتی میدل‌ور نیاز به کاربر احرازشده داره، `getAuthenticatedUser()` رو صدا بزن تا از پروایدر احراز پیکربندی‌شده resolve‌ش کنه بدون اینکه فلو احراز پیش‌فرض روت عوض بشه.
+
+#### استفاده از `MASTRA_THREAD_ID_KEY`
+
+همچنین می‌تونی `MASTRA_THREAD_ID_KEY` رو ست کنی تا آیدی ترد داده‌شده توسط کلاینت رو اوردرایت کنی:
+
+```typescript
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '@mastra/core/request-context'
+
+// Force operations to use a specific thread
+requestContext.set(MASTRA_THREAD_ID_KEY, validatedThreadId)
+```
+
+این وقتی مفیده که می‌خوای عملیات‌ها رو به ترد خاصی محدود کنی که با روش‌های دیگه اعتبارسنجیش کردی.
+
+### پشتیبانی CORS
+
+```typescript oxfmt:false
+{
+  handler: async (c, next) => {
+    c.header('Access-Control-Allow-Origin', '*');
+    c.header(
+      'Access-Control-Allow-Methods',
+      'GET, POST, PUT, DELETE, OPTIONS',
+    );
+    c.header(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization',
+    );
+
+    if (c.req.method === 'OPTIONS') {
+      return new Response(null, { status: 204 });
+    }
+
+    await next();
+  },
+}
+```
+
+### لاگ ریکوئست
+
+```typescript oxfmt:false
+{
+  handler: async (c, next) => {
+    const start = Date.now();
+    await next();
+    const duration = Date.now() - start;
+    console.log(`${c.req.method} ${c.req.url} - ${duration}ms`);
+  },
+}
+```
+
+## مرتبط
+
+- [کانتکست ریکوئست](/mastra/server/request-context)
+- [کلید‌های رزروشده](/mastra/server/request-context#کلیدهای-رزروشده)

@@ -1,0 +1,237 @@
+---
+title: معلق‌کردن و ادامه — Suspend and Resume
+description: ورک‌فلو‌های Mastra رو موقع انتظار برای ورودی بیرونی، منابع یا زمان معلق کن، بعد اجرا‌های ذخیره‌شده رو با داده ادامه بده و اجرا‌های قطع‌شده رو ریکاور کن.
+---
+
+یه ورک‌فلو رو توی هر استپی متوقف کن تا دادهٔ اضافه جمع کنی، منتظر کال‌بک API ببونی، یه عملیات پرهزینه رو کند کنی یا ورودی [در حلقهٔ انسانی](/mastra/workflows/human-in-the-loop) بخوای. تعلیق (Suspension) state فعلی اجرا رو به‌صورت یه اسنپ‌شات ذخیره می‌کنه. بعدتر، از یه [آیدی استپ خاص](/mastra/workflows/snapshots#بازیابی-اسنپ‌شات‌ها) ادامه بده تا state دقیق ثبت‌شده بازیابی بشه. [اسنپ‌شات‌ها](/mastra/workflows/snapshots) توی provider ذخیره‌سازی پیکربندی‌شده‌ت ذخیره می‌شن و در دیپلوی‌ها و ری‌استارت‌های اپلیکیشن پایدار می‌مونن.
+
+## متوقف‌کردن ورک‌فلو با `suspend()`
+
+از `suspend()` استفاده کن تا اجرای ورک‌فلو رو توی یه استپ خاص متوقف کنی. می‌تونی یه شرط suspend توی بلوک `execute` استپ با مقادیر از `resumeData` تعریف کنی.
+
+- اگه شرط برآورده نشه، ورک‌فلو متوقف می‌شه و `suspend()` برمی‌گردونه.
+- اگه شرط برآورده بشه، ورک‌فلو با منطق باقیماندهٔ استپ ادامه پیدا می‌کنه.
+
+```typescript {12-14,19-21} title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+export const step1 = createStep({
+  id: 'step-1',
+  inputSchema: z.object({
+    userEmail: z.string(),
+  }),
+  outputSchema: z.object({
+    output: z.string(),
+  }),
+  resumeSchema: z.object({
+    approved: z.boolean(),
+  }),
+  execute: async ({ inputData, resumeData, suspend }) => {
+    const { userEmail } = inputData
+    const { approved } = resumeData ?? {}
+
+    if (!approved) {
+      return await suspend({})
+    }
+
+    return {
+      output: `Email sent to ${userEmail}`,
+    }
+  },
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'test-workflow',
+  inputSchema: z.object({
+    userEmail: z.string(),
+  }),
+  outputSchema: z.object({
+    output: z.string(),
+  }),
+})
+  .then(step1)
+  .commit()
+```
+
+## ری‌استارت ورک‌فلو با `resume()`
+
+از `resume()` استفاده کن تا یه ورک‌فلوی معلق رو از استپی که متوقف شده بود ری‌استارت کنی. `resumeData` مچ با `resumeSchema` استپ رو بده تا شرط suspend برآورده بشه و اجرا ادامه پیدا کنه.
+
+```typescript
+import { step1 } from './workflows/test-workflow'
+
+const workflow = mastra.getWorkflow('testWorkflow')
+const run = await workflow.createRun()
+
+await run.start({
+  inputData: {
+    userEmail: 'alex@example.com',
+  },
+})
+
+const handleResume = async () => {
+  const result = await run.resume({
+    step: step1,
+    resumeData: { approved: true },
+  })
+}
+```
+
+دادن آبجکت `step` تایپ‌سیفی کامل برای `resumeData` فراهم می‌کنه. به‌جاش می‌تونی یه آیدی استپ بدی تا انعطاف بیشتری داشته باشی وقتی آیدی از ورودی کاربر یا دیتابیس میاد.
+
+```typescript
+const result = await run.resume({
+  step: 'step-1',
+  resumeData: { approved: true },
+})
+```
+
+اگه فقط یه استپ معلقه، می‌تونی آرگومان استپ رو کلاً حذف کنی و Mastra آخرین استپ معلق توی ورک‌فلو رو ادامه می‌ده.
+
+وقتی فقط با یه `runId` ادامه می‌دی، اول با `createRun()` یه نمونهٔ اجرا بساز.
+
+```typescript
+const workflow = mastra.getWorkflow('testWorkflow')
+const run = await workflow.createRun({ runId: '123' })
+
+const stream = run.resume({
+  resumeData: { approved: true },
+})
+```
+
+می‌تونی `resume()` رو از هر جایی توی اپلیکیشن‌ت صدا بزنی، مثل یه اندپوینت HTTP یا هندلر رویداد. تایمر‌ها و کدهایی که به [ورودی انسان](/mastra/workflows/human-in-the-loop) جواب می‌دن هم می‌تونن یه ورک‌فلو رو ادامه بدن.
+
+```typescript
+const midnight = new Date()
+midnight.setUTCHours(24, 0, 0, 0)
+
+setTimeout(async () => {
+  await run.resume({
+    step: 'step-1',
+    resumeData: { approved: true },
+  })
+}, midnight.getTime() - Date.now())
+```
+
+## دسترسی به دادهٔ suspend با `suspendData`
+
+وقتی یه استپ معلقه، ممکنه بخوای وقتی استپ بعدتر ادامه پیدا می‌کنه به داده‌ای که به `suspend()` داده شده دسترسی داشته باشی. از پارامتر `suspendData` توی تابع execute استپ‌ت استفاده کن تا به اون داده دسترسی پیدا کنی.
+
+```typescript {25-28,32-33} title="src/mastra/workflows/user-approval.ts"
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const approvalStep = createStep({
+  id: 'user-approval',
+  inputSchema: z.object({
+    requestId: z.string(),
+  }),
+  resumeSchema: z.object({
+    approved: z.boolean(),
+  }),
+  suspendSchema: z.object({
+    reason: z.string(),
+    requestDetails: z.string(),
+  }),
+  outputSchema: z.object({
+    result: z.string(),
+  }),
+  execute: async ({ inputData, resumeData, suspend, suspendData }) => {
+    const { requestId } = inputData
+    const { approved } = resumeData ?? {}
+
+    // On first execution, suspend with context
+    if (!approved) {
+      return await suspend({
+        reason: 'User approval required',
+        requestDetails: `Request ${requestId} pending review`,
+      })
+    }
+
+    // On resume, access the original suspend data
+    const suspendReason = suspendData?.reason || 'Unknown'
+    const details = suspendData?.requestDetails || 'No details'
+
+    return {
+      result: `${details} - ${suspendReason} - Decision: ${approved ? 'Approved' : 'Rejected'}`,
+    }
+  },
+})
+```
+
+پارامتر `suspendData` خودکار وقتی یه استپ ادامه پیدا می‌کنه پر می‌شه و دقیقاً همون داده‌ای رو داره که موقع ساسپنشن اصلی به تابع `suspend()` داده شد. می‌تونی کانتکست چرا ورک‌فلو معلق شده رو نگه داری و موقع پروسهٔ resume از اون اطلاعات استفاده کنی.
+
+## شناسایی اجرا‌های معلق
+
+وقتی ورک‌فلو معلقه، از استپی ری‌استارت می‌شه که متوقف شده بود. می‌تونی `status` ورک‌فلو رو چک کنی تا مطمئن بشی معلقه، و از `suspended` استفاده کنی تا استپ متوقف‌شده یا [ورک‌فلوی تودرتو](/mastra/workflows#workflows-as-steps) رو شناسایی کنی.
+
+```typescript {11}
+const workflow = mastra.getWorkflow('testWorkflow')
+const run = await workflow.createRun()
+
+const result = await run.start({
+  inputData: {
+    userEmail: 'alex@example.com',
+  },
+})
+
+if (result.status === 'suspended') {
+  console.log(result.suspended[0])
+  await run.resume({
+    step: result.suspended[0],
+    resumeData: { approved: true },
+  })
+}
+```
+
+### خروجی نمونه
+
+آرایهٔ `suspended` برای هر استپ معلق توی اجرا یه مسیر داره. هر مسیر یه آرایه از آیدی‌های استپه که از ورک‌فلوی سطح بالا به استپ معلق می‌رسه، از ورک‌فلو‌های تودرتو رد می‌شه. یه مسیر رو به پارامتر `step` در `resume()` بده تا اون مسیر اجرا رو هدف بگیری و ادامه‌ش بدی. با موتور پیش‌فرض، یه ورک‌فلوی تودرتو فقط یه مسیر در یه زمان مشارکت می‌ده، حتی اگه چندین استپ موازیش معلق شده باشن. بعد از ادامه، آرایهٔ `suspended` برگشتی رو برای مسیر‌های باقیمانده چک کن. هر مسیر رو اوپیک (opaque) بدون و بدون تغییر برگردونش: بسته به موتور، می‌تونه شامل آیدی‌های تکراری یا ایندکس‌های عددی `.foreach()` باشه. یه مسیر به یه استپ `.foreach()` معلق همهٔ تکرار‌های معلق رو هدف می‌گیره، پس [`forEachIndex`](/reference/workflows/run-methods/resume) رو بده تا یه تکرار رو در یه زمان ادامه بدی. برای یه استپ معلق داخل یه ورک‌فلوی تودرتو، `result.suspended[0]` اینه:
+
+```typescript
+['nested-workflow', 'step-1']
+```
+
+## ریکاوری اجرا‌های معلق
+
+وقتی اپلیکیشن‌ت نیاز داره یه اجرای معلق رو از استوریج ریکاور کنه از `workflow.getWorkflowRunById()` با `createWorkflowStateReader()` استفاده کن. ریدر استپ‌های معلق، لیبل‌های resume، پیلود‌های استپ و خروجی‌های استپ رو بدون خواندن شکل خام اسنپ‌شات اکسپوز می‌کنه.
+
+```typescript title="src/mastra/workflows/recover-run.ts"
+import { createWorkflowStateReader } from '@mastra/core/workflows'
+
+const workflow = mastra.getWorkflow('testWorkflow')
+const state = await workflow.getWorkflowRunById('run-123')
+
+if (state?.status === 'suspended') {
+  const reader = createWorkflowStateReader(state)
+  const suspendedStep = reader.getSuspendedStep()
+  const approvalLabel = reader.getResumeLabel('approve')
+  const run = await workflow.createRun({ runId: state.runId })
+
+  await run.resume({
+    step: approvalLabel?.stepId ?? suspendedStep?.path,
+    resumeData: { approved: true },
+    forEachIndex: approvalLabel?.foreachIndex,
+  })
+}
+```
+
+برای ورک‌فلو‌های تودرتو، `suspendedStep.path` مسیر resume رو داره. برای ساسپنشن‌های `foreach`، لیبل‌های resume مچ‌شده وقتی لیبل به یه تکرار خاص اشاره می‌کنه `foreachIndex` رو شامل می‌شن.
+
+## خواب (Sleep)
+
+متد‌های خواب می‌تونن برای متوقف‌کردن اجرا در سطح ورک‌فلو استفاده بشن که استاتوس رو روی `waiting` ست می‌کنه. در مقابل، `suspend()` اجرا رو داخل یه استپ خاص متوقف می‌کنه و استاتوس رو روی `suspended` ست می‌کنه.
+
+**متد‌های در دسترس:**
+
+- [`.sleep()`](/reference/workflows/workflow-methods/sleep): برای تعداد مشخص میلی‌ثانیه متوقف کن
+- [`.sleepUntil()`](/reference/workflows/workflow-methods/sleepUntil): تا یه تاریخ خاص متوقف کن
+
+## مرتبط
+
+- [کنترل جریان](/mastra/workflows/control-flow)
+- [در حلقه](/mastra/workflows/human-in-the-loop)
+- [اسنپ‌شات‌ها](/mastra/workflows/snapshots)
+- [سفر در زمان](/mastra/workflows/time-travel)
+- [ریدر state ورک‌فلو](/reference/workflows/workflow-state-reader)

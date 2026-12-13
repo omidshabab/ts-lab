@@ -1,0 +1,179 @@
+---
+title: یکپارچگی با Vitest — Vitest Integration
+description: ارزیابی‌های runEvals رو به‌عنوان تست‌های Vitest با expectEvals، expectEval، مچر‌های سفارشی و ریپورتر اسکور با استفاده از @mastra/evals/vitest اجرا کن.
+---
+
+ماژول ‏`@mastra/evals/vitest`، ‏[`runEvals`](/reference/evals/run-evals) رو با [Vitest](https://vitest.dev/) یکپارچه می‌کنه تا ارزیابی‌ها مثل تست‌های معمولی رفتار کنن. اسرشن‌های روان وقتی ارزیابی پاس نشه تست رو فیل می‌کنن و ریپورتر جدول اسکور رو توی خروجی رانر چاپ می‌کنه.
+
+برای استفاده‌ش ‏`@mastra/evals` و ‏`vitest` (نسخهٔ ۳، ۴ یا ۵) رو نصب کن:
+
+```bash
+npm install @mastra/evals vitest
+```
+
+## پیکربندی Vitest
+
+ریپورتر و مچر‌ها رو توی ‏`vitest.config.ts` رجیستر کن:
+
+```typescript title="vitest.config.ts"
+import { defineConfig } from 'vitest/config'
+import { MastraEvalsReporter } from '@mastra/evals/vitest/reporter'
+
+export default defineConfig({
+  test: {
+    reporters: ['default', new MastraEvalsReporter()],
+    setupFiles: ['@mastra/evals/vitest/setup'],
+  },
+})
+```
+
+ریپورتر رو از ‏`@mastra/evals/vitest/reporter` توی فایل کانفیگ ایمپورت کن. ورودی ‏`@mastra/evals/vitest` رانتایم تست Vitest رو لود می‌کنه، که توی فایل کانفیگ روی Vitest 3 و توی پروژه‌های CommonJS فیل می‌شه لود بشه.
+
+فایل ستاپ مچر‌های سفارشی رو روی ‏`expect` رجیستر می‌کنه. به‌جاش می‌تونی ‏`registerEvalMatchers()` رو از ‏`@mastra/evals/vitest` توی فایل ستاپ خودت صدا بزنی.
+
+## اسرت روی دیتاست با `expectEvals`
+
+‏`expectEvals` ارزیابی ‏`runEvals` رو داخل ‏`test()` معمولی اجرا می‌کنه و حداقل نرخ پاس رو اسرت می‌کنه. همون کانفیگ ‏`runEvals` رو قبول می‌کنه: ایجنت یا ورک‌فلوی ‏`target`، آیتم‌های ‏`data` و ‏`scorers`، ‏`gates` یا آستانه‌ها. گیت‌ها هر آیتم رو پاس/فیل اسکور می‌کنن، پس ‏`toPass(0.8)` نیاز داره حداقل ۸۰٪ آیتم‌ها هر گیت رو پاس کنن. آستانه‌های اسکورر هنوز میانگین اسکور در آیتم‌ها رو مقایسه می‌کنن و باید صرف‌نظر از نرخ پاس بشن:
+
+```typescript title="tests/weather-agent.eval.test.ts"
+import { test } from 'vitest'
+import { expectEvals } from '@mastra/evals/vitest'
+import { checks } from '@mastra/evals/checks'
+import { mastra } from '../src/mastra'
+
+test('weather agent calls the tool and answers relevantly', { timeout: 60_000 }, async () => {
+  await expectEvals({
+    target: mastra.getAgent('weatherAgent'),
+    data: [{ input: "What's the weather in London?" }],
+    gates: [checks.calledTool('weatherTool'), checks.noToolErrors(), checks.includes('London')],
+    scorers: [{ scorer: mastra.getScorer('answerRelevancyScorer'), threshold: 0.7 }],
+  }).toPass(0.8)
+})
+```
+
+‏`toPass()` بدون آرگومان نیاز داره هر آیتم هر گیت رو پاس کنه. همیشه اسرشن رو await کن: با ‏`RunEvalsResult` کامل برای چک‌های بیشتر resolve می‌شه و اسکور‌های اجرا رو به تست فعلی می‌چسبونه تا ‏`MastraEvalsReporter` نشونشون بده.
+
+ارزیابی‌های پشت‌بندی‌شده با LLM خیلی کندتر از تایم‌اوت پیش‌فرض ۵ ثانیه‌ای Vitest هستن، پس ‏`timeout` هرتستی بده (یا ‏`testTimeout` رو توی کانفیگ Vitest ست کن).
+
+## تست ماتریسی با `expectEval`
+
+‏`expectEval` واریانت تکی‌آیتمی‌ست: ‏`data` یه آیتمه به‌جای آرایه. با ‏`test.for` ‏(یا ‏`test.each`) ترکیبش کن تا به‌ازای هر آیتم داده یه تست (و یه ورودی ریپورتر) بگیری به‌جای یه نتیجهٔ تجمیعی به‌ازای هر دیتاست:
+
+```typescript title="tests/weather-agent.matrix.eval.test.ts"
+import { test } from 'vitest'
+import { expectEval } from '@mastra/evals/vitest'
+import { checks } from '@mastra/evals/checks'
+import { mastra } from '../src/mastra'
+
+test.for([
+  { input: "What's the weather in London?", groundTruth: 'London' },
+  { input: "What's the weather in Tokyo?", groundTruth: 'Tokyo' },
+  { input: "What's the weather in Sydney?", groundTruth: 'Sydney' },
+])('weather agent: $input', { timeout: 60_000 }, async item => {
+  await expectEval({
+    target: mastra.getAgent('weatherAgent'),
+    data: item,
+    gates: [checks.calledTool('weatherTool'), checks.includes(item.groundTruth)],
+  }).toPass()
+})
+```
+
+هر آیتم مستقل پاس یا فیل می‌شه. رگرسیون تکی به‌صورت یه تست ناموفق ظاهر می‌شه به‌جای نرخ پاس تجمیعی پایین‌آمده.
+
+## اسرت روی نتیجه‌ها با مچر‌ها
+
+برای کنترل ریزتر ‏`runEvals` رو مستقیم داخل ‏`test()` معمولی صدا بزن و از مچر‌های سفارشی روی نتیجه استفاده کن:
+
+```typescript title="tests/weather-agent.matchers.eval.test.ts"
+import { test, expect } from 'vitest'
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+import { mastra } from '../src/mastra'
+
+test('weather agent quality', { timeout: 60_000 }, async () => {
+  const result = await runEvals({
+    target: mastra.getAgent('weatherAgent'),
+    data: [{ input: "What's the weather in London?" }],
+    scorers: [mastra.getScorer('answerRelevancyScorer')],
+    gates: [checks.noToolErrors()],
+  })
+
+  expect(result).toHaveVerdict('passed')
+  expect(result).toPassGates()
+  expect(result).toHaveScoreAbove('answer-relevancy-scorer', 0.7)
+})
+```
+
+مچر‌های در دسترس:
+
+- `toHaveVerdict(verdict)`: حکم اجرا رو اسرت می‌کنه (`"passed"`، ‏`"scored"` یا `"failed"`). وقتی اجرا حکم نداره فیل می‌شه، چون هیچ گیت یا آستانه‌ای پیکربندی نشده یا هر اجرا اسکورپذیر نبوده.
+- `toHaveScoreAbove(scorerName, min)` / ‏`toHaveScoreBelow(scorerName, max)`: میانگین اسکور اسکورر رو اسرت می‌کنه. کانفیگ‌های اسکورر دسته‌بندی‌شده از دات‌پث‌ها استفاده می‌کنن، مثلاً ‏`"agent.my-scorer"` یا `"steps.step-1.my-scorer"`. بدون گیت یا آستانه کار می‌کنن و وقتی اسکورر توی نتیجه نباشه فیل می‌شن.
+- `toPassGates()`: اسرت می‌کنه همهٔ گیت‌ها پاس شدن. وقتی هیچ نتیجهٔ گیتی نباشه فیل می‌شه، چون هیچ گیتی پیکربندی نشده یا هر اجرای گیتی اسکورپذیر نبوده.
+- `toPassThresholds()`: اسرت می‌کنه همهٔ آستانه‌های اسکورر پاس شدن. وقتی هیچ نتیجهٔ آستانه‌ای نباشه فیل می‌شه، چون هیچ آستانه‌ای پیکربندی نشده یا هر اجرای اسکورری اسکورپذیر نبوده.
+
+هر مچر همچنین فیل می‌شه وقتی چیزی غیر از نتیجهٔ ‏`runEvals` دریافت کنه، مثلاً نتیجه‌ای که await نشده باشه. اضافه‌کردن ‏`.not` هیچ‌کدوم از این چک‌ها رو رد نمی‌کنه.
+
+## ارزیابی ورک‌فلو
+
+ورک‌فلو‌ها هم تارگت معتبرن. از آبجکت ‏`WorkflowScorerConfig` برای ‏`scorers` استفاده کن تا خروجی ورک‌فلو، استپ‌های تکی یا ترجکتوری اجرای استپ رو اسکور کنی و با دات‌پث‌ها توی مچر‌ها به اسکور‌های تودرتو رفرنس بدی:
+
+```typescript title="tests/weather-workflow.eval.test.ts"
+import { test, expect } from 'vitest'
+import { runEvals } from '@mastra/core/evals'
+import { mastra } from '../src/mastra'
+
+test('weather workflow runs fetch-weather then plan-activities', { timeout: 60_000 }, async () => {
+  const result = await runEvals({
+    target: mastra.getWorkflow('weatherWorkflow'),
+    data: [
+      {
+        input: { city: 'London' },
+        expectedTrajectory: {
+          steps: [
+            { stepType: 'workflow_step', name: 'fetch-weather' },
+            { stepType: 'workflow_step', name: 'plan-activities' },
+          ],
+        },
+      },
+      {
+        input: { city: 'Tokyo' },
+        expectedTrajectory: {
+          steps: [
+            { stepType: 'workflow_step', name: 'fetch-weather' },
+            { stepType: 'workflow_step', name: 'plan-activities' },
+          ],
+        },
+      },
+    ],
+    scorers: {
+      trajectory: [mastra.getScorer('trajectoryAccuracyScorer')],
+    },
+  })
+
+  expect(result).toHaveScoreAbove('trajectory.code-trajectory-accuracy-scorer', 0.9)
+})
+```
+
+استپ ‏`plan-activities` توی این ورک‌فلو موقع اجرا ‏`mastra.getAgent('weatherAgent')` رو صدا می‌زنه، که فقط چون تارگت با ‏`mastra.getWorkflow()` resolve شده کار می‌کنه. برای شکل کامل ‏`WorkflowScorerConfig` [رفرنس `runEvals`](/reference/evals/run-evals#workflow-evaluation) رو ببین.
+
+## خواندن خروجی ریپورتر
+
+‏`MastraEvalsReporter` بعد از تموم‌شدن اجرا برای هر تست ارزیابی جدول اسکور چاپ می‌کنه:
+
+```text
+ Mastra Evals
+
+✓ weather agent calls the tool and answers relevantly (1 item)
+   check-called-tool (gate)                        1.0  ✓
+   check-no-tool-errors (gate)                     1.0  ✓
+   check-includes (gate)                           1.0  ✓
+   answer-relevancy-scorer (threshold: min 0.7)    0.9  ✓
+
+ Eval runs: 1 (1 passed)
+```
+
+هر ورودی حکم اجرا، گیت‌ها، آستانه‌ها و میانگین اسکور به‌ازای هر اسکورر رو نشون می‌ده. ریپورتر متادیتایی رو می‌خونه که ‏`expectEval`/`expectEvals` به ‏`task.meta.mastraEval` می‌چسبونن، پس با فایل‌های تست موازی و هر تستی که اون فیلد رو پر کنه کار می‌کنه.
+
+## ریت لیمیت و همزمانی
+
+Vitest فایل‌های تست رو موازی اجرا می‌کنه و ‏`runEvals` آپشن همزمانی خودش رو قبول می‌کنه، پس ترافیک کل LLM در هر دو ضرب می‌شه. اگه به ریت لیمیت‌های پروایدر می‌خوری ‏`concurrency` رو توی آپشن‌های ارزیابی‌ت پایین بیار یا ‏`fileParallelism: false` رو توی کانفیگ Vitest ست کن.

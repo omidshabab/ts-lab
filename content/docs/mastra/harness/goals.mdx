@@ -1,0 +1,144 @@
+---
+title: هدف‌ها — Goals
+description: برای یه ایجنت Mastra یه هدف پایدار ست کن تا یه حلقهٔ اجرا پیشرفت رو ارزیابی کنه و تا تموم‌شدن هدف یا اتمام بودجهٔ اجراش ادامه بده.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.43.0`
+
+یه هدف (Goal) یه هدف پایدار و اسکوپ ترده: یه دستور دائمی که ایجنت در تک‌تک تکرار‌های حلقه به سمتش کار می‌کنه تا یه مدل قاضی تصمیم بگیره برآورده شده یا بودجهٔ یه اجرا تموم بشه.
+
+هدف توی state ترد پایدار می‌شه، پس از ریلود‌ها جون سالم به در می‌بره و داخل حلقه ارزیابی می‌شه، حتی وقتی پیام تازه‌ای وسط یه نوبت در حال اجرا برسه.
+
+هدف‌ها روی همون ماشینری [`isTaskComplete`](/mastra/subagents) ساخته می‌شن: یه LLM به‌عنوان قاضی خروجی ایجنت رو در هر تکرار اسکور می‌کنه و حلقه رو گیت می‌کنه. تفاوت اینه که یه هدف **پایداره** (توی state ترد ذخیره می‌شه، نه اینکه هر فراخوانی پاس داده بشه) و با متد‌های `Agent` ست و آپدیت می‌شه به‌جای آپشن‌های هر `stream()`.
+
+## کی از هدف‌ها استفاده کنیم
+
+وقتی می‌خوای ایجنت در تک‌تک تکرار‌ها و پیام‌های زیاد به سمت یه هدف واحد کار کنه، بدون اینکه معیار‌های موفقیت رو در هر فراخوانی دوباره بدی، از هدف استفاده کن:
+
+- یه هدف دائمی که ایجنت باید دنبالش کنه تا قاضی بگه تمومه.
+- کاری که باید در پیام‌های وسط اجرا ادامه پیدا کنه (پیامی که به یه اجرای زنده تحویل داده می‌شه هنوز در برابر هدف قضاوت می‌شه).
+- هدفی که باید در ریلود‌های ترد یا ری‌استارت پروسه پایدار بمونه.
+
+برای یه چک اتمام یک‌باره داخل یه فراخوانی تکی `stream()`، به‌جاش از [`isTaskComplete`](/mastra/subagents) استفاده کن.
+
+## شروع سریع
+
+هدف‌ها به یه بک‌اند [استوریج](/mastra/storage) پیکربندی‌شده و یه ترد پشت‌حافظه نیاز دارن. یه کانفیگ `goal` به ایجنت اضافه کن، یه مدل قاضی لازمه تا هدف کاری بکنه، بعد برای یه ترد یه هدف ست کن:
+
+```typescript title="src/mastra/agents/worker.ts" {8-11}
+import { Agent } from '@mastra/core/agent'
+
+const worker = new Agent({
+  id: 'worker',
+  name: 'worker',
+  instructions: 'You complete software tasks end to end.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory,
+  goal: {
+    judge: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    maxRuns: 50,
+  },
+})
+
+// Set the durable objective for a thread.
+await worker.setObjective('Add and test a /health endpoint', {
+  threadId,
+  resourceId,
+})
+
+// The objective is judged each iteration until it's complete or maxRuns is hit.
+const stream = await worker.stream('Start working on the goal', {
+  memory: { thread: threadId, resource: resourceId },
+})
+```
+
+کانفیگ `goal` پروجکشن سیگنال state رو خودکار رجیستر می‌کنه، پس مدل همیشه هدف فعلی رو به‌صورت `<current-objective>` توی کانتکستش می‌بینه بدون ستاپ اضافه.
+
+## استپ هدف چطور کار می‌کنه
+
+یه استپ هدف داخل حلقهٔ اجرای ایجنتی اجرا می‌شه، درست بعد از `isTaskComplete`. روی یه جواب کاندید واقعی، گفتگو رو در برابر هدف اسکور می‌کنه و حلقه رو گیت می‌کنه:
+
+- **برآورده نشده، بودجه باقی‌مونده** ← حلقه ادامه پیدا می‌کنه. فیدبک هر ارزیابی تزریق می‌شه تا ایجنت تکرار کنه.
+- **برآورده شده** ← حلقه متوقف می‌شه و هدف `done` علامت می‌خوره.
+- **بودجه تمام‌شده** (`runsUsed >= maxRuns`) ← حلقه متوقف می‌شه و هدف `paused` علامت می‌خوره. `maxRuns` رو بالا ببر، بعد هدف رو ادامه بده تا ادامه پیدا کنه.
+
+استپ برای تکرار‌های تسک پس‌زمینه، وسط حلقهٔ ابزار و فقط‌حافظهٔ کاری نواپ هست، همون گیتی که `isTaskComplete` داره.
+
+هر ارزیابی یه چانک استریم تایپ‌دار `goal` صادر می‌کنه (`GoalEvaluationPayload`: `objective`، `iteration`، `maxRuns`، `passed`، `status`، `results`، `reason`، `duration`، `timedOut`، `maxRunsReached`، `suppressFeedback`) تا یه UI بتونه پیشرفت هدف رو وسط اجرا نشون بده.
+
+**مدل قاضی سوییچ فعال‌سازیه.** اگه هیچ قاضی‌ای resolve نشه، از اوردرایت هرهدف یا `goal.judge` ایجنت، استپ هدف هیچ اسکور یا مصرف بودجه‌ای انجام نمی‌ده و هیچ چانک `goal` صادر نمی‌کنه. گیت همهٔ اسکورر‌ها رو پوشش می‌ده: Mastra قبل از انتخاب یه اسکورر چک‌ش می‌کنه، پس یه `goal.scorer` سفارشی هم هنوز نیاز داره یه قاضی resolve بشه.
+
+تنظیمات مؤثر به‌صورت مقدار رکورد هرهدف، بعد کانفیگ `goal` ایجنت، بعد یه پیش‌فرض داخلی (`maxRuns` برابر `50` و پرامپت قاضی پیش‌فرض) resolve می‌شن.
+
+### قاضی و اسکورر
+
+`goal.judge` و `goal.scorer` در سطوح متفاوت کار می‌کنن. `goal.scorer` پایپ‌لاین ارزیابی‌ای هست که اسکوری تولید می‌کنه که حلقه روش گیت می‌شه. `goal.judge` مدلیه که پایپ‌لاین پیش‌فرض برای رسیدن به اون اسکور صدا می‌زنه.
+
+`scorer` رو حذف کن و Mastra یه اسکورر پیش‌فرض LLM‌به‌عنوان‌قاضی می‌سازه، که وقتی هدف به دست اومده `1` برمی‌گردونه، وقتی قاضی تصمیم می‌گیره ایجنت منتظر ورودی کاربره `0.5`، وگرنه `0`. یه اسکور `0.5` حلقهٔ خودکار رو بدون کامل‌کردن هدف متوقف می‌کنه، پس نوبت بعدی ایجنت هنوز قضاوت می‌شه. با این تنظیمات پیکربندیش کن:
+
+- `goal.judge`: مدلی که تصمیم می‌گیره آیا هدف برآورده شده یا نه.
+- `goal.prompt`: دستور‌های اضافه برای قاضی. پیش‌فرض پرامپت قاضی هدف داخلی.
+- `goal.tools`: ابزار‌های تأیید فقط‌خواندنی که قاضی می‌تونه قبل از تصمیم صدا بزنه، تا بتونه کار رو تأیید کنه به‌جای اینکه فقط متن ایجنت رو نمره بده.
+- `goal.maxSteps`: بودجهٔ استپ برای حلقهٔ ایجنتی خود قاضی. پیش‌فرض `5`.
+- `goal.inputProcessors`: پردازشگر‌های ورودی برای ایجنت قاضی، مثل یه پردازشگر کش. پیش‌فرض هیچی.
+
+`goal.scorer` رو بده تا پایپ‌لاین رو با [اسکورر](/reference/evals/create-scorer) خودت جایگزین کنی، یا یه نمونهٔ اسکورر یا یه آیدی اسکورر رجیسترشده. اسکورر سفارشی قضاوت خودش رو میاره، پس `goal.prompt`، `goal.tools`، `goal.maxSteps` و `goal.inputProcessors` دیگه اعمال نمی‌شن و Mastra دیگه مدل قاضی رو برای قضاوت resolve نمی‌کنه. یه تابع ریسولور `goal.judge` هنوز اجرا می‌شه و مقدار برگشتی‌ش دور ریخته می‌شه.
+
+اسکورر پیش‌فرض رو با `judge`، `maxRuns` و `prompt` پیکربندی کن:
+
+```typescript title="src/mastra/agents/worker.ts"
+import { Agent } from '@mastra/core/agent'
+
+const worker = new Agent({
+  id: 'worker',
+  name: 'worker',
+  instructions: 'You complete software tasks end to end.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory,
+  goal: {
+    // A resolver function lets you inject provider credentials and read the
+    // current judge selection at runtime; returning `undefined` keeps the
+    // goal step a no-op.
+    judge: ({ requestContext }) => resolveJudgeModel(requestContext),
+    maxRuns: 30,
+    prompt: 'Only mark the goal complete when tests pass.',
+  },
+})
+```
+
+برای دادن تصمیم به اسکورر خودت، به‌عنوان `scorer` بده و `judge` رو ست‌شده نگه دار، چون گیت فعال‌سازی هنوز اعمال می‌شه:
+
+```typescript oxfmt:false
+goal: {
+  judge: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  // Replaces the built-in judge pipeline. `prompt`, `tools`, and `maxSteps` no longer apply.
+  scorer: 'tests-pass',
+}
+```
+
+## مدیریت هدف
+
+هدف یه ترد رو با متد‌های `Agent` کنترل کن. همه‌شون وقتی اجرا پشت‌حافظه نیست نواپ هستن (به استوریج و یه `threadId` نیاز دارن):
+
+```typescript title="src/mastra/objective.ts"
+// Read the current objective record.
+const record = await worker.getObjective({ threadId })
+
+// Update options on the active objective (only provided fields are written;
+// unset fields fall back to the agent's `goal` config).
+await worker.updateObjectiveOptions({ threadId, maxRuns: 100 })
+
+// Drop the objective.
+await worker.clearObjective({ threadId })
+```
+
+رکورد‌های هدف شامل یه مقدار اختیاری `activeDurationMs` برای اینترفیس‌های کاربری هستن که زمان پیگیری فعال رو نشون می‌دن. Mastra این مقدار رو وقتی ایجنت به سمت یه هدف فعال اجرا می‌کنه جلو می‌بره و وقتی اجرا تموم می‌شه یا منتظر تأیید ابزار می‌مونه چک‌پوینتش می‌کنه. مقادیر گمشده صفر رو نشون می‌دن و مدت، اجرای ایجنت رو اندازه می‌گیره نه سن وال‌کلاک هدف رو.
+
+مقادیر هرهدف نوشته‌شده توسط `setObjective` / `updateObjectiveOptions` بر کانفیگ `goal` ایجنت اولویت دارن و اون اولویت توی state ترد به یاد سپرده می‌شه. برای شکل کامل چانک هدف، [`GoalEvaluationPayload` در رفرنس ChunkType](/reference/streaming/ChunkType) رو ببین.
+
+## مرتبط
+
+- [ایجنت‌های سوپروایزر](/mastra/subagents): `isTaskComplete` و اسکورر روبریک
+- [providerهای سیگنال](/mastra/signals/signal-providers): چطور هدف به کانتکست پروجکت می‌شه
+- [استوریج حافظه](/mastra/storage): بک‌اند استوریجی که هدف‌ها نیاز دارن
+- [Mastra Factory](https://factory.mastra.ai) و [Mastra Code](https://code.mastra.ai): مثال‌هایی از ایجنت‌های کدنویس هدف‌محور

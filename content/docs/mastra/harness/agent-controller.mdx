@@ -1,0 +1,564 @@
+---
+title: کنترلر ایجنت — Agent Controller
+description: اپلیکیشن‌های تعاملی ایجنت Mastra رو با سشن‌های Agent Controller، ترد‌های پایدار، حالت‌ها، تأیید‌ها، زیرایجنت‌ها، کانال‌ها و state رانتایم بساز.
+---
+
+`AgentController` یه هاست رانتایم مشترکه برای اپلیکیشن‌های تعاملی ایجنت. حالت‌ها، مدل‌ها، استوریج، ورک‌اسپیس‌ها، تأیید ابزار‌ها، زیرایجنت‌ها و کانال‌ها رو هماهنگ می‌کنه. هر کاربر یا تسک فعال از طریق یه [`Session`](/reference/agent-controller/session) ایزوله کار می‌کنه.
+
+[Mastra Code](https://code.mastra.ai) و [Mastra Factory](https://factory.mastra.ai) پیاده‌سازی‌های پرچم‌دار AgentController هستن. اونا ایجنت کدنویس با پشتیبانی چندمدلی، گفتگو‌های پایدار و ورک‌فلو‌های پلن-بعد‌از‌اول-اجرا هستن. برای راهنمای گام‌به‌گام TUI، [ساخت ایجنت کدنویس](https://mastra.ai/blog/building-a-coding-agent) رو بخون.
+
+وقتی ایجنتی که هاست می‌کنی توی یه کدبیس کار می‌کنه، به‌جای `new Agent()` با [`createCodingAgent()`](/reference/coding-agent/create-coding-agent) بسازش. یه `Agent` استاندارد برمی‌گردونه که از قبل ورک‌اسپیس، ترک تسک و ریترای برای خطا‌های گذرای مدل داره، همون پیش‌فرض‌هایی که Mastra Code روشون اجرا می‌شه.
+
+## کی از کنترلر ایجنت استفاده کنیم
+
+وقتی اپلیکیشن‌ت نیاز داره از Agent Controller استفاده کن:
+
+- چند حالت ایجنت که یه ترد گفتگوی واحد رو به اشتراک می‌ذارن (مثلاً پلن ← بیلد ← ریویو)
+- یه لایهٔ کنترل بین UIت و حلقهٔ ایجنت (سوییچ مدل، پایداری state، مدیریت ترد)
+- فلو‌های تأیید ابزار و پالیسی‌های مجوز برای گیت در حلقهٔ انسانی
+- ارکستراسیون زیرایجنت برای دلیگیت‌کردن زیرتسک‌های متمرکز با ابزار‌های محدود
+- ترد‌های پایدار و تنظیمات ترد انتخاب‌شده در ری‌استارت‌ها، با state زندهٔ ایزوله برای هر Session
+
+می‌تونی همهٔ این‌ها رو خودت روی [کلاس Agent](/mastra/agents) سرهم کنی، که حلقهٔ کامل ایجنت، ابزار‌ها و حافظه رو اکسپوز می‌کنه. AgentController پیش‌فرض‌های رأی‌دار برای یه سشنِ در جریان فراهم می‌کنه که ایجنت نقش همکار داره نه اندپوینت یک‌باره. برای کنترل کامل یا فراخوانی‌های ریکوئست-ریسپانس مستقیم از کلاس Agent استفاده کن. برای سشن‌های در جریان بدون ساخت رانتایم سشن خودت، AgentController رو انتخاب کن.
+
+## شروع سریع
+
+[`Agent`](/reference/agents/agent) پشتیبان، استوریج و [`Workspace`](/reference/workspace/workspace-class) رو بساز. یه بار [`controller.init()`](/reference/agent-controller/agent-controller-class#init) رو صدا بزن، بعد با [`controller.createSession()`](/reference/agent-controller/agent-controller-class#createsessionoptions) یه Session بساز. با [`session.subscribe()`](/reference/agent-controller/session#subscribelistener) سابسکرایب کن و با [`session.sendMessage()`](/reference/agent-controller/session#sendmessage-content-files-requestcontext-author-) کار بفرست:
+
+```typescript title="src/mastra/agent-controller.ts"
+import { Agent } from '@mastra/core/agent'
+import { AgentController } from '@mastra/core/agent-controller'
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+import { LibSQLStore } from '@mastra/libsql'
+
+const agent = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'Help the user plan and complete tasks.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+const controller = new AgentController({
+  id: 'assistant-controller',
+  agent,
+  storage: new LibSQLStore({
+    id: 'agent-controller-storage',
+    url: 'file:./mastra.db',
+  }),
+  workspace: new Workspace({
+    id: 'assistant-workspace',
+    filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  }),
+  maxSteps: 100,
+  modes: [
+    {
+      id: 'plan',
+      name: 'Plan',
+      metadata: { default: true },
+      instructions: 'Reason about the task before making changes.',
+    },
+    {
+      id: 'build',
+      name: 'Build',
+      instructions: 'Implement the approved plan.',
+    },
+  ],
+})
+
+await controller.init()
+
+const session = await controller.createSession({
+  resourceId: 'user-123',
+})
+
+const unsubscribe = session.subscribe(event => {
+  if (event.type === 'message_update' && event.event.type === 'text-delta') {
+    process.stdout.write(event.event.delta)
+  }
+})
+
+await session.sendMessage({ content: 'Plan a small TypeScript CLI.' })
+unsubscribe()
+```
+
+`maxSteps` رو روی کنترلر ست کن تا بودجهٔ اجرا برای هر اجرای اولیه و هر ادامهٔ ریزوم‌شده رو عوض کنی. پیش‌فرض `1000` هست.
+
+هر پیام یه رویداد `message_start` با پیام اولیه، صفر یا بیشتر رویداد `message_update` با دلتا‌های فشرده، و یه رویداد `message_end` شامل آیدی پیام صادر می‌کنه. وقتی نیاز داری پیام کامل رو بازسازی کنی آپدیت‌ها رو با آیدی اعمال کن.
+
+از همون کنترلر برای Sessionهای زیاد استفاده کن. یه Session فعلی رو روی کنترلر ذخیره نکن یا کار رو از طریق متد‌های پیام سطح کنترلر روت نکن.
+
+## مدل رانتایم رو بفهم
+
+کنترلر، Session و ترد عمر‌های متفاوت دارن:
+
+- **Controller**: یه هاست مشترک برای کانفیگ و سرویس‌های رانتایم. یه بار اینیشالایزش کن و دوباره استفاده‌ش کن.
+- **Session**: یه رانتایم زندهٔ ایزوله برای یه کاربر، تسک یا قطعهٔ کار همزمان، که با آیدی سشنش آدرس‌دهی می‌شه. حالت فعال، مدل، state، ایونت‌باس، state اجرا، گرنت‌ها و بایندینگ ترد فعلی رو مالک می‌شه.
+- **Thread**: یه گفتگوی ذخیره‌شده شامل پیام‌ها و تنظیمات ترد. ترد‌ها می‌تونن از بازسازی کنترلر و پروسه جون سالم به در ببرن وقتی استوریج پیکربندی کنی.
+
+یه Session state زنده‌ست. [`session.state`](/reference/agent-controller/session#state) دلخواه، گرنت‌های مجوز، تأیید‌های پندینگ و اجرا‌های فعال خودکار از بازسازی پروسه جون سالم به در نمی‌برن. پیام‌های ترد و تنظیمات ترد انتخاب‌شده، از جمله حالت فعال و مدل فعلی، می‌تونن از طریق استوریج پایدار بشن، ولی سوییچ حالت‌ها مدل رو عوض نمی‌کنه.
+
+## Sessionها و ترد‌ها
+
+`createSession()` با آیدی سشن get-or-create هست. `resourceId` نام می‌بره کی مالک ترد‌های سشن و حافظهٔ ریسورس‌اسکوپه. وقتی `id` رو حذف می‌کنی، پیش‌فرضش `resourceId` می‌شه:
+
+```typescript
+const webSession = await controller.createSession({
+  id: 'user-123:web',
+  resourceId: 'user-123',
+})
+
+const sameWebSession = await controller.getSession('user-123:web')
+
+const workerSession = await controller.createSession({
+  id: 'user-123:background-worker',
+  resourceId: 'user-123',
+})
+
+console.log(webSession === sameWebSession) // true
+console.log(webSession === workerSession) // false
+```
+
+Sessionهایی با آیدی‌های متفاوت ایونت‌باس‌های جدا، حلقه‌های اجرا، state، انتخاب حالت و مدل و بایندینگ‌های ترد فعلی دارن. ترد‌های ذخیره‌شده و حافظهٔ ریسورس‌اسکوپ‌شون هنوز مال `resourceId` مشترکن، پس لیست‌کردن ترد‌ها با resource ترد‌های هر دو سشن رو برمی‌گردونه.
+
+`threadId` رو بده وقتی هاست باید Session رو به یه ترد دقیق ببنده. کنترلر به ترد موجود سوییچ می‌کنه یا وقتی گمشده‌ست با اون آیدی می‌سازتش. این رفتار وقتی هم اعمال می‌شه که `createSession()` یه Session کش‌شده برگردونه:
+
+```typescript
+const session = await controller.createSession({
+  id: 'user-123:web',
+  resourceId: 'user-123',
+  threadId: 'support-ticket-42',
+})
+```
+
+برای حرکت یه Session زنده بین گفتگو‌ها از [`session.thread.create()`](/reference/agent-controller/session#sessionthreadcreate-title-id-requestcontext-) و [`session.thread.switch()`](/reference/agent-controller/session#sessionthreadswitch-threadid-emitevent-requestcontext-) استفاده کن.
+
+### انتقال مالکیت ترد
+
+هر ترد تازه مالک پایدارش رو توی `metadata.ownerId` و سازندهٔ اصلیش رو توی `metadata.createdBy` ذخیره می‌کنه. هر دو پیش‌فرض `ownerId` هاست Session هستن. `createdBy` وقتی مالکیت منتقل می‌شه عوض نمی‌شه.
+
+مالک ترد فعال رو بخون و از طریق `session.thread` منتقلش کن:
+
+```typescript
+const currentOwnerId = await session.thread.getOwner()
+
+await session.thread.transferOwnership({
+  toOwnerId: 'user-456',
+})
+```
+
+انتقال‌ها داخل یه پروسه سریالایز می‌شن. هاست‌هایی که نیاز به compare-and-set پایدار بین‌پروسه‌ای دارن باید اول توی استوریج خودشون کامیتش کنن، بعد `transferOwnership()` رو صدا بزنن تا مالک رو روی ترد فعال میرور کنن.
+
+هر اجرا موقع شروعش مالک ترد رو اسنپ‌شات می‌کنه. ابزار‌ها و بقیهٔ کد رانتایم داینامیک می‌تونن اون مقدار رو از `AgentControllerRequestContext.threadOwnerId` بخونن. اگه مالکیت حین اجرا عوض بشه، اجرای فعال اسنپ‌شات قدیمی رو نگه می‌داره و اجرای بعدی مالک تازه رو می‌گیره. `context.session.ownerId` هویت هاست Session لوکال‌پروسه می‌مونه.
+
+### لیست‌کردن پیام‌های ذخیره‌شده از کلاینت
+
+برای پیج‌کردن پیام‌های ذخیره‌شدهٔ یه ترد از کلاینت Agent Controller استفاده کن. دادن یه آبجکت آپشن پیام‌ها رو با متادیتای پیجینیشن برمی‌گردونه:
+
+```typescript
+import { MastraClient } from '@mastra/client-js'
+
+const client = new MastraClient({ baseUrl: 'http://localhost:4111' })
+const session = client.getAgentController('assistant-controller').session('user-123')
+
+const result = await session.listMessages('support-ticket-42', {
+  page: 0,
+  perPage: 20,
+  orderBy: { field: 'createdAt', direction: 'DESC' },
+  filter: {
+    dateRange: { start: new Date('2026-01-01') },
+  },
+})
+
+console.log(result.messages)
+console.log(result.total)
+console.log(result.hasMore)
+```
+
+`page` صفرایندکس هست. حذف `perPage` از پیش‌فرض استوریج ۴۰ پیام استفاده می‌کنه. از `include` استفاده کن تا یه پیام رو با آیدی همراه پیام‌های مجاور درخواست کنی. `limit` یه الیاس منسوخ برای `perPage` هست؛ کالر‌های پیج‌شدهٔ موجود ممکنه `{ limit, page }` استفاده کنن، ولی باید با `orderBy`، `filter` یا `include` از `perPage` استفاده کنن. فرم عددی موجود، `session.listMessages(threadId, limit)`، وقتی نیاز داری پنجرهٔ جدیدترین پیام‌ها رو به‌صورت آرایه، از قدیمی به جدید مرتب‌شده، در دسترس می‌مونه.
+
+## سوییچ حالت‌ها و مدل‌ها
+
+حالت‌ها دستور‌ها و ابزار‌های استفاده‌شده توسط ایجنت پشتیبان مشترک رو بدون جایگزینی Session یا ترد عوض می‌کنن. ابزار‌ها و دید مخصوص حالت رو روی کنترلر پیکربندی کن:
+
+```typescript
+const modes = [
+  {
+    id: 'plan',
+    name: 'Plan',
+    metadata: { default: true },
+    instructions: 'Investigate the task and propose a plan.',
+    additionalTools: { searchDocs },
+    availableTools: ['searchDocs', 'submit_plan'],
+    transitionsTo: 'build',
+  },
+  {
+    id: 'build',
+    name: 'Build',
+    instructions: 'Implement the approved plan.',
+  },
+]
+```
+
+`tools` و `additionalTools` ورودی‌های متقابلاً انحصاری برای اضافه‌کردن ابزار‌های مخصوص حالت هستن. وقتی کنترلر ایجنت پشتیبان مشترک داره، هر ورودی اون ابزار‌ها رو روی ابزار‌های ایجنت لایه می‌کنه. از `availableTools` استفاده کن تا اسم‌های نهایی ابزار‌های اکسپوزشده برای یه حالت رو محدود کنی. انکار‌های مجوز هنوز بر این الو-لیست اولویت دارن.
+
+Session زنده رو با [`session.mode.switch()`](/reference/agent-controller/session#sessionmodeswitch-modeid-) سوییچ کن. حالت فعال رو با [`session.mode.get()`](/reference/agent-controller/session#sessionmodeget) یا [`session.mode.resolve()`](/reference/agent-controller/session#sessionmoderesolve) بخون:
+
+```typescript
+await session.mode.switch({ modeId: 'build' })
+
+console.log(session.mode.get()) // "build"
+console.log(session.mode.resolve().instructions)
+```
+
+مدل‌ها رو مستقل با [`session.model.switch()`](/reference/agent-controller/session#sessionmodelswitchmodelid-options) سوییچ کن، بعد انتخاب فعال رو با [`session.model.get()`](/reference/agent-controller/session#sessionmodelget) بخون. انتخاب به‌عنوان مدل فعلی ترد ذخیره می‌شه و وقتی Session حالت‌ها رو عوض می‌کنه فعال می‌مونه:
+
+```typescript
+await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__')
+
+console.log(session.model.get())
+```
+
+### انتخاب مدل‌های حافظهٔ مشاهده‌ای
+
+انتخاب مدل آبزرور و ریفلکتور مستقل‌ان. هر نقش می‌تونه از مدل صریح یا انتخاب خودکار استفاده کنه که هاست از مدل اصلی فعال و state سشن resolve می‌کنه.
+
+انتخاب خودکار رو با یه ریسولور همگام که آیدی مدل مشخص برمی‌گردونه پیکربندی کن:
+
+```typescript
+const controller = new AgentController({
+  // ...
+  omConfig: {
+    observerModel: 'auto',
+    reflectorModel: 'auto',
+    defaultObserverModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    defaultReflectorModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    resolveAutoModelId: ({ currentModelId }) => currentModelId,
+  },
+})
+```
+
+`session.om.observer.model()` برابر `'auto'` یا یه آیدی مدل مشخص برمی‌گردونه. `session.om.observer.modelId()` مدل مشخص مؤثر رو برمی‌گردونه. پس یه هاست می‌تونه مدل اصلی رو عوض کنه بدون بازنویسی تنظیمات نقش خودکار.
+
+یه نقش رو بدون عوض‌کردن اون یکی به انتخاب خودکار ریست کن:
+
+```typescript
+await session.om.observer.switchModel({ modelId: 'auto' })
+```
+
+اگه ریسولور `undefined` برگردونه یا پرتاب کنه، نقش از فالبک مشخص `defaultObserverModelId` یا `defaultReflectorModelId` خودش استفاده می‌کنه. برای انتخاب صریح، [API حافظهٔ مشاهده‌ای Session](/reference/agent-controller/session#observational-memory) رو ببین.
+
+## مدیریت ترد‌ها و state
+
+گفتگو‌های ذخیره‌شده رو با [`session.thread.list()`](/reference/agent-controller/session#sessionthreadlistoptions) لیست کن:
+
+```typescript
+const thread = await session.thread.create({ title: 'Release planning' })
+const threads = await session.thread.list()
+
+await session.thread.switch({ threadId: thread.id })
+console.log(threads.length)
+```
+
+یه گفتگو رو در هر پیامی برنچ کن تا یه ادامهٔ متفاوت رو اکسپلور کنی در حالی که ترد اصلی دست‌نخورده می‌مونه. [`session.thread.branch()`](/reference/agent-controller/session#sessionthreadbranch-sourcethreadid-branchpointmessageid-title-metadata-) یه فرزند تاریخچه‌مشترک می‌سازه که به گفتگوی سورس تا و شامل پیام فورک رفرنس می‌ده و فقط دم واگراش رو ذخیره می‌کنه، بعد سشن رو به برنچ می‌بنده:
+
+```typescript
+const { thread, branch } = await session.thread.branch({
+  branchPointMessageId: 'msg-42',
+  title: 'Try a different approach',
+})
+
+const parent = await session.thread.getParent()
+const { branches } = await session.thread.listBranches({ perPage: false })
+```
+
+برای برگشتن از برنچ به سورسش از [`session.thread.getParent()`](/reference/agent-controller/session#sessionthreadgetparent-threadid-) و [`session.thread.getBranchInfo()`](/reference/agent-controller/session#sessionthreadgetbranchinfo-threadid-) استفاده کن و برای لیست‌کردن برنچ‌های فورک‌شده از یه ترد از [`session.thread.listBranches()`](/reference/agent-controller/session#sessionthreadlistbranches-threadid-page-perpage-) استفاده کن. برنچینگ نیاز به پیاده‌سازی حافظه‌ای با `supportsThreadBranching` داره، مثل `Memory` استاندارد. کانفیگ‌های دیگه `BRANCHING_UNSUPPORTED` پرتاب می‌کنن.
+
+TUI ‏Mastra Code همون فلو رو به‌صورت دستور‌های اسلش اکسپوز می‌کنه: `/branch` ترد فعال رو در جدیدترین پیامش فورک می‌کنه، `/parent` از برنچ به ترد سورسش می‌پره و `/branches` برنچ‌های ترد فعال رو برای سوییچ سریع لیست می‌کنه. نقاط فورک اینلاین توی هر دو تاریخچهٔ پیام سورس و برنچ علامت‌گذاری می‌شن.
+
+از `session.state` برای state زندهٔ ساختاریافتهٔ مرتبط با Session استفاده کن. با [`session.state.get()`](/reference/agent-controller/session#sessionstateget) بخون و آپدیت‌ها رو با [`session.state.set()`](/reference/agent-controller/session#sessionstatesetupdates) بنویس. وقتی نیاز به اعتبارسنجی و پیش‌فرض داری روی کنترلر `stateSchema` و `initialState` تعریف کن:
+
+```typescript
+console.log(session.state.get())
+
+await session.state.set({ activeProject: 'docs-site' })
+```
+
+`session.state.get()` یه اسنپ‌شات برمی‌گردونه. `set()` آپدیت رو اعتبارسنجی و توی state سشن مرج می‌کنه. این state رو دادهٔ زندهٔ Session بدون، مگر اینکه هاست‌ت صریحاً پایدار و بازیابیش کنه.
+
+## تأیید ابزار‌ها و ادامهٔ تعلیق‌ها
+
+پالیسی‌های مجوز تصمیم می‌گیرن آیا ابزار مجازه، انکار می‌شه یا برای تأیید به UI فرستاده می‌شه. ابزار‌های سفارشی رو با `toolCategoryResolver` روی کنترلر به دسته‌ها مپ کن:
+
+```typescript
+const controller = new AgentController({
+  toolCategoryResolver: toolName => {
+    if (toolName === 'delete_project') return 'execute'
+    return null
+  },
+})
+```
+
+فراخوانی‌های ابزارهایی که قوانین اجازه می‌دن اجرا رو متوقف نمی‌کنن. روی یه `Agent` معمولی، فراخوانی‌های ابزار توی یه استپ همزمان اجرا می‌شن وقتی هیچ‌کدوم نیاز به تأیید نداره یا نمی‌تونه معلق بشه. ایجنت‌های پایدار اونا رو یکی‌یکی اجرا می‌کنن مگر اینکه state ‏`yolo` سشن روشن باشه.
+
+پالیسی‌های دسته رو با [`session.permissions.setForCategory()`](/reference/agent-controller/session#sessionpermissionssetforcategory-category-policy-) و پالیسی‌های ابزار رو با [`session.permissions.setForTool()`](/reference/agent-controller/session#sessionpermissionssetfortool-toolname-policy-) پیکربندی کن:
+
+```typescript
+await session.permissions.setForCategory({
+  category: 'execute',
+  policy: 'ask',
+})
+
+await session.permissions.setForTool({
+  toolName: 'delete_project',
+  policy: 'deny',
+})
+```
+
+وقتی پالیسی به `ask` resolve بشه، برای رویداد تأیید سابسکرایب کن و تصمیم کاربر رو با [`session.respondToToolApproval()`](/reference/agent-controller/session#respondtotoolapproval-decision-toolcallid-requestcontext-declinecontext-) برگردون:
+
+```typescript
+session.subscribe(event => {
+  if (event.type === 'tool_approval_required') {
+    session.respondToToolApproval({
+      toolCallId: event.toolCallId,
+      decision: 'approve',
+    })
+  }
+})
+```
+
+تصمیم `always_allow_category` دستهٔ ابزار رو برای ترد گیت گرنت می‌کنه. گرنت‌ها مجوز‌های پایدار سطح پروسه نیستن.
+
+گیت تأیید توی حافظه زندگی می‌کنه، ولی اجرای معلق ذخیره می‌شه. برای تصمیم‌گیری یه تأیید بعد از ری‌استارت، یا روی نمونهٔ سرور دیگه‌ای، سشنی روی ترد تأیید باز کن و [`session.respondToPersistedToolApproval()`](/reference/agent-controller/session#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-) رو صدا بزن:
+
+```typescript
+const session = await controller.createSession({ id: sessionId, resourceId, threadId })
+
+if (await session.hasPersistedToolApproval(toolCallId)) {
+  await session.respondToPersistedToolApproval({ toolCallId, approved: true })
+}
+```
+
+روت‌های HTTP کنترلر، و پس `@mastra/client-js`، وقتی هیچ گیتی برای اون فراخوانی ابزار مسلح نباشه به این مسیر فالبک می‌شن. وقتی چند نمونه همون تأیید رو تصمیم بگیرن، ابزار یه بار اجرا می‌شه. برای اینکه کدوم استوریج این رو بین پروسه‌ها اجبار می‌کنه رفرنس رو ببین.
+
+ابزار‌های تعاملی مثل [`ask_user`](/reference/tools/ask-user-tool) و [`submit_plan`](/reference/tools/submit-plan-tool) به‌جاش از ساسپنشن‌های ابزار قابل‌ادامه استفاده می‌کنن. با [`session.respondToToolSuspension()`](/reference/agent-controller/session#respondtotoolsuspension-resumedata-address-toolcallid-requestcontext-) ادامه‌شون بده:
+
+```typescript
+session.subscribe(event => {
+  if (event.type === 'tool_suspended' && event.toolName === 'ask_user') {
+    void session.respondToToolSuspension({
+      toolCallId: event.toolCallId,
+      resumeData: 'Use SQLite.',
+    })
+  }
+})
+```
+
+برای `submit_plan`، با `{ action: 'approved' }` یا `{ action: 'rejected', feedback }` ادامه بده. یه پلن تأییدشده می‌تونه قبل از ادامه‌دادن اجرا به حالت پیکربندی‌شده توسط `transitionsTo` سوییچ کنه.
+
+ابزار داخلی `submit_plan` مسیر فایل پلن رو می‌گیره، نه متن پلن رو. ایجنت پلن رو توی یه فایل می‌نویسه و مسیرش رو سابمیت می‌کنه. نیاز به فایل‌سیستمی داره که بتونه بنویسه، مثل فایل‌سیستم ورک‌اسپیس. برای نشون‌دادن پلن برای تأیید، اپ‌ت فایل رو در مسیر سابمیت‌شده می‌خونه.
+
+## دلیگیت به زیرایجنت‌ها
+
+تایپ‌های زیرایجنت در دسترس رو روی کنترلر پیکربندی کن. ابزار داخلی `subagent` بعدش می‌تونه تسک‌های متمرکز رو با اون تعریف‌ها دلیگیت کنه:
+
+```typescript
+const controller = new AgentController({
+  tools: {
+    searchDocs,
+  },
+  subagents: [
+    {
+      id: 'code-reviewer',
+      name: 'Code reviewer',
+      description: 'Review a change for correctness and regressions.',
+      instructions: 'Inspect the change and report actionable findings.',
+      allowedControllerTools: ['searchDocs'],
+      allowedWorkspaceTools: ['view', 'find_files'],
+      defaultModelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    },
+  ],
+})
+```
+
+یه زیرایجنت معمولی با دستور‌های پیکربندی‌شده و ست ابزار محدودش شروع می‌کنه. وقتی بچه باید ترد والد رو کلون کنه و با دستور‌ها و ابزار‌های ایجنت والد اجرا بشه `forked: true` ست کن. زیرایجنت‌های فورک‌شده پیش‌وند پرامپت والد رو حفظ می‌کنن، دستور‌ها، ابزار‌ها، الو-لیست‌ها و مدل پیش‌فرض تعریف رو نادیده می‌گیرن و نیاز به حافظه روی کنترلر دارن.
+
+از [`session.subagents.model.set()`](/reference/agent-controller/session#sessionsubagentsmodelset-modelid-agenttype-) استفاده کن تا یه مدل پیش‌فرض زیرایجنت یا مدلی برای تایپ ایجنت خاص ذخیره کنی. انتخاب رو با [`session.subagents.model.get()`](/reference/agent-controller/session#sessionsubagentsmodelget-agenttype-) بخون:
+
+```typescript
+await session.subagents.model.set({
+  modelId: '__GATEWAY_OPENAI_MODEL_LUNA__',
+})
+
+await session.subagents.model.set({
+  agentType: 'code-reviewer',
+  modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+})
+
+const reviewerModel = session.subagents.model.get({
+  agentType: 'code-reviewer',
+})
+```
+
+این انتخاب‌ها توی تنظیمات ترد نوشته می‌شن. یه انتخاب تایپ ایجنت بر مدل پیش‌فرض زیرایجنت Session اولویت داره.
+
+## وصل‌کردن کانال‌های چت
+
+آداپتور‌های کانال رو به کنترلر بده و روی نمونهٔ [`Mastra`](/reference/core/mastra-class) رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { AgentController } from '@mastra/core/agent-controller'
+import { createSlackAdapter } from '@chat-adapter/slack'
+
+const controller = new AgentController({
+  id: 'support-controller',
+  agent,
+  storage,
+  workspace,
+  modes,
+  channels: {
+    adapters: {
+      slack: createSlackAdapter(),
+    },
+    resolveResourceId: ({ thread, message, defaultResourceId }) => {
+      if (thread.isDM) return message.author.userId
+      return defaultResourceId
+    },
+    onSessionStart: async ({ session, thread }) => {
+      const plan = await billing.planFor(thread.resourceId)
+      await session.model.switch(plan.modelId)
+    },
+  },
+})
+
+export const mastra = new Mastra({
+  agentControllers: { controller },
+  storage,
+})
+```
+
+هر وب‌هوک پلتفرم رو به روت مخصوص کنترلر پوینت کن:
+
+```text
+/api/agent-controllers/<CONTROLLER_ID>/channels/<PLATFORM>/webhook
+```
+
+هر ترد چت بیرونی به یه Session کنترلر و ترد Mastra مپ می‌شه. پیش‌فرض، سشن‌های تازه از آیدی مشتق‌شده از چت‌ترد آداپتور، با پیش‌وند `channel:`، به‌عنوان آیدی resource استفاده می‌کنن. از `resolveResourceId` استفاده کن تا پیام‌های مستقیم رو به یه کاربر اپلیکیشن موجود مپ کنی یا مالک حافظهٔ دیگه‌ای انتخاب کنی. کال‌بک فقط روی ترد‌های تازه اثر داره. یه ترد موجود آیدی resource ذخیره‌شده‌ش رو نگه می‌داره.
+
+سشن‌های کانال توسط کنترلر ساخته می‌شن نه توسط کدت، پس `onSessionStart` جاییه که پیکربندیشون می‌کنی. یه بار برای هر سشن اجرا می‌شه، بعد از اینکه سشن به ترد مپ‌شده‌ش بنده بشه و قبل از اینکه اولین پیام هندل بشه. سشن کانال با پیش‌فرض‌های کنترلر شروع می‌کنه، پس این‌جاست که مدل و تنظیمات حافظه‌ش رو ست می‌کنی. پیام‌های دیرتر توی همون ترد سشن رو دوباره استفاده می‌کنن و دوباره صداش نمی‌زنن. خطا‌ها لاگ و قورت داده می‌شن تا سشنی که نمی‌تونه پیکربندی بشه هنوز به پیام جواب بده.
+
+### مجازکردن و مسیریابی سشن‌های کانال
+
+`onSessionStart` بعد از وجود سشن اجرا می‌شه و خطا‌ها رو قورت می‌ده، پس نمی‌تونه ریکوئست رو رد کنه. وقتی هاست‌ت تصمیم می‌گیره آیا سشنی ممکنه وجود داشته باشه یا نه از `resolveSession` استفاده کن. اون ساخت سشن داخلی رو جایگزین می‌کنه و قبل از وجود هر سشنی اجرا می‌شه. پرتاب‌کردن، ریکوئست رو قبل از اینکه کنترلر سشنی بسازه یا مدل رو صدا بزنه رد می‌کنه. Mastra رد رو لاگ می‌کنه و ترد چت رو سایلنت می‌ذاره، پس پیام مجازسازیت هیچ‌وقت به کانال نمی‌رسه.
+
+```typescript oxfmt:false
+channels: {
+  adapters: { slack: createSlackAdapter() },
+  resolveSession: async ({ controller, thread, requestContext }) => {
+    const install = await installs.authorize(requestContext.get('teamId'))
+
+    return controller.createSession({
+      id: `${install.id}:${thread.id}`,
+      resourceId: thread.resourceId,
+      threadId: thread.id,
+      ownerId: controller.id,
+      requestContext,
+    })
+  },
+}
+```
+
+سشن رو زیر `thread.resourceId` بساز. چون سشن فقط می‌تونه به ترد‌هایی ببنده‌ست که مالکشونه، از `resolveResourceId` استفاده کن تا مالک متفاوتی رو به ترد مپ‌شده اختصاص بدی. `threadId: thread.id` بده تا سشن روی ترد مپ‌شده باز بشه. بدون اون، سشنی که تگ یا `projectPath` داره ترد مپ‌شده رو مال خودش نمی‌دونه، پس یه ترد خالی اضافه می‌سازه قبل از اینکه به مپ‌شده سوییچ کنه. Sessionها با `id` get-or-create هستن. وقتی یه ترد به سشن‌های جدا نیاز داره به هر اینستالیشن یا پرینسیپال آیدی خودش رو بده.
+
+فیلرهایی که رد نیستن (قطعی استوریج، باگ توی وابستگی‌های ریسولورت) هنوز خطایی رو روی ترد پست می‌کنن، پس بات خراب مثل بات سایلنت به نظر نمی‌رسه. اگه نیاز داری توی کد خودت تمیزشون بدی، یه رد یه `ChannelSessionRejectedError` هست با خطای اصلی به‌عنوان `cause` خودش.
+
+`resolveSession` وقتی هم اجرا می‌شه که کاربر به کارت تأیید جواب می‌ده، با کانتکست ریکوئست اون عمل. یه اینستال اشتراکی شخصی رو که تأیید می‌کنه دوباره ولیدیت می‌کنه به‌جای اعتماد به شخصی که پیام اصلی رو فرستاده.
+
+### هندل‌کردن تأیید‌های کهنه
+
+کارت تأیید کانالی که بعد از ری‌استارت جواب داده بشه هیچ گیت تأییدی توی حافظه پیدا نمی‌کنه. یکپارچگی کانال‌ها اون جواب رو کهنه می‌دونه و هیچ‌وقت ابزار رو براش اجرا نمی‌کنه. از `onStaleToolApproval` استفاده کن تا تلاشی رو که کاربر جواب داده ستل کنی، به‌جای انداختنش:
+
+```typescript oxfmt:false
+channels: {
+  adapters: { slack: createSlackAdapter() },
+  onStaleToolApproval: async ({ decision, toolCallId, runId, memory }) => {
+    await runs.markInterrupted({ runId, toolCallId, decision, threadId: memory.thread })
+  },
+}
+```
+
+`runId` اجرایی هست که کارت تأیید براش رندر شده، که همون تلاشیه که کاربر جواب داده و اونیه که بعد از ری‌استارت در برابرش ستل می‌کنی. اجرای خود سشن جداگانه به‌صورت `currentRunId` پاس داده می‌شه و معمولاً تا اون موقع `null` یا یه اجرای متفاوته.
+
+برای اجرای ابزار از تأیید ذخیره‌شده به‌جاش، از روت خودت با [`session.respondToPersistedToolApproval()`](/reference/agent-controller/session#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-) روی سشنی بازشده روی ترد کارت تصمیمش بگیر.
+
+سشن‌های کانال کنترلر و state تأیید خودکار توی حافظه نگه داشته می‌شن، پس از سرور طولانی‌عمر استفاده کن. گیت‌های تأیید و state زندهٔ Session از ری‌استارت پروسه جون سالم به در نمی‌برن، هرچند اجرا‌های معلق توی استوریج می‌مونن. آداپتورهایی که نمی‌تونن کنترل‌های تأیید رو خودکار رندر کنن ابزار‌ها رو بدون پرامپت تأیید اجرا می‌کنن تا اجرا معلق نمونه.
+
+برای ستاپ آداپتور و پیکربندی وب‌هوک مخصوص پلتفرم، [کانال‌ها](/mastra/channels) رو ببین.
+
+## وصل‌کردن UI
+
+اینکه چطور وصل بشی بستگی داره UI کجا اجرا می‌شه. UI ترمینالی یا سروری که مالک کنترلره آبجکت `Session` رو نگه می‌داره و مستقیم سابسکرایبش می‌کنه. UI مرورگری توی پروسهٔ دیگه‌ای اجرا می‌شه، پس با [`@mastra/client-js`](/reference/client-js/mastra-client) از طریق روت‌های HTTP کنترلر به همون سشن می‌رسه.
+
+### سشن‌های سمت سرور
+
+برای آپدیت‌های اینکremental به رویداد‌های Session سابسکرایب کن. وقتی UI نیاز به اسنپ‌شات کامل رندر داره state نمایش کم‌شده رو با [`session.displayState.get()`](/reference/agent-controller/session#sessiondisplaystateget) بخون:
+
+```typescript
+const unsubscribe = session.subscribe(event => {
+  if (event.type === 'display_state_changed') {
+    render(event.displayState)
+  }
+})
+
+render(session.displayState.get())
+
+// Call when the UI disconnects.
+unsubscribe()
+```
+
+سابسکریپشن‌ها با Session ایزوله‌ان. رویداد‌های Session دیگه‌ای روی همون کنترلر به این لیسنر تحویل داده نمی‌شن. برای مثال کامل TUI، راهنمای [ساخت ایجنت کدنویس](https://mastra.ai/blog/building-a-coding-agent) رو بخون.
+
+### سشن‌های سمت کلاینت
+
+[`client.getAgentController(key).session(sessionId)`](/reference/client-js/agent-controller) یه کلاینت سشن برمی‌گردونه که با آیدی سشنش آدرس‌دهی می‌شه. کلیدی رو بده که کنترلر زیرش توی `new Mastra({ agentControllers })` رجیستر شده، که می‌تونه با `id` کنترلر متفاوت باشه. Sessionها روی سرور get-or-create هستن، پس `create()` یه گفتگوی موجود رو ادامه می‌ده به‌جای فورک‌کردنش. وقتی چند سشن یه resource رو به اشتراک می‌ذارن `resourceId` رو به `create()` بده؛ وگرنه resource پیش‌فرض آیدی سشن می‌شه:
+
+```typescript title="src/components/agent-session.ts"
+import { MastraClient } from '@mastra/client-js'
+
+const client = new MastraClient({ baseUrl: 'http://localhost:4111' })
+const session = client.getAgentController('coding-controller').session('user-123')
+
+await session.create()
+
+const subscription = await session.subscribe({
+  onEvent: event => handleEvent(event),
+  onError: error => showDisconnected(error),
+  onReconnect: () => {
+    void session.state().then(resync).catch(showDisconnected)
+  },
+  reconnect: true,
+})
+
+// Call when the UI disconnects.
+subscription.unsubscribe()
+```
+
+`subscribe()` یه آبجکت آپشن می‌گیره و ناهمگامه، برخلاف لیسنر داخل پروسه. پرامیسش وقتی استریم برقرار بشه resolve می‌شه و وقتی نتونه وصل بشه ریجکت می‌کنه. فراخوانی ردشده هیچی توی پس‌زمینه در حال اجرا نمی‌ذاره. `reconnect: true` استریمی رو که بعد از برقراری قطع شده دوباره برقرار می‌کنه، با بک‌آف نمایی. کانکشنی که باز می‌مونه ولی تحویل داده متوقف می‌شه، مثلاً بعد از خواب دستگاه، وقتی برای `idleTimeoutMs` هیچ داده‌ای، از جمله هارت‌بیت‌های سرور، نرسه یه قطعی حساب می‌شه (پیش‌فرض `60000`).
+
+سرور رویداد‌های از دست‌رفته موقع پایین‌بودن استریم رو ری‌پلی نمی‌کنه، پس `session.state()` رو از `onReconnect` بخون تا حالت، مدل و ترد فعلی رو بگیری. سطح کلاینت `session.displayState.get()` نداره.
+
+کلاینتی که کندتر از نرخ صدور سشن می‌خونه، مثلاً روی شبکهٔ ضعیف، هر رویداد رو به ترتیب می‌گیره ولی فقط جدیدترین اسنپ‌شات `display_state_changed` رو، چون هر اسنپ‌شات state نمایش کامل رو نگه می‌داره. وقتی ۵۰۰۰ رویداد منتظر کلاینت‌ان، یا یکی بیش از ۶۰ ثانیه منتظر مونده، سرور استریم رو می‌بنده. با `reconnect: true` کلاینت دوباره وصل می‌شه و اول state نمایش فعلی رو دریافت می‌کنه. Mastra هر دو رو از طریق `mastra.metrics` به‌صورت `mastra_agent_controller_sse_snapshots_dropped_total` و `mastra_agent_controller_sse_slow_client_closes_total` گزارش می‌کنه، که لیبل `reason`ش روی `max_pending` یا `max_wait` ست می‌شه.
+
+کار رو با `session.sendMessage(content)` بفرست، یا `session.sendMessage({ content, files })` تا فایل‌های بیس۶۴-انکودشده وصل کنی. جواب به‌صورت رویداد‌های `message_*` روی سابسکریپشن می‌رسه، نه به‌صورت مقدار برگشتی فراخوانی. به رویداد `tool_approval_required` با `session.approveTool(toolCallId, approved)` جواب بده و به رویداد `tool_suspended` با `session.respondToToolSuspension(toolCallId, resumeData)`.
+
+`onEvent` هر رویدادی رو که سشن صادر می‌کنه دریافت می‌کنه. برای تایپ‌های رویداد و اینکه چطور باریکشون کنی، رفرنس [API کنترلر ایجنت](/reference/client-js/agent-controller#events) رو ببین.
+
+## مرتبط
+
+- [ایجنت‌ها](/mastra/agents)
+- [ورک‌اسپیس](/mastra/sandbox)
+- [حافظهٔ مشاهده‌ای](/mastra/memory/observational-memory)
+- [کانال‌ها](/mastra/channels)
+- [Mastra Code](https://code.mastra.ai)
+- [Mastra Factory](https://factory.mastra.ai)

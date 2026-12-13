@@ -1,0 +1,493 @@
+---
+title: بازیابی معنایی — Semantic Recall
+description: پیام‌های مرتبط رو از گفتگو‌های گذشتهٔ Mastra با بازیابی معنایی، جست‌وجوی برداری، امبدینگ‌ها، فیلتر‌های متادیتا و استوریج قابل‌تنظیم بازیابی کن.
+---
+
+بازیابی معنایی (Semantic Recall) یه فرم داخلی بازیابی-افزوده با تولید (RAG) برای حافظهٔ ایجنته. وقتی کاربر پیامی می‌فرسته، Mastra توی پیام‌های قبلی دنبال اون‌هایی با معنای مشابه می‌گرده و مرتبط‌ترین‌ها رو به کانتکست ایجنت اضافه می‌کنه.
+
+مچ‌کردن روی معنا مهمه چون آدم‌ها اغلب ایدهٔ پشت یه چیز رو به یاد میارن، نه کلمات دقیقی که استفاده کردن. کاربر ممکنه بپرسه «دربارهٔ ریفاند چی تصمیم گرفتیم؟» بعد از اینکه اصلاً نوشته «بذار پولشون رو برگردونیم». یه جست‌وجوی کلیدواژه اون ارتباط رو از دست می‌ده، ولی بازیابی معنایی پیداش می‌کنه.
+
+وقتی ایجنت‌ت نیاز به جزئیات از جایی قدیمی‌تر توی گفتگوی طولانی داره، یا از گفتگو‌های دیگهٔ کاربر، که دیگه توی [تاریخچهٔ پیام اخیر](/mastra/memory/message-history) نیستن، از بازیابی معنایی استفاده کن.
+
+## بازیابی معنایی چطور کار می‌کنه
+
+بازیابی معنایی جست‌وجوی مبتنی بر RAG هست که کمک می‌کنه ایجنت‌ها توی تعامل‌های طولانی‌تر کانتکست رو حفظ کنن وقتی پیام‌ها دیگه داخل [تاریخچهٔ پیام اخیر](/mastra/memory/message-history) نیستن.
+
+از امبدینگ‌های برداری پیام‌ها برای جست‌وجوی شباهت استفاده می‌کنه و با استور‌های برداری یکپارچه می‌شه، به‌علاوه پنجره‌های کانتکست قابل‌تنظیم دور پیام‌های بازیابی‌شده داره.
+
+وقتی فعاله، پیام‌های تازه برای کوئری یه دیتابیس برداری برای پیام‌های معنایی مشابه استفاده می‌شن.
+
+بعد از گرفتن جواب از LLM، همهٔ پیام‌های تازه (کاربر، دستیار، و فراخوانی/نتیجه‌های ابزار) توی دیتابیس برداری اینسرت می‌شن تا توی تعامل‌های دیرتر ریکال بشن.
+
+## شروع سریع
+
+بازیابی معنایی پیش‌فرض خاموشه. برای فعال‌کردنش، `semanticRecall: true` رو توی `options` ست کن و یه استور `vector` و یه `embedder` بده. استوری که خودش امبدینگ تولید می‌کنه، مثل MongoDB با امبدینگ خودکار، بدون embedder کار می‌کنه. [امبدینگ‌های سمت سرور](#امبدینگهای-سمت-سرور) رو ببین.
+
+### LibSQL
+
+```typescript title="src/mastra/agents/index.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore, LibSQLVector } from '@mastra/libsql'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+
+const agent = new Agent({
+  id: 'support-agent',
+  name: 'SupportAgent',
+  instructions: 'You are a helpful support agent.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new LibSQLStore({
+      id: 'agent-storage',
+      url: 'file:./local.db',
+    }),
+    vector: new LibSQLVector({
+      id: 'agent-vector',
+      url: 'file:./local.db',
+    }),
+    embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### MongoDB
+
+```typescript title="src/mastra/agents/index.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+
+const agent = new Agent({
+  id: 'support-agent',
+  name: 'SupportAgent',
+  instructions: 'You are a helpful support agent.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new MongoDBStore({
+      id: 'agent-storage',
+      uri: process.env.MONGODB_URI,
+      dbName: process.env.MONGODB_DB_NAME,
+    }),
+    vector: new MongoDBVector({
+      id: 'agent-vector',
+      uri: process.env.MONGODB_URI,
+      dbName: process.env.MONGODB_DB_NAME,
+    }),
+    embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## استفاده از متد `recall()`
+
+در حالی که `listMessages` پیام‌ها رو با آیدی ترد و پیجینیشن پایه بازیابی می‌کنه، [`recall()`](/reference/memory/recall) پشتیبانی از **جست‌وجوی معنایی** اضافه می‌کنه. وقتی نیاز داری پیام‌ها رو با معنا پیدا کنی نه با تازگی، از `recall()` با یه `vectorSearchString` استفاده کن:
+
+```typescript
+const memory = await agent.getMemory()
+
+// Basic recall - similar to listMessages
+const { messages } = await memory!.recall({
+  threadId: 'thread-123',
+  perPage: 50,
+})
+
+// Semantic recall - find messages by meaning
+const { messages: relevantMessages } = await memory!.recall({
+  threadId: 'thread-123',
+  vectorSearchString: 'What did we discuss about the project deadline?',
+  threadConfig: {
+    semanticRecall: true,
+  },
+})
+```
+
+## پیکربندی استوریج
+
+بازیابی معنایی برای ذخیرهٔ پیام‌ها و امبدینگ‌هاشون به یه [استوریج و دیتابیس برداری](/reference/memory/memory-class) تکیه می‌کنه.
+
+```ts title="src/mastra/agents/index.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { LibSQLStore, LibSQLVector } from '@mastra/libsql'
+
+const agent = new Agent({
+  memory: new Memory({
+    // this is the default storage db if omitted
+    storage: new LibSQLStore({
+      id: 'agent-storage',
+      url: 'file:./local.db',
+    }),
+    // this is the default vector db if omitted
+    vector: new LibSQLVector({
+      id: 'agent-vector',
+      url: 'file:./local.db',
+    }),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+هر صفحهٔ استور برداری در زیر شامل دستور‌های نصب، پارامتر‌های پیکربندی و مثال‌های استفاده‌ست:
+
+- [Astra](/integrations/vectors/astra)
+- [Chroma](/integrations/vectors/chroma)
+- [Cloudflare Vectorize](/integrations/vectors/vectorize)
+- [Convex](/integrations/vectors/convex)
+- [Couchbase](/integrations/vectors/couchbase)
+- [DuckDB](/integrations/vectors/duckdb)
+- [Elasticsearch](/integrations/vectors/elasticsearch)
+- [LanceDB](/integrations/vectors/lance)
+- [libSQL](/integrations/vectors/libsql)
+- [MongoDB](/integrations/vectors/mongodb)
+- [OpenSearch](/integrations/vectors/opensearch)
+- [OracleDB](/integrations/vectors/oracledb)
+- [Pinecone](/integrations/vectors/pinecone)
+- [PostgreSQL](/integrations/vectors/pg)
+- [Qdrant](/integrations/vectors/qdrant)
+- [S3 Vectors](/integrations/vectors/s3vectors)
+- [Turbopuffer](/integrations/vectors/turbopuffer)
+- [Upstash](/integrations/vectors/upstash)
+
+## پیکربندی ریکال
+
+آپشن‌های زیر رفتار بازیابی معنایی رو کنترل می‌کنن:
+
+1. **topK**: تعداد پیام‌های مشابه برای بازیابی
+2. **messageRange**: پیام‌های پیرامونی که با هر مچ شامل می‌شن
+3. **scope**: اینکه ترد فعلی جست‌وجو بشه یا همهٔ ترد‌های یه resource
+4. **filter**: معیار‌های متادیتا که نتیجه‌های جست‌وجو رو محدود می‌کنن
+
+```typescript {5-9}
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    options: {
+      semanticRecall: {
+        topK: 3, // Retrieve 3 similar messages
+        messageRange: 2, // Include 2 messages before and after each match
+        scope: 'resource', // Search all threads for this resource
+        filter: { projectId: { $eq: 'project-a' } },
+      },
+    },
+  }),
+})
+```
+
+> **نکته:** `scope: 'resource'` توسط آداپتور‌های استوریج LibSQL، OracleDB، PostgreSQL، MongoDB و Upstash پشتیبانی می‌شه.
+
+### فیلترینگ متادیتا
+
+آپشن `filter` نتیجه‌های بازیابی معنایی رو به پیام‌هایی با متادیتای ترد مچ‌شونده محدود می‌کنه.
+
+```typescript {5-10}
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    options: {
+      semanticRecall: {
+        scope: 'resource',
+        filter: {
+          projectId: { $eq: 'project-a' },
+          category: { $in: ['work', 'personal'] },
+        },
+      },
+    },
+  }),
+})
+```
+
+فیلتر‌ها روی متادیتای ذخیره‌شده روی امبدینگ‌های پیام وقتی پیام‌ها ذخیره می‌شن مچ می‌شن. اگه متادیتای ترد بعدتر عوض بشه، امبدینگ‌های موجود متادیتای قبلی‌شون رو نگه می‌دارن تا وقتی اون پیام‌ها دوباره ذخیره یا ایندکس بشن.
+
+اجرا‌های ایجنت متادیتای ترد رو روی امبدینگ‌های پیام ذخیره می‌کنن. پیام‌هایی که نسخه‌های قدیمی‌تر ذخیره کردن، که ذخیره‌ش نکردن، با فیلتر مچ نمی‌شن تا وقتی دوباره ذخیره یا ایندکس بشن.
+
+اپراتور‌های فیلتر پشتیبانی‌شده:
+
+- `$and`: AND منطقی
+- `$eq`: برابر با
+- `$gt`: بزرگ‌تر از
+- `$gte`: بزرگ‌تر یا مساوی
+- `$in`: توی آرایه
+- `$lt`: کوچک‌تر از
+- `$lte`: کوچک‌تر یا مساوی
+- `$ne`: نابرابر با
+- `$nin`: توی آرایه نیست
+- `$or`: OR منطقی
+
+مثال زیر فیلتر‌های متادیتا رو برای کیس‌های رایج نشون می‌ده:
+
+```typescript
+// Filter by project
+const options = {
+  semanticRecall: { filter: { projectId: { $eq: 'my-project' } } },
+}
+
+// Filter by multiple categories
+const options = {
+  semanticRecall: { filter: { category: { $in: ['work', 'research'] } } },
+}
+
+// Filter by project and priority
+const options = {
+  semanticRecall: {
+    filter: {
+      $and: [{ projectId: { $eq: 'project-a' } }, { priority: { $gte: 3 } }],
+    },
+  },
+}
+```
+
+### پیام‌های طولانی
+
+مدل‌های امبدینگ تعداد محدود توکن به‌ازای هر ورودی قبول می‌کنن. حافظه پیام‌های طولانی‌تر رو به چانک‌ها اسپلیت می‌کنه و هر چانک رو به‌صورت ردیف برداری جدا ذخیره می‌کنه، پس هر بخش پیام می‌تونه ریکال بشه. `maxChunkChars` بزرگ‌ترین چانک رو برحسب کاراکتر ست می‌کنه:
+
+```typescript {5}
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    options: {
+      semanticRecall: { topK: 3, messageRange: 2, maxChunkChars: 6000 },
+    },
+  }),
+})
+```
+
+پیش‌فرض ۱۶٬۳۸۴ کاراکتره، حدود ۴٬۰۹۶ توکن متن انگلیسی، که توی `openai/text-embedding-3-small` و سقف ۸٬۱۹۱ توکنیش جا می‌شه. سقف برحسب کاراکتره چون هر پروایدر امبدینگ از توکنایزر خودش استفاده می‌کنه. متن چینی، ژاپنی و کره‌ای و کد، توکن بیشتری به‌ازای هر کاراکتر نسبت به انگلیسی استفاده می‌کنن، پس وقتی اون‌جور متن بیشتر پیام‌هاتن `maxChunkChars` رو کمتر کن.
+
+وقتی `maxChunkChars` ست نکنی و امبدِر سقف ورودی‌ش رو اعلام کنه، حافظه سایز چانک رو از اون سقف مشتق می‌کنه. مدل‌های [FastEmbed](#استفاده-از-fastembed-لوکال) پنجرهٔ ۵۱۲ توکنیشون رو اعلام می‌کنن، پس نیازی به پیکربندی ندارن.
+
+آیدی هر ردیف چانک از آیدی پیامه، پس ذخیرهٔ دوبارهٔ یه پیام ردیف‌هاش رو جایگزین می‌کنه. اگه پیامی رو با متن کوتاه‌تر از طریق `memory.saveMessages()` دوباره ذخیره کنی، ردیف‌های چانک‌های گذشته از انتهای تازه تا وقتی پیام با `memory.updateMessages()` آپدیت یا حذف بشه قابل‌جست‌وجو می‌مونن.
+
+`maxChunkChars` رو روی کانستراکتور `Memory` ست کن. آپشن‌های حافظه پاس‌داده‌شده به‌ازای هر ریکوئست، مثل `memory.options` توی `agent.stream()`، عوضش نمی‌کنن، پس کالر‌های API نمی‌تونن چانک‌های کوچیک زیاد اجبار کنن.
+
+## امبدینگ‌های سمت سرور
+
+بعضی استور‌های برداری امبدینگ‌ها رو خودشون تولید می‌کنن. با یکی از اونا، بازیابی معنایی بدون `embedder` اجرا می‌شه: دیتابیس هر پیام رو موقع رایت و رشتهٔ جست‌وجو رو موقع رسیدن امبد می‌کنه. پروایدر امبدینگ کاملاً بیرون اپلیکیشن‌ت می‌مونه.
+
+MongoDB این کار رو از طریق [امبدینگ خودکار](/integrations/vectors/mongodb) می‌کنه: یه مدل Voyage AI روی استور برداری نام ببر و `embedder` رو جا بنداز.
+
+```typescript title="src/mastra/agents/index.ts"
+import { Memory } from '@mastra/memory'
+import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
+
+const memory = new Memory({
+  storage: new MongoDBStore({
+    id: 'agent-storage',
+    uri: process.env.MONGODB_URI,
+    dbName: process.env.MONGODB_DB_NAME,
+  }),
+  vector: new MongoDBVector({
+    id: 'agent-vector',
+    uri: process.env.MONGODB_URI,
+    dbName: process.env.MONGODB_DB_NAME,
+    autoEmbed: { model: 'voyage-4' },
+  }),
+  options: {
+    semanticRecall: { topK: 3, messageRange: 2 },
+  },
+})
+```
+
+پیام‌ها به‌صورت متن ذخیره می‌شن و MongoDB امبدشون می‌کنه، پس انتخاب مدل و سایز بردار مال ایندکسه نه مال اپلیکیشن‌ت. ریکال از طریق ایجنت و از طریق [`recall()`](#استفاده-از-متد-recall) همون‌طور کار می‌کنه.
+
+MongoDB پیام‌های تازه‌نوشته‌شده رو توی پس‌زمینه امبد می‌کنه. پیامی که چند لحظه پیش ذخیره شده ممکنه فوری قابل‌ریکال نباشه.
+
+هر استور دیگه‌ای انتظار داره اپلیکیشن‌ت بردار‌ها رو فراهم کنه و هنوز نیاز به `embedder` داره. فعال‌کردن بازیابی معنایی بدون نه `embedder` و نه استوری که سمت سرور امبد کنه خطایی بالا میاره که هر دو آپشن رو نام می‌بره.
+
+## پیکربندی امبدِر
+
+بازیابی معنایی برای تبدیل پیام‌ها به امبدینگ به یه [مدل امبدینگ](/reference/memory/memory-class) تکیه می‌کنه. Mastra از مدل‌های امبدینگ از طریق مدل روتر با رشته‌های `provider/model` پشتیبانی می‌کنه، یا می‌تونی از هر [مدل امبدینگی](https://sdk.vercel.ai/docs/ai-sdk-core/embeddings) سازگار با AI SDK استفاده کنی.
+
+### استفاده از مدل روتر (پیشنهادی)
+
+ساده‌ترین راه استفاده از رشتهٔ `provider/model` با پشتیبانی اتوکامپلیته:
+
+```ts title="src/mastra/agents/index.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+مدل‌های امبدینگ پشتیبانی‌شده:
+
+- **OpenAI**: `text-embedding-3-small`، `text-embedding-3-large`، `text-embedding-ada-002`
+- **Google**: `gemini-embedding-001`
+- **OpenRouter**: دسترسی به مدل‌های امبدینگ از چند پروایدر
+
+```ts {7}
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    embedder: new ModelRouterEmbeddingModel({
+      providerId: 'openrouter',
+      modelId: 'openai/text-embedding-3-small',
+    }),
+  }),
+})
+```
+
+مدل روتر خودکار هندل می‌کنه تشخیص کلید API از متغیر‌های محیطی (`OPENAI_API_KEY`، `GOOGLE_API_KEY`، `OPENROUTER_API_KEY`). مدل‌های Google همچنین به `GOOGLE_GENERATIVE_AI_API_KEY` فالبک می‌کنن.
+
+### استفاده از پکیج‌های AI SDK
+
+می‌تونی مستقیم هم از مدل‌های امبدینگ AI SDK استفاده کنی:
+
+```ts {2,7}
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  }),
+})
+```
+
+### استفاده از FastEmbed (لوکال)
+
+برای استفاده از FastEmbed (یه مدل امبدینگ لوکال)، `@mastra/fastembed` رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/fastembed@latest
+```
+
+بعد توی حافظه‌ت پیکربندیش کن:
+
+```ts {3,7}
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { fastembed } from '@mastra/fastembed'
+
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    embedder: fastembed,
+  }),
+})
+```
+
+FastEmbed همچنین مدل چندزبانهٔ E5 رو برای محتوای غیرانگلیسی اکسپوز می‌کنه. E5 نامتقارنه، پس به‌صورت دو مدل اکسپوز می‌شه: `multilingualE5LargePassage` برای متنی که ایندکس می‌کنی و `multilingualE5LargeQuery` برای متن جست‌وجو.
+
+```ts {3,7}
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { fastembed } from '@mastra/fastembed'
+
+const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    embedder: fastembed.multilingualE5LargePassage,
+  }),
+})
+```
+
+حافظه از یه امبدِر واحد برای هم ذخیره و هم ریکال پیام‌ها استفاده می‌کنه، پس یکی از دو مدل رو انتخاب کن و سازگار استفاده‌ش کن. مدل جفت‌شدهٔ `multilingualE5LargeQuery` رو فقط جایی استفاده کن که هر دو سمت پایپ‌لاین رو کنترل می‌کنی، مثل ورک‌فلوی RAG که با مدل passage ایندکس می‌کنه و با مدل query جست‌وجو می‌کنه.
+
+E5 چندزبانه بردار‌های ۱۰۲۴بعدی تولید می‌کنه. ایندکس برداریت باید با ابعاد مچ‌کننده ساخته شده باشه و بردار‌های E5 نمی‌تونن با بردار‌های امبدِر دیگه‌ای توی همون ایندکس میکس بشن.
+
+مدل‌های FastEmbed حداکثر ۵۱۲ توکن به‌ازای هر ورودی امبد می‌کنن (حدود ۲٬۰۰۰ تا ۲٬۵۰۰ کاراکتر متن انگلیسی). ورودی‌های طولانی‌تر بریده می‌شن، پس متن گذشته از سقف روی امبدینگ اثر نمی‌ذاره. بازیابی معنایی چانک‌های پیامش رو خودکار سایز می‌کنه تا توی این پنجره جا بشن ([پیام‌های طولانی](#پیامهای-طولانی) رو ببین). بیرون از حافظه، مدل‌های FastEmbed در AI SDK v3 وقتی ورودی بریده بشه هشدار برمی‌گردونن. مدل‌های لگاسی v1 و v2 این کار رو نمی‌کنن. اگه سند‌های طولانی رو با FastEmbed امبد می‌کنی، چانکشون کن تا توی پنجره جا بشن، مثلاً با `maxSize: 1500` توی `MDocument.chunk()`.
+
+FastEmbed روی CPU سرورت اجرا می‌شه. زیر سقف CPU، مثل سهمیهٔ CPU کانتینر، هر مدل لودشده به‌ازای هر CPU که پروسه ممکنه استفاده کنه یه ترد استفاده می‌کنه. بدون سقف، به‌ازای هر هستهٔ فیزیکی یه ترد استفاده می‌کنه. هر مدل ترد‌های خودش رو داره، پس مدل‌هایی که کنار هم لود می‌شن جمع می‌شن. برای گذاشتن CPU برای بقیهٔ سرورت، یا وقتی پروسه نمی‌تونه سقفش رو ببینه (مثلاً ریکوئست CPU کوبرنتیز بدون سقف)، تعداد ترد به‌ازای هر مدل رو ست کن:
+
+```bash title=".env"
+MASTRA_FASTEMBED_THREADS=2
+```
+
+### ست‌کردن بُعد امبدینگ
+
+برای نام‌بردن ایندکس برداری، حافظه به بُعد خروجی امبدِر نیاز داره. پیش‌فرض اون رو با امبدکردن یه رشتهٔ پروب کوتاه اولین بار که بازیابی معنایی ستاپ می‌شه پیدا می‌کنه، یه بار به‌ازای هر نمونهٔ `Memory`. اگه بُعد رو از قبل می‌دونی، `embeddingDimension` رو ست کن. حافظه بعدش پروب رو رد می‌کنه، پس استارتاپ هیچ فراخوانی امبدینگی نمی‌کنه و به در دسترس‌بودن پروایدر امبدینگ وابسته نیست:
+
+```ts title="src/mastra/agents/index.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  embedder: 'openai/text-embedding-3-small',
+  embeddingDimension: 1536,
+  options: {
+    semanticRecall: true,
+  },
+})
+```
+
+اسم ایندکس فرقی نمی‌کنه که بُعد پیکربندی شده باشه یا پروب‌شده، پس ایندکس‌های موجود کار می‌کنن.
+
+مقدار باید با بردارهایی که امبدِر برمی‌گردونه مچ بشه. حافظه اون رو با اولین امبدینگ واقعی مقایسه می‌کنه و روی ناهمخوانی، خطای `MASTRA_MEMORY_EMBEDDING_DIMENSION_MISMATCH` پرتاب می‌کنه که هر دو مقدار رو نام می‌بره قبل از ساخت یا کوئری هر ایندکسی. هر وقت مدل امبدینگ یا بُعد خروجیش رو عوض می‌کنی `embeddingDimension` رو آپدیت کن.
+
+## بهینه‌سازی ایندکس PostgreSQL
+
+وقتی از PostgreSQL به‌عنوان استور برداری‌ت استفاده می‌کنی، می‌تونی پرفورمنس بازیابی معنایی رو با پیکربندی ایندکس برداری بهینه کنی. این مخصوصاً برای دیپلوی‌های مقیاس‌بزرگ با هزاران پیام مهمه.
+
+PostgreSQL از ایندکس‌های IVFFlat و HNSW هر دو پشتیبانی می‌کنه. پیش‌فرض، Mastra یه ایندکس IVFFlat می‌سازه، ولی ایندکس‌های HNSW معمولاً پرفورمنس بهتری می‌دن، مخصوصاً با امبدینگ‌های OpenAI که از فاصلهٔ ضرب داخلی استفاده می‌کنن.
+
+بازیابی معنایی همیشه با ترد یا resource فیلتر می‌کنه. PgVector از ایندکس برداری برای این جست‌وجو‌ها فقط با HNSW روی pgvector 0.8.0 یا جدیدتر استفاده می‌کنه. با IVFFlat، هر جست‌وجو کوئری رو در برابر هر پیام توی ترد یا resource مقایسه می‌کنه.
+
+```typescript {18-23}
+import { Memory } from '@mastra/memory'
+import { PostgresStore, PgVector } from '@mastra/pg'
+
+const agent = new Agent({
+  memory: new Memory({
+    storage: new PostgresStore({
+      id: 'agent-storage',
+      connectionString: process.env.DATABASE_URL,
+    }),
+    vector: new PgVector({
+      id: 'agent-vector',
+      connectionString: process.env.DATABASE_URL,
+    }),
+    options: {
+      semanticRecall: {
+        topK: 5,
+        messageRange: 2,
+        indexConfig: {
+          type: 'hnsw', // Use HNSW for better performance
+          metric: 'dotproduct', // Best for OpenAI embeddings
+          hnsw: {
+            m: 16, // Number of bi-directional links (default: 16)
+            efConstruction: 64, // Size of candidate list during construction (default: 64)
+          },
+        },
+      },
+    },
+  }),
+})
+```
+
+برای اطلاعات جزئی دربارهٔ آپشن‌های پیکربندی ایندکس و تیونینگ پرفورمنس، [راهنمای پیکربندی PgVector](/integrations/vectors/pg#index-configuration-guide) رو ببین.
+
+## خاموش‌کردن بازیابی معنایی
+
+بازیابی معنایی پیش‌فرض خاموشه (`semanticRecall: false`). هر فراخوانی تأخیر اضافه می‌کنه چون پیام‌های تازه به امبدینگ تبدیل می‌شن و برای کوئری یه دیتابیس برداری قبل از رسیدن به LLM استفاده می‌شن.
+
+بازیابی معنایی رو خاموش نگه دار وقتی:
+
+- تاریخچهٔ پیام کانتکست کافی برای گفتگوی فعلی فراهم می‌کنه.
+- داری اپلیکیشن‌های حساس به پرفورمنس می‌سازی، مثل صوت دوبلهٔ ریل‌تایم، جایی که تأخیر امبدینگ و کوئری برداری محسوسه.
+
+## دیدن پیام‌های ریکال‌شده
+
+وقتی تریسینگ فعاله، هر پیامی که از بازیابی معنایی بازیابی بشه توی خروجی تریس ایجنت ظاهر می‌شه، کنار تاریخچهٔ پیام اخیر (اگه پیکربندی شده باشه).

@@ -1,0 +1,269 @@
+---
+title: حالت کد روی psychoscript — Code Mode on psychoscript
+description: بذار ایجنت یه برنامهٔ JavaScript بنویسه که ابزارهاش رو صدا بزنه، با تأیید و suspend توکار، تریسینگ و ادامه بعد از ری‌استارت.
+---
+
+> **بتا:** تا وقتی API پایدار بشه، تغییرات شکننده ممکنه بدون بامپ نسخهٔ ماژور اتفاق بیفتن.
+
+`@mastra/psychoscript` به ایجنت یه ابزار `execute` می‌ده. به‌جای اینکه ابزار‌ها رو قدم‌به‌قدم صدا بزنه، مدل یه برنامهٔ JavaScript می‌نویسه که صداشون می‌کنه و یه نتیجه برمی‌گردونه.
+
+برنامه روی [psychoscript](https://psychoscript.com) اجرا می‌شه، یه مفسر با ماشین مجازی خودش. برنامه سینتکس JavaScript داره، ولی Node.js هیچ‌وقت اجراش نمی‌کنه: psychoscript کامپایلش می‌کنه به بایت‌کد و تفسیرش می‌کنه. برنامه دسترسی به فایل، شبکه یا پروسه نداره. فقط می‌تونه ابزار‌های ایجنت رو صدا بزنه.
+
+psychoscript یه کتابخونه‌ست، پس نیازی به راه‌انداختن سندباکس، ماژول WebAssembly یا ادآن نیتیو نداری.
+
+## کی ازش استفاده کنیم
+
+Mastra دو حالت کد داره. توی این یکی، یه فراخوانی از داخل برنامه درست مثل یه فراخوانی مستقیم ابزار کار می‌کنه:
+
+- هر فراخوانی `execute` خود ابزار رو با اعتبارسنجی و کانتکست درخواست خودش اجرا می‌کنه و اسپن مخصوص خودش رو توی تریس‌ها می‌گیره.
+- ابزاری که نیاز به تأیید داره یا `suspend()` صدا می‌زنه برنامه رو متوقف می‌کنه و برنامه بعد از جواب ادامه پیدا می‌کنه.
+- یه برنامه می‌تونه ابزارهایی رو صدا بزنه که ریکوئست resolve کرده، از جمله ابزار‌های MCP، ورک‌اسپیس و ریکوئست‌اسکوپ.
+- تعریف‌های ابزار توی پرامپت تکرار نمی‌شن. یه برنامه چیزی که نیاز داره رو با `describe()` و `search()` پیدا می‌کنه.
+- استودیو فراخوانی‌هایی رو که یه برنامه انجام داده زیر فراخوانی `execute` خودش لیست می‌کنه و کلاینت‌های AI SDK موقع اجرای برنامه دریافتشون می‌کنن.
+- یه [ایجنت پایدار](/mastra/harness/durable-agents) بعد از ری‌استارت یه برنامه رو ادامه می‌ده.
+
+برای اجرای JavaScript یا TypeScript واقعی توی سندباکس ورک‌اسپیس، سندباکس ریموت یا ایزولِیت، از [`createCodeMode()`](/mastra/agents/code-mode) استفاده کن.
+
+## چطور کار می‌کنه
+
+1. ایجنت کنار بقیهٔ ابزارهاش یه ابزار `execute` می‌گیره و یه پاراگراف کوتاه توی پرامپت سیستم که توضیح می‌ده چطور از داخل برنامه ابزار صدا بزنی.
+2. مدل `execute` رو با یه برنامه صدا می‌زنه. psychoscript کامپایلش می‌کنه و روی ماشین مجازی خودش تفسیرش می‌کنه.
+3. وقتی برنامه `tools.getOrder(...)` رو صدا می‌زنه، ابزار واقعی روی هاست با همون کانتکست یه فراخوانی مستقیم اجرا می‌شه و برنامه نتیجه‌ش رو می‌گیره.
+4. اگه ابزار نیاز به تأیید داشته باشه یا `suspend()` صدا بزنه، state برنامه ذخیره می‌شه و فراخوانی `execute` متوقف می‌شه. بعد از جواب، برنامه از همون نقطه ادامه پیدا می‌کنه.
+5. وقتی برنامه برمی‌گرده، مدل یه نتیجه می‌گیره.
+
+state برنامه موقع اجرا هم ذخیره می‌شه، پس یه ایجنت پایدار می‌تونه بعد از ری‌استارت ادامه‌ش بده. [ادامه بعد از ری‌استارت](#ادامه-بعد-از-ریاستارت) رو ببین.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/psychoscript
+```
+
+پکیج به Node.js 22.13 یا بالاتر نیاز داره.
+
+## به ایجنت اضافه‌ش کن
+
+مثال‌های این صفحه از دو ابزار سفارش استفاده می‌کنن:
+
+```typescript title="src/mastra/tools/orders.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const ORDERS_API = 'https://api.example.com/orders'
+
+export const getOrder = createTool({
+  id: 'getOrder',
+  description: 'Look up an order by id',
+  inputSchema: z.object({ id: z.string() }),
+  outputSchema: z.object({ id: z.string(), total: z.number() }),
+  execute: async ({ id }) => {
+    const response = await fetch(`${ORDERS_API}/${id}`)
+    return response.json()
+  },
+})
+
+export const refund = createTool({
+  id: 'refund',
+  description: 'Refund an order',
+  inputSchema: z.object({ id: z.string(), amount: z.number() }),
+  outputSchema: z.object({ id: z.string(), refunded: z.number() }),
+  requireApproval: true,
+  execute: async ({ id, amount }) => {
+    const response = await fetch(`${ORDERS_API}/${id}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ amount }),
+    })
+    return response.json()
+  },
+})
+```
+
+`PsychoscriptCodeModeProcessor` رو به `inputProcessors` ایجنت اضافه کن:
+
+```typescript title="src/mastra/agents/support.ts"
+import { Agent } from '@mastra/core/agent'
+import { PsychoscriptCodeModeProcessor } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
+
+export const support = new Agent({
+  id: 'support',
+  name: 'support',
+  instructions: 'You help customers with their orders.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: { getOrder, refund },
+  inputProcessors: [new PsychoscriptCodeModeProcessor()],
+})
+```
+
+پردازشگر توی هر استپ `execute` رو روی ابزارهایی اضافه می‌کنه که اون استپ resolve کرده. ایجنت ابزار‌های مستقیمش رو نگه می‌داره.
+
+وقتی می‌پرسه «جمع سفارش‌های A-1، A-2 و A-3 چقدر می‌شه؟»، مدل می‌تونه با یه فراخوانی `execute` جواب بده:
+
+```javascript
+const ids = ['A-1', 'A-2', 'A-3']
+const orders = await Promise.all(ids.map(id => tools.getOrder({ id })))
+return orders.reduce((sum, order) => sum + order.total, 0)
+```
+
+lookupها موازی اجرا می‌شن و مدل جمع رو می‌گیره.
+
+## ابزارهایی رو انتخاب کن که یه برنامه می‌تونه صدا بزنه
+
+پردازشگر از ایجنت پیروی می‌کنه. وقتی ایجنت `tools` رو به‌ازای هر ریکوئست resolve می‌کنه یا یه استپ `activeTools` ست می‌کنه، یه برنامه فقط می‌تونه همون ابزار‌ها رو صدا بزنه.
+
+برای دادن یه ست ثابت از ابزار‌ها به برنامه‌ها به‌جاش، ابزار رو با `createPsychoscriptTool()` بساز:
+
+```typescript title="src/mastra/agents/support.ts"
+import { Agent } from '@mastra/core/agent'
+import { createInstructions, createPsychoscriptTool } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
+
+const execute = createPsychoscriptTool({ tools: { getOrder } })
+
+export const support = new Agent({
+  id: 'support',
+  name: 'support',
+  instructions: ['You help customers with their orders.', createInstructions('execute')],
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: { getOrder, refund, execute },
+})
+```
+
+این‌جا یه برنامه می‌تونه سفارش‌ها رو ببینه و ریفاند‌ها فراخوانی مستقیم ابزار می‌مونن. `createInstructions()` پاراگرافی رو برمی‌گردونه که پردازشگر به پرامپت سیستم اضافه می‌کنه.
+
+## داخل برنامه
+
+یه برنامه این گلوبال‌ها رو داره:
+
+- `tools.<name>(input)` یه ابزار رو با همون ورودی و خروجی یه فراخوانی مستقیم صدا می‌زنه. برای اسمی که آیدنتیفایر معتبر نیست از `tools["<name>"](input)` استفاده کن.
+- `describe(name)` تایپ‌های ورودی و خروجی یه ابزار رو برمی‌گردونه.
+- `search(query)` ابزار‌ها رو با کلمهٔ کلیدی توی اسم‌ها و توضیح‌هاشون پیدا می‌کنه.
+- `console` توی `logs` نتیجه می‌نویسه.
+
+برنامه‌ها JavaScript در حالت strict هستن و با `return <value>` تموم می‌شن. یه فراخوانی ناموفق یه خطا پرتاب می‌کنه که برنامه می‌تونه بگیرتش.
+
+psychoscript زیرمجموعه‌ای از JavaScript رو اجرا می‌کنه، بدون سینتکس TypeScript، `import`، `fetch` یا تایمر. توضیح ابزار به مدل می‌گه چی در دسترسه. برای زبان پشتیبانی‌شده و محدودیت‌های مفسر، [مستندات psychoscript](https://github.com/anomalyco/psychoscript#readme) رو ببین.
+
+## نتیجه‌ها
+
+نتیجهٔ ابزار `success`، `result`، `logs`، `error` و `toolCalls` رو داره. برنامه‌ای که پرتاب کنه `success: false` با خطا برمی‌گردونه، پس مدل می‌تونه برنامه رو درست کنه و دوباره `execute` رو صدا بزنه.
+
+`toolCalls` برای هر فراخوانی یه ردیف داره، با ورودی، خروجی، استاتوس و مدتش. کلاینت‌ها دریافتش می‌کنن و حافظه ذخیره‌ش می‌کنه. مدل نتیجه رو بدون اون می‌گیره.
+
+[رفرنس](/reference/tools/code-mode-psychoscript#result) همهٔ فیلد‌ها و رویداد‌های پیشرفتی رو که کلاینت‌ها موقع اجرای یه برنامه دریافت می‌کنن لیست می‌کنه.
+
+## تأیید و suspend
+
+یه فراخوانی که نیاز به تأیید داره یا ابزاری که `suspend()` صدا می‌زنه، فراخوانی `execute` رو متوقف می‌کنه. برنامه بعد از جواب از همون نقطه ادامه پیدا می‌کنه.
+
+یه فراخوانی از داخل برنامه وقتی نیاز به تأیید داره که یکی از این‌ها اعمال بشه:
+
+- ابزار `requireApproval` ست کرده باشه.
+- `requireToolApproval` ایجنت یه تابع باشه. برای هر فراخوانی با اسم و ورودی ابزار ارزیابی می‌شه.
+
+با `requireToolApproval: true`، ایجنت یه بار برای فراخوانی `execute` می‌پرسه. تأییدش، فراخوانی‌هایی رو که برنامه انجام می‌ده تأیید می‌کنه.
+
+تأییدکننده اسم و ورودی ابزار رو می‌بینه. با `approveToolCall()` یا `declineToolCall()` روی `toolCallId` فراخوانی `execute` تأیید یا رد کن. تأیید، فراخوانی رو اجرا می‌کنه و برنامه رو ادامه می‌ده. رد، فراخوانی `execute` رو تموم می‌کنه.
+
+وقتی ابزار `suspend()` صدا بزنه، چانک `tool-call-suspended` پیلود suspend اون ابزار و `resumeSchema` خودش رو حمل می‌کنه. زیر `toolCallId` فراخوانی `execute` resume کن و ابزار داده رو به‌صورت `resumeData` می‌گیره:
+
+```typescript
+const stream = await agent.resumeStream({ size: 'L' }, { runId, toolCallId })
+```
+
+`autoResumeSuspendedTools` پشتیبانی نمی‌شه. برای تأیید و resume سمت کلاینت، [در حلقه](/mastra/agents/human-in-the-loop) رو ببین.
+
+## ادامه بعد از ری‌استارت
+
+پکیج یه برنامهٔ متوقف‌شده یا در حال اجرا رو به‌صورت چک‌پوینت توی کش سرور نمونهٔ `Mastra` ذخیره می‌کنه. با کش پیش‌فرض in-memory، تأیید و suspend توی یه پروسه کار می‌کنن. برای ادامه بعد از ری‌استارت یا روی نمونهٔ دیگه، از یه کش پایدار استفاده کن که همهٔ نمونه‌ها به اشتراک بذارن، مثل Redis، Valkey یا Convex:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
+import { Redis } from 'ioredis'
+import { support } from './agents/support'
+
+export const mastra = new Mastra({
+  agents: { support },
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+})
+```
+
+بعد از ری‌استارت، یه ایجنت پایدار یه برنامهٔ قطع‌شده رو از آخرین چک‌پوینتش ادامه می‌ده و فراخوانی‌هایی رو که قبلش تموم شده بودن تکرار نمی‌کنه. یه فراخوانی که موقع توقف پروسه در حال اجرا بوده دوباره اجرا می‌شه، پس ابزارهایی با عوارض جانبی رو idempotent بنویس.
+
+پکیج بعد از هر فراخوانی به ابزاری که ممکنه چیزی رو عوض کنه چک‌پوینت می‌گیره. ابزار‌های فقط‌خواندنی رو آنوتیت کن تا اون چک‌پوینت‌ها رو رد کنن:
+
+```typescript title="src/mastra/tools/orders.ts" {6}
+export const getOrder = createTool({
+  id: 'getOrder',
+  description: 'Look up an order by id',
+  inputSchema: z.object({ id: z.string() }),
+  outputSchema: z.object({ id: z.string(), total: z.number() }),
+  mcp: { annotations: { readOnlyHint: true } },
+  execute: async ({ id }) => {
+    const response = await fetch(`${ORDERS_API}/${id}`)
+    return response.json()
+  },
+})
+```
+
+یه برنامهٔ متوقف‌شده پیش‌فرض ۷ روز نگه داشته می‌شه. یه آپدیت پکیج که فرمت اسنپ‌شات psychoscript رو عوض کنه جلوی ادامه‌دادن برنامه‌های متوقف‌شده رو می‌گیره.
+
+## محدودیت‌ها و ایزولاسیون
+
+psychoscript یه برنامه رو روی ماشین مجازی خودش تفسیر می‌کنه، ایزوله از Node.js. یه برنامه دسترسی به فایل، شبکه یا پروسه نداره، نمی‌تونه کد داینامیک اجرا کنه یا built-inها رو عوض کنه و فقط می‌تونه ابزار‌های ایجنت رو صدا بزنه. [مدل امنیتی](https://github.com/anomalyco/psychoscript#security-model) psychoscript توضیح می‌ده چه چیزی رو تضمین می‌کنه.
+
+محدودیت‌ها محدود می‌کنن یه برنامه چقدر می‌تونه استفاده کنه. روی پردازشگر یا ابزار ست‌شون کن:
+
+```typescript
+new PsychoscriptCodeModeProcessor({
+  limits: {
+    // How long one program can run. Unset by default.
+    timeoutMs: 30_000,
+    // Tool calls one program can start.
+    maxCalls: 1000,
+    // Tool calls running at once. The rest wait.
+    maxConcurrentCalls: 16,
+    // Largest result a tool can return to a program. Unset by default.
+    maxResultBytes: 1_000_000,
+    // Largest return value and logs.
+    maxOutputBytes: 64_000,
+  },
+})
+```
+
+`maxCalls`، `maxConcurrentCalls` و `maxOutputBytes` پیش‌فرض‌هاشون رو نشون می‌دن. [رفرنس](/reference/tools/code-mode-psychoscript#options) همهٔ آپشن‌ها رو لیست می‌کنه.
+
+### ایزولاسیون ورکر
+
+اگه محدودیت‌ها برای کیست کافی نیستن، مثلاً سروری که برنامه‌ها رو روی محتوای چند تننت اجرا می‌کنه، `isolation: 'worker'` ست کن:
+
+```typescript
+new PsychoscriptCodeModeProcessor({
+  limits: { timeoutMs: 30_000 },
+  isolation: 'worker',
+  workerOptions: { memoryLimitMb: 128 },
+})
+```
+
+بعد هر برنامه توی ترد ورکر خودش با سقف حافظه اجرا می‌شه و برنامه‌ای که هنگ کنه بدون اثر روی بقیهٔ ریکوئست‌ها متوقف می‌شه. ابزار‌ها هنوز روی ترد اصلی اجرا می‌شن. استارت ورکر به هر فراخوانی `execute`۵۰ تا ۱۰۰ میلی‌ثانیه اضافه می‌کنه.
+
+## Mastra Code و Factory و Studio
+
+استودیو فراخوانی‌هایی رو که یه برنامه انجام داده زیر فراخوانی `execute` خودش نشون می‌ده، و تأیید یا فرم ابزاری رو که یه برنامه روش منتظره.
+
+Mastra Code و Factory می‌تونن ایجنت کدنویس‌شون رو با حالت کد اجرا کنن. آزمایشی هست و پیش‌فرض خاموشه:
+
+- توی Mastra Code، **Experimental Code Mode** رو توی `/settings` روشن کن، یا `"experimentalCodeMode": true` رو توی `settings.json` بذار، بعد ری‌استارت کن.
+- توی Factory، توی کانفیگ Factory گزینهٔ `experimentalCodeMode: true` رو بده.
+
+هر فراخوانی که یه برنامه انجام می‌ده از قوانین تأیید و هوک‌های Mastra Code رد می‌شه، درست مثل یه فراخوانی مستقیم.
+
+## مرتبط
+
+- [رفرنس `PsychoscriptCodeModeProcessor`](/reference/tools/code-mode-psychoscript)
+- [psychoscript](https://github.com/anomalyco/psychoscript)
+- [حالت کد](/mastra/agents/code-mode)
+- [در حلقه](/mastra/agents/human-in-the-loop)
+- [ایجنت‌های پایدار](/mastra/harness/durable-agents)

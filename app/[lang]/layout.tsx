@@ -1,0 +1,42 @@
+import { RootProvider } from "fumadocs-ui/provider/next";
+import { DocsLayout } from "fumadocs-ui/layouts/docs";
+import { i18nProvider } from "fumadocs-ui/i18n";
+import "../global.css";
+import type { Metadata } from "next";
+import { source } from "@/lib/source";
+import { baseOptions, translations } from "@/lib/layout.shared";
+import { AuthorCard } from "@/components/author-card";
+
+export const metadata: Metadata = {
+  title: {
+    default: "TS — LAB",
+    template: "%s | TS — LAB",
+  },
+  description:
+    "مستندات فارسی و خودمونی Mastra برای ساختن ایجنت و ورک‌فلو با TypeScript.",
+};
+
+export default async function Layout({
+  params,
+  children,
+}: LayoutProps<"/[lang]">) {
+  const { lang } = await params;
+  const dir = lang === "fa" ? "rtl" : "ltr";
+
+  return (
+    <html lang={lang} dir={dir} suppressHydrationWarning>
+      <body className="flex flex-col min-h-screen">
+        <RootProvider i18n={i18nProvider(translations, lang)}>
+          <DocsLayout
+            tree={source.getPageTree(lang)}
+            tabMode="auto"
+            sidebar={{ footer: <AuthorCard /> }}
+            {...baseOptions()}
+          >
+            {children}
+          </DocsLayout>
+        </RootProvider>
+      </body>
+    </html>
+  );
+}

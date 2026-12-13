@@ -1,0 +1,158 @@
+---
+title: گیت‌ها و حکم‌ها — Gates and Verdicts
+description: گیت‌های اجباری و آستانه‌های اسکور برای ارزیابی‌های Mastra تعریف کن، حکم‌های passed، scored یا failed رو حساب کن و نیاز‌های کیفیت رو توی CI اعمال کن.
+---
+
+گیت‌ها و حکم‌ها به ‏`runEvals` سمانتیک شدت اضافه می‌کنن. گیت‌ها اسکوررهایی هستن که باید ۱.۰ اسکور بگیرن، نیاز‌های سختی که اجرا رو بلاک می‌کنن. آستانه‌ها کران‌های پایین‌تر و/یا بالاتر روی میانگین اسکور متریک‌های ترک‌شده‌ان. حکم نتیجه رو به‌صورت ‏`passed`، ‏`scored` یا `failed` خلاصه می‌کنه.
+
+## کی از گیت‌ها و حکم‌ها استفاده کنیم
+
+- اعمال نیاز‌های سخت توی CI (مثلاً «ایجنت باید ابزار درست رو صدا بزنه»)
+- ترک متریک‌های کیفیت با حداقل آستانه‌ها (مثلاً «faithfulness بالای ۰.۷»)
+- گرفتن سیگنال حکم تکی (`passed`، ‏`scored` یا `failed`) از اجرای ارزیابی بدون نوشتن منطق اسرشن سفارشی
+- جداکردن گیت‌های «باید پاس بشن» از متریک‌های ترک‌شدهٔ «خوبه اگه باشه»
+
+## شروع سریع
+
+```typescript title="src/evals/weather-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+import { weatherAgent } from '../agents'
+import { faithfulnessScorer } from '../scorers'
+
+const result = await runEvals({
+  data: [{ input: 'What is the weather in Brooklyn?' }],
+  target: weatherAgent,
+
+  // Gates: must all score 1.0 or the run fails
+  gates: [checks.calledTool('get_weather'), checks.noToolErrors()],
+
+  // Scorers: tracked with optional thresholds
+  scorers: [
+    { scorer: faithfulnessScorer, threshold: 0.7 },
+    checks.includes('Brooklyn'), // no threshold = tracked only
+  ],
+})
+
+console.log(result.verdict) // 'passed' | 'scored' | 'failed'
+```
+
+## حکم‌ها چطور کار می‌کنن
+
+حکم بعد از پردازش همهٔ آیتم‌های داده از گیت‌ها و آستانه‌ها حساب می‌شه:
+
+- `failed`: حداقل یه گیت در آیتم‌های داده میانگین زیر ۱.۰ گرفت
+- `scored`: همهٔ گیت‌ها پاس شدن، ولی حداقل یه اسکورر آستانه‌دار آستانه‌ش رو از دست داد
+- `passed`: همهٔ گیت‌ها ۱.۰ اسکور گرفتن و همهٔ آستانه‌ها برآورده شدن
+
+فیلد حکم وقتی هیچ گیت یا اسکورر آستانه‌داری فراهم نشده باشه حذف می‌شه، و وقتی هر گیت و آستانهٔ پیکربندی‌شده ‏`notScorable()` برگردونده باشن (بدون شواهد عددی). توی اون کیس‌ها ‏`runEvals` هنوز ‏`scores` و `summary` رو برمی‌گردونه.
+
+## گیت‌ها
+
+گیت‌ها اسکوررهایی هستن که از طریق فیلد ‏`gates` پاس داده می‌شن. روی هر آیتم داده قبل از اسکورر‌های معمولی اجرا می‌شن. گیت باید در آیتم‌های داده‌ای که بتونه اسکور کنه میانگین ۱.۰ بگیره تا پاس بشه. آیتم‌هایی که گیت ‏`notScorable()` برمی‌گردونه از میانگین مستثنی می‌شن و گیتی که خطا پرتاب کنه برای اون آیتم ۰ حساب می‌شه.
+
+```typescript title="src/evals/tool-gate.ts"
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+
+const result = await runEvals({
+  data: [{ input: 'What is the weather?' }],
+  target: weatherAgent,
+  gates: [checks.calledTool('get_weather')],
+  scorers: [qualityScorer],
+})
+
+// result.gateResults: [{ id: 'check-called-tool', passed: true, score: 1 }]
+```
+
+هر اسکورری می‌تونه به‌عنوان گیت کار کنه. چک‌های سریع انتخاب طبیعی‌ان چون اسکور‌های باینری ۱/۰ برمی‌گردونن. برای مستندات کامل پارامتر و تایپ برگشتی [رفرنس runEvals()](/reference/evals/run-evals) رو ببین.
+
+### اجرا‌های فقط‌گیت
+
+‏`scorers` وقتی حداقل یه گیت فراهم شده باشه اختیاری‌ست. این برای چک‌های قطعی CI مفیده جایی که فقط گیت‌های پاس/فیل برات مهم‌ان و نیازی نداری متریک‌های کیفیت رو ترک کنی.
+
+```typescript title="src/evals/gate-only.ts"
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+
+const result = await runEvals({
+  data: [{ input: 'What is the weather in Brooklyn?' }],
+  target: weatherAgent,
+  gates: [checks.calledTool('get_weather'), checks.noToolErrors()],
+})
+```
+
+باید حداقل یه اسکورر یا گیت فراهم کنی، اجرایی بدون هیچ‌کدوم خطا پرتاب می‌کنه.
+
+## آستانه‌ها
+
+اسکورر رو توی ‏`{ scorer, threshold }` رپ کن تا کران‌های پاس/فیل ست کنی. آستانه با میانگین اسکور اسکورر در آیتم‌های دادهٔ اسکورشده مقایسه می‌شه. نتیجه‌هایی که ‏`notScorable()` برمی‌گردونن از میانگین جا گذاشته می‌شن.
+
+‏`threshold` می‌تونه باشه:
+
+- **عدد**: اشاره داره به حداقل (اسکور در یا بالای اون پاس می‌شه): ‏`{ scorer, threshold: 0.7 }`
+- **آبجکت با ‏`min` و/یا ‏`max`**: برای چک‌های مبتنی بر رنج: ‏`{ scorer, threshold: { max: 0.3 } }`
+
+از ‏`max` برای اسکوررهایی استفاده کن که اسکور بالا توشون بده (مثلاً توهم، سمیت). وقتی اسکور باید توی باند خاصی بیفته از ‏`{ min, max }` استفاده کن.
+
+```typescript title="src/evals/threshold-example.ts"
+import { runEvals } from '@mastra/core/evals'
+
+const result = await runEvals({
+  data: [{ input: 'Explain quantum computing' }],
+  target: myAgent,
+  scorers: [
+    { scorer: faithfulnessScorer, threshold: 0.7 }, // min threshold (number shorthand)
+    { scorer: hallucinationScorer, threshold: { max: 0.3 } }, // max threshold — high score = bad
+    { scorer: verbosityScorer, threshold: { min: 0.3, max: 0.8 } }, // range threshold
+    toneScorer, // bare scorer, no threshold — tracked only
+  ],
+})
+
+// result.thresholdResults:
+// [
+//   { id: 'faithfulness', passed: true, averageScore: 0.85, threshold: 0.7 },
+//   { id: 'hallucination', passed: true, averageScore: 0.1, threshold: { max: 0.3 } },
+//   { id: 'verbosity', passed: false, averageScore: 0.9, threshold: { min: 0.3, max: 0.8 } },
+// ]
+```
+
+اسکورر بره (بدون آستانه) هنوز توی ‏`result.scores` ظاهر می‌شه ولی روی حکم اثر نمی‌ذاره.
+
+## استفاده از حکم‌ها توی CI
+
+حکم سیگنال تکی برای پایپ‌لاین‌های CI می‌ده:
+
+```typescript title="src/evals/ci-check.ts"
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+
+const result = await runEvals({
+  data: testDataset,
+  target: myAgent,
+  gates: [checks.calledTool('search'), checks.noToolErrors()],
+  scorers: [{ scorer: faithfulnessScorer, threshold: 0.7 }],
+})
+
+if (result.verdict === 'failed') {
+  console.error(
+    'Gate failures:',
+    result.gateResults?.filter(g => !g.passed),
+  )
+  process.exit(1)
+}
+
+if (result.verdict === 'scored') {
+  console.warn(
+    'Threshold misses:',
+    result.thresholdResults?.filter(t => !t.passed),
+  )
+}
+```
+
+## مرتبط
+
+- [چک‌های سریع](/mastra/evals/quick-checks): میکرواسکورر‌های صفر-LLM که به‌عنوان گیت خوب کار می‌کنن
+- [رفرنس runEvals()](/reference/evals/run-evals): مستندات کامل API
+- [اسکورر‌های آماده](/mastra/evals/built-in-scorers): اسکورر‌های مبتنی بر LLM و کد
+- [اجرای ارزیابی‌ها در CI](/mastra/evals/running-in-ci): الگو‌های یکپارچگی CI

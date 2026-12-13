@@ -1,0 +1,378 @@
+---
+title: روت‌های API سفارشی — Custom API Routes
+description: اندپوینت‌های HTTP سفارشی به سرور Mastra اضافه کن با اعتبارسنجی اسکیما، میدل‌ور، احراز هویت، مستندات OpenAPI و کنترل رفتار قطع اتصال.
+---
+
+پیش‌فرض، Mastra ایجنت‌ها و ورک‌فلو‌های رجیسترشده رو از طریق سرورش خودکار اکسپوز می‌کنه. برای رفتار اضافی می‌تونی روت‌های HTTP خودت رو تعریف کنی.
+
+روت‌ها با هلپر `registerApiRoute()` از `@mastra/core/server` فراهم می‌شن. روت‌ها می‌تونن توی همون فایل نمونهٔ `Mastra` زندگی کنن ولی جداکردنشون کمک می‌کنه کانفیگ مختصر بمونه.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [
+      registerApiRoute('/my-custom-route', {
+        method: 'GET',
+        handler: async c => {
+          const mastra = c.get('mastra')
+          const agent = await mastra.getAgent('my-agent')
+
+          return c.json({ message: 'Custom route' })
+        },
+      }),
+    ],
+  },
+})
+```
+
+بعد از رجیستر، روت سفارشی از روت سرور در دسترسه. مثلاً:
+
+```bash
+curl http://localhost:4111/my-custom-route
+```
+
+هندلر هر روت ‏`Context` ‏Hono رو دریافت می‌کنه. توی هندلر می‌تونی به نمونهٔ `Mastra` دسترسی داشته باشی تا ایجنت‌ها و ورک‌فلو‌ها رو بگیری یا صداشون بزنی.
+
+## اعتبارسنجی اسکیما
+
+از [`createRoute()`](/reference/server/create-route) توی `apiRoutes` استفاده کن تا پارامتر‌های مسیر و کوئری، به‌همراه بادی‌های ریکوئست، رو با Zod پارس و اعتبارسنجی کنی. اسکیما‌ها همچنین پارامتر‌های هندلر رو استنتاج می‌کنن و متادیتای OpenAPI تولید می‌کنن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { createRoute } from '@mastra/server/server-adapter'
+import { z } from 'zod'
+
+const createItemRoute = createRoute({
+  method: 'POST',
+  path: '/items',
+  responseType: 'json',
+  bodySchema: z.object({
+    name: z.string().min(1),
+  }),
+  responseSchema: z.object({
+    id: z.string(),
+    name: z.string(),
+  }),
+  handler: async ({ name }) => ({
+    id: crypto.randomUUID(),
+    name,
+  }),
+})
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [createItemRoute],
+  },
+})
+```
+
+پیش‌فرض وقتی اعتبارسنجی فیل بشه Mastra جواب `400` برمی‌گردونه. کال‌بک `onValidationError` می‌تونه استاتوس و بادی جواب رو اوردرایت کنه. مقادیر اعتبارسنجی‌شده و کانتکست سرور `Mastra` مستقیم به هندلر پاس داده می‌شن.
+
+## میدل‌ور
+
+برای اضافه‌کردن میدل‌ور مخصوص روت وقتی `registerApiRoute()` رو صدا می‌زنی آرایهٔ `middleware` بده.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [
+      registerApiRoute('/my-custom-route', {
+        method: 'GET',
+        middleware: [
+          async (c, next) => {
+            console.log(`${c.req.method} ${c.req.url}`)
+            await next()
+          },
+        ],
+        handler: async c => {
+          return c.json({ message: 'Custom route with middleware' })
+        },
+      }),
+    ],
+  },
+})
+```
+
+## مستندات OpenAPI
+
+روت‌های سفارشی می‌تونن متادیتای OpenAPI شامل کنن تا کنار روت‌های سرور Mastra توی Swagger UI ظاهر بشن. می‌تونی اسپک OpenAPI رو در `/api/openapi.json` دسترسی داشته باشی، جایی که هم روت‌های سفارشی و هم روت‌های داخلی لیست شدن. آپشن `openapi` با فیلد‌های استاندارد عملیات OpenAPI بده.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+import { z } from 'zod'
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [
+      registerApiRoute('/items/:itemId', {
+        method: 'GET',
+        openapi: {
+          summary: 'Get item by ID',
+          description: 'Retrieves a single item by its unique identifier',
+          tags: ['Items'],
+          parameters: [
+            {
+              name: 'itemId',
+              in: 'path',
+              required: true,
+              description: 'The item ID',
+              schema: { type: 'string' },
+            },
+          ],
+          responses: {
+            200: {
+              description: 'Item found',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string' },
+                      name: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+            404: {
+              description: 'Item not found',
+            },
+          },
+        },
+        handler: async c => {
+          const itemId = c.req.param('itemId')
+          return c.json({ id: itemId, name: 'Example Item' })
+        },
+      }),
+    ],
+  },
+})
+```
+
+### استفاده از اسکیما‌های Zod
+
+اسکیما‌های Zod توی کانفیگ `openapi` وقتی سند OpenAPI تولید بشه به JSON Schema تبدیل می‌شن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+import { z } from 'zod'
+
+const ItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  price: z.number(),
+})
+
+const CreateItemSchema = z.object({
+  name: z.string().min(1),
+  price: z.number().positive(),
+})
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [
+      registerApiRoute('/items', {
+        method: 'POST',
+        openapi: {
+          summary: 'Create a new item',
+          tags: ['Items'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: CreateItemSchema,
+              },
+            },
+          },
+          responses: {
+            201: {
+              description: 'Item created',
+              content: {
+                'application/json': {
+                  schema: ItemSchema,
+                },
+              },
+            },
+          },
+        },
+        handler: async c => {
+          const body = await c.req.json()
+          return c.json({ id: 'new-id', ...body }, 201)
+        },
+      }),
+    ],
+  },
+})
+```
+
+### دیدن توی Swagger UI
+
+وقتی توی حالت توسعه (`mastra dev`) اجرا می‌کنی یا با `swaggerUI: true` توی آپشن‌های بیلد، روت‌های سفارختی‌ت توی Swagger UI در `/swagger-ui` ظاهر می‌شن.
+
+```typescript
+export const mastra = new Mastra({
+  server: {
+    build: {
+      swaggerUI: true, // Enable in production builds
+    },
+    apiRoutes: [
+      // Your routes...
+    ],
+  },
+})
+```
+
+## احراز هویت
+
+وقتی احراز روی سرور Mastra‌ت پیکربندی بشه روت‌های API سفارشی پیش‌فرض نیاز به احراز دارن. برای اینکه روت عمومی در دسترس باشه `requiresAuth: false` ست کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+import { MastraJwtAuth } from '@mastra/auth'
+
+export const mastra = new Mastra({
+  server: {
+    auth: new MastraJwtAuth({
+      secret: process.env.MASTRA_JWT_SECRET,
+    }),
+    apiRoutes: [
+      // Protected route (default behavior)
+      registerApiRoute('/protected-data', {
+        method: 'GET',
+        handler: async c => {
+          // Access authenticated user from request context
+          const user = c.get('requestContext').get('user')
+          return c.json({ message: 'Authenticated user', user })
+        },
+      }),
+
+      // Public route (no authentication required)
+      registerApiRoute('/webhooks/github', {
+        method: 'POST',
+        requiresAuth: false, // Explicitly opt out of authentication
+        handler: async c => {
+          const payload = await c.req.json()
+          // Process webhook without authentication
+          return c.json({ received: true })
+        },
+      }),
+    ],
+  },
+})
+```
+
+روت عمومی بالا فقط ریکوئست رو دریافت می‌کنه. برای تحویل رویداد‌های وب‌هوک به ترد ایجنت به‌جاش از [providerهای سیگنال](/mastra/signals/signal-providers) استفاده کن: ‏[`WebhookSignalProvider`](/reference/signals/webhook-signal-provider) وب‌هوک‌های جنریک رو بدون ساب‌کلاس سفارشی هندل می‌کنه.
+
+### رفتار احراز هویت
+
+- **احراز پیکربندی نشده**: همهٔ روت‌ها (داخلی و سفارشی) عمومین
+- **احراز پیکربندی شده**:
+  - روت‌های فراهم‌شده توسط Mastra ‏(`/api/agents/*`، ‏`/api/workflows/*` و غیره) نیاز به احراز دارن
+  - روت‌های سفارشی پیش‌فرض نیاز به احراز دارن
+  - روت‌های سفارشی می‌تونن با `requiresAuth: false` آپت‌اوت کنن
+
+### دسترسی به اطلاعات کاربر
+
+وقتی ریکوئستی احراز بشه آبجکت کاربر توی کانتکست ریکوئست در دسترسه:
+
+```typescript
+registerApiRoute('/user-profile', {
+  method: 'GET',
+  handler: async c => {
+    const requestContext = c.get('requestContext')
+    const user = requestContext.get('user')
+
+    return c.json({ user })
+  },
+})
+```
+
+برای اطلاعات بیشتر دربارهٔ پروایدر‌های احراز [مستندات احراز](/mastra/auth) رو ببین.
+
+## ادامهٔ تولید بعد از قطع اتصال کلاینت
+
+هلپر‌های استریم داخلی مثل [`chatRoute()`](/reference/ai-sdk/chat-route) سیگنال ابورت ریکوئست ورودی رو به `agent.stream()` فوروارد می‌کنن. این پیش‌فرض درسته وقتی قطع مرورگر باید فراخوانی مدل رو کنسل کنه.
+
+برای روت‌های استریم سفارشی‌ای که باید وقتی کلاینت قطع می‌شه متوقف بشن، ‏`c.req.raw.signal` رو به کار طولانی‌عمری مثل `agent.stream()` بده. آداپتور‌های مبتنی بر Node ‏Mastra همچنین وقتی کانکشن کلاینت بسته بشه خواندن بادی‌های `Response` استریم‌شده از روت‌های سفارشی رو متوقف می‌کنن. خطا‌های بادی جواب استریم‌شده‌ای که ناشی از قطع کلاینت نباشن هنوز از هندلینگ خطای عادی آداپتور منتشر می‌شن. توی Hono رفتار قطع به رانتایم هاستی وابسته‌ست که بستن کانکشن‌ها رو به `request.signal` فوروارد می‌کنه یا نه.
+
+```typescript title="src/mastra/index.ts"
+import { registerApiRoute } from '@mastra/core/server'
+
+registerApiRoute('/stream', {
+  method: 'GET',
+  handler: async c => {
+    const stream = await agent.stream(prompt, {
+      abortSignal: c.req.raw.signal,
+    })
+
+    return stream.toTextStreamResponse()
+  },
+})
+```
+
+اگه می‌خوای سرور تولید رو ادامه بده و جواب نهایی رو حتی بعد از قطع کلاینت پایدار کنه، روت سفارشی رو دور `MastraModelOutput` زیرین بساز. استریم ایجنت رو بدون فوروارد‌کردن `c.req.raw.signal` شروع کن، بعد `consumeStream()` رو توی پس‌زمینه صدا بزن تا تولید سمت سرور ادامه پیدا کنه.
+
+```typescript title="src/mastra/index.ts"
+import {
+  createUIMessageStream,
+  createUIMessageStreamResponse,
+  InferUIMessageChunk,
+  UIMessage,
+} from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [
+      registerApiRoute('/chat/persist/:agentId', {
+        method: 'POST',
+        handler: async c => {
+          const { messages, memory } = await c.req.json()
+          const mastra = c.get('mastra')
+          const agent = mastra.getAgent(c.req.param('agentId'))
+
+          const stream = await agent.stream(messages, {
+            memory,
+            // Do not pass c.req.raw.signal if this route should keep running
+            // after the client disconnects.
+          })
+
+          void stream.consumeStream().catch(error => {
+            mastra.getLogger()?.error('Background stream consumption failed', { error })
+          })
+
+          const uiStream = createUIMessageStream({
+            originalMessages: messages,
+            execute: async ({ writer }) => {
+              for await (const part of toAISdkStream(stream, { from: 'agent' })) {
+                writer.write(part as InferUIMessageChunk<UIMessage>)
+              }
+            },
+          })
+
+          return createUIMessageStreamResponse({ stream: uiStream })
+        },
+      }),
+    ],
+  },
+})
+```
+
+> **نکته:** این الگو رو فقط وقتی استفاده کن که عمداً می‌خوای کار بعد از رفتن کلاینت HTTP ادامه پیدا کنه. اگه می‌خوای قطع‌ها تولید رو کنسل کنن، ‏`chatRoute()` رو نگه دار یا سیگنال ابورت ریکوئست رو خودت فوروارد کن.
+
+## مرتبط
+
+- [رفرنس registerApiRoute()](/reference/server/register-api-route): رفرنس کامل API
+- [میدل‌ور سرور](/mastra/server/middleware): کانفیگ میدل‌ور گلوبال
+- [سرور Mastra](/mastra/server): آپشن‌های کانفیگ سرور

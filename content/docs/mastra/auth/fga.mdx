@@ -1,0 +1,330 @@
+---
+title: مجوزدهی ریزدانه — Fine-Grained Authorization
+description: مجوزدهی ریزدانهٔ Mastra ‏(FGA) رو برای مجوز‌های سطح ریسورس پیکربندی کن که روت‌ها رو به اکشن‌ها مپ می‌کنن و ریسورس‌های ذخیره‌شده رو برای کاربر‌های سازمانی اسکوپ می‌کنن.
+---
+
+> **نکته:** FGA توی پروداکشن نیاز به لایسنس Mastra Enterprise Edition ‏(EE) داره. توی توسعه بدون لایسنس کار می‌کنه. [چی نیاز به لایسنس EE داره](/docs/license#what-requires-an-ee-license) رو ببین. برای اطلاعات بیشتر [تماس با فروش](https://mastra.ai/contact) بگیر.
+
+مجوزدهی ریزدانه (Fine-Grained Authorization یا FGA) چک‌های مجوز سطح ریسورس رو به اپلیکیشن Mastra‌ت اضافه می‌کنه. در حالی که RBAC جواب می‌ده «آیا این نقش می‌تونه این اکشن رو انجام بده؟»، FGA جواب می‌ده **«آیا این کاربر می‌تونه این اکشن رو روی این ریسورس خاص انجام بده؟»**
+
+## کی از FGA استفاده کنیم
+
+FGA برای محصولات B2B چندتننتی طراحی شده که مجوز‌ها کانتکستول‌ان:
+
+- کاربر ممکنه **ادمین** تیم A باشه ولی فقط **ممبر** تیم B باشه
+- دسترسی به ترد باید محدود به سازمان خود کاربر باشه
+- اجرای ورک‌فلو باید به تیم یا پروژهٔ خاصی اسکوپ بشه
+- دسترسی به ابزار به رابطهٔ کاربر با ریسورس وابسته‌ست
+
+## پیکربندی
+
+FGA رو توی کانفیگ سرور Mastra‌ت کنار احراز و RBAC پیکربندی کن:
+
+```typescript
+import { Mastra } from '@mastra/core/mastra'
+import { MastraFGAPermissions } from '@mastra/core/auth/ee'
+import { MastraAuthWorkos, MastraFGAWorkos } from '@mastra/auth-workos'
+
+const mastra = new Mastra({
+  server: {
+    auth: new MastraAuthWorkos({
+      /* ... */
+      fetchMemberships: true,
+      mapUserToResourceId: user => user.organizationId,
+    }),
+    fga: new MastraFGAWorkos({
+      resourceMapping: {
+        agent: { fgaResourceType: 'team', deriveId: ctx => ctx.user.teamId },
+        workflow: { fgaResourceType: 'team', deriveId: ctx => ctx.user.teamId },
+        thread: { fgaResourceType: 'workspace-thread', deriveId: ({ resourceId }) => resourceId },
+      },
+      permissionMapping: {
+        [MastraFGAPermissions.AGENTS_EXECUTE]: 'manage-workflows',
+        [MastraFGAPermissions.WORKFLOWS_EXECUTE]: 'manage-workflows',
+        [MastraFGAPermissions.MEMORY_READ]: 'read',
+        [MastraFGAPermissions.MEMORY_WRITE]: 'update',
+      },
+    }),
+    storedResources: {
+      scope: true,
+    },
+  },
+})
+```
+
+وقتی از `MastraFGAWorkos` استفاده می‌کنی روی `MastraAuthWorkos` مقدار `fetchMemberships: true` ست کن. چک‌های FGA ‏WorkOS نیاز به عضویت‌های سازمانی کاربر دارن تا آیدی عضویت درست رو برای مجوزدهی resolve کنن.
+
+از `thread` به‌عنوان کلید مپینگ ریسورس برای مجوزدهی حافظه استفاده کن. ‏`MastraFGAWorkos` هنوز الیاس لگاسی `memory` رو قبول می‌کنه، ولی کانفیگ‌های تازه باید `thread` رو ترجیح بدن.
+
+وقتی `server.fga` پیکربندی شده باشه Mastra روی اکشن‌های محافظت‌شده FGA رو اعمال می‌کنه. اگه اکشن محافظت‌شده کاربر احرازشده نداشته باشه Mastra انکارش می‌کنه. اگه `server.fga` پیکربندی نشده باشه این چک‌های FGA رد می‌شن و Mastra رفتار قبلی رو نگه می‌داره.
+
+### مپینگ ریسورس
+
+‏`resourceMapping` به Mastra می‌گه چطور تایپ‌ها و آیدی‌های ریسورس FGA رو از کانتکست ریکوئست resolve کنه. کلید‌ها تایپ‌های ریسورس Mastra هستن و مقادیر تایپ ریسورس FGA و اینکه چطور آیدی مشتق بشه رو تعریف می‌کنن:
+
+```typescript oxfmt:false
+resourceMapping: {
+  // When checking "can user execute agent X?", resolve the FGA resource
+  // as the user's team (type: 'team', id: user.teamId)
+  agent: {
+    fgaResourceType: 'team',
+    deriveId: (ctx) => ctx.user.teamId,
+  },
+}
+```
+
+‏`deriveId()` این‌ها رو دریافت می‌کنه:
+
+- `user`: کاربر احرازشده
+- `resourceId`: آیدی ریسورس مالک Mastra وقتی در دسترس باشه (مثلاً `resourceId` ترد)
+- `requestContext`: کانتکست ریکوئست فعلی برای ریزولوشن پیشرفتهٔ تننت
+
+از `deriveId()` مقدار `undefined` برگردون تا به آیدی ریسورس اصلی Mastra فالبک کنی.
+
+برای چک‌های ترد و حافظه Mastra هنوز `threadId` خام رو به‌عنوان ریسورس چک‌شونده پاس می‌ده، ولی `resourceId` مالک ترد رو هم به `deriveId()` فوروارد می‌کنه. این بهت اجازه می‌ده مجوز‌های ترد رو به آیدی‌های تننت ترکیبی مثل `userId-teamId-orgId` مپ کنی.
+
+### مپینگ مجوز
+
+‏`permissionMapping` رشته‌های مجوز داخلی Mastra رو به اسلاگ‌های مجوز پروایدر FGA‌ت ترنسلیت می‌کنه:
+
+```typescript oxfmt:false
+import { MastraFGAPermissions } from '@mastra/core/auth/ee';
+
+permissionMapping: {
+  [MastraFGAPermissions.AGENTS_EXECUTE]: 'manage-workflows', // Mastra permission -> WorkOS permission slug
+  [MastraFGAPermissions.MEMORY_READ]: 'read',
+}
+```
+
+اگه مپینگی برای مجوزی وجود نداشته باشه رشتهٔ اصلی پاس داده می‌شه.
+
+از `validatePermissions()` استفاده کن تا ست کامل مجوزهایی رو که Mastra ممکنه موقع استارتاپ صادر کنه اعتبارسنجی کنی. وقتی استفاده‌ش کن که پروایدر نیاز داره هر مجوز Mastra اسلاگ مجوز پروایدر صریح داشته باشه.
+
+### اسکوپینگ ریسورس ذخیره‌شده
+
+FGA دسترسی به ریسورس رو مجوز می‌ده. خودکار رکورد‌های ذخیره‌شده‌ای رو فیلتر نمی‌کنه که توی استوریج مشترکه زندگی می‌کنن. وقتی APIهای ریسورس ذخیره‌شدهٔ داخلی توی اپ چندتننتی استفاده می‌شن اسکوپینگ ریسورس ذخیره‌شده رو فعال کن.
+
+```typescript
+const mastra = new Mastra({
+  server: {
+    auth: new MastraAuthWorkos({
+      /* ... */
+      mapUserToResourceId: user => user.organizationId,
+    }),
+    storedResources: {
+      scope: true,
+    },
+  },
+})
+```
+
+با `scope: true`، ‏Mastra مقدار `MASTRA_RESOURCE_ID_KEY` رو از کانتکست ریکوئست می‌خونه. ‏`mapUserToResourceId()` این مقدار رو بعد از احراز ست می‌کنه. هندلر‌های ریسورس ذخیره‌شده اسکوپ رو توی متادیتای رکورد پایدار می‌کنن و عملیات‌های لیست، خواندن، آپدیت، انتشار و حذف رو با اون اسکوپ فیلتر می‌کنن.
+
+وقتی اسکوپ نیاز به منطق سفارشی ریکوئست داره از آبجکت استفاده کن:
+
+```typescript oxfmt:false
+storedResources: {
+  scope: {
+    metadataKey: 'teamId',
+    resolve: ({ user }) => user.teamId,
+    requireScope: true,
+  },
+},
+```
+
+اگه `requireScope` برابر `true` باشه یا حذف شده باشه روت‌های ریسورس ذخیره‌شدهٔ اسکوپ‌شده وقتی هیچ اسکوپی نتونه resolve بشه فیل می‌شن.
+
+### پوشش پالیسی روت
+
+Mastra شامل متادیتای FGA سطح‌روت برای روت‌های ریسورس داخلی‌ست، از جمله ایجنت‌ها، ورک‌فلو‌ها، ابزار‌ها، ابزار‌های MCP، ترد‌های حافظه، جواب‌ها، گفتگو‌ها و ریسورس‌های ذخیره‌شده. پوشش روت ریسورس ذخیره‌شده شامل `/stored/agents`، ‏`/stored/mcp-clients`، ‏`/stored/prompt-blocks`، ‏`/stored/scorers`، ‏`/stored/skills` و `/stored/workspaces` می‌شه. روت وقتی چک می‌شه که متادیتای `fga` سطح‌روت داشته باشه، وقتی Mastra بتونه متادیتای داخلی برای اون روت مشتق کنه، یا وقتی پروایدر متادیتا رو با `resolveRouteFGA()` فراهم کنه.
+
+برای انکار روت‌های محافظت‌شده‌ای که متادیتای FGA resolve نمی‌کنن روی پروایدر FGA پوشش پالیسی روت پیکربندی کن:
+
+```typescript
+const fga = new MastraFGAWorkos({
+  resourceMapping: {
+    project: { fgaResourceType: 'project' },
+  },
+  permissionMapping: {
+    'projects:read': 'read',
+  },
+  requireForProtectedRoutes: true,
+  auditProtectedRoutes: 'warn',
+  validatePermissions: async permissions => {
+    // Throw if a Mastra permission is missing from permissionMapping.
+  },
+})
+```
+
+‏`auditProtectedRoutes: 'error'` ست کن تا وقتی روت‌های محافظت‌شده متادیتای داخلی FGA ندارن استارتاپ فیل بشه. اگه `requireForProtectedRoutes` فعال باشه Mastra این آدیت رو پیش‌فرض به‌صورت هشدار لاگ می‌کنه.
+
+برای روت‌های سفارشی ترجیح بده متادیتای `fga` سطح‌روت رو. این پالیسی مجوزدهی رو کنار روت نگه می‌داره:
+
+```typescript
+import { createRoute } from '@mastra/server/server-adapter'
+
+export const getProjectRoute = createRoute({
+  method: 'GET',
+  path: '/projects/:projectId',
+  responseType: 'json',
+  requiresAuth: true,
+  fga: {
+    resourceType: 'project',
+    resourceIdParam: 'projectId',
+    permission: 'projects:read',
+  },
+  handler: async () => {
+    return { project: null }
+  },
+})
+```
+
+فقط وقتی از `resolveRouteFGA()` استفاده کن که متادیتای روت باید متمرکز از روت، پارامتر‌ها یا کانتکست ریکوئست مشتق بشه. مپ روت بهتر از چک‌های پیش‌وند رشته‌ای اسکیل می‌شه:
+
+```typescript
+import type { FGARouteConfig, FGARouteResolver } from '@mastra/core/auth/ee'
+
+const routeFGA = {
+  'GET /billing/:accountId': {
+    resourceType: 'account',
+    resourceIdParam: 'accountId',
+    permission: 'billing:read',
+  },
+} satisfies Record<string, FGARouteConfig>
+
+const resolveRouteFGA: FGARouteResolver = ({ route }) => routeFGA[`${route.method} ${route.path}`]
+
+const fga = new MastraFGAWorkos({
+  /* ... */
+  resolveRouteFGA,
+})
+```
+
+## نقاط اعمال
+
+وقتی پروایدر FGA پیکربندی شده باشه Mastra خودکار مجوزدهی رو توی این نقاط lifecycle چک می‌کنه:
+
+| نقطهٔ lifecycle | مجوز چک‌شده | تایپ ریسورس | آیدی ریسورس |
+| - | - | - | - |
+| اجرای ایجنت (`generate`، ‏`stream`) | `agents:execute` | `agent` | `agentId` |
+| روت‌های اجرای HTTP ورک‌فلو داخلی و `Workflow.execute()` | `workflows:execute` | `workflow` | `workflowId` |
+| اجرای مستقل ابزار | `tools:execute` | `tool` | `toolName` |
+| اجرای ابزار ایجنت | `tools:execute` | `tool` | `${agentId}:${toolName}` |
+| اجرای ابزار MCP | `tools:execute` | پیش‌فرض `tool`، یا اوردرایت سطح‌سرور `fga.resourceMapping` | پیش‌فرض `JSON.stringify([serverName, toolName])`، یا آیدی مشتق‌شدهٔ سطح‌سرور |
+| دسترسی ترد و حافظه | `memory:read`، ‏`memory:write`، ‏`memory:delete` | `thread` | `threadId` |
+| حافظهٔ کاری ریسورس (`GET /memory/working-memory`) | `memory:read` | `resource` | ‏`resourceId` مپ‌شدهٔ کالر، یا `resourceId` درخواستی |
+| روت‌های ریسورس ذخیره‌شده | مجوز ریسورس ذخیره‌شده برای اکشن روت | تایپ ریسورس ذخیره‌شده | آیدی رکورد روت، یا اسکوپ ریسورس ذخیره‌شده برای روت‌های کالکشن |
+| روت‌های ریسورس HTTP | پیکربندی‌شده به‌ازای هر روت | پیکربندی‌شده به‌ازای هر روت | پیکربندی‌شده به‌ازای هر روت |
+
+برای سرور‌های MCP محافظت‌شده با OAuth، ترنسپورت‌های HTTP ‏MCP دادهٔ احرازشده رو به‌صورت `extra.authInfo` پاس می‌دن. اگه `MCPServer` روی نمونهٔ Mastra فعال‌با-FGA رجیستر شده باشه ‏`mapAuthInfoToUser` رو پیکربندی کن تا Mastra بتونه قبل از چک `tools/list` و `tools/call` مقدار `requestContext.get('user')` رو ست کنه. وقتی چک‌های ابزار MCP نیاز به مپینگ ریسورس یا مجوز متفاوت از چک‌های داخلی ایجنت و ورک‌فلو دارن از آپشن سطح‌سرور `fga` استفاده کن. [کانتکست احراز MCPServer](/reference/tools/mcp-server#map-auth-data-for-fga) رو ببین.
+
+فراخوانی‌های مستقیم SDK به `createRun().start()`، ‏`resume()` یا `restart()` توی این نسخه مستقل توسط FGA هسته چک نمی‌شن. اون فراخوانی‌ها رو از روت محافظت‌شده انجام بده یا توی کد اپلیکیشن گاردشون کن. وقتی مستقیم اندپوینت‌های محافظت‌شده رو صدا می‌زنی ‏`requestContext` با کاربر احرازشده بده.
+
+چک‌های هستهٔ ایجنت، ورک‌فلوی داخلی، ابزار و حافظه همچنین `requestContext` و متادیتای اکشن رو به پروایدر FGA پاس می‌دن. چک‌های روت `requestContext` رو پاس می‌دن. چک‌های ترد ‏`resourceId` مالک رو وقتی در دسترس باشه پاس می‌دن.
+
+## پروایدر FGA سفارشی
+
+‏`IFGAProvider` رو پیاده کن تا از هر بک‌اند FGA استفاده کنی:
+
+```typescript
+import { FGADeniedError } from '@mastra/core/auth/ee'
+import type { FGACheckParams, IFGAProvider, MastraFGAPermissionInput } from '@mastra/core/auth/ee'
+
+class MyFGAProvider implements IFGAProvider {
+  async check(user: any, params: FGACheckParams): Promise<boolean> {
+    // Your authorization logic
+    return true
+  }
+
+  async require(user: any, params: FGACheckParams): Promise<void> {
+    const allowed = await this.check(user, params)
+    if (!allowed) {
+      throw new FGADeniedError(user, params.resource, params.permission)
+    }
+  }
+
+  async filterAccessible<T extends { id: string }>(
+    user: any,
+    resources: T[],
+    resourceType: string,
+    permission: MastraFGAPermissionInput,
+  ): Promise<T[]> {
+    // Filter resources the user can access
+    return resources
+  }
+}
+```
+
+> **نکته:** برای هر متد، پارامتر و تایپ `ActorSignal` [رفرنس `IFGAProvider`](/reference/auth/fga) رو ببین.
+
+## اکتور‌های سیستمی
+
+ایجنت‌های خودمختار و زمان‌بندی‌شده بدون کاربر نهایی اجرا می‌شن. این فراخوانی‌ها رو با سیگنال اکتور علامت بزن تا FGA بتونه از ریکوئست‌های کاربر تمیزشون بده:
+
+- ‏`true` یا `{ actorKind: 'system' }` اکتور سیستمی ناشناس رو شناسایی می‌کنه.
+- فرم آبجکت همچنین می‌تونه `agentId`، ‏`permissions` و `scope` رو حمل کنه تا ایجنت عمل‌کننده رو شناسایی و محدود کنه.
+
+پیش‌فرض اکتور مورداعتماد چک `require()` کاربرمحور رو بعد از چک اسکوپ تننت رد می‌کنه. برای اعمال کم‌امتیاز هرایجنت متد اختیاری `requireActor` رو روی پروایدرت پیاده کن. متد اکتور رو با همون `FGACheckParams` ‏`require` دریافت می‌کنه و با پرتاب `FGADeniedError` دسترسی رو انکار می‌کنه. پروایدرهایی که `requireActor` رو حذف می‌کنن بای‌پس اکتور مورداعتماد رو حفظ می‌کنن، که اضافه‌شدن رو سازگار به‌عقب می‌کنه.
+
+```typescript
+import { FGADeniedError } from '@mastra/core/auth/ee'
+import type { ActorSignal, FGACheckParams, IFGAProvider } from '@mastra/core/auth/ee'
+
+class MyFGAProvider implements IFGAProvider {
+  // ...check, require, filterAccessible...
+
+  async requireActor(actor: ActorSignal, params: FGACheckParams): Promise<void> {
+    const agentId = actor === true ? undefined : actor.agentId
+    // Resolve the agent's real grants from a trusted source keyed by agentId.
+    const granted = await this.grantsForAgent(agentId)
+    const required = Array.isArray(params.permission) ? params.permission : [params.permission]
+    if (!required.some(permission => granted.includes(permission))) {
+      throw new FGADeniedError(null, params.resource, params.permission)
+    }
+  }
+}
+```
+
+### انتشار اکتور به استپ‌های ورک‌فلو
+
+‏`actor` اجرای ورک‌فلو به کانتکست اجرای هر استپ می‌رسه، ولی به فراخوانی‌های ایجنت و ابزاری که اون استپ انجام می‌ده پاس داده نمی‌شه. استپ‌هایی که ایجنت رو بدون `actor` صدا می‌زنن به ریزالوشن عضویت کاربر فالبک می‌کنن، که روی اجرا‌های سیستمی بدون کاربر فیل می‌شه.
+
+روی اکتور `propagate: true` ست کن تا فریم‌ورک اون رو به فراخوانی‌های ایجنت و ابزاری فوروارد کنه که برای استپ‌های اعلانی `.then(agent)` و `.then(tool)` توی اجرا انجام می‌ده:
+
+```typescript
+await run.start({
+  inputData: { city: 'London' },
+  actor: { actorKind: 'system', sourceWorkflow: 'nightly-report', propagate: true },
+})
+```
+
+انتشار آپت‌این‌یه و عمداً باریکه:
+
+- میان‌بر `true` هیچ‌وقت منتشر نمی‌شه. برای آپت‌این از فرم آبجکت استفاده کن.
+- توابع `execute` سفارشی استپ هیچ‌وقت پوشش داده نمی‌شن. ‏`actor` رو از کانتکست استپ بخون و صریح پاسش بده، پس استپی که به‌نمایندگی از کاربر عمل می‌کنه نمی‌تونه بی‌صدا اعتماد سیستمی رو به ارث ببره.
+- وقتی استپ رو می‌سازی ‏`actor` رو بده تا اکتور اجرا رو برای اون استپ اوردرایت کنی، از جمله ‏`actor: undefined` تا وسط اجرا به مجوزدهی کاربر برگردی.
+
+```typescript
+// Runs as the system actor even though it loads user-supplied data.
+workflow.then(createStep(reportAgent))
+// Explicitly runs as the user instead.
+workflow.then(createStep(summaryAgent, { actor: undefined }))
+```
+
+### نیاز‌های اعتماد
+
+سیگنال اکتور ورودی مورداعتماد هست، پس سمت سرور بسازش:
+
+- ‏`actor` رو سیگنال هرفراخوانی بدون. ورک‌فلو‌های پایدار وقتی اجرا شروع بشه فورواردش می‌کنن ولی اکتور اولیه رو با resume بازیابی نمی‌کنن. روی هر resume مورداعتماد صریح پاسش بده، یا اکتور تازه‌ای رو از طریق ‏`defaultOptions` ایجنت resolve کن. بدون اکتور فعلی مجوزدهی کاربر اعمال می‌شه و کاربر گمشده فیلد-بسته می‌مونه.
+- Mastra ‏`actor` رو از آپشن‌های اجرایی که روت‌های HTTP داخلی ایجنت هندلشون می‌کنن حذف می‌کنه. توی کد سمت سرور ست‌ش کن، مثلاً جاب زمان‌بندی‌شده یا ورک‌فلو، هیچ‌وقت از ورودی کلاینت.
+- اسکوپ تننت رو سمت سرور برقرار کن. روت‌های HTTP داخلی ایجنت ‏`organizationId` داده‌شده توسط کلاینت توی کانتکست ریکوئست رو نادیده می‌گیرن و مسیر اکتور مورداعتماد نیاز داره ‏`organizationId` ست شده باشه.
+- رزومهٔ پایدار رفتار موجود ریکاوری و مرج کانتکست ریکوئستش رو نگه می‌داره. این اکتور پایدارشده رو برای سگمنت دیرتر ورک‌فلو مورداعتماد نمی‌کنه.
+- چک اسکوپ تننت تأیید می‌کنه ‏`organizationId` مورداعتمادی وجود داره. تأیید نمی‌کنه ‏`actor.agentId` متعلق به اون سازمان باشه. وقتی اون رابطه مهمه با دادهٔ معتبر پروایدر توی `requireActor` تأییدش کن.
+- ‏`actor.permissions` رو کلیم تأییدنشده بدون. برای اعمال کم‌امتیاز مجوز‌های ایجنت رو از سورس مورداعتمادی resolve کن، مثل مانیفست یا بک‌اند FGA‌ت کلیدخورده با `agentId`. به مقادیر اینلاین اعتماد نکن.
+- وقتی پروایدر ‏`requireActor` رو پیاده کنه خطا‌های اون متد اجرا رو متوقف می‌کنن. Mastra به مجوزدهی فقط‌سازمانی فالبک نمی‌کنه.
+
+## مرتبط
+
+- [رفرنس `IFGAProvider`](/reference/auth/fga)
+- [نمای کلی احراز هویت](/mastra/auth)
+- [احراز WorkOS](/integrations/auth/workos)

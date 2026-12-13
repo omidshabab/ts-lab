@@ -1,0 +1,140 @@
+---
+title: Workers
+description: ارتباط بین ورکر‌های مستقل Mastra و سرور API رو با توکن‌های برر، هدر‌های کلید API یا کردنشال‌های احراز سفارشی امن کن.
+---
+
+> **بتا:** تا وقتی API پایدار بشه، تغییرات شکننده ممکنه بدون بامپ نسخهٔ ماژور اتفاق بیفتن.
+
+وقتی ورکر‌ها توی پروسه‌های جدا از API اجرا می‌شن از طریق HTTP ارتباط می‌گیرن. ورکر ارکستراسیون اندپوینت اجرای استپ API رو صدا می‌زنه تا استپ‌های ورک‌فلو رو روی سرور API اجرا کنه. بروکر‌های PubSub پوش‌مد (مثل Google Cloud Pub/Sub توی حالت پوش) همچنین می‌تونن رویداد‌ها رو مستقیم به اندپوینت رویداد API تحویل بدن. این مسیر یکپارچگی متمایزیه از ورکر‌های پول‌مد، که رویداد‌ها رو خودشون از بروکر پول می‌کنن. هر دو اندپوینت HTTP وقتی پروایدر احراز پیکربندی شده باشه نیاز به احراز دارن. این کنترل نمی‌کنه کی می‌تونه از بروکر بخونه. ورکر پول‌مد بدون کردنشال معتبر هنوز می‌تونه رویداد‌ها رو کلیم کنه و ریکوئست‌های اجرای استپش بعدش با خطای ۴۰۱ فیل می‌شن. دسترسی به بروکر رو محدود کن، مثلاً با ACLهای Redis یا کردنشال بروکر جدا، تا فقط ورکر‌های احرازشده بتونن رویداد‌ها رو کانسوم کنن.
+
+## چطور کار می‌کنه
+
+احراز ورکر از همون پایپ‌لاین احراز بقیهٔ سرور Mastra‌ت استفاده می‌کنه. ورکر ارکستراتور کردنشال‌ها رو با هر ریکوئست HTTP می‌فرسته و پروایدر `authenticateToken` پیکربندی‌شدهٔ سرور اونا رو اعتبارسنجی می‌کنه.
+
+| اندپوینت | استفاده‌شده توسط | هدف |
+| - | - | - |
+| `POST /api/workflows/:workflowId/runs/:runId/steps/execute` | ورکر ارکستراتور از طریق `HttpRemoteStrategy` | اجرای استپ ورک‌فلو روی API |
+| `POST /api/workflows/events` | بروکر‌های پوش‌مد (GCP Pub/Sub، SNS) | تحویل رویداد‌های ورک‌فلو به API |
+
+هر دو روت ‏`requiresAuth: true` دارن. وقتی پروایدر احراز پیکربندی نشده باشه عمومی در دسترس‌ان.
+
+> **هشدار:** وقتی ورکر‌ها رو به‌صورت پروسهٔ جدا دیپلوی می‌کنی همیشه روی سرور پروایدر احراز پیکربندی کن. بدون یکی اندپوینت‌های اجرای استپ و رویداد برای هر کالری بازن.
+
+## ستاپ احراز ورکر
+
+### پیکربندی پروایدر احراز روی سرور
+
+از هر پروایدر احراز Mastra استفاده کن. ‏`SimpleAuth` برای توکن‌های ورکر خوب کار می‌کنه:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { SimpleAuth } from '@mastra/core/server'
+
+export const mastra = new Mastra({
+  server: {
+    auth: new SimpleAuth({
+      tokens: {
+        [process.env.WORKER_TOKEN!]: {
+          id: 'worker',
+          name: 'Orchestration Worker',
+          role: 'worker',
+        },
+      },
+    }),
+  },
+  // ... storage, pubsub, etc.
+})
+```
+
+‏`server.auth` روی هر روت `/api`ای اعمال می‌شه که `requiresAuth: false` ست نکرده باشه، نه فقط اندپوینت‌های ورکر. مسیر‌های توی `auth.public` هم مستثنی‌ان، مگر اینکه روت مثل اندپوینت‌های ورکر `requiresAuth: true` ست کرده باشه. اگه سرور قبلاً پروایدر احراز نداشته باشه، اضافه‌کردن یکی برای ورکر‌ها کالر‌های موجودت مثل فرانت‌اندت، کلاینت SDK یا استودیو رو تا وقتی کردنشال‌هایی بفرستن که پروایدر قبول می‌کنه با خطای ۴۰۱ مواجه می‌کنه. برای نگه‌داشتن احراز کاربر موجودت و اضافه‌کردن توکن‌های ورکر هر دو پروایدر رو با [`CompositeAuth`](/mastra/auth/composite-auth) ترکیب کن.
+
+### ست‌کردن توکن ورکر
+
+روی هر کانتینر ورکر ‏`MASTRA_WORKER_AUTH_TOKEN` رو روی توکنی ست کن که پروایدر احراز سرور تشخیصش بده:
+
+```yaml title="docker-compose.yml"
+services:
+  api:
+    environment:
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      # ... other env vars
+
+  orchestration-worker:
+    environment:
+      MASTRA_WORKER_AUTH_TOKEN: ${WORKER_TOKEN}
+      MASTRA_STEP_EXECUTION_URL: http://api:4111/api # Use HTTPS in production
+      # ... other env vars
+```
+
+```bash title=".env"
+WORKER_TOKEN=sk-worker-secret-token
+```
+
+این مثال‌ها برای توسعهٔ لوکال از `http://` استفاده می‌کنن. توی پروداکشن از URLهای HTTPS استفاده کن و با مش سرویس یا کنترلر اینگرس TLS رو ترمینیته کن. [توصیه‌های امنیتی](#توصیه‌های-امنیتی) رو ببین.
+
+ورکر ارکستراتور ‏`MASTRA_WORKER_AUTH_TOKEN` رو می‌خونه و به‌صورت توکن `Bearer` توی هدر `Authorization` روی هر ریکوئست اجرای استپ می‌فرستتش.
+
+## تایپ‌های کردنشال احراز
+
+‏`HttpRemoteStrategy` سه فرمت کردنشال پشتیبانی می‌کنه. پیش‌فرض (`bearer`) بیشتر ستاپ‌ها رو پوشش می‌ده.
+
+### توکن برر
+
+‏`MASTRA_WORKER_AUTH_TOKEN` رو ست کن و استراتژی ‏`Authorization: Bearer <token>` می‌فرسته:
+
+```bash
+MASTRA_WORKER_AUTH_TOKEN=sk-worker-secret-token
+```
+
+### هدر کلید API
+
+کردنشال رو به‌جای `Authorization` به‌صورت `x-worker-api-key` بفرست:
+
+```typescript
+import { HttpRemoteStrategy } from '@mastra/core/worker'
+
+const strategy = new HttpRemoteStrategy({
+  serverUrl: 'http://api:4111/api', // Use HTTPS in production
+  auth: { type: 'api-key', key: process.env.WORKER_API_KEY! },
+})
+```
+
+پروایدر احراز سرورت باید هدر `x-worker-api-key` رو بخونه تا این کردنشال رو اعتبارسنجی کنه.
+
+### هدر سفارشی
+
+از هر اسم و مقدار هدر استفاده کن:
+
+```typescript
+import { HttpRemoteStrategy } from '@mastra/core/worker'
+
+const strategy = new HttpRemoteStrategy({
+  serverUrl: 'http://api:4111/api', // Use HTTPS in production
+  auth: {
+    type: 'header',
+    name: 'X-Internal-Service-Key',
+    value: process.env.INTERNAL_KEY!,
+  },
+})
+```
+
+## احراز بروکر پوش‌مد
+
+وقتی از PubSub پوش‌مد استفاده می‌کنی (مثل Google Cloud Pub/Sub)، بروکر رویداد‌ها رو مستقیم POST می‌کنه به اندپوینت `/api/workflows/events`. بروکر کردنشال‌های خودش رو می‌چسبونه. مثلاً Google Cloud Pub/Sub توکن OIDC امضاشده با Google می‌فرسته.
+
+کال‌بک `authenticateToken` پروایدر احرازت باید هر کردنشالی که بروکر می‌فرسته رو بشناسه. برای اسکیمای احرازی که استفاده می‌کنه مستندات بروکرت رو ببین.
+
+## توصیه‌های امنیتی
+
+- **برای تایپ‌های مختلف ورکر توکن‌های مختلف استفاده کن.** این بهت اجازه می‌ده دسترسی یه ورکر رو بدون اثر روی بقیه لغو کنی.
+- **توکن‌ها رو روی زمان‌بندی روتیت کن.** متغیر محیطی `WORKER_TOKEN` رو آپدیت کن و کانتینر‌های آسیب‌دیده رو ری‌استارت کن.
+- **توی پروداکشن از TLS استفاده کن.** ارتباط ورکر-به-API باید روی HTTPS بره تا توکن‌ها در ترانزیت محافظت بشن. این روی همهٔ محیط‌ها اعمال می‌شه، از جمله کلاستر‌های Kubernetes و شبکه‌های Docker. از مش سرویس (مثلاً Istio، Linkerd) یا اینگرس ترمینیت‌کنندهٔ TLS استفاده کن تا ترافیک داخلی رو انکریپت کنی.
+- **دسترسی شبکه رو محدود کن.** اندپوینت‌های اجرای استپ و رویداد داخلی‌ان. اگه ممکنه اونا رو با پالیسی‌های شبکه یا قوانین فایروال بیرون اینترنت عمومی نگه دار.
+
+## مرتبط
+
+- [نمای کلی احراز](/mastra/auth): پروایدر‌های احراز در دسترس و چطور کار می‌کنن
+- [احراز مبتنی بر توکن](/mastra/auth/simple-auth): احراز مپینگ توکن-به-کاربر
+- [دیپلوی ورکر](/mastra/deployment/workers): ستاپ پروسه‌های ورکر اسپلیت
+- [رفرنس ورکر‌ها](/reference/workers/overview): جزئیات کانفیگ همهٔ تایپ‌های ورکر
+- [رفرنس CLI](/reference/cli/mastra#mastra-worker-build): ‏`mastra worker build` و `mastra worker start`

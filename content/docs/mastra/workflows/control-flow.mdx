@@ -1,0 +1,1027 @@
+---
+title: جریان کنترل — Control Flow
+description: استپ‌ها رو پشت‌سرهم، موازی، شرطی یا توی حلقه بچین.
+---
+
+ورک‌فلو (Workflow) با تقسیم هر کار به **استپ (Step)** روی کار‌های از پیش تعریف‌شده کنترل می‌ده. استپ‌ها می‌تونن پشت‌سرهم یا موازی اجرا بشن و مسیر شرطی بگیرن.
+
+هر استپ با schema‌های مشخص به استپ بعدی وصل می‌شه تا داده کنترل‌شده و یکدست بمونه.
+
+## اصول اصلی
+
+- `inputSchema` استپ اول باید با `inputSchema` ورک‌فلو بخونه.
+- `outputSchema` استپ آخر باید با `outputSchema` ورک‌فلو بخونه.
+- `outputSchema` هر استپ باید با `inputSchema` استپ بعدی بخونه. اگه نمی‌خونه، داده رو به شکل لازم تبدیل کن. بخش «انتقال دادهٔ ورودی» پایین‌تر توضیحش می‌ده.
+
+## زنجیره با `.then()`
+
+با `.then()` استپ‌ها رو به ترتیب اجرا کن تا هر استپ به نتیجهٔ استپ قبلی برسه.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: z.object({
+    message: z.string(),
+  }),
+  outputSchema: z.object({
+    formatted: z.string(),
+  }),
+  execute: async ({ inputData }) => ({
+    formatted: inputData.message.toUpperCase(),
+  }),
+})
+
+const step2 = createStep({
+  id: 'step-2',
+  inputSchema: z.object({
+    formatted: z.string(),
+  }),
+  outputSchema: z.object({
+    emphasized: z.string(),
+  }),
+  execute: async ({ inputData }) => ({
+    emphasized: `${inputData.formatted}!`,
+  }),
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'test-workflow',
+  inputSchema: z.object({
+    message: z.string(),
+  }),
+  outputSchema: z.object({
+    emphasized: z.string(),
+  }),
+})
+  .then(step1)
+  .then(step2)
+  .commit()
+```
+
+## هم‌زمانی با `.parallel()`
+
+با `.parallel()` استپ‌ها رو هم‌زمان اجرا کن. همهٔ استپ‌های موازی باید تموم بشن تا ورک‌فلو به استپ بعد برسه. `id` هر استپ موقع تعریف `inputSchema` استپ بعدی به کار میاد و کلید آبجکت `inputData` می‌شه. استپ بعدی می‌تونه خروجی استپ‌های موازی رو بخونه یا ترکیبشون کنه.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ formatted: z.string() }),
+  execute: async ({ inputData }) => ({
+    formatted: inputData.message.toUpperCase(),
+  }),
+})
+
+const step2 = createStep({
+  id: 'step-2',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ emphasized: z.string() }),
+  execute: async ({ inputData }) => ({
+    emphasized: `${inputData.message}!`,
+  }),
+})
+
+const step3 = createStep({
+  id: 'step-3',
+  inputSchema: z.object({
+    'step-1': z.object({
+      formatted: z.string(),
+    }),
+    'step-2': z.object({
+      emphasized: z.string(),
+    }),
+  }),
+  outputSchema: z.object({
+    combined: z.string(),
+  }),
+  execute: async ({ inputData }) => {
+    const { formatted } = inputData['step-1']
+    const { emphasized } = inputData['step-2']
+    return {
+      combined: `${formatted} | ${emphasized}`,
+    }
+  },
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'test-workflow',
+  inputSchema: z.object({
+    message: z.string(),
+  }),
+  outputSchema: z.object({
+    combined: z.string(),
+  }),
+})
+  .parallel([step1, step2])
+  .then(step3)
+  .commit()
+```
+
+### ساختار خروجی
+
+وقتی استپ‌ها موازی اجرا می‌شن، خروجی یه آبجکته که هر کلیدش `id` استپه و هر مقدارش خروجی همون استپ. نتیجهٔ هر استپ موازی رو جدا می‌شه خوند.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'format-step',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ formatted: z.string() }),
+  execute: async ({ inputData }) => ({
+    formatted: inputData.message.toUpperCase(),
+  }),
+})
+
+const step2 = createStep({
+  id: 'count-step',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ count: z.number() }),
+  execute: async ({ inputData }) => ({
+    count: inputData.message.length,
+  }),
+})
+
+const step3 = createStep({
+  id: 'combine-step',
+  // The inputSchema must match the structure of parallel outputs
+  inputSchema: z.object({
+    'format-step': z.object({ formatted: z.string() }),
+    'count-step': z.object({ count: z.number() }),
+  }),
+  outputSchema: z.object({ result: z.string() }),
+  execute: async ({ inputData }) => {
+    // Access each parallel step's output by its id
+    const formatted = inputData['format-step'].formatted
+    const count = inputData['count-step'].count
+    return {
+      result: `${formatted} (${count} characters)`,
+    }
+  },
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'parallel-output-example',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.object({ result: z.string() }),
+})
+  .parallel([step1, step2])
+  .then(step3)
+  .commit()
+
+// When executed with { message: "hello" }
+// The parallel output structure will be:
+// {
+//   "format-step": { formatted: "HELLO" },
+//   "count-step": { count: 5 }
+// }
+```
+
+**نکته‌های مهم:**
+
+- خروجی هر استپ موازی با `id` همون استپ کلید می‌خوره.
+- همهٔ استپ‌های موازی هم‌زمان اجرا می‌شن.
+- استپ بعدی آبجکتی با خروجی همهٔ استپ‌های موازی می‌گیره.
+- باید `inputSchema` استپ بعدی رو با این ساختار هم‌خوان تعریف کنی.
+
+### مدیریت شکست استپ
+
+اگه یکی از استپ‌های موازی خطا بده، کل بلوک موازی شکست می‌خوره. برای ورک‌فلو‌های موازی مقاوم، مثلاً چند ایجنت تحقیق که ممکنه یکیشون توکن منقضی داشته باشه، خطا رو داخل خود استپ با try/catch مدیریت کن:
+
+```typescript
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const resilientStep = createStep({
+  id: 'researcher',
+  inputSchema: z.object({ query: z.string() }),
+  outputSchema: z.object({
+    brief: z.string().nullable(),
+    failed: z.boolean(),
+  }),
+  execute: async ({ inputData }) => {
+    try {
+      const result = await fetchExternalData(inputData.query)
+      return { brief: result, failed: false }
+    } catch {
+      return { brief: null, failed: true }
+    }
+  },
+})
+```
+
+این‌طوری استپ همیشه با نتیجهٔ تایپ‌دار موفق می‌شه و استپ بعدی می‌تونه نتیجه‌های شکست‌خورده رو فیلتر کنه:
+
+```typescript
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const writerStep = createStep({
+  id: 'writer',
+  inputSchema: z.object({
+    'researcher-a': z.object({ brief: z.string().nullable(), failed: z.boolean() }),
+    'researcher-b': z.object({ brief: z.string().nullable(), failed: z.boolean() }),
+  }),
+  outputSchema: z.object({ synthesis: z.string() }),
+  execute: async ({ inputData }) => {
+    const briefs = Object.values(inputData)
+      .filter(v => !v.failed && v.brief)
+      .map(v => v.brief)
+    return { synthesis: briefs.join('; ') }
+  },
+})
+```
+
+بخش «انتخاب الگوی درست» پایین‌تر می‌گه کِی `.parallel()` و کِی `.foreach()`.
+
+## شرط با `.branch()`
+
+با `.branch()` استپ‌هایی رو اجرا کن که شرطشون `true` هست. همهٔ شرط‌ها ارزیابی می‌شن و هر شرطی که `true` برگردونه استپش اجرا می‌شه، پس یه اجرا می‌تونه چند شاخه (Branch) رو هم اجرا کنه. همهٔ استپ‌های یه شاخه باید `inputSchema` و `outputSchema` یکسان داشته باشن، چون شاخه‌بندی به schema یکدست نیاز داره تا ورک‌فلو مسیر‌های مختلف رو طی کنه.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { z } from 'zod';
+
+const step1 = createStep({...})
+
+const stepA = createStep({
+  inputSchema: z.object({
+    value: z.number()
+  }),
+  outputSchema: z.object({
+    result: z.string()
+  })
+});
+
+const stepB = createStep({
+  inputSchema: z.object({
+    value: z.number()
+  }),
+  outputSchema: z.object({
+    result: z.string()
+  })
+});
+
+export const testWorkflow = createWorkflow({
+  inputSchema: z.object({
+    value: z.number()
+  }),
+  outputSchema: z.object({
+    result: z.string()
+  })
+})
+  .then(step1)
+  .branch([
+    [async ({ inputData: { value } }) => value > 10, stepA],
+    [async ({ inputData: { value } }) => value <= 10, stepB]
+  ])
+  .commit();
+```
+
+### مسیردهی با classifier
+
+یه [classifier](https://mastra.ai/docs/classifier) تنظیم‌شده می‌تونه قبل از `.branch()` جواب‌های تایپ‌دار تولید کنه. بر اساس فیلد جوابی که با نوع سؤال جور هست مسیر بده: `choice`، `score` یا `probability`.
+
+```typescript
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const router = new Classifier({
+  id: 'ticket-router',
+  model: typeSafeAi.decisionModel('jev-latest'),
+  questions: {
+    route: {
+      type: 'choice',
+      criteria: {
+        billing: 'Billing, invoices, refunds, and payments',
+        support: 'Account access and product help',
+        other: 'Anything else',
+      },
+    },
+  },
+})
+
+export const ticketTriage = createWorkflow({
+  id: 'ticket-triage',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.any(),
+})
+  .map({ message: { initData: true, path: 'message' } })
+  .classifier(router)
+  .branch([
+    [async ({ inputData }) => inputData.answers.route.choice === 'billing', billingStep],
+    [async ({ inputData }) => inputData.answers.route.choice === 'support', supportStep],
+    [async ({ inputData }) => inputData.answers.route.choice === 'other', fallbackStep],
+  ])
+  .commit()
+```
+
+فیلد `choice` همون union کلید‌های criteria رو نگه می‌داره، پس `inputData.answers.route.choice` تایپ `'billing' | 'support' | 'other' | undefined` داره. جواب‌های score فیلد `score` رو می‌دن و جواب‌های بولی مقدار `P(true)` رو به‌عنوان `probability`. موقع مسیردهی یه آستانهٔ صریح بذار.
+
+وقتی مدل تصمیم از جواب‌دادن به سؤالی امتناع می‌کنه، جوابش `{ type: 'refusal' }` هست و `choice`، `score` و `probability` مقدار `undefined` دارن. توی مثال بالا سؤال `route` که امتناع شده با هیچ شرطی جور نیست. برای مدیریتش یه شرط روی `inputData.answers.route.type === 'refusal'` اضافه کن.
+
+### ساختار خروجی
+
+با شاخه‌بندی شرطی، هر شرطی که `true` بشه استپش رو اجرا می‌کنه. ساختار خروجی مثل `.parallel()` هست و نتیجه با `id` هر استپ اجراشده کلید می‌خوره. چون ممکنه بیش از یه شرط true بشه، اگه دقیقاً یه مسیر باید اجرا بشه شرط‌ها رو متقابلاً ناسازگار بنویس و آخرش fallback بی‌قید `true` نذار، مگر اینکه بخوای fallback کنار شاخهٔ منطبق هم اجرا بشه.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'initial-step',
+  inputSchema: z.object({ value: z.number() }),
+  outputSchema: z.object({ value: z.number() }),
+  execute: async ({ inputData }) => inputData,
+})
+
+const highValueStep = createStep({
+  id: 'high-value-step',
+  inputSchema: z.object({ value: z.number() }),
+  outputSchema: z.object({ result: z.string() }),
+  execute: async ({ inputData }) => ({
+    result: `High value: ${inputData.value}`,
+  }),
+})
+
+const lowValueStep = createStep({
+  id: 'low-value-step',
+  inputSchema: z.object({ value: z.number() }),
+  outputSchema: z.object({ result: z.string() }),
+  execute: async ({ inputData }) => ({
+    result: `Low value: ${inputData.value}`,
+  }),
+})
+
+const finalStep = createStep({
+  id: 'final-step',
+  // The inputSchema must account for either branch's output
+  inputSchema: z.object({
+    'high-value-step': z.object({ result: z.string() }).optional(),
+    'low-value-step': z.object({ result: z.string() }).optional(),
+  }),
+  outputSchema: z.object({ message: z.string() }),
+  execute: async ({ inputData }) => {
+    // Conditions here are mutually exclusive, so only one branch runs
+    const result = inputData['high-value-step']?.result || inputData['low-value-step']?.result
+    return { message: result }
+  },
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'branch-output-example',
+  inputSchema: z.object({ value: z.number() }),
+  outputSchema: z.object({ message: z.string() }),
+})
+  .then(step1)
+  .branch([
+    [async ({ inputData }) => inputData.value > 10, highValueStep],
+    [async ({ inputData }) => inputData.value <= 10, lowValueStep],
+  ])
+  .then(finalStep)
+  .commit()
+```
+
+**نکته‌های مهم:**
+
+- هر شرطی که `true` بشه استپش رو اجرا می‌کنه، پس یه اجرا می‌تونه چند شاخه رو بگذرونه.
+- وقتی دقیقاً یه مسیر باید اجرا بشه، شرط‌های متقابلاً ناسازگار بنویس.
+- خروجی با `id` هر استپ اجراشده کلید می‌خوره.
+- استپ‌های بعدی باید همهٔ خروجی‌های ممکن شاخه‌ها رو مدیریت کنن.
+- وقتی استپ بعدی باید چند شاخهٔ ممکن رو مدیریت کنه، توی `inputSchema` فیلد‌ها رو optional بذار.
+
+## انتقال دادهٔ ورودی
+
+با `.then()`، `.parallel()` یا `.branch()` گاهی لازمه خروجی استپ قبلی رو به ورودی استپ بعدی تبدیل کنی. این‌جا با `.map()` به `inputData` می‌رسی و شکل مناسبی برای استپ بعدی می‌سازی.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+
+const step1 = createStep({...});
+const step2 = createStep({...});
+
+export const testWorkflow = createWorkflow({...})
+  .then(step1)
+  .map(async ({ inputData }) => {
+    const { foo } = inputData;
+    return {
+      bar: `new ${foo}`,
+    };
+  })
+  .then(step2)
+  .commit();
+```
+
+`.map()` برای حالت‌های پیچیده‌تر هم تابع کمکی داره:
+
+- [`getStepResultAsync()`](https://mastra.ai/reference/workflows/workflow-methods/map): خروجی کامل یه استپ مشخص.
+- [`getInitData<any>()`](https://mastra.ai/reference/workflows/workflow-methods/map): ورودی اولیهٔ ورک‌فلو.
+- [`mapVariable()`](https://mastra.ai/reference/workflows/workflow-methods/map): با سینتکس آبجکت، فیلد‌ها رو جدا کن و تغییرنام بده.
+
+### خروجی موازی و شاخه‌ای
+
+هم `.parallel()` و هم `.branch()` آبجکتی با کلید `id` استپ فرزند برمی‌گردونن. با `.map()` خروجی رو برای عملیات بعدی شکل بده. این مثال دو نتیجهٔ موازی رو به یه ورودی مشترک تبدیل می‌کنه که `.branch()` لازمش داره:
+
+```typescript
+import { createStep, createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const orderSchema = z.object({ amount: z.number(), inventory: z.number() })
+const routingSchema = z.object({ riskScore: z.number(), inStock: z.boolean() })
+const decisionSchema = z.object({ action: z.enum(['review', 'approve']) })
+
+const scoreRisk = createStep({
+  id: 'score-risk',
+  inputSchema: orderSchema,
+  outputSchema: z.object({ riskScore: z.number() }),
+  execute: async ({ inputData }) => ({
+    riskScore: inputData.amount >= 1_000 ? 80 : 20,
+  }),
+})
+
+const checkInventory = createStep({
+  id: 'check-inventory',
+  inputSchema: orderSchema,
+  outputSchema: z.object({ inStock: z.boolean() }),
+  execute: async ({ inputData }) => ({ inStock: inputData.inventory > 0 }),
+})
+
+const manualReview = createStep({
+  id: 'manual-review',
+  inputSchema: routingSchema,
+  outputSchema: decisionSchema,
+  execute: async () => ({ action: 'review' as const }),
+})
+
+const autoApprove = createStep({
+  id: 'auto-approve',
+  inputSchema: routingSchema,
+  outputSchema: decisionSchema,
+  execute: async () => ({ action: 'approve' as const }),
+})
+
+export const orderRoutingWorkflow = createWorkflow({
+  id: 'order-routing',
+  inputSchema: orderSchema,
+  outputSchema: z.object({
+    'manual-review': decisionSchema.optional(),
+    'auto-approve': decisionSchema.optional(),
+  }),
+})
+  .parallel([scoreRisk, checkInventory])
+  .map(async ({ inputData }) => ({
+    riskScore: inputData['score-risk'].riskScore,
+    inStock: inputData['check-inventory'].inStock,
+  }))
+  .branch([
+    [async ({ inputData }) => inputData.riskScore >= 70 || !inputData.inStock, manualReview],
+    [async ({ inputData }) => inputData.riskScore < 70 && inputData.inStock, autoApprove],
+  ])
+  .commit()
+```
+
+خروجی موازی قبل از `.map()` این شکله:
+
+```typescript
+{
+  'score-risk': { riskScore: 80 },
+  'check-inventory': { inStock: true },
+}
+```
+
+آبجکت `{ riskScore, inStock }` به همهٔ شرط‌ها و استپ‌های شاخه داده می‌شه، پس `inputSchema`شون باید با `routingSchema` بخونه. `.map()` بعد از `.branch()` هم همین‌طور کار می‌کنه. خروجی شاخه رو با `inputData['manual-review']` یا `await getStepResultAsync(manualReview)` بخون.
+
+## حلقه
+
+ورک‌فلو چند روش برای حلقه (Loop) داره: تکرار استپ تا وقتی شرطی برقرار بشه، تا وقتی برقرار بمونه، یا روی آرایه. حلقه رو با `.then()` و بقیهٔ روش‌ها ترکیب کن.
+
+### حلقه با `.dountil()`
+
+با `.dountil()` استپ رو تا وقتی شرطی `true` بشه اجرا کن.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+
+const step1 = createStep({...});
+
+const step2 = createStep({
+  execute: async ({ inputData }) => {
+    const { number } = inputData;
+    return {
+      number: number + 1
+    };
+  }
+});
+
+export const testWorkflow = createWorkflow({})
+  .then(step1)
+  .dountil(step2, async ({ inputData: { number } }) => number > 10)
+  .commit();
+```
+
+### حلقه با `.dowhile()`
+
+با `.dowhile()` استپ رو تا وقتی شرطی برقرار بمونه اجرا کن.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+
+const step1 = createStep({...});
+
+const step2 = createStep({
+  execute: async ({ inputData }) => {
+    const { number } = inputData;
+    return {
+      number: number + 1
+    };
+  }
+});
+
+export const testWorkflow = createWorkflow({})
+  .then(step1)
+  .dowhile(step2, async ({ inputData: { number } }) => number < 10)
+  .commit();
+```
+
+### انتقال داده بین تکرار‌ها
+
+هر تکرار `.dountil()` یا `.dowhile()` خروجی تکرار قبل رو به‌عنوان `inputData` می‌گیره. با اعتبارسنجی ورودی (پیش‌فرض روشن)، اون خروجی قبل از اجرای بدنه با `inputSchema` بدنه بررسی می‌شه. با schema آبجکتی مثل `z.object()` کلید‌هایی که schema اعلام نکرده حذف می‌شن. schema‌هایی که کلید ناشناخته رو قبول می‌کنن، مثل `.passthrough()`، نگهشون می‌دارن.
+
+وقتی بدنهٔ حلقه یه ورک‌فلوی تودرتوئه، خروجی با `inputSchema` ورک‌فلوی تودرتو و بعد با `inputSchema` استپ اولش بررسی می‌شه. یه مقدار فقط وقتی توی تکرار بعد هست که ورک‌فلوی تودرتو برگردونده باشه و هر دو schema اعلامش کرده باشن. این شامل مقدار‌های داخل ورک‌فلوی تودرتو هم می‌شه، مثل بازخورد استپی که معلق و ادامه داده شده.
+
+برای بردن داده بین تکرار‌ها، توی `inputSchema` بدنه اعلامش کن و از استپ آخر بدنه برگردونش:
+
+```typescript
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const loopSchema = z.object({
+  draft: z.string(),
+  feedback: z.string().optional(),
+  attempts: z.number(),
+})
+
+const reviewStep = createStep({
+  id: 'review',
+  inputSchema: loopSchema,
+  outputSchema: loopSchema,
+  execute: async ({ inputData }) => {
+    // ...
+    return { draft, feedback, attempts: inputData.attempts + 1 }
+  },
+})
+```
+
+برای مقدار‌هایی که به ورودی استپ تعلق ندارن، مثل شمارنده یا دادهٔ حسابرسی، از [state ورک‌فلو](https://mastra.ai/docs/workflows/workflow-state) استفاده کن.
+
+### حلقه با `.foreach()`
+
+با `.foreach()` همون استپ رو برای هر آیتم آرایه اجرا کن. ورودی باید از نوع `array` باشه تا حلقه روی مقدار‌هایش بگرده و منطق استپ رو روی هر کدوم اعمال کنه. برای انتخاب بین `.foreach()` و بقیه روش‌ها بخش «انتخاب الگوی درست» رو ببین.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { z } from 'zod';
+
+const step1 = createStep({
+  inputSchema: z.string(),
+  outputSchema: z.string(),
+  execute: async ({ inputData }) => {
+    return inputData.toUpperCase();
+  }
+});
+
+const step2 = createStep({...});
+
+export const testWorkflow = createWorkflow({
+  inputSchema: z.array(z.string()),
+  outputSchema: z.array(z.string())
+})
+  .foreach(step1)
+  .then(step2)
+  .commit();
+```
+
+#### ساختار خروجی
+
+`.foreach()` همیشه آرایه‌ای با خروجی هر تکرار برمی‌گردونه. ترتیب خروجی‌ها با ترتیب ورودی‌ها یکیه.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const addTenStep = createStep({
+  id: 'add-ten',
+  inputSchema: z.object({ value: z.number() }),
+  outputSchema: z.object({ value: z.number() }),
+  execute: async ({ inputData }) => ({
+    value: inputData.value + 10,
+  }),
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'foreach-output-example',
+  inputSchema: z.array(z.object({ value: z.number() })),
+  outputSchema: z.array(z.object({ value: z.number() })),
+})
+  .foreach(addTenStep)
+  .commit()
+```
+
+#### محدودیت هم‌زمانی
+
+با `concurrency` تعداد آیتم‌هایی که هم‌زمان پردازش می‌شن رو کنترل کن. پیش‌فرض `1` هست که استپ‌ها رو پشت‌سرهم اجرا می‌کنه.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+
+const step1 = createStep({...})
+
+export const testWorkflow = createWorkflow({...})
+  .foreach(step1, { concurrency: 4 })
+  .commit();
+```
+
+#### جمع‌کردن نتیجه‌ها بعد از `.foreach()`
+
+چون `.foreach()` آرایه می‌ده، با `.then()` یا `.map()` نتیجه‌ها رو جمع یا تبدیل کن. استپ بعد از `.foreach()` کل آرایه رو به‌عنوان ورودی می‌گیره.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const processItemStep = createStep({
+  id: 'process-item',
+  inputSchema: z.object({ value: z.number() }),
+  outputSchema: z.object({ processed: z.number() }),
+  execute: async ({ inputData }) => ({
+    processed: inputData.value * 2,
+  }),
+})
+
+const aggregateStep = createStep({
+  id: 'aggregate',
+  // Input is an array of outputs from foreach
+  inputSchema: z.array(z.object({ processed: z.number() })),
+  outputSchema: z.object({ total: z.number() }),
+  execute: async ({ inputData }) => ({
+    // Sum all processed values
+    total: inputData.reduce((sum, item) => sum + item.processed, 0),
+  }),
+})
+
+export const testWorkflow = createWorkflow({
+  id: 'foreach-aggregate-example',
+  inputSchema: z.array(z.object({ value: z.number() })),
+  outputSchema: z.object({ total: z.number() }),
+})
+  .foreach(processItemStep)
+  .then(aggregateStep) // Receives the full array from foreach
+  .commit()
+```
+
+با `.map()` هم می‌شه آرایهٔ خروجی رو تبدیل کرد:
+
+```typescript
+import { createWorkflow } from '@mastra/core/workflows';
+
+export const testWorkflow = createWorkflow({...})
+  .foreach(processItemStep)
+  .map(async ({ inputData }) => ({
+    // Transform the array into a different structure
+    values: inputData.map(item => item.processed),
+    count: inputData.length
+  }))
+  .then(nextStep)
+  .commit();
+```
+
+#### زنجیرهٔ چند `.foreach()`
+
+وقتی `.foreach()` رو زنجیره می‌کنی، هر کدوم روی خروجی آرایه‌ای استپ قبل کار می‌کنه. این وقتی خوبه که هر آیتم باید چند استپ پشت‌سرهم رو طی کنه.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const chunkStep = createStep({
+  id: 'chunk',
+  // Takes a document, returns an array of chunks
+  inputSchema: z.object({ content: z.string() }),
+  outputSchema: z.array(z.object({ chunk: z.string() })),
+  execute: async ({ inputData }) => {
+    // Split document into chunks
+    const chunks = inputData.content.match(/.{1,100}/g) || []
+    return chunks.map(chunk => ({ chunk }))
+  },
+})
+
+const embedStep = createStep({
+  id: 'embed',
+  // Takes a single chunk, returns embedding
+  inputSchema: z.object({ chunk: z.string() }),
+  outputSchema: z.object({ embedding: z.array(z.number()) }),
+  execute: async ({ inputData }) => ({
+    embedding: [/* vector embedding */],
+  }),
+})
+
+// For a single document that produces multiple chunks:
+export const singleDocWorkflow = createWorkflow({
+  id: 'single-doc-rag',
+  inputSchema: z.object({ content: z.string() }),
+  outputSchema: z.array(z.object({ embedding: z.array(z.number()) })),
+})
+  .then(chunkStep) // Returns array of chunks
+  .foreach(embedStep) // Process each chunk -> array of embeddings
+  .commit()
+```
+
+برای پردازش چند سند که هر کدوم چند تکه دارن، دو گزینه داری.
+
+**گزینهٔ ۱: همهٔ سند‌ها در یک استپ، با کنترل بچ**
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { z } from 'zod';
+
+const downloadAndChunkStep = createStep({
+  id: "download-and-chunk",
+  inputSchema: z.array(z.string()),  // Array of URLs
+  outputSchema: z.array(z.object({ chunk: z.string(), source: z.string() })),
+  execute: async ({ inputData: urls }) => {
+    // Control batching/parallelization within the step
+    const allChunks = [];
+    for (const url of urls) {
+      const content = await fetch(url).then(r => r.text());
+      const chunks = content.match(/.{1,100}/g) || [];
+      allChunks.push(...chunks.map(chunk => ({ chunk, source: url })));
+    }
+    return allChunks;
+  }
+});
+
+export const multiDocWorkflow = createWorkflow({...})
+  .then(downloadAndChunkStep)  // Returns flat array of all chunks
+  .foreach(embedStep, { concurrency: 10 })  // Embed each chunk in parallel
+  .commit();
+```
+
+**گزینهٔ ۲: foreach برای سند‌ها و جمع‌کردن تکه‌ها، بعد foreach برای embedding‌ها**
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const downloadStep = createStep({
+  id: 'download',
+  inputSchema: z.string(), // Single URL
+  outputSchema: z.object({ content: z.string(), source: z.string() }),
+  execute: async ({ inputData: url }) => ({
+    content: await fetch(url).then(r => r.text()),
+    source: url,
+  }),
+})
+
+const chunkDocStep = createStep({
+  id: 'chunk-doc',
+  inputSchema: z.object({ content: z.string(), source: z.string() }),
+  outputSchema: z.array(z.object({ chunk: z.string(), source: z.string() })),
+  execute: async ({ inputData }) => {
+    const chunks = inputData.content.match(/.{1,100}/g) || []
+    return chunks.map(chunk => ({ chunk, source: inputData.source }))
+  },
+})
+
+export const multiDocWorkflow = createWorkflow({
+  id: 'multi-doc-rag',
+  inputSchema: z.array(z.string()), // Array of URLs
+  outputSchema: z.array(z.object({ embedding: z.array(z.number()) })),
+})
+  .foreach(downloadStep, { concurrency: 5 }) // Download docs in parallel
+  .foreach(chunkDocStep) // Chunk each doc -> array of chunk arrays
+  .map(async ({ inputData }) => {
+    // Flatten nested arrays: [[chunks], [chunks]] -> [chunks]
+    return inputData.flat()
+  })
+  .foreach(embedStep, { concurrency: 10 }) // Embed all chunks
+  .commit()
+```
+
+**نکته‌های زنجیرهٔ `.foreach()`:**
+
+- هر `.foreach()` روی آرایهٔ استپ قبل کار می‌کنه.
+- اگه استپی داخل `.foreach()` آرایه برگردونه، خروجی آرایه‌ای از آرایه می‌شه.
+- آرایه‌های تودرتو رو با `.map()` و `.flat()` تخت کن.
+- برای پایپ‌لاین‌های پیچیدهٔ RAG، گزینهٔ ۱ (بچ در یک استپ) معمولاً کنترل بهتری می‌ده.
+
+#### ورک‌فلوی تودرتو داخل foreach
+
+استپ بعد از `.foreach()` فقط بعد از تموم‌شدن همهٔ تکرار‌ها اجرا می‌شه. اگه برای هر آیتم چند عملیات پشت‌سرهم لازم داری، به‌جای زنجیرهٔ چند `.foreach()` از ورک‌فلوی تودرتو استفاده کن. این‌طوری همهٔ عملیات هر آیتم کنار هم می‌مونه و جریان داده روشن‌تره.
+
+```typescript
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+// Define a workflow that processes a single document
+const processDocumentWorkflow = createWorkflow({
+  id: 'process-document',
+  inputSchema: z.object({ url: z.string() }),
+  outputSchema: z.object({
+    embeddings: z.array(z.array(z.number())),
+    metadata: z.object({ url: z.string(), chunkCount: z.number() }),
+  }),
+})
+  .then(downloadStep) // Download the document
+  .then(chunkStep) // Split into chunks
+  .then(embedChunksStep) // Embed all chunks for this document
+  .then(formatResultStep) // Format the final output
+  .commit()
+
+// Use the nested workflow inside foreach
+export const batchProcessWorkflow = createWorkflow({
+  id: 'batch-process-documents',
+  inputSchema: z.array(z.object({ url: z.string() })),
+  outputSchema: z.array(
+    z.object({
+      embeddings: z.array(z.array(z.number())),
+      metadata: z.object({ url: z.string(), chunkCount: z.number() }),
+    }),
+  ),
+})
+  .foreach(processDocumentWorkflow, { concurrency: 3 })
+  .commit()
+```
+
+**چرا ورک‌فلوی تودرتو:**
+
+- **موازی‌سازی بهتر**: با `concurrency: N` چند آیتم پایپ‌لاین کامل خودشون رو هم‌زمان طی می‌کنن. `.foreach().foreach()` همهٔ آیتم‌ها رو از استپ اول می‌گذرونه، صبر می‌کنه، بعد از استپ دوم؛ ورک‌فلوی تودرتو می‌ذاره هر آیتم مستقل جلو بره.
+- همهٔ استپ‌های یه آیتم با هم تموم می‌شن و بعد نتیجه‌ها جمع می‌شن.
+- از چند `.foreach()` که آرایه‌های تودرتو می‌سازن تمیزتره.
+- هر اجرای ورک‌فلوی تودرتو مستقل و با جریان دادهٔ خودشه.
+- منطق هر آیتم رو جدا راحت‌تر تست و دوباره استفاده می‌کنی.
+
+**چطور کار می‌کنه:**
+
+1. ورک‌فلوی والد هر آیتم آرایه رو به یه نمونه از ورک‌فلوی تودرتو می‌ده.
+2. هر ورک‌فلوی تودرتو توالی کامل استپ‌هایش رو برای اون آیتم اجرا می‌کنه.
+3. با `concurrency > 1` چند ورک‌فلوی تودرتو موازی اجرا می‌شن.
+4. خروجی نهایی هر ورک‌فلوی تودرتو یه عضو آرایهٔ نتیجه می‌شه.
+5. بعد از تموم‌شدن همه، استپ بعدی والد کل آرایه رو می‌گیره.
+
+## برچسب‌زدن ورودی‌های جریان کنترل
+
+هر متد جریان کنترل یه آرگومان آخر اختیاری می‌گیره، با `id` پایدار، `description` و `metadata` قابل‌سریالایز به JSON. این فیلد‌ها خودِ ورودی گراف رو جدا از استپ‌های داخلش شناسایی و توصیف می‌کنن. با سریالایز و ذخیره‌سازی می‌مونن و توی `serializedStepGraph` دیده می‌شن. روی اجرا اثری ندارن.
+
+```typescript
+workflow
+  .parallel([validateStep, enrichStep], {
+    id: 'independent-enrichment',
+    description: 'Run independent enrichment tasks concurrently',
+    metadata: { title: 'Independent enrichment' },
+  })
+  .sleep(5000, { id: 'wait-before-retry', description: 'Pause before retrying' })
+```
+
+ادیتور‌های بصری و ابزار‌های بازبینی می‌تونن چیدمان و انتخاب رو با `id` کلید بزنن و `metadata.title` رو برچسب نمایش بدن. برای `.foreach()` این فیلد‌ها رو توی همون آبجکت گزینه‌های `concurrency` بذار. برای `.map()`، `.sleep()` و `.sleepUntil()` یه `id` داده‌شده جای id تولیدشده می‌نشینه.
+
+## انتخاب الگوی درست
+
+این بخش بهت می‌گه کدوم متد جریان کنترل رو انتخاب کنی.
+
+### مرجع سریع
+
+| متد | کاربرد | ورودی | خروجی | هم‌زمانی |
+| --- | --- | --- | --- | --- |
+| `.then(step)` | پردازش پشت‌سرهم | `T` | `U` | ندارد (یکی‌یکی) |
+| `.parallel([a, b])` | عملیات مختلف روی یک ورودی | `T` | `{ a: U, b: V }` | همه هم‌زمان |
+| `.foreach(step)` | یک عملیات روی هر آیتم آرایه | `T[]` | `U[]` | قابل تنظیم (پیش‌فرض 1) |
+| `.branch([...])` | انتخاب مسیر شرطی | `T` | `{ stepId: U }` | پیش‌فرض همهٔ شاخه‌های true هم‌زمان؛ با `perStep: true` فقط اولین شاخهٔ منطبق |
+
+### ‏`.parallel()` در برابر `.foreach()`
+
+**وقتی یه ورودی داری که پردازش‌های مختلف لازم داره، `.parallel()`:**
+
+```typescript
+// Same user data processed differently in parallel
+workflow.parallel([validateStep, enrichStep, scoreStep]).then(combineResultsStep)
+```
+
+**وقتی ورودی‌های زیادی داری که پردازش یکسان لازم دارن، `.foreach()`:**
+
+```typescript
+// Multiple URLs each processed the same way
+workflow.foreach(downloadStep, { concurrency: 5 }).then(aggregateStep)
+```
+
+### کِی ورک‌فلوی تودرتو
+
+**داخل `.foreach()`**: وقتی هر آیتم آرایه چند استپ پشت‌سرهم لازم داره.
+
+```typescript
+// Each document goes through a full pipeline
+const processDocWorkflow = createWorkflow({...})
+  .then(downloadStep)
+  .then(parseStep)
+  .then(embedStep)
+  .commit();
+
+workflow.foreach(processDocWorkflow, { concurrency: 3 })
+```
+
+یه `.foreach()` نتیجه رو تخت نگه می‌داره. `.foreach().foreach()` آرایه‌های تودرتو می‌سازه.
+
+**داخل `.parallel()`**: وقتی یک شاخهٔ موازی پایپ‌لاین چند‌استپی خودش رو لازم داره.
+
+```typescript
+const pipelineA = createWorkflow({...}).then(step1).then(step2).commit();
+const pipelineB = createWorkflow({...}).then(step3).then(step4).commit();
+
+workflow.parallel([pipelineA, pipelineB])
+```
+
+### الگو‌های زنجیره
+
+| الگو | چه می‌شه | کاربرد رایج |
+| --- | --- | --- |
+| `.then().then()` | استپ‌های پشت‌سرهم | پایپ‌لاین کوتاه |
+| `.parallel().then()` | موازی، بعد ترکیب | fan-out/fan-in |
+| `.foreach().then()` | پردازش همه، بعد جمع | map-reduce |
+| `.foreach().foreach()` | آرایه‌ای از آرایه | پرهیز کن؛ ورک‌فلوی تودرتو یا `.map()` با `.flat()` |
+| `.foreach(workflow)` | پایپ‌لاین کامل برای هر آیتم | پردازش چند‌استپی هر آیتم |
+
+### همگام‌سازی: استپ بعدی کِی اجرا میشه؟
+
+هم `.parallel()` و هم `.foreach()` نقطهٔ همگام‌سازی‌ان. استپ بعدی ورک‌فلو فقط بعد از تموم‌شدن همهٔ شاخه‌ها یا همهٔ تکرار‌ها اجرا می‌شه.
+
+```typescript
+workflow
+  .parallel([stepA, stepB, stepC]) // All 3 run simultaneously
+  .then(combineStep) // Waits for ALL 3 to finish before running
+  .commit()
+
+workflow
+  .foreach(processStep, { concurrency: 5 }) // Up to 5 items process at once
+  .then(aggregateStep) // Waits for ALL items to finish before running
+  .commit()
+```
+
+یعنی:
+
+- `.parallel()` خروجی همهٔ شاخه‌ها رو توی یه آبجکت جمع می‌کنه و به استپ بعد می‌ده.
+- `.foreach()` خروجی همهٔ تکرار‌ها رو توی یه آرایه جمع می‌کنه و به استپ بعد می‌ده.
+- نتیجه‌ها رو نمی‌شه همین‌طور که تموم می‌شن به استپ بعد «استریم» کرد.
+
+### رفتار هم‌زمانی
+
+| متد | رفتار |
+| --- | --- |
+| `.then()` | پشت‌سرهم، یکی‌یکی |
+| `.parallel()` | همهٔ شاخه‌ها هم‌زمان (گزینهٔ محدودیت ندارد) |
+| `.foreach()` | با `{ concurrency: N }`؛ پیش‌فرض 1 (پشت‌سرهم) |
+| ورک‌فلوی تودرتو در `.foreach()` | از تنظیم هم‌زمانی والد پیروی می‌کنه |
+
+**نکتهٔ کارایی:** برای عملیات I/O-bound توی `.foreach()` هم‌زمانی رو بالا ببر:
+
+```typescript
+// Process up to 10 items simultaneously
+workflow.foreach(fetchDataStep, { concurrency: 10 })
+```
+
+## مدیریت حلقه
+
+شرط حلقه رو بسته به اینکه چطور می‌خوای تموم بشه، به روش‌های مختلف پیاده کن.
+
+الگو‌های رایج مقدار برگشتی توی `inputData` رو چک می‌کنن و یه سقف تکرار می‌ذارن. همچنین می‌تونن وقتی به سقف رسیدن اجرا رو متوقف کنن.
+
+### متوقف‌کردن حلقه
+
+با `iterationCount` تعداد اجرای حلقه رو محدود کن. اگه شمارنده از آستانه گذشت، خطا throw کن تا استپ شکست بخوره و ورک‌فلو بایسته.
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+
+const step1 = createStep({...});
+
+export const testWorkflow = createWorkflow({...})
+  .dountil(step1, async ({ inputData: { userResponse, iterationCount } }) => {
+    if (iterationCount >= 10) {
+      throw new Error("Maximum iterations reached");
+    }
+    return userResponse === "yes";
+  })
+  .commit();
+```
+
+## مرتبط
+
+- [تعلیق و ادامه](https://mastra.ai/docs/workflows/suspend-and-resume)
+- [حضور آدم در حلقه](https://mastra.ai/docs/workflows/human-in-the-loop)

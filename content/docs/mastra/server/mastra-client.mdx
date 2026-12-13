@@ -1,0 +1,307 @@
+---
+title: کلاینت Mastra — Mastra Client
+description: از SDK تایپ‌سیف کلاینت Mastra از اپ‌های مرورگری استفاده کن تا ایجنت‌ها، ورک‌فلو‌ها، ابزار‌ها، حافظه و APIهای سرور رو با پشتیبانی استریم صدا بزنی.
+---
+
+SDK کلاینت Mastra اینترفیس مختصر و تایپ‌سیفی برای تعامل با [سرور Mastra](/mastra/server) از محیط کلاینت‌ت فراهم می‌کنه.
+
+## پیش‌نیاز‌ها
+
+قبل از شروع توسعهٔ لوکال داشته باش:
+
+- Node.js ‏`v22.13.0` یا بالاتر
+- TypeScript ‏`v4.7` یا بالاتر (اگه از TypeScript استفاده می‌کنی)
+- سرور Mastra لوکال در حال اجرا (معمولاً روی پورت `4111`)
+
+> **نکته:** SDK کلاینت Mastra برای محیط‌های مرورگر طراحی شده و از API نیتیو `fetch` برای ساخت ریکوئست‌های HTTP به سرور Mastra‌ت استفاده می‌کنه.
+
+## نصب
+
+برای استفاده از SDK کلاینت Mastra وابستگی‌های لازم رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/client-js@latest
+```
+
+### مقداردهی `MastraClient`
+
+بعد از مقداردهی با `baseUrl`، ‏`MastraClient` اینترفیس تایپ‌سیفی برای صدازدن ایجنت‌ها، ابزار‌ها و ورک‌فلو‌ها اکسپوز می‌کنه.
+
+```typescript title="lib/mastra-client.ts"
+import { MastraClient } from '@mastra/client-js'
+
+export const mastraClient = new MastraClient({
+  baseUrl: process.env.MASTRA_API_URL || 'http://localhost:4111',
+})
+```
+
+## APIهای هسته
+
+SDK کلاینت Mastra همهٔ ریسورس‌های سروشده توسط سرور Mastra رو اکسپوز می‌کنه.
+
+- **[ایجنت‌ها](/reference/client-js/agents)**: تولید جواب و استریم گفتگو‌ها.
+- **[A2A](/mastra/connections/a2a)**: کشف ایجنت‌ها از طریق کارت‌های ایجنت و کار با استریم‌های تسک‌مبتنی A2A.
+- **[حافظه](/reference/client-js/memory)**: مدیریت ترد‌های گفتگو و تاریخچهٔ پیام.
+- **[ابزار‌ها](/reference/client-js/tools)**: ابزار‌های اجرا و مدیریت‌شده.
+- **[ورک‌فلو‌ها](/reference/client-js/workflows)**: تریگر ورک‌فلو‌ها و ترک اجراشون.
+- **[بردار‌ها](/reference/client-js/vectors)**: استفاده از امبدینگ‌های برداری برای جست‌وجوی معنایی.
+- **[جواب‌ها](/reference/client-js/responses)**: استفاده از ایجنت‌های Mastra به‌صورت Responses API با اینترفیس سازگار با OpenAI و پشت‌بندی‌شده با ایجنت. این API الان آزمایشی‌ست.
+- **[گفتگو‌ها](/reference/client-js/conversations)**: کار با ترد‌های گفتگوی ذخیره‌شده و تاریخچهٔ آیتم پشت ایجنت‌های Mastra به‌عنوان Responses API. این API الان آزمایشی‌ست.
+- **[لاگ‌ها](/reference/client-js/logs)**: دیدن لاگ‌ها و دیباگ رفتار سیستم.
+- **[دیده‌بانی](/reference/client-js/observability)**: دیدن پرفورمنس اپ و فعالیت تریس.
+
+## ساخت و اجرای ورک‌فلو‌های داینامیک
+
+از `upsertDynamicWorkflow()` استفاده کن تا تعریف ورک‌فلوی پایدارشده‌ای رو بسازی یا جایگزین کنی. آپسرت موفق کل تعریف رو اعتبارسنجی می‌کنه و با نمونهٔ در حال اجرای Mastra رجیسترش می‌کنه. ورک‌فلو بعدش از طریق API استاندارد اجرا در دسترس می‌شه.
+
+مثال زیر چرخهٔ کامل عمر ورک‌فلوی مپینگی رو نشون می‌ده، از ساخت و بازبینی تا اجرا و حذف:
+
+```typescript title="lib/dynamic-workflow.ts"
+import { MastraClient } from '@mastra/client-js'
+import type { UpsertDynamicWorkflowParams } from '@mastra/client-js'
+
+const client = new MastraClient({
+  baseUrl: process.env.MASTRA_API_URL || 'http://localhost:4111',
+})
+
+const definition = {
+  id: 'greeting-workflow',
+  description: 'Returns a greeting for the supplied name',
+  inputSchema: {
+    type: 'object',
+    properties: { name: { type: 'string' } },
+    required: ['name'],
+  },
+  outputSchema: {
+    type: 'object',
+    properties: { message: { type: 'string' } },
+    required: ['message'],
+  },
+  graph: [
+    {
+      type: 'mapping',
+      id: 'create-greeting',
+      mapConfig: JSON.stringify({
+        message: { template: 'Hello, ${initData.name}!' },
+      }),
+    },
+  ],
+} satisfies UpsertDynamicWorkflowParams
+
+await client.upsertDynamicWorkflow(definition)
+
+const dynamicWorkflow = client.getDynamicWorkflow(definition.id)
+const dynamicDefinition = await dynamicWorkflow.details()
+
+const workflow = client.getWorkflow(dynamicDefinition.id)
+const run = await workflow.createRun()
+const result = await run.startAsync({ inputData: { name: 'Ada' } })
+
+console.log(result)
+
+await dynamicWorkflow.delete()
+```
+
+از `listDynamicWorkflows()` استفاده کن تا تعریف‌های پایدارشده رو لیست کنی. صدازدن دوبارهٔ `upsertDynamicWorkflow()` با همون `id` تعریف ذخیره‌شده و رجیستر ورک‌فلوی زنده رو جایگزین می‌کنه.
+
+> **هشدار:** استوریج پایدار نیاز به آداپتور استوریج پیکربندی‌شده‌ای داره که از دامنهٔ `workflowDefinitions` پشتیبانی کنه. بدون اون دامنه Core می‌تونه ورک‌فلویی رو توی حافظه رجیستر کنه، ولی API ورک‌فلوی داینامیک سرور نمی‌تونه در ری‌استارت‌ها حفظش کنه.
+>
+> تعریف‌های ذخیره‌شده از ورودی‌های اعلانی ایجنت، ابزار، مپینگ، ورک‌فلوی تودرتو، موازی، foreach، sleep، sleep-until، شرطی و حلقه پشتیبانی می‌کنن. نمی‌تونن کلژر JavaScript داشته باشن. منطق شرطی و حلقه باید از فرمت پریدیکیت اعلانی استفاده کنه و ایجنت‌ها، ابزار‌ها و ورک‌فلو‌های تودرتوی رفرنس‌شده باید از قبل رجیستر شده باشن.
+>
+> سرور‌های احرازشده نیاز به `stored-workflows:read` یا `stored-workflows:write` برای عملیات تعریف و `workflows:execute` برای اجرای ورک‌فلو دارن.
+
+## تولید جواب‌ها
+
+با پرامپت رشته‌ای `.generate()` رو صدا بزن:
+
+```typescript
+import { mastraClient } from 'lib/mastra-client'
+
+const testAgent = async () => {
+  try {
+    const agent = mastraClient.getAgent('testAgent')
+
+    const response = await agent.generate('Hello')
+
+    console.log(response.text)
+  } catch (error) {
+    return 'Error occurred while generating response'
+  }
+}
+```
+
+> **نکته:** همچنین می‌تونی `.generate()` رو با آرایه‌ای از آبجکت‌های پیام شامل `role` و `content` صدا بزنی. برای اطلاعات بیشتر [رفرنس .generate()](/reference/client-js/agents#generate) رو ببین.
+
+## استریم جواب‌ها
+
+برای جواب‌های ریل‌تایم با پرامپت رشته‌ای از `.stream()` استفاده کن:
+
+```typescript
+import { mastraClient } from 'lib/mastra-client'
+
+const testAgent = async () => {
+  try {
+    const agent = mastraClient.getAgent('testAgent')
+
+    const stream = await agent.stream('Hello')
+
+    stream.processDataStream({
+      onTextPart: text => {
+        console.log(text)
+      },
+    })
+  } catch (error) {
+    return 'Error occurred while generating response'
+  }
+}
+```
+
+> **نکته:** همچنین می‌تونی `.stream()` رو با آرایه‌ای از آبجکت‌های پیام شامل `role` و `content` صدا بزنی. برای اطلاعات بیشتر [رفرنس .stream()](/reference/client-js/agents#stream) رو ببین.
+
+## آپشن‌های پیکربندی
+
+‏`MastraClient` پارامتر‌های اختیاری مثل `retries`، ‏`backoffMs` و `headers` رو قبول می‌کنه تا رفتار ریکوئست رو کنترل کنی. این پارامتر‌ها برای کنترل رفتار ریترای و شامل‌کردن متادیتای دیگنوستیک مفیدن.
+
+پیش‌فرض ریترای‌ها فقط روی ریکوئست‌های خواندنی اعمال می‌شن. ‏`GET`، ‏`HEAD` و `OPTIONS` روی فیلر ریترای می‌شن، در حالی که `POST`، ‏`PUT`، ‏`PATCH` و `DELETE` یه بار فرستاده می‌شن مگر اینکه `retries` رو صریح ست کنی، پس رایت ناموفق نمی‌تونه ریکوئست تغییر‌دهندهٔ state مثل تولید ایجنت یا شروع ورک‌فلو رو تکرار کنه. کوئری‌های دیده‌بانی‌ای که به‌صورت `POST` سفر می‌کنن فقط state سرور رو می‌خونن، پس `aggregateTraces()`، ‏`aggregateSpans()`، ‏`queryTraceThreads()` و `querySpans()` پیش‌فرض خواندنی رو نگه می‌دارن.
+
+```typescript title="lib/mastra-client.ts"
+import { MastraClient } from '@mastra/client-js'
+
+export const mastraClient = new MastraClient({
+  baseUrl: process.env.MASTRA_API_URL || 'http://localhost:4111',
+  retries: 3,
+  backoffMs: 300,
+  maxBackoffMs: 5000,
+  headers: {
+    'X-Development': 'true',
+  },
+})
+```
+
+برای آپشن‌های پیکربندی بیشتر [MastraClient](/reference/client-js/mastra-client) رو ببین.
+
+## کردنشال‌ها و کوکی‌های سشن
+
+**فراخوانی‌های API ‏Mastra رو با کوکی‌های سشن احراز کن** وقتی UI و API ‏Mastra روی همون اوریجین نیستن، هاست، ساب‌دامین یا پورت متفاوته (مثلاً استودیو Mastra روی یه پورت و سرور سفارشی روی پورت دیگه). ‏**`credentials: 'include'`** رو به `MastraClient` اضافه کن تا هر ریکوئست کوکی‌هایی رو حمل کنه که کاربر از قبل بعد از ساین‌این داره. ردش کن و اغلب از Mastra جواب‌های **`401`** می‌گیری هرچند لاگین توی مرورگر موفق بوده.
+
+```typescript title="lib/mastra-client.ts"
+import { MastraClient } from '@mastra/client-js'
+
+export const mastraClient = new MastraClient({
+  baseUrl: process.env.MASTRA_API_URL || 'http://localhost:4111',
+  credentials: 'include',
+})
+```
+
+**اجازهٔ ریکوئست‌های بین‌اوریجین کردنشال‌دار روی سرورت بده**، ‏[CORS: ریکوئست‌ها با کردنشال](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS#requests_with_credentials) رو ببین. نیاز به `Access-Control-Allow-Origin` مشخص (نه `*`) و `Access-Control-Allow-Credentials: true` داری، وگرنه مرورگر قبل از رسیدن به Mastra فراخوانی رو بلاک می‌کنه.
+
+**از `@mastra/react` استفاده می‌کنی؟** اپت رو با `MastraReactProvider` رپ کن، ‏`baseUrl` و `apiPrefix` رو روی سرورت مچ کن و به پیش‌فرض `credentials: 'include'` تکیه کن. فقط وقتی رفتار `same-origin` یا `omit` می‌خوای `credentials` رو عوض کن.
+
+## اضافه‌کردن کنسل ریکوئست
+
+‏`MastraClient` از کنسل ریکوئست با API استاندارد `AbortSignal` ‏Node.js پشتیبانی می‌کنه. مفید برای کنسل‌کردن ریکوئست‌های در حال انجام، مثلاً وقتی کاربر‌ها عملیاتی رو ابورت می‌کنن یا برای تمیزکردن فراخوانی‌های کهنهٔ شبکه.
+
+برای فعال‌کردن کنسل در همهٔ ریکوئست‌ها `AbortSignal` رو به کانستراکتور کلاینت بده.
+
+```typescript {3,7} title="lib/mastra-client.ts"
+import { MastraClient } from '@mastra/client-js'
+
+export const controller = new AbortController()
+
+export const mastraClient = new MastraClient({
+  baseUrl: process.env.MASTRA_API_URL || 'http://localhost:4111',
+  abortSignal: controller.signal,
+})
+```
+
+### استفاده از `AbortController`
+
+صدازدن `.abort()` هر ریکوئست در جاری گره‌خورده به اون سیگنال رو کنسل می‌کنه.
+
+```typescript
+import { mastraClient, controller } from 'lib/mastra-client'
+
+const handleAbort = () => {
+  controller.abort()
+}
+```
+
+## ابزار‌های کلاینت
+
+ابزار‌ها رو مستقیم توی اپ‌های سمت کلاینت با تابع `createTool()` تعریف کن. از طریق پارامتر `clientTools` توی فراخوانی‌های `.generate()` یا `.stream()` به ایجنت‌ها بدهشون.
+
+این به ایجنت‌ها اجازه می‌ده قابلیت‌های سمت مرورگر رو تریگر کنن مثل دستکاری DOM، دسترسی به استوریج لوکال یا بقیهٔ Web APIها، که اجرای ابزار رو توی محیط کاربر فعال می‌کنه نه روی سرور.
+
+```typescript {26}
+import { createTool } from '@mastra/client-js'
+import { z } from 'zod'
+
+const handleClientTool = async () => {
+  try {
+    const agent = mastraClient.getAgent('colorAgent')
+
+    const colorChangeTool = createTool({
+      id: 'color-change-tool',
+      description: 'Changes the HTML background color',
+      inputSchema: z.object({
+        color: z.string(),
+      }),
+      outputSchema: z.object({
+        success: z.boolean(),
+      }),
+      execute: async inputData => {
+        const { color } = inputData
+
+        document.body.style.backgroundColor = color
+        return { success: true }
+      },
+    })
+
+    const response = await agent.generate('Change the background to blue', {
+      clientTools: { colorChangeTool },
+    })
+
+    console.log(response)
+  } catch (error) {
+    console.error(error)
+  }
+}
+```
+
+### ایجنت ابزار کلاینت
+
+این [ایجنت](/mastra/agents#شروع-سریع) استاندارد Mastra‌ست که پیکربندی شده کد‌های رنگ هگز برگردونه، که برای کار با ابزار کلاینت مبتنی بر مرورگر تعریف‌شده بالا در نظر گرفته شده.
+
+```typescript title="src/mastra/agents/color-agent"
+import { Agent } from '@mastra/core/agent'
+
+export const colorAgent = new Agent({
+  id: 'color-agent',
+  name: 'Color Agent',
+  instructions: `You are a helpful CSS assistant.
+  You can change the background color of web pages.
+  Respond with a hex reference for the color requested by the user`,
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+```
+
+## استفاده از MastraClient روی سرور
+
+روت‌های API سمت سرور و فانکشن‌های سرورلس، از جمله اکشن‌ها، هم می‌تونن از `MastraClient` استفاده کنن. استفاده بدون تغییره، هرچند ممکنه نیاز داشته باشی جواب رو برای کلاینتت دوباره بسازی:
+
+```typescript {8}
+export async function action() {
+  const agent = mastraClient.getAgent('testAgent')
+
+  const stream = await agent.stream('Hello')
+
+  return new Response(stream.body)
+}
+```
+
+## بهترین عمل‌ها
+
+1. **هندلینگ خطا**: از [هندلینگ خطا](/reference/client-js/error-handling) برای سناریو‌های توسعه استفاده کن.
+1. **متغیر‌های محیطی**: برای پیکربندی از متغیر‌های محیطی استفاده کن.
+1. **دیباگینگ**: وقتی نیاز بود [لاگ](/reference/client-js/logs) مفصل رو فعال کن.
+1. **پرفورمنس**: با [دیده‌بانی](/reference/client-js/observability) پرفورمنس اپلیکیشن و تریس‌ها رو ترک کن.

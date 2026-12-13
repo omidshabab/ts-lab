@@ -1,0 +1,180 @@
+---
+title: احراز هویت ساده — Simple Auth
+description: از SimpleAuth ‏Mastra برای احراز توکن-به-کاربر، سناریو‌های کلید API، هدر‌های سفارشی و مجوزدهی سبک توی محیط‌های توسعه استفاده کن.
+---
+
+کلاس `SimpleAuth` احراز مبتنی بر توکن رو با مپینگ پایهٔ توکن-به-کاربر فراهم می‌کنه. توی `@mastra/core/server` شامله و برای توسعه، تست و سناریو‌های پایهٔ احراز کلید API مفیده.
+
+## کیس‌های استفاده
+
+- توسعه و تست لوکال
+- احراز سادهٔ کلید API
+- پروتوتایپ قبل از یکپارچگی پروایدر هویت کامل
+- سرویس‌های داخلی با توکن‌های استاتیک
+
+## نصب
+
+‏`SimpleAuth` توی `@mastra/core` شامله و نیاز به پکیج اضافه نداره.
+
+```typescript
+import { SimpleAuth } from '@mastra/core/server'
+```
+
+## مثال استفاده
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { SimpleAuth } from '@mastra/core/server'
+
+// Define your user type
+type User = {
+  id: string
+  name: string
+  role: 'admin' | 'user'
+}
+
+export const mastra = new Mastra({
+  server: {
+    auth: new SimpleAuth<User>({
+      tokens: {
+        'sk-admin-token-123': {
+          id: 'user-1',
+          name: 'Admin User',
+          role: 'admin',
+        },
+        'sk-user-token-456': {
+          id: 'user-2',
+          name: 'Regular User',
+          role: 'user',
+        },
+      },
+    }),
+  },
+})
+```
+
+## آپشن‌های پیکربندی
+
+| آپشن | تایپ | لازم | توضیح |
+| - | - | - | - |
+| `tokens` | `Record<string, TUser>` | بله | مپ توکن‌ها به آبجکت‌های کاربر |
+| `headers` | `string \| string[]` | نه | هدر‌های اضافی برای چک توکن‌ها |
+| `name` | `string` | نه | اسم پروایدر برای لاگ |
+| `authorizeUser` | `(user, request) => boolean \| Promise<boolean>` | نه | تابع مجوزدهی سفارشی |
+| `protected` | `(RegExp \| string \| [string, Methods \| Methods[]])[]` | نه | مسیرهایی که نیاز به احراز دارن |
+| `public` | `(RegExp \| string \| [string, Methods \| Methods[]])[]` | نه | مسیرهایی که احراز رو دور می‌زنن |
+
+### هدر‌های پیش‌فرض
+
+SimpleAuth پیش‌فرض این هدر‌ها رو چک می‌کنه:
+
+- `Authorization` ‏(با یا بدون پیش‌وند `Bearer`)
+- `X-Playground-Access`
+
+با آپشن `headers` هدر‌های سفارشی اضافه کن:
+
+```typescript
+new SimpleAuth({
+  tokens: {/* ... */},
+  headers: ['X-API-Key', 'X-Custom-Auth'],
+})
+```
+
+## ساخت ریکوئست‌های احرازشده
+
+توکن‌ت رو توی هدر `Authorization` شامل کن:
+
+```bash
+curl -X POST http://localhost:4111/api/agents/myAgent/generate \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-admin-token-123" \
+  -d '{"messages": "Hello"}'
+```
+
+یا بدون پیش‌وند `Bearer`:
+
+```bash
+curl -X POST http://localhost:4111/api/agents/myAgent/generate \
+  -H "Content-Type: application/json" \
+  -H "Authorization: sk-admin-token-123" \
+  -d '{"messages": "Hello"}'
+```
+
+## مجوزدهی سفارشی
+
+منطق مجوزدهی مبتنی بر نقش یا سفارشی اضافه کن:
+
+```typescript
+import { SimpleAuth, getWebRequest } from '@mastra/core/server'
+
+new SimpleAuth<User>({
+  tokens: {
+    'sk-admin-token': { id: '1', name: 'Admin', role: 'admin' },
+    'sk-user-token': { id: '2', name: 'User', role: 'user' },
+  },
+  authorizeUser: (user, request) => {
+    const webRequest = getWebRequest(request)
+    const path = webRequest ? new URL(webRequest.url).pathname : ''
+
+    // Only admins can access /admin routes
+    if (path.includes('/admin')) {
+      return user.role === 'admin'
+    }
+    return true
+  },
+})
+```
+
+## متغیر‌های محیطی
+
+برای ستاپ‌های شبیه پروداکشن توکن‌ها رو از متغیر‌های محیطی لود کن:
+
+```typescript
+const tokens: Record<string, User> = {}
+
+// Load from environment
+const adminToken = process.env.ADMIN_API_KEY
+if (adminToken) {
+  tokens[adminToken] = { id: 'admin', name: 'Admin', role: 'admin' }
+}
+
+const userToken = process.env.USER_API_KEY
+if (userToken) {
+  tokens[userToken] = { id: 'user', name: 'User', role: 'user' }
+}
+
+export const mastra = new Mastra({
+  server: {
+    auth: new SimpleAuth({ tokens }),
+  },
+})
+```
+
+## با `MastraClient`
+
+کلاینت رو با توکن‌ت پیکربندی کن:
+
+```typescript
+import { MastraClient } from '@mastra/client-js'
+
+const client = new MastraClient({
+  baseUrl: 'http://localhost:4111',
+  headers: {
+    Authorization: 'Bearer sk-admin-token-123',
+  },
+})
+
+const agent = client.getAgent('myAgent')
+const response = await agent.generate('Hello')
+```
+
+## محدودیت‌ها
+
+SimpleAuth برای سادگی طراحی شده، نه امنیت پروداکشن:
+
+- توکن‌ها توی حافظه ذخیره می‌شن
+- بدون انقضا یا ریفرش توکن
+- بدون تأیید کریپتوگرافیک
+- همهٔ توکن‌ها باید موقع استارتاپ شناخته‌شده باشن
+
+برای اپ‌های پروداکشن به‌جاش [JWT](/mastra/auth/jwt)، ‏[Clerk](/integrations/auth/clerk)، ‏[Auth0](/integrations/auth/auth0) یا پروایدر هویت دیگه‌ای رو در نظر بگیر.

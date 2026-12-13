@@ -1,0 +1,418 @@
+---
+title: سندباکس‌ها — Sandboxes
+description: ایجنت‌های Mastra رو توی سندباکس‌های ایزولهٔ لوکال یا ریموت با دسترسی فایل‌سیستم، دستور‌های شل، اجرای کد و ابزار‌های اختیاری کامپیوتر-یوز اجرا کن.
+---
+
+سندباکس (Sandbox) محیط ایزوله‌ای به ایجنت‌ت می‌ده که می‌تونه دستور اجرا کنه، کد اجرا کنه، وابستگی نصب کنه و پروسه‌ها رو مدیریت کنه. این به ایجنت‌ها اجازه می‌ده کاری انجام بدن که پرریسک، پرمنبع یا غیرعملی باشه اگه مستقیم داخل اپلیکیشن‌ت اجرا بشه.
+
+سندباکس‌ها اغلب موقت‌ان، پس فایل‌های ساخته‌شده داخلشون ممکنه وقتی محیط متوقف بشه ناپدید بشن. [فایل‌سیستم](/mastra/sandbox/filesystem) جایی به ایجنت می‌ده که بتونه فایل‌هایی رو بخونه، بنویسه و [جست‌وجو کنه](/mastra/sandbox/search) که می‌تونن از سندباکس عمرشون بیشتر باشه. می‌تونی یکیش رو استفاده کنی تا خروجی‌ها رو بین اجرا‌ها نگه داری، سندباکس تازه‌ای رو با فایل‌های موجود سید کنی، یا به ایجنت سندهایی بدی که موقع کار جست‌وجوشون کنه. فایل‌سیستم‌ها بدون سندباکس هم کار می‌کنن، مثلاً وقتی ایجنت فقط نیاز به بیس دانش داره یا دسترسی به فایل‌ها توی سرویسی مثل Google Drive. مثال دنیای واقعی [Mastra Factory](https://factory.mastra.ai/) هست که از سندباکس‌ها استفاده می‌کنه تا به سشن‌های ایجنت کدنویس محیطی برای چک‌اوت‌های ریپو، وابستگی‌ها و دستور‌ها بده.
+
+## کی از سندباکس‌ها استفاده کنیم
+
+وقتی ایجنت نیاز داره از سندباکس استفاده کن:
+
+- ریپو‌ها رو کلون کنه و ورک‌فلو‌های شل، Git، بیلد یا تست رو توی محیط جدا اجرا کنه.
+- PDFها، پرزنتیشن‌ها یا فایل‌های دیگه رو با کتابخونه‌های تخصصی پردازش کنه و آرتیفکت‌های تازه تولید کنه.
+- کار طولانی‌عمر یا موازی رو توی محیط‌های جدا با فایل‌ها و پروسه‌های ایزوله اجرا کنه.
+
+اگه ایجنت فقط نیاز به خواندن، نوشتن یا جست‌وجوی فایل‌ها داره، [دسترسی مستقیم فایل‌سیستم](/mastra/sandbox/filesystem#دسترسی-مستقیم-فایل‌سیستم) پیکربندی کن.
+
+## شروع سریع
+
+به ایجنت سندباکس لوکال بده:
+
+```typescript title="src/mastra/agents/coding-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { LocalSandbox, Workspace } from '@mastra/core/workspace'
+
+export const codingAgent = new Agent({
+  id: 'coding-agent',
+  name: 'Coding agent',
+  instructions: 'Use the sandbox to complete coding tasks.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  workspace: new Workspace({
+    sandbox: new LocalSandbox({
+      workingDirectory: './workspace',
+    }),
+  }),
+})
+
+await codingAgent.generate('List the files in the sandbox directory')
+```
+
+> **هشدار:** `LocalSandbox` پیش‌فرض دستورات رو روی هاست اپلیکیشن اجرا می‌کنه و ایزوله یا امن نیست. [ایزولاسیون نیتیو](#localsandbox) رو فعال کن، یا وقتی کد نامطمئن اجرا می‌کنی از سندباکس ریموت یا کانتینری استفاده کن.
+
+سندباکس استاتیک بین هر ریکوئست و ترد حافظه‌ای که از ایجنت استفاده می‌کنه به اشتراک گذاشته می‌شه. وقتی هر کاربر یا ترد نیاز به محیط جدا داره از [ریسولور](#سندباکسها-بهازای-هر-کاربر-یا-ترد) استفاده کن. برای جزئیات اشتراک و پاک‌سازی [لایف‌سایکل و پایداری](#لایفسایکل-و-پایداری) رو ببین.
+
+## استفاده از سندباکس
+
+ایجنت‌ها ابزار‌ها رو برای قابلیت‌های پشتیبانی‌شده توسط بک‌اند سندباکس دریافت می‌کنن:
+
+| ابزار | چی کار می‌کنه |
+| - | - |
+| `mastra_workspace_execute_command` | دستور شل اجرا می‌کنه و stdout، stderr و کد خروج رو برمی‌گردونه. `background: true` رو وقتی بک‌اند می‌تونه پروسه‌های طولانی‌عمر اسپاون کنه پشتیبانی می‌کنه. |
+| `mastra_workspace_get_process_output` | stdout، stderr و استاتوس پروسهٔ پس‌زمینه رو می‌گیره. `tail` رو برای محدودکردن خروجی و `waitSeconds` (۱ تا ۳۰۰) برای انتظار خروج پروسه پشتیبانی می‌کنه. اگه پروسه وقتی انتظار تموم می‌شه هنوز در حال اجراست، ابزار خروجی تا اینجا رو برمی‌گردونه و می‌گه چقدر صبر کرده. برای سندباکس استاتیک، این ابزار و ‏`mastra_workspace_kill_process` فقط وقتی اضافه می‌شن که بک‌اند از پروسه‌های پس‌زمینه پشتیبانی کنه. ورک‌اسپیس‌هایی که سندباکسشون رو هر ریکوئست resolve می‌کنن همیشه هر دو ابزار رو شامل می‌شن، چون قابلیت‌ها تا وقتی سندباکس resolve نشه شناخته‌شده نیستن. |
+| `mastra_workspace_kill_process` | پروسهٔ پس‌زمینه رو متوقف می‌کنه و خروجی اخیرش رو برمی‌گردونه. |
+
+قابلیت‌های پیکربندی‌شده تعیین می‌کنن کدوم ابزار‌ها در دسترسن. از آیدی‌های جدول یا کانستانت‌های متناظر `WORKSPACE_TOOLS.SANDBOX` به‌عنوان کلید توی `tools` استفاده کن. Mastra کلید‌های ناشناخته‌ای مثل `execute_command` رو نادیده می‌گیره.
+
+مثال زیر ابزار شل رو خاموش می‌کنه.
+
+```typescript
+import { LocalSandbox, Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
+  tools: {
+    requireApproval: true,
+    [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+      enabled: false,
+    },
+  },
+})
+```
+
+`{ enabled: false }` رو روی یه ابزار بذار تا حذف بشه، یا `enabled: false` سطح بالا رو بذار تا ابزار‌های تولیدشده پیش‌فرض خاموش بشن. ‏`{ enabled: true }` هرابزاری اون تنظیم گلوبال رو اوردرایت می‌کنه. پالیسی سطح بالای `requireApproval` روی هر ابزار تولیدشده اعمال می‌شه مگر ورودی هرابزاری اوردرایتش کنه.
+
+برای همهٔ ابزار‌های تولیدشده [رفرنس ابزار‌های سندباکس](/reference/workspace/workspace-class#sandbox-tools) رو ببین و برای تأیید‌ها، سقف‌های خروجی و هوک‌ها [رفرنس پیکربندی ابزار](/reference/workspace/workspace-class#tool-configuration) رو ببین.
+
+تابع‌های رانتایم نویسنده‌ای، از جمله ابزار‌ها و استپ‌های ورک‌فلو، می‌تونن سندباکس زنده رو از کانتکست اجراشون بگیرن. ازش استفاده کن تا دستور اجرا کنی، وابستگی نصب کنی، فایل‌ها رو پردازش کنی یا پروسهٔ طولانی‌عمر اسپاون کنی.
+
+```typescript title="src/mastra/tools/start-server.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const startServerTool = createTool({
+  id: 'start-server',
+  description: 'Starts a server in the sandbox',
+  inputSchema: z.object({
+    command: z.string(),
+  }),
+  execute: async ({ command }, ctx) => {
+    if (!ctx.workspace || !ctx.requestContext) {
+      throw new Error('This tool requires a workspace execution context')
+    }
+
+    const sandbox = await ctx.workspace.resolveSandbox({
+      requestContext: ctx.requestContext,
+    })
+
+    if (!sandbox?.processes) {
+      throw new Error('The configured sandbox does not support background processes')
+    }
+
+    const server = await sandbox.processes.spawn(command)
+    return { pid: server.pid }
+  },
+})
+```
+
+## سندباکس‌ها
+
+### `LocalSandbox`
+
+[`LocalSandbox`](/reference/workspace/local-sandbox) دستورات رو روی همون ماشین اپلیکیشن Mastra‌ت اجرا می‌کنه. پیش‌فرض، دستورات مستقیم روی هاست با مجوز‌های پروسهٔ اپلیکیشن اجرا می‌شن.
+
+`workingDirectory` فقط ست می‌کنه دستورات کجا اجرا بشن. Mastra پروژه‌ت رو توش کپی نمی‌کنه. برای دادن چک‌اوت خودش به ایجنت، `git clone` یا `git worktree add` رو توی دایرکتوری بیرون از ریپوی سورس اجرا کن.
+
+```typescript
+const sandbox = new LocalSandbox({
+  workingDirectory: './workspace',
+  isolation: 'seatbelt', // Use 'bwrap' on Linux
+  nativeSandbox: {
+    allowNetwork: false,
+    readOnlyPaths: ['./reference-data'],
+  },
+})
+```
+
+ایزولاسیون نیتیو رو فعال کن تا دسترسی فایل‌سیستم و شبکه رو در سطح سیستم‌عامل محدود کنی. روی macOS، ایزولاسیون نیتیو از Seatbelt ‏(`sandbox-exec`) استفاده می‌کنه. روی لینوکس، از Bubblewrap ‏(`bwrap`) استفاده می‌کنه. از `LocalSandbox.detectIsolation()` استفاده کن تا چک کنی آیا Seatbelt یا Bubblewrap روی سیستم‌عامل فعلی در دسترسه.
+
+آپشن‌های [`nativeSandbox`](/reference/workspace/local-sandbox#nativesandboxconfig) دسترسی شبکه، مسیر‌های فقط‌خواندنی یا نوشتار‌پذیر، دسترسی نوشتن به دایرکتوری کاری و باینری‌های سیستم رو کنترل می‌کنن. همچنین می‌تونی پروفایل Seatbelt سفارشی یا آرگومان‌های Bubblewrap فراهم کنی. برای پیکربندی کامل [`LocalSandbox`](/reference/workspace/local-sandbox) رو ببین.
+
+### سندباکس‌های ریموت
+
+وقتی دستورات نیاز به مرز قوی‌تر از اپلیکیشن هاست دارن یا وقتی ورک‌لود‌ها نیاز به اسکیل فراتر از منابع سرور اپلیکیشن‌ت دارن از سندباکس ریموت یا کانتینری استفاده کن. هر سندباکس ایزولاسیون، پایداری، شبکه و رفتار مانت خودش رو داره:
+
+اگه Mastra پروایدر سندباکس‌ت رو پشتیبانی نمی‌کنه، [اینترفیس پروایدر سندباکس](/reference/workspace/sandbox) رو پیاده کن تا اضافه‌ش کنی.
+
+## فایل‌سیستم
+
+هر سندباکس فایل‌سیستم برای دستورات داره. `LocalSandbox` از فایل‌سیستم هاست استفاده می‌کنه، در حالی که سندباکس‌های ریموت فایل‌سیستم‌های ایزوله‌ای دارن که اغلب موقتن. برای فایل‌هایی که نیاز دارن از سندباکس عمرشون بیشتر باشه، از استوریج بیرونی استفاده کن.
+
+فایل‌سیستم‌های Mastra ایجنت‌ها و سندباکس‌ها رو به استوریج پشت‌بندی‌شدهٔ پروایدر مثل Amazon S3، Google Cloud Storage یا Google Drive وصل می‌کنن. پیکربندی یکیشون به ایجنت ابزارهایی می‌ده که بتونه فایل‌ها رو بخونه، بنویسه و جست‌وجو کنه. وقتی سندباکس ریموت و پروایدر از مانتینگ پشتیبانی کنن، Mastra خودکار استوریج رو از طریق Filesystem in Userspace ‏(FUSE) مانت می‌کنه. دستورات از مسیر‌های فایل معمولی استفاده می‌کنن در حالی که پروایدر تغییر‌ها رو بیرون از سندباکس ذخیره می‌کنه.
+
+برای پروایدر‌ها، ابزار‌های فایل و مانت‌ها [فایل‌سیستم](/mastra/sandbox/filesystem) رو ببین.
+
+## استفاده از کامپیوتر
+
+سندباکس‌های دسکتاپ پشتیبانی‌شده به ایجنت‌ها کنترل اسکرین‌شات، موس و کیبورد می‌دن. برای سندباکس‌های پشتیبانی‌شده و پیکربندی [کامپیوتر](/mastra/sandbox/computer) رو ببین.
+
+## سندباکس‌ها به‌ازای هر کاربر یا ترد
+
+وقتی هر کاربر، تننت یا ترد نیاز به سندباکس جدا داره از **ریسولور** استفاده کن. `sandboxCacheKey` رو روی هویتی بذار که مالک سندباکسه تا ریکوئست‌های دیرتر همون محیط زنده رو دوباره استفاده کنن.
+
+این مثال یه سندباکس Daytona به‌ازای هر کاربر می‌سازه و کش می‌کنه:
+
+```typescript title="src/mastra/workspaces.ts"
+import { Workspace } from '@mastra/core/workspace'
+import { DaytonaSandbox } from '@mastra/daytona'
+
+const workspace = new Workspace({
+  sandbox: async ({ requestContext }) => {
+    const userId = requestContext.get('user-id') as string
+    const sandbox = new DaytonaSandbox({ id: `user-${userId}` })
+    await sandbox.start()
+    return sandbox
+  },
+  sandboxCacheKey: ({ requestContext }) => requestContext.get('user-id') as string,
+})
+```
+
+اولین ریکوئست از کاربر سندباکس رو می‌سازه. ریکوئست‌های دیرتر با همون آیدی کاربر دوباره استفاده‌ش می‌کنن.
+
+برای سندباکسی با استوریج پایدار، [فایل‌سیستم](/mastra/sandbox/filesystem) بساز و داخل ریسولور مانتش کن. این مثال یه سندباکس Daytona و یه پیش‌وند استوریج S3 به‌ازای هر ترد حافظه می‌سازه، بعد استوریج رو در `/workspace` مانت می‌کنه:
+
+```typescript title="src/mastra/workspaces.ts"
+import { MASTRA_THREAD_ID_KEY, type RequestContext } from '@mastra/core/request-context'
+import { Workspace } from '@mastra/core/workspace'
+import { DaytonaSandbox } from '@mastra/daytona'
+import { S3Filesystem } from '@mastra/s3'
+
+const getThreadId = (requestContext: RequestContext) => {
+  const threadId = requestContext.get(MASTRA_THREAD_ID_KEY)
+  if (typeof threadId !== 'string' || !threadId) {
+    throw new Error('MASTRA_THREAD_ID_KEY is not set on the request context')
+  }
+  return threadId
+}
+
+const createThreadFilesystem = (threadId: string) =>
+  new S3Filesystem({
+    bucket: process.env.S3_BUCKET!,
+    region: process.env.S3_REGION!,
+    prefix: `threads/${threadId}`,
+  })
+
+const workspace = new Workspace({
+  filesystem: ({ requestContext }) => createThreadFilesystem(getThreadId(requestContext)),
+  sandbox: async ({ requestContext }) => {
+    const threadId = getThreadId(requestContext)
+    const sandbox = new DaytonaSandbox({
+      id: `thread-${threadId}`,
+      language: 'typescript',
+    })
+
+    await sandbox.start()
+    await sandbox.mount(createThreadFilesystem(threadId), '/workspace')
+    return sandbox
+  },
+  sandboxCacheKey: ({ requestContext }) => getThreadId(requestContext),
+})
+```
+
+ریسولور‌ها فقط کانتکست ریکوئست رو دریافت می‌کنن، پس آیدی ترد باید روش باشه. ‏`agent.stream()` و `agent.generate()`، ‏`memory.thread` رو به `MASTRA_THREAD_ID_KEY` کپی نمی‌کنن، پس کلید رو خودت از آیدی ترد مورداعتماد ست کن، یا توی [میدل‌ور سرور](/mastra/server/request-context#reserved-keys) یا وقتی ایجنت رو صدا می‌زنی:
+
+```typescript
+import { MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context'
+
+const requestContext = new RequestContext()
+requestContext.set(MASTRA_THREAD_ID_KEY, threadId)
+
+await agent.stream(message, {
+  memory: { thread: threadId, resource: userId },
+  requestContext,
+})
+```
+
+`getThreadId()` وقتی کلید گم شده پرتاب می‌کنه، پس ریکوئستی بدون ترد فیل می‌شه به‌جای اینکه پیش‌وند `threads/undefined` و سندباکس رو با هر ریکوئست دیگهٔ چنینی به اشتراک بذاره.
+
+اولین ریکوئست توی ترد ریسولور رو اجرا می‌کنه و سندباکس رو شروع می‌کنه. ریکوئست‌های دیرتر با همون آیدی ترد سندباکس کش‌شده رو دوباره استفاده می‌کنن. آیدی ترد متفاوت سندباکس و پیش‌وند استوریج متفاوتی می‌سازه.
+
+مثال فایل‌سیستم رو داخل ریسولور مانت می‌کنه چون `mounts` استاتیک نمی‌تونه با ریسولور سندباکس ترکیب بشه. ابزار‌های تولیدشده فایل‌سیستم و سندباکس رو از کانتکست ریکوئست خودکار resolve می‌کنن.
+
+> **هشدار:** اپلیکیشن‌ت مالک سندباکس‌هایی هست که ریسولور برمی‌گردونه. وقتی کاربر، ترد یا سشن تموم می‌شه نابودشون کن و `workspace.clearSandboxCache(cacheKey)` رو صدا بزن. متد `workspace.destroy()` سندباکس‌های برگشتی از ریسولور رو نابود نمی‌کنه.
+
+### توابع ورک‌اسپیس ایجنت
+
+آپشن `workspace` ایجنت همچنین تابعی قبول می‌کنه که `Workspace` برمی‌گردونه. Mastra این تابع رو هر وقت نیاز به ورک‌اسپیس ایجنت داره صدا می‌زنه، نه فقط وقتی ایجنت اجرا می‌شه. این شامل رجیسترکردن ایجنت موقع استارتاپ و خواندن متادیتای ایجنت می‌شه، مثل `GET /api/agents` و `GET /api/agents/:agentId`، که استودیو موقع لیست‌کردن ایجنت‌ها صداشون می‌زنه. این فراخوانی‌ها کش نمی‌شن.
+
+تابع رو ارزون نگه دار. داخلش سندباکس یا زیرساخت پولی دیگه‌ای شروع نکن. به‌جاش ورک‌اسپیسی برگردون که از ریسولور‌های `filesystem` و `sandbox` استفاده کنه. Mastra ریسولور فایل‌سیستم رو صدا می‌زنه وقتی دستور‌های ورک‌اسپیس برای اجرا رو می‌سازه، وقتی ابزاری نیاز به پروایدر داره و وقتی اسکیل‌های ورک‌اسپیس ایجنت خونده می‌شن، از جمله روی روت‌های متادیتای ایجنت. ریسولور سندباکس رو فقط وقتی صدا می‌زنه که ابزاری نیاز به پروایدر داشته باشه، مگر اینکه `instructions.dynamicSandbox` رو روی `'resolve'` ست کرده باشی.
+
+### در دسترس‌بودن ابزار
+
+با سندباکس استاتیک، Mastra می‌دونه بک‌اند کدوم قابلیت‌ها رو پشتیبانی می‌کنه و فقط ابزار‌های متناظر رو به ایجنت می‌ده. کد اپلیکیشن هم باید چک کنه آیا قابلیت اختیاری در دسترسه قبل از استفاده‌ش.
+
+چون سندباکس [پشت‌ریسولور](#سندباکسها-بهازای-هر-کاربر-یا-ترد) تا زمان ریکوئست شناخته‌شده نیست، Mastra اول همهٔ ابزار‌های سندباکس رو اکسپوز می‌کنه. صدازدن یکی که بک‌اند resolve‌شده پشتیبانی نمی‌کنه با `SandboxFeatureNotSupportedError` فیل می‌شه.
+
+## پروسه‌های پس‌زمینه
+
+وقتی ایجنت‌ها از طریق `mastra_workspace_execute_command` پروسه‌های پس‌زمینه شروع می‌کنن، می‌تونی کال‌بک‌های lifecycle برای stdout، stderr و خروج پروسه دریافت کنی. این‌ها رو از طریق آپشن `backgroundProcesses` روی ورودی `WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND` اون پیکربندی کن:
+
+```typescript title="src/mastra/workspaces.ts"
+import { Workspace, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
+  tools: {
+    [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+      backgroundProcesses: {
+        onStdout: (data, { pid }) => console.log(`[${pid}] ${data}`),
+        onStderr: (data, { pid }) => console.error(`[${pid}] ${data}`),
+        onExit: ({ pid, exitCode }) => console.log(`Process ${pid} exited: ${exitCode}`),
+      },
+    },
+  },
+})
+```
+
+این کال‌بک‌ها برای همهٔ پروسه‌های پس‌زمینه‌ای فایر می‌شن که ایجنت از طریق `mastra_workspace_execute_command` شروع کرده.
+
+هر کال‌بک `pid` پروسه و وقتی در دسترسه ‏`toolCallId`، ‏`agentId`، ‏`threadId`، ‏`resourceId` و `runId` فراخوانی شروع‌کننده‌اش رو دریافت می‌کنه، پس می‌تونی نوتیس خروج رو به گفتگوی درست روت کنی. ‏`onExit` همچنین ‏`killedByAbort` رو می‌گیره، که وقتی سیگنال ابورت فایر شده باشه (پیش‌فرض سیگنال اجرا) و پروسه رو متوقف کرده باشه `true` هست و وقتی خودش خارج شده یا با `mastra_workspace_kill_process` متوقف شده `false` هست.
+
+کال‌بک‌ها توی پروسه‌ای اجرا می‌شن که دستور رو شروع کرده. اگه اون پروسه قبل از تموم‌شدن دستور خارج بشه یا ری‌استارت بشه، اونا اجرا نمی‌شن، حتی وقتی دستور توی سندباکس ریموت ادامه پیدا کنه.
+
+پیش‌فرض، پروسه‌های پس‌زمینه سیگنال ابورت ایجنت رو به ارث می‌برن و وقتی ایجنت قطع می‌شه متوقف می‌شن. `abortSignal` رو روی سیگنال سفارشی ست کن، یا `null` یا `false` بذار وقتی پروسه باید بعد از تموم‌شدن ریکوئست ادامه پیدا کنه.
+
+ورودی `timeout` در `mastra_workspace_execute_command` روی دستورات پس‌زمینه هم اعمال می‌شه: پروسه بعد از اون تعداد ثانیه متوقف می‌شه. `timeout` برابر `0` توی `LocalSandbox` تایمری ست نمی‌کنه. وقتی `timeout` حذف بشه، پروایدر سندباکس تصمیم می‌گیره. ‏`LocalSandbox` برای دستورات پس‌زمینه تایمری ست نمی‌کنه، در حالی که `E2BSandbox` از آپشن `timeout`ای استفاده می‌کنه که باهاش ساخته شده، که پیش‌فرضش ۳۰۰ ثانیه‌ست. اون آپشن برحسب میلی‌ثانیه‌ست، برخلاف `timeout` در `mastra_workspace_execute_command`، پس پیش‌فرض ۶۰ ثانیه‌ای نیاز به `new E2BSandbox({ timeout: 60000 })` داره. توضیح ابزار به ایجنت‌ها می‌گه `timeout` رو برای سرور‌های توسعه و دستورات دیگه‌ای که منظورت اجراشون ادامه‌یافتنه حذف کنن.
+
+برای API کامل `SandboxProcessManager`، از جمله اسپاون برنامه‌نویسی پروسه، خروجی و ورودی استاندارد، [رفرنس `SandboxProcessManager`](/reference/workspace/process-manager) رو ببین.
+
+## لایف‌سایکل و پایداری
+
+کی سندباکس رو به اشتراک می‌ذاره بستگی داره کجا پیکربندیش کنی و آیا ریسولور استفاده می‌کنی یا نه:
+
+| پیکربندی | کی سندباکس رو به اشتراک می‌ذاره |
+| - | - |
+| پیکربندی سطح Mastra | ایجنت‌هایی که کانفیگ رو از نمونهٔ [`Mastra`](/reference/configuration) به ارث می‌برن همون سندباکس رو استفاده می‌کنن. |
+| پیکربندی سطح ایجنت | هر ریکوئستی که توسط اون نمونهٔ ایجنت هندل می‌شه همون سندباکس رو استفاده می‌کنه. |
+| ریسولور اسکوپ‌ریسورس | ریسولور یه سندباکس برای هر آیدی resource کش می‌کنه. |
+| ریسولور اسکوپ‌ترد | ترد حافظه سندباکسش رو در ریکوئست‌ها توی اون ترد نگه می‌داره. |
+
+سندباکس استاتیک خودکار به resource یا ترد حافظهٔ فعلی اسکوپ نمی‌شه. برای اسکوپ resource یا ترد، از ریسولور استفاده کن و `sandboxCacheKey` رو روی آیدی متناظر ست کن. [سندباکس‌ها به‌ازای هر کاربر یا ترد](#سندباکسها-بهازای-هر-کاربر-یا-ترد) رو ببین.
+
+### شروع
+
+محیط‌های سندباکس استاتیک معمولاً وقتی اولین دستور اجرا می‌شه شروع می‌شن، پس بیشتر اپلیکیشن‌ها نیازی ندارن صریح اینیشالایزشون کنن. فقط وقتی می‌خوای سندباکس استاتیک رو شروع کنی و مانت‌هاش رو قبل از سرو ریکوئست‌ها آماده کنی، حین استارتاپ اپلیکیشن `workspace.init()` رو صدا بزن. این وقتی مفیده که خطا‌های کردنشال، شبکه یا پروایدر نیاز دارن حین استارتاپ سطحی بشن به‌جای روی اولین دستور.
+
+`workspace.init()` سندباکس‌های پشت‌ریسولور رو شروع نمی‌کنه چون سندباکسی تا وقتی ریکوئست اجرا بشه انتخاب نمی‌شه. ریسولور باید سندباکسی برگردونه که از قبل شروع شده یا می‌تونه خودش روی اولین استفاده شروع بشه.
+
+### هوک‌ها
+
+از `onStart`، ‏`onStop` و `onDestroy` استفاده کن تا کد اپلیکیشن رو حین ترنزیشن‌های lifecycle اجرا کنی. هوک‌ها نمونهٔ زندهٔ سندباکس رو دریافت می‌کنن:
+
+```typescript
+const sandbox = new LocalSandbox({
+  workingDirectory: './workspace',
+  onStart: ({ sandbox }) => console.log(`Started ${sandbox.id}`),
+  onStop: ({ sandbox }) => console.log(`Stopping ${sandbox.id}`),
+  onDestroy: ({ sandbox }) => console.log(`Destroying ${sandbox.id}`),
+})
+```
+
+`onStart` بعد از شروع سندباکس اجرا می‌شه. ‏`onStop` و `onDestroy` قبل از عملیات متناظرشون اجرا می‌شن.
+
+### پاک‌سازی
+
+وقتی سندباکس رو مستقیم پیکربندی می‌کنی به‌جای استفاده از ریسولور، Mastra مالکش می‌شه. ‏`mastra dev` و سرور تولیدشدهٔ Mastra سیگنال‌های خاموشی رو هندل می‌کنن و منابع رجیسترشده رو خودکار نابود می‌کنن. اگه Mastra رو توی سرور یا پروسهٔ سفارشی امبد می‌کنی، از هوک خاموشی‌ش `mastra.shutdown()` رو صدا بزن. برای استفادهٔ مستقل، مستقیم `workspace.destroy()` رو صدا بزن.
+
+بک‌اند تصمیم می‌گیره `stop()` و `destroy()` چی بکنن. مثلاً، توقف ممکنه کامپیوت رو خاموش کنه در حالی که محیطی رو حفظ می‌کنه که می‌تونه ری‌استارت بشه، در حالی که نابودی ممکنه محیط و فایل‌های زودگذرش رو حذف کنه. قبل از تکیه روی هرکدوم از رفتار‌ها بک‌اند انتخاب‌شده رو چک کن.
+
+سندباکس‌هایی که ریسولور برمی‌گردونه مال اپلیکیشن‌تن. ‏`workspace.destroy()` و `mastra.shutdown()` رفرنس‌های کش‌شده رو پاک می‌کنن ولی سندباکس‌های resolve‌شده رو نابود نمی‌کنن. کد lifecycle اپلیکیشن باید ترکشون رو نگه داره، وقتی کاربر، ترد یا سشنش تموم بشه `destroy()` صدا بزنه، بعد `workspace.clearSandboxCache(cacheKey)` رو صدا بزنه. این جلوی ادامهٔ کامپیوت استفاده‌نشده و دوباره‌استفادهٔ ریکوئست‌های دیرتر از سندباکس کهنه رو می‌گیره.
+
+### ریکاوری سندباکسی که پاسخ دادن رو متوقف کرده
+
+گاهی محیطی هنگ می‌کنه. بک‌اند هنوز گزارش می‌ده در حال اجراست، ولی دستورات تایم‌اوت می‌شن، اغلب بعد از بیلد‌ها یا تست‌های سنگین. وقتی سندباکس `restart()` رو پیاده می‌کنه، ورک‌اسپیس ابزار `mastra_workspace_restart_sandbox` رو به ایجنت می‌ده تا بتونه محیط رو خودش ریکاور کنه.
+
+ابزار `restart()` سندباکس رو صدا می‌زنه، که محیط رو ری‌بوت می‌کنه. فایل‌های روی دیسک نگه داشته می‌شن و پروسه‌های در حال اجرا متوقف می‌شن. بک‌اندهایی که نمی‌تونن ری‌بوت کنن `restart()` رو پیاده نمی‌کنن و ابزار براشون پیشنهاد نمی‌شه.
+
+وقتی ایجنت `recreate: true` می‌ده، ابزار به‌جاش [`_reset()`](/reference/workspace/sandbox#_resetoptions) سندباکس رو صدا می‌زنه. اون محیط رو نابود می‌کنه و ورک‌اسپیس رو قابل‌استفاده می‌ذاره. دستور بعدی تازه‌ای شروع می‌کنه. هرچیزی که جای دیگه‌ای ذخیره نشده گم می‌شه. ابزار همچنین وقتی ری‌استارت محیط رو از قبل رفته پیدا کنه محیط رو بازسازی می‌کنه.
+
+ابزار رو خاموش کن، یا از شخص بخواه بازسازی‌ها رو تأیید کنه، از طریق کانفیگ ابزار‌های ورک‌اسپیس:
+
+```typescript
+import { Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox,
+  tools: {
+    [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: {
+      requireApproval: ({ args }) => args.recreate === true,
+    },
+  },
+})
+```
+
+برای وایرکردن ابزار خودت، مثلاً برای اجرای ریکاوری خودت، از `createRestartSandboxTool()` استفاده کن و کپی ورک‌اسپیس رو خاموش کن:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { createRestartSandboxTool } from '@mastra/core/workspace'
+
+const agent = new Agent({
+  id: 'coder',
+  name: 'Coder',
+  instructions: 'You write and run code.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  workspace,
+  tools: { restart_sandbox: createRestartSandboxTool() },
+})
+```
+
+`createRestartSandboxTool()` این آپشن‌ها رو قبول می‌کنه:
+
+- `restart` و `reset`: ریکاوری خودت رو اجرا کن، مثلاً پاک‌کردن stateای که دربارهٔ سندباکس نگه می‌داری. هرکدوم `reason` ایجنت و کانتکست اجرای ابزار رو دریافت می‌کنن. `reset` باید روی `_reset()` سندباکسی که اجرا داره تموم بشه.
+- `requireApproval`: از شخص بخواه فراخوانی رو تأیید کنه، مثل هر ابزار دیگه‌ای. `({ recreate }) => recreate === true` بده تا فقط بازسازی‌ها تأیید بشن.
+- `id`: اسم ابزار رو عوض کن.
+
+`createRecreateSandboxTool()` هنوز در دسترسه وقتی فقط می‌خوای محیط رو جایگزین کنی.
+
+### پایداری
+
+پایداری مخصوص بک‌انده. فایل‌ها و پروسه‌ها تضمین نیستن وقتی سندباکس متوقف بشه یا اپلیکیشن ری‌استارت بشه جون سالم به در ببرن. تایم‌اوت idle هم ممکنه دورشون بندازه. بعضی بک‌اند‌ها با آیدی سندباکس دوباره وصل می‌شن یا اسنپ‌شات‌ها و والیوم‌ها رو حفظ می‌کنن. بقیه محیط تازه می‌سازن.
+
+هر سندباکس یه `id` داره، ولی آیدی تضمین پایداری بین‌بک‌اندی نیست. قبل از تکیه روی reconnect یا state پایدار، رفرنس بک‌اند انتخاب‌شده رو بخون.
+
+## ایمنی شبکه و کردنشال
+
+Mastra یه پالیسی شبکهٔ واحد تعریف نمی‌کنه که روی هر بک‌اند سندباکس اعمال بشه. پیش‌فرض‌ها و کنترل‌های پشتیبانی‌شده متفاوت‌ان، پس قبل از اجرای کد نامطمئن بک‌اند انتخاب‌شده رو چک کن. برای ورک‌لود‌های حساس یا پروداکشن، ترجیح بده دسترسی خروجی رو بلاک کنی یا فقط مقصدهایی رو اجازه بدی که تسک نیاز داره. اون پالیسی رو وقتی سندباکس رو می‌سازی اعمال کن تا قبل از اجرای دستورات اثر بذاره.
+
+اگه ایجنت وب‌سروری داخل سندباکس ریموت شروع کنه، اون سرور اول روی پورتی داخل سندباکس گوش می‌ده. بک‌اندهایی که از اکسپوز پورت پشتیبانی می‌کنن `sandbox.networking.getPortUrl()` رو پیاده می‌کنن تا URL‌ای برگردونن که می‌تونی برای پیش‌نمایش یا تست سرور از بیرون سندباکس استفاده کنی:
+
+```typescript
+const url = await sandbox.networking?.getPortUrl(8000)
+```
+
+بسته به کنترل‌های دسترسی بک‌اند، URL ممکنه سرویس رو برای دیگران دسترس‌پذیر کنه. این اکسپوژر ورودی از دسترسی خروجی سندباکس جداست. ‏`LocalSandbox` با ایزولاسیون نیتیو پیش‌فرض دسترسی شبکه رو بلاک می‌کنه مگر اینکه `allowNetwork` فعال باشه. بدون ایزولاسیون نیتیو، دستورات لوکال از شبکهٔ هاست استفاده می‌کنن.
+
+مثلاً، `DaytonaSandbox` دسترسی خروجی رو مجاز می‌کنه مگر اینکه محدودیتی پیکربندی کنی. وقتی تسک فقط نیاز به سرویس‌های خاص داره `networkBlockAll` رو با لیست مجاز دامنه ست کن:
+
+```typescript
+import { DaytonaSandbox } from '@mastra/daytona'
+
+const sandbox = new DaytonaSandbox({
+  networkBlockAll: true,
+  domainAllowList: 'registry.npmjs.org,api.github.com',
+})
+```
+
+Daytona این تنظیمات رو وقتی سندباکس رو می‌سازه اعمال می‌کنه. همچنین از قوانین CIDR از طریق `networkAllowList` پشتیبانی می‌کنه. برای جزئیات کامل پیکربندی [صفحهٔ یکپارچگی Daytona](/integrations/sandboxes/daytona) رو ببین.
+
+متغیر‌های محیطی پاس‌داده‌شده به سندباکس یا دستور برای کد اجراشونده اون‌جا در دسترسن. Mastra بروکر کردنشال خنثی‌بک‌اندی فراهم نمی‌کنه که سکرت‌ها رو بیرون از سندباکس نگه داره در حالی که ریکوئست‌هاش رو مجاز می‌کنه. فقط کردنشال‌هایی رو به دستور بده که نیاز داره، اسکوپ‌شده به تسک. راهنمای مدیریت سکرت بک‌اند انتخاب‌شده رو دنبال کن.
+
+مثلاً، توکن فقط‌خواندنی رو به دستوری بده که نیازش داره به‌جای پیکربندی‌ش برای هر دستور توی سندباکس:
+
+```typescript
+await sandbox.executeCommand('node', ['scripts/download-reports.js'], {
+  env: {
+    REPORTS_READ_TOKEN: process.env.REPORTS_READ_TOKEN,
+  },
+})
+```
+
+## مرتبط
+
+- [رفرنس `SandboxProcessManager`](/reference/workspace/process-manager)
+- [اینترفیس پروایدر سندباکس](/reference/workspace/sandbox)
+- [فایل‌سیستم](/mastra/sandbox/filesystem)
+- [Mastra Factory](https://factory.mastra.ai)

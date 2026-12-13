@@ -1,0 +1,147 @@
+---
+title: ورک‌فلو‌های داینامیک — Dynamic Workflows
+description: ورک‌فلو‌های Mastra رو از تعریف‌های JSON بساز، پایدار کن، آپدیت کن و اجرا کن، در حالی که وابستگی‌ها رو رجیستر می‌کنی و تعریف‌ها رو با API مدیریت می‌کنی.
+---
+
+> **بتا:** تا وقتی API پایدار بشه، تغییرات شکننده ممکنه بدون بامپ نسخهٔ ماژور اتفاق بیفتن.
+
+ورک‌فلو‌های داینامیک (Dynamic Workflows) تعریف‌های ورک‌فلوی هستن که به‌صورت داده بیان می‌شن نه کد. یه تعریف یه سند JSON هست که اسکیما‌ها و گراف استپ‌های ورک‌فلو رو توصیف می‌کنه. Mastra تعریف رو اعتبارسنجی می‌کنه و به‌عنوان یه ورک‌فلوی قابل‌اجرا رجیسترش می‌کنه، بعد توی استوریج پایدارش می‌کنه تا از ری‌استارت پروسه جون سالم به در ببره.
+
+چون یه تعریف شامل هیچ کلژر JavaScript نیست، هرچیزی که JSON تولید می‌کنه می‌تونه یه ورک‌فلو بنویسه. منابع شامل یه کلاینت HTTP یا LLM هستن. یه ادیتور ویژوال یا ابزار خودت هم می‌تونه تعریف رو تولید کنه. بعد از رجیسترشدن، یه ورک‌فلوی داینامیک از همون API اجرا می‌شه که ورک‌فلوی تعریف‌شده با کد استفاده می‌کنه.
+
+## کی از ورک‌فلو‌های داینامیک استفاده کنیم
+
+وقتی کاربر‌ها، ایجنت‌ها، ادیتور‌های ویژوال یا سیستم‌های بیرونی نیاز دارن بدون تغییر کد اپلیکیشن یا دوباره دیپلوی‌کردن ورک‌فلو بسازن از ورک‌فلو‌های داینامیک استفاده کن.
+
+وقتی ورک‌فلو متعلق به سورس اپلیکیشنته یا به تابع‌های سفارشی استپ نیاز داره، با [`createWorkflow()`](/mastra/workflows) تعریف‌کردن ورک‌فلو‌ها رو نگه دار. ورک‌فلو‌های داینامیک می‌تونن ایجنت‌ها، ابزار‌ها و ورک‌فلوهایی رو صدا بزنن که از قبل روی نمونهٔ `Mastra` رجیستر شدن.
+
+## شروع سریع
+
+مثال زیر یه ابزار رجیستر می‌کنه و از یه ورک‌فلوی داینامیک فراخوانی‌ش می‌کنه. بعد ورک‌فلو رو اجرا می‌کنه. `LibSQLStore` تعریف رو توی `mastra.db` پایدار می‌کنه، پس Mastra می‌تونه بعد از ری‌استارت بازیابیش کنه.
+
+```typescript title="src/dynamic-workflow.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { createTool } from '@mastra/core/tools'
+import { LibSQLStore } from '@mastra/libsql'
+import { z } from 'zod'
+
+const greetingTool = createTool({
+  id: 'create-greeting',
+  description: 'Create a greeting for a name',
+  inputSchema: z.object({
+    name: z.string(),
+  }),
+  outputSchema: z.object({
+    message: z.string(),
+  }),
+  execute: async ({ name }) => ({
+    message: `Hello, ${name}!`,
+  }),
+})
+
+const mastra = new Mastra({
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db',
+  }),
+  tools: { 'create-greeting': greetingTool },
+})
+
+await mastra.addDynamicWorkflow({
+  id: 'greeting-workflow',
+  description: 'Create a greeting for the supplied name',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string' },
+    },
+    required: ['name'],
+  },
+  outputSchema: {
+    type: 'object',
+    properties: {
+      message: { type: 'string' },
+    },
+    required: ['message'],
+  },
+  graph: [
+    {
+      type: 'tool',
+      id: 'greet',
+      toolId: 'create-greeting',
+    },
+  ],
+})
+
+const workflow = mastra.getWorkflow('greeting-workflow')
+const run = await workflow.createRun()
+const result = await run.start({
+  inputData: { name: 'Ada' },
+})
+
+if (result.status === 'success') {
+  console.log(result.result.message)
+}
+```
+
+ورک‌فلو `Hello, Ada!` رو چاپ می‌کنه. صدازدن [`addDynamicWorkflow()`](/reference/core/addDynamicWorkflow) تعریف رو قبل از اینکه استوریج یا رجیستری زندهٔ ورک‌فلو رو تغییر بده اعتبارسنجی می‌کنه.
+
+تعریف از JSON Schema استفاده می‌کنه چون باید از یه راندتریپ JSON جون سالم به در ببره. `graph` توصیف می‌کنه کدوم کامپوننت‌های رجیسترشده فراخوانی بشن و داده چطور بین‌شون حرکت کنه. برای همهٔ فیلد‌ها و ورودی‌های گراف، [رفرنس تعریف ورک‌فلوی داینامیک](/reference/workflows/dynamic-workflow-definition) رو ببین.
+
+## تعریف‌ها رو بساز و آپدیت کن
+
+یه تعریف می‌تونه از هر منبعی بیاد که JSON تولید می‌کنه. مثلاً یه روت API می‌تونه یه تعریف ساخته‌شده توسط یه ادیتور ویژوال رو قبول کنه و مستقیم رجیسترش کنه:
+
+```typescript
+const definition = await request.json()
+await mastra.addDynamicWorkflow(definition)
+```
+
+### اول وابستگی‌ها رو رجیستر کن
+
+قبل از اضافه‌کردن ورک‌فلوی داینامیک، کامپوننت‌های رفرنس‌شده رو روی همون نمونهٔ `Mastra` رجیستر کن. ورودی‌های ایجنت و ورک‌فلوی تودرتو از آیدی‌های ذاتی خودشون استفاده می‌کنن. یه ورودی ابزار از کلیدش از آبجکت `tools` در `Mastra` استفاده می‌کنه. شروع سریع ابزار رو زیر `create-greeting` رجیستر می‌کنه قبل از رفرنس‌دادن اون کلید با `toolId`.
+
+وقتی خروجی یه استپ با ورودی استپ بعدی مچ نمی‌شه از یه ورودی `mapping` استفاده کن. ورودی‌های مپینگ می‌تونن داده رو از ورودی ورک‌فلو و نتیجه‌های استپ قبلی، به‌علاوهٔ state ورک‌فلو و کانتکست ریکوئست بخونن. [رفرنس تعریف](/reference/workflows/dynamic-workflow-definition#mapping-steps) دیسکریپتور‌های مپینگ پشتیبانی‌شده رو لیست می‌کنه.
+
+### یه ورک‌فلو رو جایگزین کن
+
+یه تعریف تازه با همون `id` اضافه کن تا تعریف پایدارشده و رجیستری زنده جایگزین بشن:
+
+```typescript
+await mastra.addDynamicWorkflow(updatedDefinition)
+```
+
+اجرا‌های تازه از گراف آپدیت‌شده استفاده می‌کنن. اجرا‌هایی که از قبل شروع شدن با گراف اصلی خودشون ادامه پیدا می‌کنن.
+
+### ورک‌فلو‌های تودرتو رو با هم اضافه کن
+
+وقتی یه ورک‌فلوی روت به ورک‌فلو‌های کمکی رفرنس می‌ده که هنوز رجیستر نشدن، کل ست رو با [`addDynamicWorkflows()`](/reference/core/addDynamicWorkflows) اضافه کن:
+
+```typescript
+await mastra.addDynamicWorkflows([rootDefinition, helperDefinition])
+```
+
+Mastra باندل رو به‌صورت یه واحد اعتبارسنجی می‌کنه و ترتیب رجیستر رو از وابستگی‌ها تعیین می‌کنه. اگه اعتبارسنجی فیل بشه، هیچ‌کدوم از تعریف‌ها رجیستر نمی‌شن.
+
+### تعریف‌ها رو روی HTTP مدیریت کن
+
+اپلیکیشن‌ها برای مدیریت ورک‌فلو‌های داینامیک نیازی به دسترسی مستقیم به نمونهٔ `Mastra` ندارن. از یکی از این اینترفیس‌ها استفاده کن:
+
+- [API ورک‌فلو‌های کلاینت SDK](/reference/client-js/workflows): از یه کلاینت JavaScript یا TypeScript، `upsertDynamicWorkflow()` رو صدا بزن.
+- [روت‌های سرور](/reference/server/routes): تعریف‌ها رو به `POST /api/stored/workflows` بفرست.
+
+روی سرور‌های احرازشده، مدیریت ورک‌فلوی داینامیک نیاز به مجوز‌های `stored-workflows:read` و `stored-workflows:write` داره. اجرای ورک‌فلوی رجیسترشده نیاز به `workflows:execute` داره.
+
+### تعریف‌ها رو پایدار کن
+
+تعریف‌های ذخیره‌شده از دامنهٔ استوریج `workflowDefinitions` استفاده می‌کنن. موقع استارتاپ، Mastra تعریف‌های فعال رو از استوریج لود می‌کنه و توی ترتیب وابستگی رجیسترشون می‌کنه.
+
+بدون آداپتور استوریجی که این دامنه رو پشتیبانی کنه، `addDynamicWorkflow()` هنوز ورک‌فلو رو توی حافظه رجیستر می‌کنه، ولی تعریف وقتی پروسه ری‌استارت بشه از دست می‌ره. برای پشتیبانی آداپتور‌ها [رفرنس استوریج](/mastra/storage) رو ببین.
+
+## مرتبط
+
+- [تعریف ورک‌فلوی داینامیک](/reference/workflows/dynamic-workflow-definition)
+- [`Mastra.addDynamicWorkflow()`](/reference/core/addDynamicWorkflow)
+- [`Mastra.addDynamicWorkflows()`](/reference/core/addDynamicWorkflows)
+- [API ورک‌فلو‌های کلاینت SDK](/reference/client-js/workflows)
+- [روت‌های سرور](/reference/server/routes)

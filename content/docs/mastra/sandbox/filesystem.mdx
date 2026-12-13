@@ -1,0 +1,255 @@
+---
+title: فایل‌سیستم — Filesystem
+description: به ایجنت‌های Mastra دسترسی فایل‌سیستم لوکال یا ریموت بده، استوریج پایدار و مانت‌ها رو پیکربندی کن و با ابزار‌های ورک‌اسپیس با فایل‌ها کار کن.
+---
+
+فایل‌سیستم به ایجنت ابزارهایی برای خواندن، نوشتن، لیست‌کردن و [جست‌وجوی](/mastra/sandbox/search) فایل‌ها می‌ده. ازش به‌عنوان بیس دانش استفاده کن یا فایل‌ها رو بین اجرا‌های زودگذر سندباکس پایدار نگه دار.
+
+فایل‌ها رو به دو روش پیکربندی می‌کنی:
+
+- [دسترسی مستقیم فایل‌سیستم](#دسترسی-مستقیم-فایل‌سیستم) با `filesystem` و یه پروایدر فایل‌سیستم یا یه [`CompositeFilesystem`](#ترکیب-دستی) که خودت می‌سازی.
+- [مانت‌ها](#مانت‌ها) با `mounts` یه `CompositeFilesystem` از پروایدر‌های پیش‌وند‌دار با مسیر می‌سازه. وقتی سندباکس استاتیک و پروایدر فایل‌سیستم از مانتینگ پشتیبانی کنن، Mastra پروایدر رو خودکار در مسیر پیکربندی‌شده مانت می‌کنه. مانت‌های سندباکس ریموت معمولاً از Filesystem in Userspace ‏(FUSE) استفاده می‌کنن.
+
+فقط `filesystem` یا فقط `mounts` رو پیکربندی کن، نه هر دو رو. پیکربندی هر دو یه `WorkspaceError` با کد `INVALID_CONFIG` پرتاب می‌کنه.
+
+هر دو کانفیگ به ایجنت ابزار‌های فایل می‌دن. دستور‌های سندباکس فقط وقتی می‌تونن پروایدر رو ببینن که سندباکس بتونه موفق مانتش کنه.
+
+پیکربندی فایل‌سیستم این ابزار‌ها رو به ایجنت می‌ده:
+
+| ابزار | چی کار می‌کنه |
+| - | - |
+| `mastra_workspace_read_file` | همه یا بخشی از یه فایل رو می‌خونه. |
+| `mastra_workspace_write_file` | فایل می‌سازه یا بازنویسی می‌کنه. |
+| `mastra_workspace_edit_file` | متن مچ‌شونده رو توی فایل موجود جایگزین می‌کنه. |
+| `mastra_workspace_list_files` | فایل‌ها و دایرکتوری‌ها رو لیست می‌کنه. |
+| `mastra_workspace_delete` | فایل یا دایرکتوری رو حذف می‌کنه. |
+| `mastra_workspace_file_stat` | متادیتای فایل یا دایرکتوری رو برمی‌گردونه. |
+| `mastra_workspace_mkdir` | دایرکتوری و هر دایرکتوری والدِ گمشده رو می‌سازه. |
+| `mastra_workspace_grep` | محتوای فایل‌ها رو با ریگکس جست‌وجو می‌کنه. |
+| `mastra_workspace_ast_edit` | ادیت‌های ساختاری کد اعمال می‌کنه. وقتی `@ast-grep/napi` نصب باشه در دسترسه. |
+| `mastra_workspace_apply_patch` | چند فایل رو توی یه فراخوانی می‌سازه، آپدیت، جابه‌جا و حذف می‌کنه. پیش‌فرض خاموشه. |
+
+ابزار `apply_patch` آپت‌این‌یه. با ورودی خودش توی `tools` روشنش کن. ست‌کردن `tools.enabled` سطح بالا روشنش نمی‌کنه. ابزار قبل از نوشتن هر فایلی همهٔ تغییر‌های پچ رو چک می‌کنه:
+
+```typescript title="src/mastra/workspaces/index.ts"
+import { Workspace, LocalFilesystem, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+export const workspace = new Workspace({
+  filesystem: new LocalFilesystem({ basePath: './workspace' }),
+  tools: {
+    [WORKSPACE_TOOLS.FILESYSTEM.APPLY_PATCH]: { enabled: true },
+  },
+})
+```
+
+## فایل‌سیستم‌های پشتیبانی‌شده
+
+### `LocalFilesystem`
+
+[`LocalFilesystem`](/reference/workspace/local-filesystem) به دایرکتوری‌ای روی همون ماشین اپلیکیشن Mastra‌ت وصل می‌شه. برای توسعهٔ لوکال یا فایل‌هایی استفاده‌ش کن که از قبل روی هاست اپلیکیشن زندگی می‌کنن.
+
+### فایل‌سیستم‌های دیگه
+
+وقتی فایل‌ها بیرون هاست اپلیکیشن زندگی می‌کنن یا از قبل توی سرویس بیرونی وجود دارن از پروایدر دیگه‌ای استفاده کن:
+
+- [Mastra Platform](/reference/workspace/platform-filesystem)
+
+هر پروایدر از طریق `filesystem` ابزار‌های فایل رو پشتیبانی می‌کنه. مانتینگ سندباکس به هر دوِ پروایدر فایل‌سیستم و بک‌اند سندباکس وابسته‌ست.
+
+## دسترسی مستقیم فایل‌سیستم
+
+وقتی ایجنت باید از طریق ابزار‌های فایل به پروایدر دسترسی داشته باشه از `filesystem` استفاده کن. اون همچنین می‌تونه ریسولور یا `CompositeFilesystem` ساخته‌شده به‌صورت دستی قبول کنه.
+
+به ایجنت ابزار‌های فایل برای بیس دانش لوکال بده:
+
+```typescript
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({
+    basePath: './knowledge-base',
+  }),
+})
+```
+
+ایجنت ابزارهایی مثل `mastra_workspace_read_file`، ‏`mastra_workspace_write_file`، ‏`mastra_workspace_list_files` و `mastra_workspace_grep` می‌گیره. مسیر‌ها زیر `./knowledge-base` resolve می‌شن و نیازی به سندباکس یا ابزار دستور نیست.
+
+[جست‌وجو](/mastra/sandbox/search) رو ببین تا فایل‌ها رو برای بازیابی کلیدواژه یا معنایی ایندکس کنی. برای هر ابزار تولیدشده و پالیسی‌هاشون [رفرنس ابزار‌های فایل‌سیستم](/reference/workspace/workspace-class#filesystem-tools) رو ببین.
+
+## مانت‌ها
+
+وقتی برنامه‌های داخل سندباکس نیاز دارن با مسیر به فایل‌های پایدار دسترسی داشته باشن از `mounts` استفاده کن. وقتی سندباکس و پروایدر فایل‌سیستم پشتیبانی کنن Mastra مانت رو خودکار می‌سازه. ایجنت هنوز ابزار‌های فایل می‌گیره، در حالی که ابزار‌های دستور می‌تونن دستورهایی مثل `ls`، ‏`cat` یا `python` رو روی همون فایل‌ها اجرا کنن.
+
+مثلاً، باکت S3 رو در `/workspace` داخل سندباکس Daytona مانت کن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { Workspace } from '@mastra/core/workspace'
+import { DaytonaSandbox } from '@mastra/daytona'
+import { S3Filesystem } from '@mastra/s3'
+
+const workspace = new Workspace({
+  mounts: {
+    '/workspace': new S3Filesystem({
+      bucket: process.env.S3_BUCKET!,
+      region: 'us-east-1',
+    }),
+  },
+  sandbox: new DaytonaSandbox(),
+})
+
+export const mastra = new Mastra({ workspace })
+```
+
+### استفاده از مانت‌ها
+
+فایل‌هایی که از قبل از طریق پروایدر در دسترسن زیر `/workspace` ظاهر می‌شن. ایجنت می‌تونه `read_file('/workspace/report.md')` رو صدا بزنه یا `cat /workspace/report.md` رو اجرا کنه. فایل‌های نوشته‌شده از هر اینترفیس توسط پروایدر ذخیره می‌شن و بعد از توقف سندباکس در دسترس می‌مونن.
+
+بدون مانت، ایجنت هنوز می‌تونه ابزار‌های فایل رو با دستور‌های سندباکس ترکیب کنه با پاس‌دادن محتوای فایل بین فراخوانی‌ها. این برای فایل‌های متنی انتخاب‌شده کار می‌کنه. مانت‌ها وقتی بهترن که برنامه‌ها انتظار درخت دایرکتوری دارن یا نیاز به پردازش فایل‌های بزرگ یا باینری دارن.
+
+> **هشدار:** پالیسی‌های ابزار فایل و ابزار دستور مستقل‌ان. نیاز به تأیید برای `write_file`، مثلاً، جلوی استفادهٔ ایجنت از `execute_command` برای نوشتن همون مسیر مانت‌شده رو نمی‌گیره. اگه فایل‌ها باید فقط از طریق ابزار‌های فایل در دسترس باشن، ابزار‌های دستور سندباکس رو خاموش کن.
+
+### مسیر‌ها
+
+مسیر مانت، مسیریه که به ابزار‌های فایل و بعد از مانت موفق سندباکس به دستور‌ها اکسپوز می‌شه. پروایدر زیرین ممکنه اون فایل‌ها رو جای دیگه‌ای ذخیره کنه.
+
+برای پروایدر ریموت مانت‌شده در `/workspace`:
+
+- ابزار‌های فایل از مسیرهایی مثل `/workspace/report.md` استفاده می‌کنن.
+- دستور‌های سندباکس ریموت همون مسیر رو استفاده می‌کنن.
+- پروایدر مسیر رو به باکت، پیش‌وند یا دایرکتوری ریموت پیکربندی‌شده‌اش مپ می‌کنه.
+
+`LocalSandbox` به‌جاش داخل `workingDirectory` خودش سیم‌لینک می‌سازه. مانت `/workspace` روی هاست به `<workingDirectory>/workspace` تبدیل می‌شه و معمولاً دستور‌ها با `workspace` صداش می‌زننش.
+
+## فایل‌سیستم ترکیبی
+
+آپشن `mounts` یه `CompositeFilesystem` می‌سازه. این روتر مسیر TypeScript چند پروایدر رو به‌صورت یه درخت مجازی واحد نشون می‌ده.
+
+### چند فایل‌سیستم
+
+هر پروایدر رو زیر مسیر مانت خودش پیکربندی کن:
+
+```typescript
+import { Workspace } from '@mastra/core/workspace'
+import { E2BSandbox } from '@mastra/e2b'
+import { GCSFilesystem } from '@mastra/gcs'
+import { S3Filesystem } from '@mastra/s3'
+
+const workspace = new Workspace({
+  mounts: {
+    '/data': new S3Filesystem({
+      bucket: 'agent-data',
+      region: 'us-east-1',
+    }),
+    '/reports': new GCSFilesystem({
+      bucket: 'agent-reports',
+    }),
+  },
+  sandbox: new E2BSandbox({ id: 'analysis-sandbox' }),
+})
+```
+
+با این کانفیگ:
+
+- `list_files('/')` دایرکتوری‌های مجازی `data` و `reports` رو برمی‌گردونه.
+- `read_file('/data/input.csv')` به پروایدر S3 روت می‌شه.
+- `write_file('/reports/summary.md')` به پروایدر Google Cloud Storage روت می‌شه.
+- دستور‌های سندباکس وقتی هر مانت سندباکس موفق بشه همون مسیر‌ها رو استفاده می‌کنن.
+
+کامپوزیت پیش‌وند مانت رو حذف می‌کنه قبل از دادن مسیر باقی‌مونده به پروایدرش. مسیر‌های مانت نمی‌تونن تودرتو بشن، پس همون کامپوزیت نمی‌تونه هم `/data` و هم `/data/archive` رو داشته باشه.
+
+### بدون سندباکس
+
+می‌تونی `mounts` رو بدون سندباکس پیکربندی کنی. Mastra هنوز `CompositeFilesystem` رو می‌سازه و همهٔ ابزار‌های فایل با مسیر‌های پیش‌وند‌دار مانت کار می‌کنن. چون سندباکسی پیکربندی نشده، ایجنت ابزار دستور یا پروسه نمی‌گیره.
+
+### ترکیب دستی
+
+همچنین می‌تونی خودت `CompositeFilesystem` بسازی و از طریق `filesystem` برای روتینگ مسیر بدون وایرینگ خودکار مانت سندباکس بدیش:
+
+```typescript
+import { CompositeFilesystem, LocalFilesystem, Workspace } from '@mastra/core/workspace'
+import { S3Filesystem } from '@mastra/s3'
+
+const filesystem = new CompositeFilesystem({
+  mounts: {
+    '/local': new LocalFilesystem({ basePath: './data' }),
+    '/archive': new S3Filesystem({
+      bucket: 'agent-archive',
+      region: 'us-east-1',
+    }),
+  },
+})
+
+const workspace = new Workspace({ filesystem })
+```
+
+وقتی بخش دیگه‌ای از اپلیکیشن‌ت نیاز داره کامپوزیت رو به‌عنوان پروایدر فایل‌سیستم داشته باشه از ترکیب دستی استفاده کن. برای مانتینگ معمول سندباکس، آپشن `mounts` همون ستاپ روتینگ رو با کانفیگ کمتر انجام می‌ده.
+
+## دردسترس‌بودن مانت
+
+ابزار‌های فایل و روتینگ کامپوزیت بدون مانت سندباکس کار می‌کنن. وقتی سندباکس ریموت و پروایدر فایل‌سیستم از مانتینگ پشتیبانی کنن، `mounts` خودکار از FUSE استفاده می‌کنه تا فایل‌ها رو برای دستور‌ها قابل‌مشاهده کنه. `LocalSandbox` به‌جاش از سیم‌لینک استفاده می‌کنه.
+
+مانتینگ داخلی سندباکس الان شامل این‌هاست:
+
+| بک‌اند سندباکس | پروایدر‌های فایل‌سیستم |
+| - | - |
+| `LocalSandbox` | `LocalFilesystem` |
+| E2B | Amazon S3، Google Cloud Storage، Azure Blob Storage |
+| Daytona | Amazon S3، Google Cloud Storage، Azure Blob Storage |
+| Blaxel | Amazon S3، Google Cloud Storage |
+
+مانت‌های ریموت ممکنه نیاز به `s3fs`، ‏`gcsfuse` یا `blobfuse2` داخل سندباکس داشته باشن. بعضی بک‌اند‌ها نرم‌افزار گمشده رو حین استارتاپ نصب می‌کنن، که می‌تونه نیاز به دسترسی شبکه و زمان استارتاپ اضافه داشته باشه. ترکیب‌های دیگه نیاز به هوک [`onMount`](/reference/workspace/workspace-class#constructor-parameters) یا ستاپ مخصوص پروایدر دارن.
+
+اگه مانت سندباکس در دسترس نباشه یا فیل بشه، ورک‌اسپیس قابل‌استفاده می‌مونه. ابزار‌های فایل از طریق SDK پروایدر بهش دسترسی ادامه می‌دن، ولی دستور‌ها نمی‌تونن اون مسیر رو ببینن. Mastra این پروایدر‌ها رو به ایجنت به‌صورت در دسترس فقط از طریق ابزار‌های فایل توصیف می‌کنه.
+
+## فایل‌سیستم‌ها به‌ازای هر کاربر یا ترد
+
+آپشن `filesystem` وقتی استوریج باید به‌ازای ریکوئست، کاربر، نقش یا تننت فرق کنه ریسولور قبول می‌کنه:
+
+```typescript
+const workspace = new Workspace({
+  filesystem: ({ requestContext }) => {
+    const userId = requestContext.get('user-id') as string
+
+    return new S3Filesystem({
+      bucket: process.env.S3_BUCKET!,
+      region: process.env.S3_REGION!,
+      prefix: `users/${userId}`,
+    })
+  },
+})
+```
+
+هر کاربر نمای فایل‌سیستم جدایی می‌گیره و ابزار‌های فایل پروایدر رو از کانتکست ریکوئست خودکار resolve می‌کنن.
+
+`mounts` ریسولور قبول نمی‌کنه و نمی‌تونه با ریسولور سندباکس ترکیب بشه. وقتی هر کاربر یا ترد نیاز به استوریج جدا داخل سندباکس جدا داره، پروایدر رو داخل ریسولور سندباکس بساز و مانتش کن. [سندباکس‌ها به‌ازای هر کاربر یا ترد](/mastra/sandbox#سندباکسها-بهازای-هر-کاربر-یا-ترد) رو ببین.
+
+## پالیسی‌ها و مهار
+
+از کانستانت‌های تکی زیر `WORKSPACE_TOOLS.FILESYSTEM`، مثل `WORKSPACE_TOOLS.FILESYSTEM.WRITE_FILE`، استفاده کن تا هر ابزار فایل رو پیکربندی کنی. تأیید رو گلوبال یا به‌ازای هر ابزار ست کن. خواندن-قبل‌از-نوشتن و سقف‌های خروجی رو روی ورودی‌های تکی ابزار فایل‌سیستم پیکربندی کن. [رفرنس پیکربندی ابزار فایل‌سیستم](/reference/workspace/workspace-class#filesystem-tools) رو ببین.
+
+`LocalFilesystem` پیش‌فرض دسترسی رو داخل `basePath` مهار می‌کنه. وقتی ایجنت نیاز به دایرکتوری‌های خاص بیرون اون روت داره از `allowedPaths` استفاده کن:
+
+```typescript
+const workspace = new Workspace({
+  filesystem: new LocalFilesystem({
+    basePath: './knowledge-base',
+    allowedPaths: ['../shared-policies'],
+  }),
+})
+```
+
+مهار روی عملیات‌های فایل‌سیستم اعمال می‌شه، از جمله ابزار‌های فایل و ایندکس‌کردن جست‌وجو. دستور‌های شل رو محدود نمی‌کنه.
+
+وقتی ایجنت باید بدون تغییر فایل‌ها ازشون استفاده کنه `readOnly: true` ست کن. برای پروایدر استاتیک، Mastra ابزار‌های فایل مرتبط با نوشتن رو حذف می‌کنه. وقتی `LocalFilesystem` فقط‌خواندنی داخل `LocalSandbox` با ایزولاسیون `seatbelt` یا `bwrap` مانت بشه، دستور‌ها می‌تونن مانت رو بخونن ولی روش نمی‌تونن بنویسن. بدون ایزولاسیون، `readOnly` فقط روی ابزار‌های فایل اعمال می‌شه.
+
+با ریسولور فایل‌سیستم، ابزار‌های نوشتن رجیستر می‌مونن چون پروایدر تا وقتی ریکوئست اجرا بشه شناخته‌شده نیست. پروایدر تلاش‌های نوشتن رو رانتایم رد می‌کنه.
+
+برای ورودی‌های `LocalFilesystem` توی کامپوزیت، ‏`contained: true` رو نگه دار، که پیش‌فرضه. فقط وقتی دسترسی نامحدود فایل‌سیستم هاست عمدیه `contained: false` ست کن.
+
+## مرتبط
+
+- [سندباکس‌ها](/mastra/sandbox)
+- [جست‌وجو](/mastra/sandbox/search)
+- [اینترفیس پروایدر فایل‌سیستم](/reference/workspace/filesystem)
+- [رفرنس API کانفیگ](/reference/workspace/workspace-class)

@@ -1,0 +1,397 @@
+---
+title: مدیریت خطا — Error Handling
+description: خطا‌های ورک‌فلو‌های Mastra رو با ریترای‌ها، چک استاتوس نتیجه، کال‌بک‌های lifecycle، برنچ‌های شرطی، خطا‌های استپ و مانیتورینگ توی استودیو هندل کن.
+---
+
+ورک‌فلو‌های Mastra از مدیریت خطا از طریق چک استاتوس نتیجه بعد از اجرا، پالیسی‌های ریترای برای خطا‌های گذرا و کال‌بک‌های lifecycle برای لاگ متمرکز خطا یا هشدار پشتیبانی می‌کنن.
+
+## هندل‌کردن نتیجه‌های ورک‌فلو
+
+وقتی ورک‌فلو اجرا می‌کنی، آبجکت نتیجه شامل استاتوس و هر خطایی می‌شه که اتفاق افتاده.
+
+### چک‌کردن استاتوس نتیجه
+
+```typescript title="src/run-workflow.ts"
+import { mastra } from './mastra'
+
+const workflow = mastra.getWorkflow('myWorkflow')
+const run = await workflow.createRun()
+const result = await run.start({ inputData: { value: 'test' } })
+
+switch (result.status) {
+  case 'success':
+    console.log('Workflow completed:', result.result)
+    break
+  case 'failed':
+    console.error('Workflow failed:', result.error)
+    break
+  case 'suspended':
+    console.log('Workflow suspended, waiting for resume')
+    break
+}
+```
+
+### ساختار آبجکت نتیجه
+
+آبجکت نتیجه شامل می‌شه:
+
+- `status` - استاتوس ورک‌فلو: `'success'`، `'failed'`، `'suspended'`، `'paused'` یا `'tripwire'`
+- `result` - خروجی ورک‌فلو (وقتی استاتوس `'success'` هست)
+- `error` - جزئیات خطا (وقتی استاتوس `'failed'` هست)
+- `steps` - نتیجه‌های تکی استپ‌ها با استاتوس و خروجی‌شون
+
+### دسترسی به نتیجه‌های استپ
+
+می‌تونی نتیجه‌های تکی استپ‌ها رو بازبینی کنی تا بفهمی فیلر کجا اتفاق افتاده:
+
+```typescript title="src/run-workflow.ts"
+const result = await run.start({ inputData: { value: 'test' } })
+
+if (result.status === 'failed') {
+  // Find which step failed
+  for (const [stepId, stepResult] of Object.entries(result.steps)) {
+    if (stepResult.status === 'failed') {
+      console.error(`Step ${stepId} failed:`, stepResult.error)
+    }
+  }
+}
+```
+
+## کال‌بک‌های lifecycle
+
+برای سناریوهایی که نیاز داری اتمام ورک‌فلو رو بدون await نتیجه هندل کنی، مثل جاب‌های پس‌زمینه، ورک‌فلو‌های فایر-اند-فرگت یا لاگ متمرکز، می‌تونی از کال‌بک‌های lifecycle استفاده کنی.
+
+کال‌بک‌های lifecycle await می‌شن، ولی پایدار نیستن یا ریترای نمی‌شن. برای کاری که باید مطمئن کامل بشه از استپ‌های ورک‌فلو استفاده کن.
+
+### `onFinish`
+
+وقتی ورک‌فلو با هر استاتوس کامل بشه صدا زده می‌شه (موفق، ناموفق، معلق یا تریپ‌وایر):
+
+```typescript {8-17} title="src/mastra/workflows/order-workflow.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const orderWorkflow = createWorkflow({
+  id: 'order-processing',
+  inputSchema: z.object({ orderId: z.string() }),
+  outputSchema: z.object({ orderId: z.string(), status: z.string() }),
+  options: {
+    onFinish: async result => {
+      if (result.status === 'success') {
+        await db.updateOrderStatus(result.result.orderId, result.status)
+      }
+      await analytics.track('workflow_completed', {
+        workflowId: 'order-processing',
+        status: result.status,
+      })
+    },
+  },
+})
+```
+
+کال‌بک `onFinish` این‌ها رو دریافت می‌کنه:
+
+- `status` - استاتوس ورک‌فلو، تایپ‌شده به‌صورت `WorkflowRunStatus`: `'running'`، `'success'`، `'failed'`، `'tripwire'`، `'suspended'`، `'waiting'`، `'pending'`، `'canceled'`، `'bailed'`، `'paused'` یا `'skipped'`
+- `result` - خروجی ورک‌فلو (روی موفقیت)
+- `error` - جزئیات خطا (روی فیلر)
+- `steps` - نتیجه‌های تکی استپ‌ها
+- `tripwire` - اطلاعات تریپ‌وایر (اگه استاتوس `'tripwire'` باشه)
+- `runId` - شناسهٔ یکتای این اجرای ورک‌فلو
+- `workflowId` - شناسهٔ ورک‌فلو
+- `resourceId` - شناسهٔ اختیاری resource (اگه موقع ساخت اجرا داده شده باشه)
+- `getInitData()` - تابعی که دادهٔ ورودی اولیه رو برمی‌گردونه
+- `mastra` - نمونهٔ Mastra (اگه ورک‌فلو با Mastra رجیستر شده باشه)
+- `requestContext` - دادهٔ کانتکست ریکوئست‌اسکوپ
+- `logger` - نمونهٔ لاگر ورک‌فلو
+- `state` - آبجکت state فعلی ورک‌فلو
+
+### `onError`
+
+فقط وقتی ورک‌فلو فیل می‌شه صدا زده می‌شه (استاتوس `'failed'` یا `'tripwire'` هست):
+
+```typescript {8-14} title="src/mastra/workflows/payment-workflow.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const paymentWorkflow = createWorkflow({
+  id: 'payment-processing',
+  inputSchema: z.object({ amount: z.number() }),
+  outputSchema: z.object({ transactionId: z.string() }),
+  options: {
+    onError: async errorInfo => {
+      await alertService.notify({
+        channel: 'payments-alerts',
+        message: `Payment workflow failed: ${errorInfo.error?.message}`,
+      })
+      await errorTracker.capture(errorInfo.error)
+    },
+  },
+})
+```
+
+کال‌بک `onError` این‌ها رو دریافت می‌کنه:
+
+- `status` - یا `'failed'` یا `'tripwire'`
+- `error` - جزئیات خطا
+- `steps` - نتیجه‌های تکی استپ‌ها
+- `tripwire` - اطلاعات تریپ‌وایر (اگه استاتوس `'tripwire'` باشه)
+- `runId` - شناسهٔ یکتای این اجرای ورک‌فلو
+- `workflowId` - شناسهٔ ورک‌فلو
+- `resourceId` - شناسهٔ اختیاری resource (اگه موقع ساخت اجرا داده شده باشه)
+- `getInitData<any>()` - تابعی که دادهٔ ورودی اولیه رو برمی‌گردونه
+- `mastra` - نمونهٔ Mastra (اگه ورک‌فلو با Mastra رجیستر شده باشه)
+- `requestContext` - دادهٔ کانتکست ریکوئست‌اسکوپ
+- `logger` - نمونهٔ لاگر ورک‌فلو
+- `state` - آبجکت state فعلی ورک‌فلو
+
+### استفاده از هر دو کال‌بک
+
+می‌تونی هر دو کال‌بک رو با هم استفاده کنی:
+
+```typescript {8-16} title="src/mastra/workflows/pipeline-workflow.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const pipelineWorkflow = createWorkflow({
+  id: 'data-pipeline',
+  inputSchema: z.object({ source: z.string() }),
+  outputSchema: z.object({ recordsProcessed: z.number() }),
+  options: {
+    onFinish: async result => {
+      // Always log completion
+      await logger.info('Pipeline completed', { status: result.status })
+    },
+    onError: async errorInfo => {
+      // Alert on failures
+      await pagerDuty.alert('Data pipeline failed', errorInfo.error)
+    },
+  },
+})
+```
+
+### مدیریت خطا توی کال‌بک‌ها
+
+خطا‌های پرتاب‌شده داخل کال‌بک‌ها گرفته و لاگ می‌شن، روی نتیجهٔ ورک‌فلو اثر نمی‌ذارن یا باعث فیل‌شدن نمی‌شن. پس مشکل‌های کال‌بک ورک‌فلوهات رو توی پروداکشن نمی‌شکنن.
+
+```typescript oxfmt:false
+options: {
+  onFinish: async (result) => {
+    // If this throws, it's logged but the workflow result is unchanged
+    await externalService.notify(result);
+  },
+}
+```
+
+## ریترای‌ها
+
+Mastra مکانیزم ریترای برای ورک‌فلو‌ها یا استپ‌هایی داره که به‌خاطر خطا‌های گذرا فیل می‌شن، مثلاً وقتی استپ‌ها با سرویس‌ها یا منابع بیرونی‌ای تعامل دارن که ممکنه موقتاً در دسترس نباشن.
+
+## سطح ورک‌فلو با `retryConfig`
+
+می‌تونی ریترای‌ها رو در سطح ورک‌فلو پیکربندی کنی، که روی همهٔ استپ‌های ورک‌فلو اعمال می‌شه:
+
+```typescript {7-10} title="src/mastra/workflows/test-workflow.ts" oxfmt:false
+import { createWorkflow, createStep } from "@mastra/core/workflows";
+import { z } from "zod";
+
+const step1 = createStep({...});
+
+export const testWorkflow = createWorkflow({
+  retryConfig: {
+    attempts: 5,
+    delay: 2000
+  }
+})
+  .then(step1)
+  .commit();
+```
+
+## سطح استپ با `retries`
+
+می‌تونی ریترای‌ها رو برای استپ‌های تکی با پراپرتی `retries` پیکربندی کنی. این کانفیگ ریترای سطح ورک‌فلو رو برای اون استپ خاص اوردرایت می‌کنه:
+
+```typescript {16} title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  execute: async () => {
+    const response = await fetch('example-url')
+
+    if (!response.ok) {
+      throw new Error('Error')
+    }
+
+    return {
+      value: '',
+    }
+  },
+  retries: 3,
+})
+```
+
+## ردکردن ریترای‌ها با `MastraNonRetryableError`
+
+بعضی فیلر‌ها دائمی‌ان، مثلاً ورودی نامعتبر یا resourceای که وجود نداره. ریترای‌کردنشون فقط فیلر رو تأخیر می‌ندازه. از داخل یه استپ `MastraNonRetryableError` پرتاب کن تا فوری فیل بشه، بدون استفاده از تلاش‌های باقیمانده از `retries` یا `retryConfig`:
+
+```typescript {2,13} title="src/mastra/workflows/test-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+import { MastraNonRetryableError } from '@mastra/core/error'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: z.object({ templateId: z.string() }),
+  outputSchema: z.object({ value: z.string() }),
+  execute: async ({ inputData }) => {
+    const response = await fetch(`https://example.com/templates/${inputData.templateId}`)
+
+    if (response.status === 404) {
+      throw new MastraNonRetryableError(`Template ${inputData.templateId} not found`)
+    }
+
+    if (!response.ok) {
+      throw new Error(`Request failed with status ${response.status}`)
+    }
+
+    return { value: await response.text() }
+  },
+  retries: 3,
+})
+```
+
+توی این مثال، یه جواب `404` استپ رو در اولین تلاش فیل می‌کنه. جواب‌های ناموفق دیگه یه `Error` معمولی پرتاب می‌کنن. استپ تا سه بار ریترای می‌کنه.
+
+## برنچینگ شرطی
+
+می‌تونی مسیر‌های جایگزین ورک‌فلو بر اساس موفقیت یا فیلر استپ‌های قبلی با منطق شرطی بسازی:
+
+```typescript oxfmt:false {14,18,29-32} title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from "@mastra/core/workflows";
+import { z } from "zod";
+
+const step1 = createStep({
+  execute: async () => {
+    try {
+      const response = await fetch('example-url');
+
+      if (!response.ok) {
+        throw new Error('error');
+      }
+
+      return {
+        status: "ok"
+      };
+    } catch (error) {
+      return {
+        status: "error"
+      };
+    }
+  }
+});
+
+const step2 = createStep({...});
+const fallback = createStep({...});
+
+export const testWorkflow = createWorkflow({})
+  .then(step1)
+  .branch([
+    [async ({ inputData: { status } }) => status === "ok", step2],
+    [async ({ inputData: { status } }) => status === "error", fallback]
+  ])
+  .commit();
+```
+
+## چک‌کردن نتیجه‌های استپ قبلی
+
+از `getStepResultAsync()` استفاده کن تا نتیجه‌های یه استپ قبلی رو بازبینی کنی. اگه استپ با موفقیت کامل نشده باشه `null` resolve می‌کنه.
+
+```typescript oxfmt:false {8} title="src/mastra/workflows/test-workflow.ts"
+import { createStep } from "@mastra/core/workflows";
+import { z } from "zod";
+
+const step1 = createStep({...});
+
+const step2 = createStep({
+  execute: async ({ getStepResultAsync }) => {
+    const step1Result = await getStepResultAsync(step1);
+
+    return {
+      value: ""
+    };
+  }
+});
+```
+
+## خروج زودهنگام با `bail()`
+
+از `bail()` توی یه استپ استفاده کن تا با یه نتیجهٔ موفق زودهنگام خارج بشی. این پیلود داده‌شده رو به‌عنوان خروجی استپ برمی‌گردونه و اجرای ورک‌فلو رو تموم می‌کنه.
+
+```typescript oxfmt:false {7} title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from "@mastra/core/workflows";
+import { z } from "zod";
+
+const step1 = createStep({
+  id: 'step1',
+  execute: async ({ bail }) => {
+    return bail({ result: 'bailed' });
+  },
+  inputSchema: z.object({ value: z.string() }),
+  outputSchema: z.object({ result: z.string() }),
+});
+
+export const testWorkflow = createWorkflow({...})
+  .then(step1)
+  .commit();
+```
+
+## خروج زودهنگام با `Error()`
+
+از `throw new Error()` توی یه استپ استفاده کن تا با خطا خارج بشی.
+
+```typescript oxfmt:false {7} title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from "@mastra/core/workflows";
+import { z } from "zod";
+
+const step1 = createStep({
+  id: 'step1',
+  execute: async () => {
+    throw new Error('error');
+  },
+  inputSchema: z.object({ value: z.string() }),
+  outputSchema: z.object({ result: z.string() }),
+});
+
+export const testWorkflow = createWorkflow({...})
+  .then(step1)
+  .commit();
+```
+
+## مانیتورکردن خطا‌ها با `stream()`
+
+می‌تونی ورک‌فلو‌ها رو برای خطا‌ها با `stream` مانیتور کنی:
+
+```typescript {11} title="src/test-workflow.ts"
+import { mastra } from '../src/mastra'
+
+const workflow = mastra.getWorkflow('testWorkflow')
+
+const run = await workflow.createRun()
+
+const stream = await run.stream({
+  inputData: {
+    value: 'initial data',
+  },
+})
+
+for await (const chunk of stream.stream) {
+  console.log(chunk.payload.output.stats)
+}
+```
+
+## مرتبط
+
+- [کنترل جریان](/mastra/workflows/control-flow)
+- [معلق‌کردن و ادامه](/mastra/workflows/suspend-and-resume)
+- [سفر در زمان](/mastra/workflows/time-travel)
+- [در حلقه](/mastra/workflows/human-in-the-loop)

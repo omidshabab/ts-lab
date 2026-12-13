@@ -1,0 +1,491 @@
+---
+title: آداپتور‌های سفارشی — Custom Adapters
+description: آداپتور سرور سفارشی Mastra برای فریم‌ورک‌های وب پشتیبانی‌نشده پیاده کن با مپ‌کردن روت‌ها، میدل‌ور، پارامتر‌های ریکوئست، جواب‌ها و استریم‌ها.
+---
+
+وقتی آداپتور‌های سرور آماده (Hono، Express، Fastify، Koa) از فریم‌ورکت پشتیبانی نمی‌کنن یا نیاز‌های خاص هندلینگ ریکوئست/جواب داری آداپتور سفارشی بساز.
+
+آداپتور سفارشی بین تعریف‌های روت Mastra و سیستم روتینگ فریم‌ورکت ترنسلیت می‌کنه. متدهایی پیاده می‌کنی که میدل‌ور رجیستر می‌کنن، ریکوئست‌ها رو هندل می‌کنن و جواب‌ها رو با APIهای فریم‌ورکت می‌فرستن.
+
+> **نکته:** از هرکدوم از این آداپتور‌های سرور آماده استفاده کن:
+>
+> - [@mastra/hono](/reference/server/hono-adapter)
+> - [@mastra/express](/reference/server/express-adapter)
+> - [@mastra/fastify](/reference/server/fastify-adapter)
+> - [@mastra/koa](/reference/server/koa-adapter)
+
+## کلاس ابسترکت
+
+کلاس ابسترکت `MastraServer` از `@mastra/server/server-adapter` پایهٔ همهٔ آداپتورهاست. منطق رجیستر روت، اعتبارسنجی پارامتر و بقیهٔ قابلیت‌های مشترکه رو هندل می‌کنه. آداپتور سفارختی این کلاس رو اکستند می‌کنه و بخش‌های مخصوص فریم‌ورک رو پیاده می‌کنه.
+
+کلاس سه پارامتر تایپ می‌گیره که تایپ‌های فریم‌ورکت رو بازنمایی می‌کنن:
+
+```typescript title="my-framework-adapter.ts"
+import { MastraServer } from '@mastra/server/server-adapter'
+
+export class MyFrameworkServer extends MastraServer<
+  // Your framework's app type (e.g., FastifyInstance)
+  MyApp,
+  // Your framework's request type (e.g., FastifyRequest)
+  MyRequest,
+  // Your framework's response type (e.g., FastifyReply)
+  MyResponse
+> {
+  // Implement abstract methods
+}
+```
+
+این پارامتر‌های تایپ ایمنی تایپ رو در کل پیاده‌سازی آداپتور تضمین می‌کنن و تایپینگ درست موقع دسترسی به APIهای مخصوص فریم‌ورک رو فعال می‌کنن.
+
+## متد‌های لازم
+
+باید این هفت متد ابسترکت رو پیاده کنی. هرکدوم بخش خاصی از چرخهٔ عمر ریکوئست رو هندل می‌کنه، از چسباندن کانتکست تا فرستادن جواب‌ها.
+
+### `registerContextMiddleware()`
+
+این متد اول اجرا می‌شه و کانتکست Mastra رو به هر ریکوئست ورودی می‌چسبونه. هندلر‌های روت نیاز دارن به نمونهٔ Mastra، ابزار‌ها و کانتکست دیگه دسترسی داشته باشن تا کار کنن. چطور این کانتکست رو بچسبونی به فریم‌ورکت وابسته‌ست؛ Express از `res.locals` استفاده می‌کنه، Hono از `c.set()` استفاده می‌کنه و فریم‌ورک‌های دیگه الگو‌های خودشون رو دارن.
+
+```typescript oxfmt:false
+registerContextMiddleware(): void {
+  this.app.use('*', (req, res, next) => {
+    // Attach context to your framework's request/response
+    res.locals.mastra = this.mastra;
+    res.locals.requestContext = new RequestContext();
+    res.locals.tools = this.tools;
+    res.locals.abortSignal = createAbortSignal(req);
+    next();
+  });
+}
+```
+
+کانتکست برای چسباندن:
+
+| کلید | تایپ | توضیح |
+| - | - | - |
+| `mastra` | `Mastra` | نمونهٔ Mastra |
+| `requestContext` | `RequestContext` | مپ کانتکست اسکوپ‌ریکوئست |
+| `tools` | `Record<string, Tool>` | ابزار‌های در دسترس |
+| `abortSignal` | `AbortSignal` | سیگنال کنسل ریکوئست |
+| `taskStore` | `InMemoryTaskStore` | استوریج تسک A2A ‏(اگه پیکربندی شده باشه) |
+
+### `registerAuthMiddleware()`
+
+میدل‌ور احراز هویت و مجوزدهی رو رجیستر کن. این متد باید چک کنه آیا احراز روی نمونهٔ Mastra پیکربندی شده و اگه نه رجیستر رو کاملاً رد کنه. وقتی احراز پیکربندی شده باشه معمولاً دو تابع میدل‌ور رجیستر می‌کنی: یکی برای احراز هویت (اعتبارسنجی توکن‌ها و ست‌کردن کاربر) و یکی برای مجوزدهی (چک‌کردن اینکه آیا کاربر می‌تونه به ریسورس درخواستی دسترسی داشته باشه).
+
+```typescript oxfmt:false
+registerAuthMiddleware(): void {
+  const authConfig = this.mastra.getServer()?.auth;
+  if (!authConfig) return;
+
+  // Register authentication (validate token, set user)
+  this.app.use('*', async (req, res, next) => {
+    const token = extractToken(req);
+    const user = await authConfig.authenticateToken?.(token, req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    res.locals.user = user;
+    next();
+  });
+
+  // Register authorization (check permissions)
+  this.app.use('*', async (req, res, next) => {
+    const allowed = await authConfig.authorize?.(
+      req.path,
+      req.method,
+      res.locals.user,
+      res
+    );
+    if (!allowed) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    next();
+  });
+}
+```
+
+### `registerHttpLoggingMiddleware()`
+
+میدل‌ور لاگ ریکوئست رو رجیستر کن. ‏`init()` این رو بعد از میدل‌ور‌های کانتکست، احراز و کاربر صدا می‌زنه. وقتی لاگ ریکوئست توی `this.httpLoggingConfig` فعال نیست زود برگردون، و مسیرهایی رو رد کن که `this.shouldLogRequest()` مستثنیشون می‌کنه. اگه فریم‌ورکت راهی برای لاگ ریکوئست نداره این متد رو به‌صورت نواپ پیاده کن.
+
+```typescript oxfmt:false
+registerHttpLoggingMiddleware(): void {
+  if (!this.httpLoggingConfig?.enabled) return;
+
+  this.app.use((req, res, next) => {
+    if (!this.shouldLogRequest(req.path)) {
+      return next();
+    }
+
+    const start = Date.now();
+    const method = req.method;
+    const path = req.path;
+
+    res.on('finish', () => {
+      const duration = Date.now() - start;
+      const level = this.httpLoggingConfig?.level || 'info';
+      const logData: Record<string, unknown> = {
+        method,
+        path,
+        status: res.statusCode,
+        duration: `${duration}ms`,
+      };
+
+      if (this.httpLoggingConfig?.includeQueryParams) {
+        logData.query = req.query;
+      }
+
+      if (this.httpLoggingConfig?.includeHeaders) {
+        const headers = { ...req.headers };
+        for (const name of this.httpLoggingConfig.redactHeaders || []) {
+          const key = name.toLowerCase();
+          if (headers[key] !== undefined) headers[key] = '[REDACTED]';
+        }
+        logData.headers = headers;
+      }
+
+      this.logger[level](`${method} ${path} ${res.statusCode} ${duration}ms`, logData);
+    });
+    next();
+  });
+}
+```
+
+### `registerRoute()`
+
+یه روت تکی رو با فریم‌ورکت رجیستر کن. این متد حین مقداردهی یه بار برای هر روت Mastra صدا زده می‌شه. آبجکت `ServerRoute` می‌گیره که شامل مسیر، متد HTTP، تابع هندلر و اسکیما‌های Zod برای اعتبارسنجیه. پیاده‌سازیت باید این رو به سیستم روتینگ فریم‌ورکت وایر کنه.
+
+```typescript oxfmt:false
+async registerRoute(
+  app: MyApp,
+  route: ServerRoute,
+  { prefix }: { prefix?: string }
+): Promise<void> {
+  const path = `${prefix || ''}${route.path}`;
+  const method = route.method.toLowerCase();
+
+  app[method](path, async (req, res) => {
+    try {
+      // 1. Extract parameters
+      const params = await this.getParams(route, req);
+
+      // 2. Validate with Zod schemas
+      const queryParams = await this.parseQueryParams(route, params.queryParams);
+      const body = await this.parseBody(route, params.body);
+
+      // 3. Build handler params
+      const handlerParams = {
+        ...params.urlParams,
+        ...queryParams,
+        ...(typeof body === 'object' ? body : {}),
+        mastra: this.mastra,
+        requestContext: res.locals.requestContext,
+        tools: res.locals.tools,
+        abortSignal: res.locals.abortSignal,
+        taskStore: this.taskStore,
+      };
+
+      // 4. Call handler
+      const result = await route.handler(handlerParams);
+
+      // 5. Send response
+      return this.sendResponse(route, res, result);
+    } catch (error) {
+      const status = error.status ?? error.details?.status ?? 500;
+      return res.status(status).json({ error: error.message });
+    }
+  });
+}
+```
+
+### `getParams()`
+
+پارامتر‌های URL، پارامتر‌های کوئری و بادی ریکوئست رو از ریکوئست ورودی استخراج کن. فریم‌ورک‌های مختلف این مقادیر رو به روش‌های مختلف اکسپوز می‌کنن؛ Express از `req.params`، ‏`req.query` و `req.body` استفاده می‌کنه، در حالی که فریم‌ورک‌های دیگه ممکنه اسم‌های پراپرتی متفاوتی استفاده کنن یا نیاز به فراخوانی متد داشته باشن. این متد استخراج رو برای فریم‌ورکت نرمال می‌کنه.
+
+```typescript oxfmt:false
+async getParams(
+  route: ServerRoute,
+  request: MyRequest
+): Promise<{
+  urlParams: Record<string, string>;
+  queryParams: Record<string, string | string[]>; // repeated keys (?tag=a&tag=b) become arrays
+  body: unknown;
+}> {
+  return {
+    // From route path (e.g., :agentId)
+    urlParams: request.params,
+    // From URL query string
+    queryParams: request.query,
+    // From request body
+    body: request.body,
+  };
+}
+```
+
+### `sendResponse()`
+
+جواب رو بر اساس تایپ جواب روت برگشتی به کلاینت بفرست. روت‌های Mastra می‌تونن تایپ‌های جواب متفاوتی برگردونن: JSON برای بیشتر جواب‌های API و استریم برای تولید ایجنت، به‌علاوه تایپ‌های خاص برای ترنسپورت‌های MCP. پیاده‌سازیت باید هر تایپ رو مناسب فریم‌ورکت هندل کنه.
+
+```typescript oxfmt:false
+async sendResponse(
+  route: ServerRoute,
+  response: MyResponse,
+  result: unknown
+): Promise<unknown> {
+  switch (route.responseType) {
+    case 'json':
+      return response.json(result);
+
+    case 'stream':
+      return this.stream(route, response, result);
+
+    case 'datastream-response':
+      // Return AI SDK Response directly
+      return result;
+
+    case 'mcp-http':
+      // Handle MCP HTTP transport
+      return this.handleMcpHttp(response, result);
+
+    case 'mcp-sse':
+      // Handle MCP SSE transport
+      return this.handleMcpSse(response, result);
+
+    default:
+      return response.json(result);
+  }
+}
+```
+
+### `stream()`
+
+جواب‌های استریمی برای تولید ایجنت رو هندل کن. وقتی ایجنت جواب تولید می‌کنه استریم چانک‌هایی تولید می‌کنه که باید همون‌طور که در دسترس می‌شن به کلاینت فرستاده بشن. این متد از استریم می‌خونه و اختیاری رداکشن اعمال می‌کنه تا دادهٔ حساس رو قبل از نوشتن چانک‌ها به جواب توی فرمت مناسب (SSE یا JSON خط‌جداشده با ریکورد سپریتور) پنهون کنه.
+
+وقتی کلاینت قطع می‌شه استریم رو کنسل کن. برای ایجنت‌های با استریم‌های قابل‌ادامه، مثل ایجنت‌های پایدار، کنسل تنها سیگنالیه که کلاینت رفته. بدون اون اجرا برای ری‌پلی نگه داشته نمی‌شه و سرور استریمی رو می‌خونه که هیچ‌کس دریافت نمی‌کنه. کلاینت همچنین می‌تونه قبل از اینکه هندلر روتت برگرده بره، پس لیسنر `close` اضافه‌شده بعدش هیچ‌وقت فایر نمی‌شه.
+
+اگه فریم‌ورکت روی `ServerResponse` ‏Node.js می‌نویسه از هلپر‌های `@mastra/server/server-adapter` استفاده کن:
+
+- `cancelReaderOnResponseClose(reader, res)` وقتی جواب بسته بشه ریدر رو کنسل می‌کنه، یا فوراً اگه از قبل بسته باشه. قبل از تموم‌کردن جواب `dispose()` رو صدا بزن تا پایان عادی کنسل نکنه.
+- `writeWithBackpressure(res, chunk)` وقتی بافر سوکت پُره منتظر می‌مونه تا کلاینت برسه، پس کلاینت کند نمی‌ذاره سرور کل استریم رو بافر کنه.
+
+```typescript oxfmt:false
+import type { ServerResponse } from 'node:http';
+import { cancelReaderOnResponseClose, writeWithBackpressure } from '@mastra/server/server-adapter';
+
+async stream(
+  route: ServerRoute,
+  res: ServerResponse,
+  result: unknown
+): Promise<unknown> {
+  const isSSE = route.streamFormat === 'sse';
+
+  // Set streaming headers based on format
+  res.setHeader('Content-Type', isSSE ? 'text/event-stream' : 'text/plain');
+  res.setHeader('Transfer-Encoding', 'chunked');
+
+  const reader = result.fullStream.getReader();
+  const readerCancel = cancelReaderOnResponseClose(reader, res);
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) {
+        break;
+      }
+
+      // Apply redaction if enabled
+      const chunk = this.streamOptions.redact
+        ? redactChunk(value)
+        : value;
+
+      // Format based on stream format
+      if (isSSE) {
+        await writeWithBackpressure(res, `data: ${JSON.stringify(chunk)}\n\n`);
+      } else {
+        await writeWithBackpressure(res, JSON.stringify(chunk) + '\x1E');
+      }
+    }
+
+    // Send completion marker (SSE uses data: [DONE], other formats use record separator)
+    if (isSSE) {
+      await writeWithBackpressure(res, 'data: [DONE]\n\n');
+    }
+  } finally {
+    readerCancel.dispose();
+    res.end();
+  }
+}
+```
+
+اگه فریم‌ورکت به‌جاش `Response` فچی برمی‌گردونه، استریم رو توی `ReadableStream`ای رپ کن که به‌ازای هر `pull()` یه چانک می‌خونه و توی `cancel()` ریدر رو کنسل می‌کنه. همچنین وقتی `abortSignal` ریکوئست ابورت می‌شه ریدر رو کنسل کن: بعضی رانتایم‌ها بادی ریکوئستی رو که در حالی که هندلر روت اجرا می‌شده بسته هرگز نمی‌خونن یا کنسل نمی‌کنن.
+
+## متد‌های هلپر
+
+کلاس پایه متد‌های هلپری فراهم می‌کنه که می‌تونی توی پیاده‌سازیت استفاده کنی. این‌ها تسک‌های رایج مثل اعتبارسنجی پارامتر و رجیستر روت رو هندل می‌کنن، پس نیازی نداری دوباره پیاده‌شون کنی:
+
+| متد | توضیح |
+| - | - |
+| `parsePathParams(route, params)` | اعتبارسنجی پارامتر‌های مسیر با اسکیمای Zod |
+| `parseQueryParams(route, params)` | اعتبارسنجی پارامتر‌های کوئری با اسکیمای Zod |
+| `parseBody(route, body)` | اعتبارسنجی بادی با اسکیمای Zod |
+| `mergeRequestContext({ paramsRequestContext, bodyRequestContext })` | مرج کانتکست ریکوئست از سورس‌های متعدد |
+| `registerRoutes()` | رجیستر همهٔ روت‌های Mastra ‏(برای هرکدوم `registerRoute` رو صدا می‌زنه) |
+| `registerOpenAPIRoute(app, config, { prefix })` | رجیستر اندپوینت اسپک OpenAPI |
+
+متد‌های `parse*` از اسکیما‌های Zod تعریف‌شده روی هر روت استفاده می‌کنن تا ورودی رو اعتبارسنجی کنن و نتیجه‌های تایپ‌دار برگردونن. اگه اعتبارسنجی فیل بشه خطایی با جزئیات اینکه چی اشتباه شده پرتاب می‌کنن.
+
+## کانستراکتور
+
+کانستراکتور آداپتور باید همون آپشن‌های کلاس پایه رو قبول کنه و به `super()` پاس بده. اگه لازم باشه می‌تونی آپشن‌های اضافی مخصوص فریم‌ورک اضافه کنی:
+
+```typescript oxfmt:false
+constructor(options: {
+  app: MyApp;
+  mastra: Mastra;
+  prefix?: string;
+  openapiPath?: string;
+  bodyLimitOptions?: BodyLimitOptions;
+  streamOptions?: StreamOptions;
+  customRouteAuthConfig?: Map<string, boolean>;
+  tools?: ToolsInput;
+  taskStore?: InMemoryTaskStore;
+  customApiRoutes?: ApiRoute[];
+  mcpOptions?: MCPOptions;
+}) {
+  super(options);
+}
+```
+
+برای مستندات کامل هر آپشن [آداپتور‌های سرور](/mastra/server/server-adapters) رو ببین.
+
+## مثال کامل
+
+این پیاده‌سازی اسکلتی همهٔ متد‌های لازم رو نشون می‌ده. از سودوکد برای بخش‌های مخصوص فریم‌ورک استفاده می‌کنه؛ با APIهای واقعی فریم‌ورکت جایگزینشون کن:
+
+```typescript title="my-framework-adapter.ts"
+import { MastraServer, ServerRoute } from '@mastra/server/server-adapter'
+import type { Mastra } from '@mastra/core'
+
+export class MyFrameworkServer extends MastraServer<MyApp, MyRequest, MyResponse> {
+  constructor(options: { app: MyApp; mastra: Mastra; prefix?: string }) {
+    super(options)
+  }
+
+  registerContextMiddleware(): void {
+    this.app.use('*', (req, res, next) => {
+      res.locals.mastra = this.mastra
+      res.locals.requestContext = this.mergeRequestContext({
+        paramsRequestContext: req.query.requestContext,
+        bodyRequestContext: req.body?.requestContext,
+      })
+      res.locals.tools = this.tools ?? {}
+      res.locals.abortSignal = createAbortSignal(req)
+      next()
+    })
+  }
+
+  registerAuthMiddleware(): void {
+    const authConfig = this.mastra.getServer()?.auth
+    if (!authConfig) return
+    // ... implement auth middleware
+  }
+
+  registerHttpLoggingMiddleware(): void {
+    if (!this.httpLoggingConfig?.enabled) return
+    // ... implement request logging
+  }
+
+  async registerRoute(
+    app: MyApp,
+    route: ServerRoute,
+    { prefix }: { prefix?: string },
+  ): Promise<void> {
+    // ... implement route registration
+  }
+
+  async getParams(route: ServerRoute, request: MyRequest) {
+    return {
+      urlParams: request.params,
+      queryParams: request.query,
+      body: request.body,
+    }
+  }
+
+  async sendResponse(route: ServerRoute, response: MyResponse, result: unknown) {
+    if (route.responseType === 'stream') {
+      return this.stream(route, response, result)
+    }
+    return response.json(result)
+  }
+
+  async stream(route: ServerRoute, response: MyResponse, result: unknown) {
+    // ... implement streaming
+  }
+}
+```
+
+## استفاده
+
+بعد از پیاده‌سازی آداپتور، همون‌طوری استفاده‌ش کن که آداپتور‌های فراهم‌شده رو استفاده می‌کنی:
+
+```typescript title="server.ts"
+import { MyFrameworkServer } from './my-framework-adapter'
+import { mastra } from './mastra'
+
+const app = createMyFrameworkApp()
+const server = new MyFrameworkServer({ app, mastra })
+
+await server.init()
+
+app.listen(4111)
+```
+
+## تست سازگاری آداپتور
+
+از `@mastra/server-adapters-test-suite` استفاده کن تا همون تست‌های کانفورمنس آداپتور‌های رسمی Mastra رو اجرا کنی. با وابستگی‌های پیرش توی پروژهٔ آداپتور نصبش کن:
+
+```bash npm2yarn
+npm install --save-dev @mastra/server-adapters-test-suite @mastra/core @mastra/mcp @mastra/server vitest zod
+```
+
+ستاپ مخصوص فریم‌ورک و توابع اجرای ریکوئست رو به سوئیت روت بده:
+
+```typescript title="src/my-framework-adapter.test.ts"
+import { createRouteAdapterTestSuite } from '@mastra/server-adapters-test-suite'
+import { executeHttpRequest, setupAdapter } from './adapter-test-helpers'
+
+createRouteAdapterTestSuite({
+  suiteName: 'My framework adapter',
+  setupAdapter,
+  executeHttpRequest,
+})
+```
+
+سوئیت قطع استریم رو اجرا کن تا چک کنی آداپتورتم استریم روت رو وقتی کلاینت قطع می‌شه کنسل می‌کنه و منتظر کلاینت کند می‌مونه. ‏`startServer` روت رو روی HTTP واقعی سرو می‌کنه و URLش رو برمی‌گردونه. وقتی سوئیت `beforeContext` پاس می‌ده، به‌عنوان میدل‌ور ناهمگام قبل از میدل‌ور کانتکستت اجراش کن:
+
+```typescript title="src/my-framework-adapter-stream.test.ts"
+import { createStreamDisconnectTestSuite } from '@mastra/server-adapters-test-suite'
+import { startMyFrameworkServer } from './adapter-test-helpers'
+
+createStreamDisconnectTestSuite({
+  startServer: async (route, { beforeContext } = {}) => {
+    const { url, close } = await startMyFrameworkServer(route, { beforeContext })
+    return { url, close }
+  },
+})
+```
+
+پکیج همچنین اکسپورت‌های روتی برای تست‌های Model Context Protocol ‏(MCP)، ریکوئست مالتی‌پارت، لاگ HTTP و سقف بادی فراهم می‌کنه. برای نسخه‌های وابستگی پیر پشتیبانی‌شده [README پکیج](https://github.com/mastra-ai/mastra/tree/main/server-adapters/server-adapters-test-suite) رو ببین.
+
+> **تیپ:** پیاده‌سازی‌های موجود [@mastra/hono](https://github.com/mastra-ai/mastra/blob/main/server-adapters/hono/src/index.ts) و [@mastra/express](https://github.com/mastra-ai/mastra/blob/main/server-adapters/express/src/index.ts) وقتی آداپتور سفارختی‌ت رو می‌سازی رفرنس‌های خوبی‌ان. نشون می‌دن چطور الگو‌های مخصوص فریم‌ورک رو برای ذخیرهٔ کانتکست و رجیستر میدل‌ور، به‌علاوه هندلینگ جواب هندل کنی.
+>
+> اگه می‌خوای با آداپتور سرورت از [استودیو](/mastra/studio) استفاده کنی، از [`mastra studio`](/reference/cli/mastra#mastra-studio) استفاده کن تا فقط UI استودیو رو لانچ کنی.
+
+## مرتبط
+
+- [آداپتور‌های سرور](/mastra/server/server-adapters): نمای کلی و مفاهیم مشترک
+- [آداپتور Hono](/reference/server/hono-adapter): پیاده‌سازی مرجع
+- [آداپتور Express](/reference/server/express-adapter): پیاده‌سازی مرجع
+- [رفرنس MastraServer](/reference/server/mastra-server): رفرنس کامل API
+- [رفرنس createRoute()](/reference/server/create-route): ساخت روت‌های سفارشی تایپ‌سیف

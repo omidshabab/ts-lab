@@ -1,0 +1,209 @@
+---
+title: ارزیابی‌ها — Evals
+description: با اسکورر کیفیت خروجی ایجنت رو عددی بسنج و در طول زمان دنبالش کن.
+---
+
+تست نرم‌افزار سنتی یه شرط قبول/رد روشن داره، اما خروجی AI قطعی نیست و با همون ورودی هم می‌تونه فرق کنه. **اسکورر‌ها** (Scorer) این شکاف رو پر می‌کنن و یه متریک عددی برای سنجش کیفیت ایجنت می‌دن.
+
+اسکورر یه تست خودکاره که خروجی ایجنت رو با روش‌های مدل‌محور، قاعده‌محور و آماری ارزیابی می‌کنه. نتیجه **اسکور** (Score) هست: یه عدد (معمولاً بین ۰ و ۱) که می‌گه خروجی چقدر معیار ارزیابی تو رو برآورده کرده. با این عدد‌ها کارایی رو عینی دنبال می‌کنی، رویکرد‌ها رو مقایسه می‌کنی و جای بهبود سیستم AI‌ت رو پیدا می‌کنی. اسکورر‌ها رو می‌شه با پرامپت و تابع امتیازدهی خودت سفارشی کرد.
+
+اسکورر‌ها می‌تونن توی کلاد اجرا شن و نتیجهٔ لحظه‌ای بگیرن، یا بخشی از پایپ‌لاین CI/CD باشن و ایجنت‌ها رو در طول زمان تست و مانیتور کنن.
+
+اسکورر یه خروجی رو می‌سنجه. برای بهترکردن ایجنت در طول زمان، بذارشون کنار [دیتاست‌ها](https://mastra.ai/docs/evals/datasets) که کیس‌های تست نسخه‌دار نگه می‌دارن و [آزمایش‌ها](https://mastra.ai/docs/evals/experiments) که ایجنت یا ورک‌فلو رو روی دیتاست اجرا می‌کنن و نتیجه رو برای مقایسه نگه می‌دارن. [ساختن حلقهٔ ایوال](https://mastra.ai/docs/guides/build-an-eval-loop) استفادهٔ کنار همشون رو قدم‌به‌قدم می‌گه.
+
+## نوع‌های اسکورر
+
+Mastra چند نوع اسکورر داره که هر کدوم یه کار مشخص می‌کنه. نوع‌های رایج:
+
+۱. **اسکورر متنی**: دقت، قابلیت اعتماد و درک کانتکست جواب ایجنت رو می‌سنجه.
+۲. **اسکورر دسته‌بندی**: دقت دسته‌بندی داده بر اساس دسته‌های از پیش تعریف‌شده رو می‌سنجه.
+۳. **اسکورر مهندسی پرامپت**: اثر دستور‌ها و قالب‌های ورودی مختلف رو بررسی می‌کنه.
+
+## نصب
+
+برای دسترسی به قابلیت اسکورر، پکیج `@mastra/evals` رو نصب کن:
+
+```bash
+npm install @mastra/evals@latest
+```
+
+همین دستور رو با `pnpm add`، `yarn add` یا `bun add` هم می‌زنی.
+
+## ارزیابی زنده
+
+**ارزیابی زنده** (Live Evaluation) می‌ذاره خروجی AI رو همون‌طور که ایجنت‌ها و ورک‌فلو‌ها کار می‌کنن خودکار و لحظه‌ای اسکور کنی. به‌جای اجرای دستی یا دسته‌ای، اسکورر‌ها async کنار سیستم AI اجرا می‌شن و مانیتورینگ کیفیت پیوسته می‌دن.
+
+### اضافه‌کردن اسکورر به ایجنت
+
+می‌تونی اسکورر‌های داخلی رو به ایجنت اضافه کنی تا خروجی‌اش خودکار ارزیابی بشه. [فهرست کامل اسکورر‌های داخلی](https://mastra.ai/docs/evals/built-in-scorers) همهٔ گزینه‌ها رو داره.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { createAnswerRelevancyScorer, createToxicityScorer } from '@mastra/evals/scorers/prebuilt'
+
+export const evaluatedAgent = new Agent({
+  id: 'evaluated-agent',
+  scorers: {
+    relevancy: {
+      scorer: createAnswerRelevancyScorer({ model: 'openai/gpt-6-luna' }),
+      sampling: { type: 'ratio', rate: 0.5 },
+    },
+    safety: {
+      scorer: createToxicityScorer({ model: 'openai/gpt-6-luna' }),
+      sampling: { type: 'ratio', rate: 1 },
+    },
+  },
+})
+```
+
+### اضافه‌کردن اسکورر به استپ ورک‌فلو
+
+اسکورر رو می‌شه به استپ‌های ورک‌فلو هم اضافه کرد تا خروجی توی نقطه‌های مشخص فرایند ارزیابی بشه. هر اسکورر ورودی و خروجی همون استپ رو می‌گیره، پس کیفیت هر مرحله رو جدا می‌سنجی، نه فقط جواب نهایی رو:
+
+```typescript
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+import { customStepScorer } from '../scorers/custom-step-scorer'
+
+const contentStep = createStep({
+  id: 'content-step',
+  inputSchema: z.object({ topic: z.string() }),
+  outputSchema: z.object({ content: z.string() }),
+  scorers: {
+    customStepScorer: {
+      scorer: customStepScorer(),
+      sampling: {
+        type: 'ratio',
+        rate: 1, // Score every step execution
+      },
+    },
+  },
+  execute: async ({ inputData }) => {
+    return { content: await generateContent(inputData.topic) }
+  },
+})
+
+export const contentWorkflow = createWorkflow({
+  id: 'content-workflow',
+  inputSchema: z.object({ topic: z.string() }),
+  outputSchema: z.object({ content: z.string() }),
+})
+  .then(contentStep)
+  .commit()
+```
+
+API ‏`scorers` سطح استپ توی [مرجع کلاس Step](https://mastra.ai/reference/workflows/step) هست.
+
+### ارزیابی زنده چطور کار می‌کنه
+
+**اجرای async**: ارزیابی زنده توی پس‌زمینه اجرا می‌شه و جواب ایجنت یا اجرای ورک‌فلو رو بلاک نمی‌کنه. سیستم AI‌ت پاسخ‌گو می‌مونه و ارزیابی هم مواظبشه.
+
+**کنترل نمونه‌گیری**: پارامتر `sampling.rate` (۰ تا ۱) می‌گه چه کسری از خروجی‌ها اسکور بشن:
+
+- `1.0`: همهٔ جواب‌ها (۱۰۰٪)
+- `0.5`: نصف جواب‌ها (۵۰٪)
+- `0.1`: ده درصد جواب‌ها
+- `0.0`: اسکورکردن خاموش
+
+نمونه‌گیری برای هر تریس (Trace) قطعیه: تصمیم از ID تریس می‌آد، نه از قرعه‌کشی. در عمل:
+
+- اسکورر‌هایی که نرخ یکسان دارن همون تریس‌ها رو اسکور می‌کنن، پس روی ترافیک مشترک قابل مقایسه‌ان.
+- اجرای دوبارهٔ همون تریس همون تصمیم نمونه‌گیری رو می‌ده، پس پوشش نمونه‌گیری تکرارپذیره.
+
+وقتی اجرا تریس نداره (دیده‌بانی تنظیم نشده)، تصمیم از ID اجرا گرفته می‌شه. اگه [نمونه‌گیری تریس](/mastra/observability/tracing) تریس رو نپذیرفته باشه، اسکورر‌ها کل اون اجرا رو رد می‌کنن تا برای تریسی که ذخیره نشده اسکور ساخته نشه.
+
+**فیلتر واجدشرایط**: پارامتر اختیاری `filter` یه گزارهٔ اعلانی روی کانتکست اجرا می‌گیره تا شرط اجرای اسکورر رو محدود کنه. چون فیلتر قبل از نمونه‌گیری اعمال می‌شه، `sampling.rate` فقط روی اجرا‌های منطبق حساب می‌شه:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+
+export const myAgent = new Agent({
+  // ...
+  scorers: {
+    relevancy: {
+      scorer: createAnswerRelevancyScorer({ model: 'openai/gpt-6-luna' }),
+      filter: {
+        op: 'eq',
+        left: { path: 'requestContext.plan' },
+        right: { literal: 'enterprise' },
+      },
+      sampling: { type: 'ratio', rate: 0.1 },
+    },
+  },
+})
+```
+
+این ده درصد ترافیک پلن enterprise رو اسکور می‌کنه و بقیه رو نه. برای نرخ‌های متفاوت روی بخش‌های مختلف، همون اسکورر رو دو بار با فیلتر‌های مکمل ببند.
+
+گزاره‌ها می‌تونن به `requestContext.*`، `entity.*`، `entityType`، `source`، `threadId`، `resourceId` و `projectId` اشاره کنن. عملگر‌های مقایسه (`eq`، `ne`، `lt`، `lte`، `gt`، `gte`)، عضویت (`in`، `notIn`)، وجود (`exists`، `notExists`)، درستی (`truthy`، `falsy`) و ترکیب بولی (`and`، `or`، `not`) پشتیبانی می‌شن. فیلتری که ریشهٔ ناشناخته داشته باشه موقع ساخت ایجنت شکست می‌خوره، نه اینکه موقع اجرا بی‌صدا اسکور رو رد کنه. فیلتر‌ها JSON ساده‌ان، پس سریالایز state ایجنت پایدار اثری رویشون نداره.
+
+فیلتر واجدشرایط تصمیم می‌گیره _اسکورر اجرا بشه یا نه_؛ برای فیلترکردن _اینکه اسکورر چه پیام‌هایی ببینه_ بعد از اجرا، از [`filterRun()`](https://mastra.ai/reference/evals/filter-run) استفاده کن. فیلتر‌ها ورودی و خروجی اجرا رو نمی‌بینن. وقتی واجدشرایط‌بودن به یه اتفاق توی اجرا بستگی داره، مثل صدازده‌شدن یه ابزار خاص، از استپ اسکورر [`notScorable()`](https://mastra.ai/reference/evals/not-scorable) برگردون: بقیهٔ استپ‌ها رد می‌شن و اسکوری ذخیره نمی‌شه.
+
+**ذخیره‌سازی خودکار**: همهٔ نتیجه‌های اسکور خودکار توی جدول `mastra_scorers` دیتابیس تنظیم‌شده ذخیره می‌شن تا روند کارایی رو در طول زمان تحلیل کنی.
+
+## ماندگاری اسکور
+
+اسکور وقتی ماندگار می‌شه که نمونهٔ Mastra `storage` داشته باشه و اسکورر روی همون نمونه ثبت شده باشه. ثبت‌بودن باعث می‌شه Mastra متادیتای اسکورر (اسم، توضیح، نوع) رو با [`getScorerById()`](https://mastra.ai/reference/core/getScorerById) قبل از نوشتن اسکور پیدا کنه.
+
+اسکورر‌هایی که به ایجنت یا استپ ورک‌فلو می‌چسبونی خودشون ثبت می‌شن. اسکورر‌هایی که مستقیم به [`runEvals()`](https://mastra.ai/reference/evals/run-evals) می‌دی، شامل [Quick Check‌ها](https://mastra.ai/docs/evals/quick-checks)، به گزینهٔ `scorers` توی [کلاس `Mastra`](https://mastra.ai/reference/core/mastra-class) نیاز دارن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+import { checks } from '@mastra/evals/checks'
+import { createAnswerRelevancyScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agents/my-agent'
+
+export const mastra = new Mastra({
+  agents: { myAgent },
+  storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
+  scorers: {
+    calledTool: checks.calledTool('get_weather'),
+    includes: checks.includes('Brooklyn'),
+    relevancy: createAnswerRelevancyScorer({ model: 'openai/gpt-6-luna' }),
+  },
+})
+```
+
+جست‌وجو فقط ID اسکورر‌ها رو مقایسه می‌کنه، پس نمونهٔ ثبت‌شده می‌تونه تنظیمات متفاوتی از نمونهٔ ارزیابی داشته باشه. هر نمونهٔ `checks.calledTool()` همون ID ‏`check-called-tool` رو داره، پس ثبت یکی همهٔ اسم‌های ابزاری که ارزیابی می‌کنی رو پوشش می‌ده.
+
+آرگومان‌ها هنوز `description` ذخیره‌شده کنار هر اسکور رو شکل می‌دن که از نمونهٔ ثبت‌شده می‌آد، نه نمونه‌ای که با اون ارزیابی می‌کنی. `checks.calledTool('')` پذیرفته می‌شه و اسکور‌ها رو درست ذخیره می‌کنه، اما `Checks that "" was called` ذخیره می‌کنه، پس مقدار گویا بده.
+
+ثبت‌نکردن نتیجهٔ اسکور رو عوض نمی‌کنه، اما هر ذخیره با هشدار `Scorer with id <id> not found` شکست می‌خوره و اسکور‌ها هرگز به استور نمی‌رسن.
+
+## ارزیابی تریس
+
+علاوه بر ارزیابی زنده، می‌تونی با اسکورر تریس‌های تاریخی تعامل‌ها و ورک‌فلو‌های ایجنت رو ارزیابی کنی. برای تحلیل کارایی گذشته، دیباگ مسائل یا اجرای ارزیابی دسته‌ای خیلی به کار میاد.
+
+> **دیده‌بانی لازمه:** برای اسکورکردن تریس، اول باید دیده‌بانی رو توی نمونهٔ Mastra تنظیم کنی تا دادهٔ تریس جمع بشه. مراحل توی [مستندات تریسینگ](/mastra/observability/tracing) هست.
+
+## Studio
+
+برای اسکورکردن تریس، اول اسکورر‌ها رو روی نمونهٔ Mastra ثبت کن:
+
+```typescript
+const mastra = new Mastra({
+  scorers: {
+    answerRelevancy: myAnswerRelevancyScorer,
+    responseQuality: myResponseQualityScorer,
+  },
+})
+```
+
+بعد از ثبت، توی Studio بخش **Observability** تریس‌ها رو تعاملی اسکور می‌کنی. Studio رو باز کن تا اسکورر‌ها رو مدیریت کنی، اسکور‌ها رو ببینی و آزمایش اجرا کنی.
+
+- **لیست اسکورر‌ها**: همهٔ اسکورر‌های ثبت‌شده با توضیحشون، به‌همراه تعداد ایجنت و ورک‌فلویی که هر اسکورر بهش چسبیده.
+- **نتیجهٔ اسکور**: یه اسکورر انتخاب کن تا لیست صفحه‌بندی‌شدهٔ همهٔ اسکورهاش رو ببینی. روی یه ردیف بزن تا پنل جزئیات باز بشه: مقدار اسکور، دلیل، ورودی، خروجی و پرامپت‌هایی که داور استفاده کرده. از همون پنل هر نتیجه رو به‌شکل آیتم دیتاست برای آزمایش‌های بعدی ذخیره کن.
+- **تب Evaluate ایجنت**: روی هر ایجنت تب Evaluate رو باز کن تا اسکورر‌ها و دیتاست‌ها رو مدیریت کنی و آزمایش اجرا کنی. نتیجهٔ آزمایش اسکور هر آیتم رو کنار وضعیت قبول/رد و تگ نسخه نشون می‌ده.
+- **اسکور تریس**: توی بخش Observability هر اسکورر رو روی هر تریس یا اسپن (Span) تاریخی اجرا کن تا تعامل‌های گذشته رو ارزیابی کنی. اسکور‌ها رو بر اساس ایجنت یا ورک‌فلو فیلتر کن.
+
+## قدم بعدی
+
+- [ساختن حلقهٔ ایوال](https://mastra.ai/docs/guides/build-an-eval-loop) رو دنبال کن تا تغییر‌های ایجنت رو با دیتاست، اسکورر و آزمایش مقایسه کنی.
+- کیس‌های تست رو توی [دیتاست‌ها](https://mastra.ai/docs/evals/datasets) نگه دار و با [آزمایش‌ها](https://mastra.ai/docs/evals/experiments) اجرا کن.
+- از [Quick Check‌ها](https://mastra.ai/docs/evals/quick-checks) برای ادعا‌های سریع و قطعی روی متن و استفادهٔ ابزار استفاده کن.
+- [گیت و حکم](https://mastra.ai/docs/evals/gates-and-verdicts) اضافه کن تا نیاز‌های سخت و آستانهٔ کیفیت اعمال بشن.
+- [گفتگو‌های چند‌نوبتی](https://mastra.ai/docs/evals/multi-turn) رو تست کن که رفتار در نوبت‌های پشت‌سرهم شکل می‌گیره.
+- ساختن اسکورر خودت رو توی راهنمای [اسکورر سفارشی](https://mastra.ai/docs/evals/custom-scorers) یاد بگیر.
+- اسکورر‌های داخلی رو توی بخش [اسکورر‌های داخلی](https://mastra.ai/docs/evals/built-in-scorers) ببین.
+- اسکورر‌ها رو با [Studio](https://mastra.ai/docs/studio/overview) تست کن.

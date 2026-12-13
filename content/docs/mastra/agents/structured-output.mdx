@@ -1,0 +1,368 @@
+---
+title: خروجی ساختاریافته — Structured Output
+description: به‌جای متن، آبجکتی بگیر که با schema خودت جور است.
+---
+
+خروجی ساختاریافته (Structured Output) به ایجنت (Agent) اجازه می‌ده به‌جای متن، آبجکتی برگردونه که شکلش را schema تعیین می‌کنه. schema به مدل می‌گه چه فیلد‌هایی تولید کنه و مدل کاری می‌کنه که نتیجهٔ نهایی با آن شکل جور دربیاید. نتیجهٔ معتبرشده و تایپ‌دار را از `response.object` بگیر.
+
+## کِی از خروجی ساختاریافته استفاده کنیم
+
+وقتی به‌جای متن به یک آبجکت داده نیاز داری، سراغش برو. فیلد‌های مشخص کار را برای API، رندر UI و منطق اپ ساده‌تر می‌کنن.
+
+## تعریف schema
+
+ایجنت وقتی خروجی موردانتظار را تعریف کنی می‌تونه دادهٔ ساختاریافته برگردونه؛ یا با [Standard JSON Schema](https://standardschema.dev/json-schema) ([Zod](https://zod.dev/)، [Valibot](https://valibot.dev/)، [ArkType](https://arktype.io/) و بقیه) یا با [JSON Schema](https://json-schema.org/). کتابخانه‌هایی مثل Zod پیشنهاد می‌شن چون استنتاج تایپ TypeScript و اعتبارسنجی رانتایم می‌دن؛ JSON Schema هم وقتی خوب است که فرمت مستقل از زبان لازم داری.
+
+**Zod:**
+
+```typescript
+import { z } from 'zod'
+
+const response = await testAgent.generate('Help me plan my day.', {
+  structuredOutput: {
+    schema: z.array(
+      z.object({
+        name: z.string(),
+        activities: z.array(z.string()),
+      }),
+    ),
+  },
+})
+
+console.log(response.object)
+```
+
+**Valibot:**
+
+```typescript
+import * as v from 'valibot'
+import { toStandardJsonSchema } from '@valibot/to-json-schema'
+
+const response = await testAgent.generate('Help me plan my day.', {
+  structuredOutput: {
+    schema: toStandardJsonSchema(
+      v.array(
+        v.object({
+          name: v.string(),
+          activities: v.array(v.string()),
+        }),
+      ),
+    ),
+  },
+})
+
+console.log(response.object)
+```
+
+**ArkType:**
+
+```typescript
+import { type } from 'arktype'
+
+const response = await testAgent.generate('Help me plan my day.', {
+  structuredOutput: {
+    schema: type({
+      name: 'string',
+      activities: 'string[]',
+    }).array(),
+  },
+})
+
+console.log(response.object)
+```
+
+**JSON Schema:**
+
+```typescript
+const response = await testAgent.generate('Help me plan my day.', {
+  structuredOutput: {
+    schema: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          activities: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+        },
+        required: ['name', 'activities'],
+      },
+    },
+  },
+})
+
+console.log(response.object)
+```
+
+فهرست کامل گزینه‌ها در [`.generate()`](https://mastra.ai/reference/agents/generate) است. اگر ایجنت پایدار یا رویدادمحور داری، قبل از انتخاب schema بخش «schema برای ایجنت‌های پایدار و رویدادمحور» را پایین‌تر بخوان.
+
+**خروجی نمونه:**
+
+```json
+[
+  {
+    "name": "Morning Routine",
+    "activities": ["Wake up at 7am", "Exercise", "Shower", "Breakfast"]
+  },
+  {
+    "name": "Work",
+    "activities": ["Check emails", "Team meeting", "Lunch break"]
+  },
+  {
+    "name": "Evening",
+    "activities": ["Dinner", "Relax", "Read a book", "Sleep by 10pm"]
+  }
+]
+```
+
+## خواندن نتیجه
+
+schema ورودی است، آبجکت خروجی. شکلی که می‌خواهی را در `structuredOutput.schema` می‌دهی و نتیجهٔ معتبر را از `response.object` می‌خوانی. این فیلد مقدار parse‌شده و معتبرشده با schema را دارد، پس خودت لازم نیست parse یا validate کنی.
+
+یک استثنا هست: `errorStrategy: 'fallback'`. وقتی اعتبارسنجی رد شه، `response.object` همان `fallbackValue` تنظیم‌شده است که هرگز از schema عبور نکرده. برای تفکیک این دو حالت `response.usedFallbackValue` را چک کن.
+
+```typescript
+const response = await testAgent.generate('Help me plan my day.', { structuredOutput: { schema } })
+const plan = response.object // typed from the schema you passed in
+```
+
+با `agent.stream()` و خروجی ساختاریافته، بعد از تمام‌شدن استریم `stream.object` را بخوان.
+
+## استریم خروجی ساختاریافته
+
+استریم هم از خروجی ساختاریافته پشتیبانی می‌کنه. آبجکت نهایی روی `stream.fullStream` و بعد از اتمام استریم روی `stream.object` است. چانک‌های متنی همچنان میان، اما متن زبان طبیعی دارند، نه دادهٔ ساختاریافته.
+
+```typescript
+import { z } from 'zod'
+
+const stream = await testAgent.stream('Help me plan my day.', {
+  structuredOutput: {
+    schema: z.array(
+      z.object({
+        name: z.string(),
+        activities: z.array(z.string()),
+      }),
+    ),
+  },
+})
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'object-result') {
+    console.log('\n', JSON.stringify(chunk, null, 2))
+  }
+  process.stdout.write(JSON.stringify(chunk))
+}
+
+console.log(await stream.object)
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## ایجنت ساختاردهنده
+
+وقتی ایجنت اصلی برای ساختن خروجی ساختاریافته مهارت کافی ندارد، می‌توانی به `structuredOutput` یک `model` بدهی. در این حالت Mastra زیر کاپوت از یک ایجنت دوم استفاده می‌کنه تا دادهٔ ساختاریافته را از جواب زبان طبیعی ایجنت اصلی بیرون بکشه. دو فراخوانی LLM انجام می‌شه: یکی برای تولید جواب و یکی برای تبدیل آن به آبجکت ساختاریافته. کمی تأخیر و هزینه اضافه می‌کنه، اما دقت کار‌های ساختاردهی پیچیده را بالا می‌بره.
+
+```typescript
+import { z } from 'zod'
+
+const response = await testAgent.generate('Analyze the TypeScript programming language.', {
+  structuredOutput: {
+    schema: z.object({
+      overview: z.string(),
+      strengths: z.array(z.string()),
+      weaknesses: z.array(z.string()),
+      useCases: z.array(
+        z.object({
+          scenario: z.string(),
+          reasoning: z.string(),
+        }),
+      ),
+      comparison: z.object({
+        similarTo: z.array(z.string()),
+        differentiators: z.array(z.string()),
+      }),
+    }),
+    model: 'openai/gpt-6.2-sol',
+  },
+})
+
+console.log(response.object)
+```
+
+## ترکیب ابزار و خروجی ساختاریافته
+
+وقتی ایجنت هم ابزار داره و هم خروجی ساختاریافته، بعضی مدل‌ها از استفادهٔ هم‌زمان این دو پشتیبانی نمی‌کنن. این محدودیت API خود مدل است، نه Mastra.
+
+اگر با روشن‌بودن خروجی ساختاریافته ابزار‌ها صدا زده نمی‌شن یا ترکیب این دو خطا می‌ده، یکی از راه‌حل‌های پایین را امتحان کن.
+
+### راه‌حل‌ها
+
+سه گزینه داری:
+
+1. **‏`jsonPromptInjection`**: روی `'auto'` بگذار تا وقتی پشتیبانی هست خروجی ساختاریافتهٔ بومی انتخاب شه و در بقیه موارد تزریق پرامپت درون‌خطی، یا حالت تزریق را صریح انتخاب کن.
+2. **مدل ساختاردهندهٔ جدا**: به `structuredOutput` یک `model` بده تا یک LLM دوم کار ساختاردهی را بکنه.
+3. **‏`prepareStep`**: ابزار‌ها و خروجی ساختاریافته را در استپ‌های جدا مدیریت کن.
+
+هر سه را پایین‌تر توضیح دادم.
+
+## پشتیبانی LLM‌ها از خروجی ساختاریافته
+
+پشتیبانی خروجی ساختاریافته بین LLM‌ها فرق می‌کنه، چون API‌شان فرق داره. بخش‌های پایین راه‌حل مدل‌هایی را می‌گه که خروجی ساختاریافته یا ترکیبش با ابزار را کامل پشتیبانی نمی‌کنن.
+
+### ‏`jsonPromptInjection`
+
+به‌طور پیش‌فرض Mastra schema را با پارامتر `response_format` به provider مدل می‌ده. `jsonPromptInjection: 'auto'` را بگذار تا Mastra حالت را از دادهٔ قابلیت مدل انتخاب کنه: برای مدل‌های پشتیبانی‌شده خروجی ساختاریافتهٔ بومی و برای مدل‌های بدون پشتیبانی یا بدون دادهٔ قابلیت، تزریق پرامپت درون‌خطی.
+
+```typescript
+import { z } from 'zod'
+
+const response = await testAgent.generate('Help me plan my day.', {
+  structuredOutput: {
+    schema: z.array(
+      z.object({
+        name: z.string(),
+        activities: z.array(z.string()),
+      }),
+    ),
+    jsonPromptInjection: 'auto',
+  },
+})
+
+console.log(response.object)
+```
+
+وقتی لازم است انتخاب بر اساس قابلیت را override کنی، حالت را صریح بگذار:
+
+- `false` یا بدون مقدار: خروجی ساختاریافتهٔ بومی provider.
+- `'inline'`: دستور‌های schema به آخرین پیام کاربر اضافه می‌شه.
+- `true` یا `'system'`: دستور‌های schema به پیام سیستمی اضافه می‌شه.
+- `'auto'`: اگر مدل پشتیبانی کنه خروجی بومی، وگرنه تزریق پرامپت درون‌خطی.
+
+> **Gemini 2.5 با ابزار:** مدل‌های Gemini 2.5 ترکیب `response_format` (خروجی ساختاریافته) با function calling (ابزار) را در یک فراخوانی API پشتیبانی نمی‌کنن. اگر ایجنت ابزار داره و با Gemini 2.5 از `structuredOutput` استفاده می‌کنی، باید `jsonPromptInjection: true` بگذاری تا خطای `Function calling with a response mime type: 'application/json' is unsupported` پیش نیاید.
+>
+> ```typescript
+> const response = await agentWithTools.generate('Your prompt', {
+>   structuredOutput: {
+>     schema: yourSchema,
+>     jsonPromptInjection: true, // Required for Gemini 2.5 when tools are present
+>   },
+> })
+> ```
+
+#### کم‌کردن توکن تزریق‌شده با `instructions`
+
+تزریق پرامپت، schema سریالایز‌شدهٔ JSON را در هر فراخوانی مدل می‌ذاره که روی schema بزرگ می‌تونه هر استپ هزاران توکن هزینه بده. وقتی `jsonPromptInjection` فعال است، `instructions` را بگذار تا توصیف فشردهٔ خودت به‌جای schema تزریق شه:
+
+```typescript
+const response = await testAgent.generate('Summarize this ticket.', {
+  structuredOutput: {
+    schema: ticketSchema,
+    jsonPromptInjection: 'system',
+    instructions:
+      'Reply with a JSON object: "summary" (one paragraph), "priority" ("low" | "high"), "tags" (up to 5 strings). No markdown.',
+  },
+})
+```
+
+جواب همچنان با `schema` اعتبارسنجی می‌شه؛ فقط متن تزریق‌شده عوض می‌شه. چون مدل دیگر schema کامل را نمی‌بینه، رعایتش بستگی داره به اینکه دستور‌هایت فیلد‌های موردانتظار را چقدر صریح توضیح بدهن. فهرست فیلد‌ها را کامل نگه دار. بدون `instructions` همان دستور‌های تولیدشده از schema استفاده می‌شن و با خروجی ساختاریافتهٔ بومی (بدون تزریق) این فیلد اثری ندارد.
+
+### مدل ساختاردهندهٔ جدا
+
+وقتی به `structuredOutput` یک `model` می‌دهی، Mastra از یک ایجنت داخلی جدا برای خروجی ساختاریافته استفاده می‌کنه. ایجنت اصلی همهٔ استپ‌ها (شامل فراخوانی ابزار) را انجام می‌ده و مدل ساختاردهنده فقط تولید خروجی ساختاریافته را بر عهده می‌گیره.
+
+```typescript
+const response = await testAgent.generate('Tell me about TypeScript.', {
+  structuredOutput: {
+    schema: yourSchema,
+    model: 'openai/gpt-6.2-sol',
+  },
+})
+```
+
+اگر می‌خواهی مدل ساختاردهنده تاریخچهٔ گفتگوی فعلی را هم ببینه، کنار `model` مقدار `useAgent: true` بگذار. Mastra ایجنت والد را با مدل ساختاردهندهٔ جدا دوباره استفاده می‌کنه و وقتی تردی موجود باشد، کانتکست حافظهٔ فقط‌خواندنی به آن می‌ده.
+
+```typescript
+const response = await testAgent.generate('Return my profile as structured data.', {
+  memory: {
+    thread: 'thread-123',
+    resource: 'user-123',
+  },
+  structuredOutput: {
+    schema: z.object({
+      favoriteColor: z.string(),
+      hometown: z.string(),
+      petName: z.string(),
+    }),
+    model: 'openai/gpt-6.2-sol',
+    useAgent: true,
+  },
+})
+```
+
+اگر می‌خواهی مدل ساختاردهنده فقط از جواب فعلی کار کنه و حافظهٔ گفتگوی قبلی را نگیره، `useAgent` را نگذار.
+
+### رویکرد چند‌مرحله‌ای با `prepareStep`
+
+برای مدل‌هایی که ابزار و خروجی ساختاریافته را با هم پشتیبانی نمی‌کنن، با `prepareStep` در استپ‌های جدا مدیریتشان کن.
+
+```typescript
+const result = await agent.stream('weather in vancouver?', {
+  prepareStep: async ({ stepNumber }) => {
+    if (stepNumber === 0) {
+      return {
+        model: 'openai/gpt-6.2-sol',
+        tools: {
+          weatherTool,
+        },
+        toolChoice: 'required',
+      }
+    }
+    return {
+      model: 'openai/gpt-6.2-sol',
+      tools: undefined,
+      structuredOutput: {
+        schema: z.object({
+          temperature: z.number(),
+          humidity: z.number(),
+          windSpeed: z.number(),
+        }),
+      },
+    }
+  },
+})
+```
+
+## مدیریت خطا
+
+وقتی اعتبارسنجی schema رد شه یا مدل ساختاردهندهٔ جدا شکست بخوره، با `errorStrategy` نحوهٔ مدیریت خطا را کنترل می‌کنی. استراتژی پیش‌فرض `strict` خطا throw می‌کنه، `warn` هشدار لاگ می‌کنه و ادامه می‌ده. استراتژی `fallback` مقدار‌های `fallbackValue` را برمی‌گردونه و نتیجه `usedFallbackValue: true` گزارش می‌ده تا آبجکت جایگزین‌شده را از جواب واقعی تشخیص بدهی.
+
+```typescript
+const response = await testAgent.generate('Tell me about TypeScript.', {
+  structuredOutput: {
+    schema: z.object({
+      summary: z.string(),
+      keyFeatures: z.array(z.string()),
+    }),
+    errorStrategy: 'fallback',
+    fallbackValue: {
+      summary: 'TypeScript is a typed superset of JavaScript',
+      keyFeatures: ['Static typing', 'Compiles to JavaScript', 'Better tooling'],
+    },
+  },
+})
+
+console.log(response.object)
+console.log(response.usedFallbackValue) // true when the fallback value was substituted
+```
+
+## schema برای ایجنت‌های پایدار و رویدادمحور
+
+روی [ایجنت پایدار](https://mastra.ai/docs/harness/durable-agents)، یک استپ مدل می‌تونه روی سروری غیر از سروری اجرا شه که فراخوانی را گرفته. با موتور رویدادمحور و چند سرور، هر کدام می‌تونن استپ را اجرا کنن. با موتور پیش‌فرض، این وقتی پیش میاد که سرور دیگری اجرا را بازیابی یا تحویل بگیره. آن سرور فقط JSON Schema ذخیره‌شده با اجرا را دارد، نه آبجکت schema خودت، و جواب را با همان اعتبارسنجی می‌کنه.
+
+JSON Schema شکل و نوع را توصیف می‌کنه و کدی اجرا نمی‌کنه. قابلیت‌های schema که مقدار را قبل یا حین اعتبارسنجی تبدیل می‌کنن، مثل `z.coerce`، `z.preprocess` و `.catch()`، جزو آن نیستند. جوابی که فقط به‌خاطر چنین تبدیلی قبول می‌شه ممکن است آن‌جا رد شه: با `errorStrategy: 'strict'` اجرا شکست می‌خوره و با `'warn'` هیچ آبجکتی برنمی‌گرده.
+
+برای این ایجنت‌ها schema خروجی ساختاریافته‌ای بنویس که JSON Schema کامل توصیفش کنه و مقدار‌ها را روی آبجکت برگشتی در کد خودت تبدیل کن.

@@ -1,0 +1,820 @@
+---
+title: در حلقه — Human-in-the-Loop
+description: کنترل‌های در حلقهٔ انسانی رو به ایجنت‌های Mastra اضافه کن با تأیید ابزار و اجرای معلق، تا آدم‌ها بتونن قبل از ادامه یا توقف یه اجرا ورودی بدن.
+---
+
+ایجنت‌ها گاهی برای ابزارهایی که عملیات حساس هندل می‌کنن، مثل پاک‌کردن resourceها یا اجرای پروسه‌های طولانی، همون نظارت [در حلقهٔ انسانی (HITL)](/mastra/workflows/human-in-the-loop) رو لازم دارن که ورک‌فلو‌ها استفاده می‌کنن. با در حلقهٔ انسانی می‌تونی یه فراخوانی ابزار رو قبل از اجراش معلق کنی تا انسان تأیید یا ردش کنه، یا بذاری ابزار‌ها خودشون معلق بشن تا کانتکست اضافه از کاربر بخوان.
+
+## کی از در حلقهٔ انسانی استفاده کنیم
+
+- **عمل‌های مخرب یا برگشت‌ناپذیر** مثل پاک‌کردن رکورد‌ها یا فرستادن ایمیل، یا به‌جای اون پردازش پرداخت‌ها.
+- **عملیات پرهزینه** مثل صدازدن APIهای شخص ثالث گران که می‌خوای اول آرگومان‌ها رو بررسی کنی.
+- **تأیید شرطی** که ابزار شروع به اجرا می‌کنه و بعد متوجه می‌شه کاربر باید قبل از تموم‌شدن تأیید کنه یا دادهٔ اضافه بده.
+
+## شروع سریع
+
+یه ابزار رو با `requireApproval: true` علامت بزن، بعد چانک `tool-call-approval` رو توی استریم چک کن تا عمل رو تأیید یا رد کنی:
+
+```typescript title="src/mastra/agents/index.ts"
+import { Agent } from '@mastra/core/agent'
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const deleteTool = createTool({
+  id: 'delete-record',
+  description: 'Delete a record by ID',
+  inputSchema: z.object({ id: z.string() }),
+  outputSchema: z.object({ deleted: z.boolean() }),
+  requireApproval: true,
+  execute: async ({ id }) => {
+    await db.delete(id)
+    return { deleted: true }
+  },
+})
+
+const agent = new Agent({
+  id: 'my-agent',
+  name: 'My Agent',
+  instructions: 'You help users manage records.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: { deleteTool },
+})
+
+const stream = await agent.stream('Delete record abc-123')
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-approval') {
+    const approved = await agent.approveToolCall({ runId: stream.runId })
+    for await (const c of approved.textStream) process.stdout.write(c)
+  }
+}
+```
+
+> **نکته:** در حلقهٔ انسانی از اسنپ‌شات‌ها برای ثبت state ریکوئست استفاده می‌کنه. روی نمونهٔ Mastra‌ت یه [provider ذخیره‌سازی](/mastra/storage) پیکربندی کن وگرنه خطای «snapshot not found» می‌بینی.
+>
+> اسنپ‌شات‌های اجرا‌های ایجنت آرتیفکت‌های حداقلی resume هستن: فقط چیزی رو نگه می‌دارن که برای ادامهٔ اجرای معلق لازمه و وقتی اجرا تموم بشه حذف می‌شن. برای رکورد اجرا از [تریسینگ](/mastra/observability/tracing) و برای تاریخچهٔ گفتگو از [حافظه](/mastra/memory) استفاده کن.
+
+## تأیید چطور کار می‌کنه
+
+Mastra دو مکانیزم متمایز برای متوقف‌کردن فراخوانی ابزار‌ها داره: **تأیید پیش از اجرا** و **تعلیق رانتایم**.
+
+### تأیید پیش از اجرا
+
+تأیید پیش از اجرا یه فراخوانی ابزار رو _قبل_ از اینکه تابع `execute` خودش اجرا بشه متوقف می‌کنه. LLM هنوز تصمیم می‌گیره کدوم ابزار رو صدا بزنه و آرگومان می‌ده، ولی `execute` تا وقتی صریح تأیید نکنی اجرا نمی‌شه.
+
+فلگ‌ها این رو با منطق OR کنترل می‌کنن. اگه _هرکدوم_ `true` باشه، فراخوانی متوقف می‌شه:
+
+| فلگ | کجا ست کنی | اسکوپ |
+| - | - | - |
+| `requireToolApproval: true` | آپشن‌های `stream()` / `generate()` | **هر** فراخوانی ابزار رو برای اون ریکوئست متوقف می‌کنه |
+| `requireApproval: true` | تعریف `createTool()` | فراخوانی‌های **همون ابزار خاص** رو متوقف می‌کنه |
+
+استریم یه چانک `tool-call-approval` با `toolCallId`، `toolName` و `args` صادر می‌کنه. برای ادامه‌دادن با `runId` استریم، `approveToolCall()` یا `declineToolCall()` رو صدا بزن:
+
+```typescript
+const stream = await agent.stream("What's the weather in London?", {
+  requireToolApproval: true,
+})
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-approval') {
+    console.log('Tool:', chunk.payload.toolName)
+    console.log('Args:', chunk.payload.args)
+
+    // Approve
+    const approved = await agent.approveToolCall({ runId: stream.runId })
+    for await (const c of approved.textStream) process.stdout.write(c)
+
+    // Or decline
+    const declined = await agent.declineToolCall({ runId: stream.runId })
+    for await (const c of declined.textStream) process.stdout.write(c)
+  }
+}
+```
+
+#### توضیح ردکردن
+
+`declineToolCall()`، `declineToolCallGenerate()` و `declineNetworkToolCall()` یه `reason` اختیاری قبول می‌کنن. دلیل به‌جای نتیجهٔ ابزار به مدل برمی‌گرده، پس مدل می‌تونه به‌جای ریترای همون‌طور قبلی تنظیم کنه. روی متادیتای `approval` فراخوانی ابزار هم ذخیره می‌شه، پس وقتی گفتگو ریکال بشه هنوز هست.
+
+```typescript
+const declined = await agent.declineToolCall({
+  runId: stream.runId,
+  toolCallId,
+  reason: 'Reading other users PII is not allowed, ask the user for their own email instead',
+})
+```
+
+بدون `reason`، مدل پیام پیش‌فرض `Tool call was not approved by the user` رو می‌گیره.
+
+#### تأیید شرطی با تابع
+
+به‌جای بولیئن، `requireToolApproval` یه تابع قبول می‌کنه که به‌ازای هر فراخوانی ابزار تصمیم می‌گیره. `toolName`، `args` که مدل داده، `requestContext` و `workspace` رو می‌گیره. برای نیاز به تأیید اون فراخوانی `true` برگردون، یا برای اجازه‌دادن `false`. این بهت اجازه می‌ده تأیید رو رانتایم گیت کنی، مثلاً فقط برای ابزارهایی که اسم‌شون با یه الگو مچ می‌شن:
+
+```typescript
+const stream = await agent.stream('Clean up old records', {
+  requireToolApproval: ({ toolName }) => /^delete_/.test(toolName),
+})
+```
+
+تابع می‌تونه ناهمگام باشه. برای تصمیم‌هایی که به اسم ابزار و آرگومان‌ها وابسته‌ان، از یه [کلاسیفایر](/mastra/classifier) استفاده کن تا تخمین بزنی آیا فراخوانی نیاز به بازبینی انسانی داره:
+
+```typescript title="src/mastra/agents/run-with-approval.ts"
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { agent } from './agent'
+
+const approvalClassifier = new Classifier({
+  id: 'tool-approval-classifier',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    requiresApproval: {
+      type: 'boolean',
+      instructions:
+        'Does this tool call need human approval because it is destructive, irreversible, expensive, or handles sensitive data?',
+    },
+  },
+})
+
+const stream = await agent.stream('Clean up old records', {
+  requireToolApproval: async ({ toolName, args }) => {
+    const result = await approvalClassifier.decide({
+      state: {
+        toolName,
+        argumentNames: Object.keys(args),
+      },
+    })
+
+    // A refused question has no probability, so it falls back to requiring approval.
+    return (result.answers.requiresApproval.probability ?? 1) >= 0.7
+  },
+})
+```
+
+این مثال اسم آرگومان‌ها رو می‌فرسته نه مقادیرشون چون کلاسیفایر state خودش رو به مدل تصمیم پیکربندی‌شده فوروارد می‌کنه. اگه تصمیم نیاز به مقادیر آرگومان داشته باشه، اول دادهٔ حساس رو رداکت کن یا از مدل تصمیم و پروایدری استفاده کن که نیاز‌های هندلینگ دادهٔ ابزار محافظت‌شده رو برآورده می‌کنه.
+
+برگردوندن `true` فراخوانی ابزار رو برای تأیید انسانی متوقف می‌کنه. فراخوانی رو خودکار تأیید یا رد نمی‌کنه. یه آستانه انتخاب کن که با ریسک ابزار‌های در دسترس ایجنت مچ بشه. اگه این تابع `requireToolApproval` پرتاب کنه، پیش‌فرضش نیاز به تأیید می‌شه.
+
+رانتایم بعدش اون نتیجه رو با تنظیم `requireApproval` ابزار ترکیب می‌کنه. یه بولیئن `true` نیاز به تأیید داره، در حالی که `false` تأیید لازم از `requireToolApproval` رو خاموش نمی‌کنه. یه تابع `requireApproval` سطح ابزار معتبره و نتیجهٔ ترکیبی رو برای اون ابزار جایگزین می‌کنه.
+
+> **نکته:** `requireToolApproval` مبتنی بر تابع فقط روی فراخوانی‌های معمولی `stream()` / `generate()` در دسترسه. ایجنت‌های پایدار و ایجنت‌های ذخیره‌شده آپشن‌هاشون رو پایدار می‌کنن و یه تابع نمی‌تونه سریالایز بشه، پس فقط بولیئن قبول می‌کنن. اگه توی اون کانتکست‌ها تابع بدی به نیاز به تأیید برای هر فراخوانی ابزار فالبک می‌شه.
+
+#### تأیید رو به آرگومان‌های دقیق ابزار گره بزن
+
+برای ابزار‌های حساس، تأیید رو به اسم و آرگومان‌های دقیق ابزار گره بزن که به بازبین نشون داده شدن. اگه اون آرگومان‌ها قبل از اجرا دریفت کنن، ابزار نباید زیر تأیید قدیمی اجرا بشه.
+
+چانک `tool-call-approval` از قبل `toolName`، `toolCallId` و `args` رو شامل می‌شه. می‌تونی وقتی درخواست تأیید نشون داده می‌شه اون فیلد‌ها رو فینگرپرینت کنی. مثال زیر از یه رشتهٔ JSON به‌عنوان فینگرپرینت استفاده می‌کنه، ولی توی پروداکشن از یه هش پایدار از اسم ابزار و آرگومان‌ها استفاده کن:
+
+```typescript title="src/mastra/agents/approval-bound-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
+// For your production usecase, build a stable hash of the tool name and args
+function actionFingerprint(toolName: string, args: unknown) {
+  const payload = JSON.stringify({ toolName, args })
+  return `fingerprint-${payload}`
+}
+
+const sensitiveTools = new Set(['issue_refund', 'delete_record'])
+const approvedFingerprints = new Set<string>()
+
+export const approvalBoundAgent = new Agent({
+  id: 'approval-bound-agent',
+  name: 'Approval Bound Agent',
+  instructions: 'You help users with refunds and record deletions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: { issueRefundTool, deleteRecordTool },
+  hooks: {
+    beforeToolCall: ({ toolName, input }) => {
+      if (!sensitiveTools.has(toolName)) return
+
+      const fingerprint = actionFingerprint(toolName, input)
+      if (!approvedFingerprints.delete(fingerprint)) {
+        return {
+          proceed: false,
+          output: `Tool call blocked: approval did not match ${toolName} arguments.`,
+        }
+      }
+    },
+  },
+})
+```
+
+```typescript
+const stream = await approvalBoundAgent.stream('Refund order ord-1042', {
+  requireToolApproval: ({ toolName }) => sensitiveTools.has(toolName),
+})
+
+async function consumeApprovalStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'tool-call-approval') {
+      const { toolName, toolCallId, args } = chunk.payload
+      const fingerprint = actionFingerprint(toolName, args)
+
+      // Present toolName, args, and fingerprint to your approval UI.
+      const approved = await showApprovalDialog({ toolName, args, fingerprint })
+
+      const nextStream = approved
+        ? await approveReviewedToolCall(currentStream.runId, toolCallId, fingerprint)
+        : await approvalBoundAgent.declineToolCall({ runId: currentStream.runId, toolCallId })
+
+      await consumeApprovalStream(nextStream)
+    }
+  }
+}
+
+async function approveReviewedToolCall(runId: string, toolCallId: string, fingerprint: string) {
+  approvedFingerprints.add(fingerprint)
+  return approvalBoundAgent.approveToolCall({ runId, toolCallId })
+}
+
+await consumeApprovalStream(stream)
+```
+
+توی پروداکشن، فینگرپرینت تأییدشده رو توی استوریج پایدار با اسکوپ کاربر، اجرا، فراخوانی ابزار و نسخهٔ پالیسی ذخیره کن. `Set` بالا عمداً کوچیکه تا مرز واضح باشه: تأیید یه بار مصرف می‌شه و فقط برای همون آرگومان‌های کانونیکال ابزار که بازبینی شدن.
+
+### تعلیق رانتایم با `suspend()`
+
+یه ابزار می‌تونه _حین_ تابع `execute` خودش هم با صدازدن `suspend()` متوقف بشه. این وقتی مفیده که ابزار شروع به اجرا می‌کنه و بعد متوجه می‌شه برای تموم‌شدن نیاز به ورودی یا تأیید اضافهٔ کاربر داره.
+
+استریم یه چانک `tool-call-suspended` با یه پیلود سفارشی که توسط `suspendSchema` ابزار تعریف شده صادر می‌کنه. با صدازدن `resumeStream()` با دادهٔ مچ با `resumeSchema` ابزار ادامه‌ش می‌دی.
+
+```typescript
+const weatherTool = createTool({
+  id: 'get-weather',
+  description: 'Gets the current weather for a location',
+  inputSchema: z.object({
+    location: z.string().optional(),
+  }),
+  suspendSchema: z.object({
+    question: z.string(),
+  }),
+  resumeSchema: z.object({
+    location: z.string(),
+  }),
+  execute: async ({ location }, context) => {
+    if (!location) {
+      return await context?.agent?.suspend({
+        question: 'Which city would you like the weather for?',
+      })
+    }
+    return await fetchWeather(location)
+  },
+})
+```
+
+> **نکته:** `suspend()` پرتاب نمی‌کنه، بلافاصله بعد از صدازدنش برگردون (مثلاً `return await suspend({ ... })`). کد بعد از `await suspend(...)` هنوز قبل از متوقف‌شدن ابزار اجرا می‌شه.
+
+وقتی ابزار نیاز به یه جواب ساختاریافته از کاربر داره و داخل یه زیرایجنت هم اجرا می‌شه، به‌جای ابزار بدون `execute` از `suspend()` استفاده کن: زیرایجنت‌ها نمی‌تونن ابزار کلاینت اجرا کنن، ولی تعلیق از طریق سوپروایزر منتشر می‌شه. برای ادامه از AI SDK `useChat()`، [ادامهٔ یه ابزار معلق از `useChat()`](/integrations/agentic-ui/ai-sdk-ui#resuming-a-suspended-tool-from-usechat) رو ببین.
+
+## تأیید ابزار با `generate()`
+
+تأیید ابزار با `generate()` هم برای کیس‌های غیراستریمی کار می‌کنه. وقتی ابزار نیاز به تأیید داره، `generate()` فوری با `finishReason: 'suspended'`، یه `suspendPayload` شامل جزئیات فراخوانی ابزار (`toolCallId`، `toolName`، `args`) و یه `runId` برمی‌گردونه:
+
+```typescript
+const output = await agent.generate('Find user John', {
+  requireToolApproval: true,
+})
+
+if (output.finishReason === 'suspended') {
+  console.log('Tool requires approval:', output.suspendPayload.toolName)
+
+  // Approve
+  const result = await agent.approveToolCallGenerate({
+    runId: output.runId,
+    toolCallId: output.suspendPayload.toolCallId,
+  })
+  console.log('Final result:', result.text)
+
+  // Or decline
+  const result = await agent.declineToolCallGenerate({
+    runId: output.runId,
+    toolCallId: output.suspendPayload.toolCallId,
+  })
+}
+```
+
+### مقایسهٔ استریم و generate
+
+| جنبه | `stream()` | `generate()` |
+| - | - | - |
+| تایپ جواب | چانک‌های استریم | جواب کامل |
+| تشخیص تأیید | چانک `tool-call-approval` | `finishReason: 'suspended'` |
+| متد تأیید | `approveToolCall({ runId })` | `approveToolCallGenerate({ runId, toolCallId })` |
+| متد رد | `declineToolCall({ runId })` | `declineToolCallGenerate({ runId, toolCallId })` |
+| نتیجه | استریم برای ایتریت | آبجکت خروجی کامل |
+
+> **نکته:** `toolCallId` روی هر چهار متد اختیاریه. وقتی چند فراخوانی ابزار ممکنه پندینگ باشن بده (در ایجنت‌های سوپروایزر رایجه). وقتی حذف بشه، ایجنت اخیرترین فراخوانی ابزار معلق رو ادامه می‌ده.
+
+## تأیید سطح ابزار
+
+به‌جای متوقف‌کردن هر فراخوانی ابزار توی سطح ایجنت، می‌تونی ابزار‌های تکی رو علامت بزنی که نیاز به تأیید دارن. کنترل ریزدانه می‌گیری: فقط ابزار‌های خاص متوقف می‌شن، در حالی که بقیه فوری اجرا می‌شن.
+
+### تأیید با `requireApproval`
+
+روی تعریف ابزار `requireApproval: true` ست کن. ابزار قبل از اجرا متوقف می‌شه صرف‌نظر از اینکه `requireToolApproval` روی ایجنت ست شده باشه یا نه:
+
+```typescript title="src/mastra/tools/test-tool.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const testTool = createTool({
+  id: 'test-tool',
+  description: 'Fetches weather for a location',
+  inputSchema: z.object({
+    location: z.string(),
+  }),
+  outputSchema: z.object({
+    weather: z.string(),
+  }),
+  resumeSchema: z.object({
+    approved: z.boolean(),
+  }),
+  execute: async inputData => {
+    const response = await fetch(`https://wttr.in/${inputData.location}?format=3`)
+    const weather = await response.text()
+
+    return { weather }
+  },
+  requireApproval: true,
+})
+```
+
+وقتی `requireApproval` برابر `true` هست، استریم چانک‌های `tool-call-approval` رو همون‌طور صادر می‌کنه که تأیید سطح ایجنت می‌کنه. برای ادامه‌دادن از `approveToolCall()` یا `declineToolCall()` استفاده کن:
+
+```typescript
+const stream = await agent.stream("What's the weather in London?")
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-approval') {
+    console.log('Approval required for:', chunk.payload.toolName)
+  }
+}
+
+const handleApproval = async () => {
+  const approvedStream = await agent.approveToolCall({ runId: stream.runId })
+
+  for await (const chunk of approvedStream.textStream) {
+    process.stdout.write(chunk)
+  }
+  process.stdout.write('\n')
+}
+```
+
+> **هشدار:** `requireApproval` فراخوانی‌های ابزار رو که ایجنت انجام می‌ده گیت می‌کنه. کنترل دسترسی نیست. اجرای مستقیم ردش می‌کنه: صدازدن `execute()`، `POST /tools/:toolId/execute`، `POST /agents/:agentId/tools/:toolId/execute`، متد‌های `execute()` و `executeTool()` در کلاینت SDK، رانر ابزار استودیو و [سرور MCP داخلی](/mastra/server/mcp) همه ابزار رو فوری برای هر کالری با مجوز روت اجرا می‌کنن.
+>
+> برای محدودکردن اینکه کی می‌تونه یه ابزار حساس رو اجرا کنه، از [RBAC](/mastra/auth) و [FGA](/mastra/auth/fga) استفاده کن و هر دو روت HTTP رو پوشش بده:
+>
+> - با RBAC، `POST /tools/:toolId/execute` نیاز به `tools:execute` داره و `POST /agents/:agentId/tools/:toolId/execute` نیاز به `agents:execute`. انکار فقط `tools:execute` روت ایجنت رو بلاک نمی‌کنه.
+> - با مپینگ پیش‌فرض FGA، هر دو روت `tools:execute` رو روی یه resource از تایپ `tool` چک می‌کنن. روت گلوبال از مقدار مسیر `:toolId` به‌عنوان آیدی resource استفاده می‌کنه و اون مقدار می‌تونه `id` ابزار یا کلیدی باشه که زیرش توی `tools` رجیستر شده، پس هر دو اسم رو پوشش بده. روت ایجنت از `agentId:toolId` استفاده می‌کنه، جایی که `agentId` هم می‌تونه `id` ایجنت یا کلید رجیستردش باشه، پس هر دو رو پوشش بده. چون روت ایجنت دو اسم رو با `:` به هم وصل می‌کنه، یه ابزار گلوبال که به‌صورت `support:refund` رجیستر شده همون آیدی resource ابزار `refund` روی ایجنت `support` رو می‌گیره، پس از `:` توی اسم ایجنت و ابزار اجتناب کن. اگه [`resolveRouteFGA()`](/mastra/auth/fga#route-policy-coverage) پروایدرت برای این روت‌ها کانفیگ برگردونه، اون کانفیگ مپینگ پیش‌فرض رو جایگزین می‌کنه.
+>
+> از `server.mcp.exclude` استفاده کن تا از سرور MCP داخلی پنهونش کنی. این روی روت‌های HTTP اثر نداره.
+
+### تأیید با `suspend()`
+
+با این رویکرد، نه ایجنت و نه ابزار از `requireApproval` استفاده نمی‌کنن. به‌جاش، تابع `execute` ابزار `suspend()` رو صدا می‌زنه تا توی یه نقطهٔ خاص متوقف بشه و کانتکست یا پرامپت‌های تأیید رو به کاربر برگردونه. این وقتی مفیده که تأیید به شرایط رانتایم وابسته باشه نه بی‌قید.
+
+```typescript title="src/mastra/tools/test-tool-b.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const testToolB = createTool({
+  id: 'test-tool-b',
+  description: 'Fetches weather for a location',
+  inputSchema: z.object({
+    location: z.string(),
+  }),
+  outputSchema: z.object({
+    weather: z.string(),
+  }),
+  resumeSchema: z.object({
+    approved: z.boolean(),
+  }),
+  suspendSchema: z.object({
+    reason: z.string(),
+  }),
+  execute: async (inputData, context) => {
+    const { resumeData: { approved } = {}, suspend } = context?.agent ?? {}
+
+    if (!approved) {
+      return suspend?.({ reason: 'Approval required.' })
+    }
+
+    const response = await fetch(`https://wttr.in/${inputData.location}?format=3`)
+    const weather = await response.text()
+
+    return { weather }
+  },
+})
+```
+
+با این رویکرد استریم یه چانک `tool-call-suspended` شامل می‌شه و `suspendPayload` شامل `reason` تعریف‌شده توسط `suspendSchema` ابزاره. با `runId` و دادهٔ `resumeSchema`، `resumeStream` رو صدا بزن تا ادامه بده:
+
+```typescript
+const stream = await agent.stream("What's the weather in London?")
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-suspended') {
+    console.log(chunk.payload.suspendPayload)
+  }
+}
+
+const handleResume = async () => {
+  const resumedStream = await agent.resumeStream({ approved: true }, { runId: stream.runId })
+
+  for await (const chunk of resumedStream.textStream) {
+    process.stdout.write(chunk)
+  }
+  process.stdout.write('\n')
+}
+```
+
+با `generate()`، نتیجه `finishReason: 'suspended'` داره. دادهٔ ابزار از `suspend()` توی `suspendPayload.suspendPayload` هست. با دادهٔ `resumeSchema` و `runId`، `resumeGenerate()` رو صدا بزن:
+
+```typescript
+const output = await agent.generate("What's the weather in London?")
+
+if (output.finishReason === 'suspended') {
+  console.log(output.suspendPayload.suspendPayload) // { reason: 'Approval required.' }
+
+  const resumed = await agent.resumeGenerate({ approved: true }, { runId: output.runId! })
+  console.log(resumed.text)
+}
+```
+
+وقتی یه فراخوانی ابزار معلق یا گیت‌شده با تأیید ادامه پیدا می‌کنه، استریم یه چانک `tool-call-resumed` با همون `toolCallId` قبل از `tool-result` فراخوانی صادر می‌کنه. `payload.kind` اون `'suspension'` یا `'approval'` هست و پیلود `args`، `suspendPayload` و `resumeSchema` اصلی رو تکرار می‌کنه. چانک فقط وقتی صادر می‌شه که یه ساسپنشن واقعی یا درخواست تأیید پاک شده باشه.
+
+با `@mastra/ai-sdk`، به‌صورت یه پارتی `data-tool-call-suspended` (یا پارتی `data-tool-call-approval` برای تأیید‌ها) با `resumed: true` میاد، که پارتی اصلی رو جایگزین می‌کنه و پیلودش رو نگه می‌داره. از این سیگنال استفاده کن تا علامت بزنی یه سؤال جواب داده شده. از شکل خروجی ابزار استنتاجش نکن: وقتی ساسپنشن از یه زیرایجنت اومده، خروجی فراخوانی دلیگیشن نتیجهٔ زیرایجنت هست، نه جوابت.
+
+## ادامهٔ خودکار ابزار
+
+وقتی از ابزارهایی استفاده می‌کنی که `suspend()` صدا می‌زنن، می‌تونی ادامهٔ خودکار رو فعال کنی تا ایجنت ابزار‌های معلق رو بر اساس پیام بعدی کاربر ادامه بده. `autoResumeSuspendedTools` رو توی آپشن‌های پیش‌فرض ایجنت یا به‌ازای هر ریکوئست روی `true` ست کن:
+
+```typescript title="src/mastra/agents/my-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+const agent = new Agent({
+  id: 'my-agent',
+  name: 'My Agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: { weatherTool },
+  memory: new Memory(),
+  defaultOptions: {
+    autoResumeSuspendedTools: true,
+  },
+})
+```
+
+وقتی فعاله، ایجنت ابزار‌های معلق رو از تاریخچهٔ پیام روی پیام بعدی کاربر تشخیص می‌ده. `resumeData` رو بر اساس `resumeSchema` ابزار استخراج می‌کنه و بعد ابزار رو خودکار ادامه می‌ده.
+
+ادامهٔ خودکار روی فلو‌های `suspend()` مبتنی بر داده اعمال می‌شه. ابزارهایی که از `requireApproval` استفاده می‌کنن رو تأیید نمی‌کنه؛ اون ابزار‌ها معلق می‌مونن تا تأیید یا رد صریح از طریق `approveToolCall()`، `declineToolCall()`، `resumeStream({ approved: boolean })` یا یه اکشن معادل UI یا API ثبت بشه.
+
+مثال زیر یه فلو گفتگویی کامل رو نشون می‌ده:
+
+```typescript title="src/mastra/tools/weather-tool.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const weatherTool = createTool({
+  id: 'weather-tool',
+  description: 'Fetches weather for a city',
+  inputSchema: z.object({
+    city: z.string(),
+  }),
+  outputSchema: z.object({
+    weather: z.string(),
+  }),
+  suspendSchema: z.object({
+    message: z.string(),
+  }),
+  resumeSchema: z.object({
+    city: z.string(),
+  }),
+  execute: async (inputData, context) => {
+    const { resumeData, suspend } = context?.agent ?? {}
+
+    // If no city provided, ask the user
+    if (!inputData.city && !resumeData?.city) {
+      return suspend?.({ message: 'What city do you want to know the weather for?' })
+    }
+
+    const city = resumeData?.city ?? inputData.city
+    const response = await fetch(`https://wttr.in/${city}?format=3`)
+    const weather = await response.text()
+
+    return { weather: `${city}: ${weather}` }
+  },
+})
+```
+
+```typescript
+const stream = await agent.stream("What's the weather like?")
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-suspended') {
+    console.log(chunk.payload.suspendPayload)
+  }
+}
+
+// User sends follow-up on the same thread
+const resumedStream = await agent.stream('San Francisco')
+for await (const chunk of resumedStream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+```text title="Console output"
+User: "What's the weather like?"
+Agent: "What city do you want to know the weather for?"
+
+User: "San Francisco"
+Agent: "The weather in San Francisco is: San Francisco: ☀️ +72°F"
+```
+
+پیام دوم خودکار ابزار معلق رو ادامه می‌ده. ایجنت `{ city: "San Francisco" }` رو از پیام کاربر استخراج می‌کنه و به‌صورت `resumeData` می‌ده.
+
+### نیاز‌ها
+
+برای اینکه ادامهٔ خودکار ابزار کار کنه:
+
+- **حافظه پیکربندی شده:** ایجنت برای ترک ابزار‌های معلق بین پیام‌ها حافظه نیاز داره
+- **همون ترد:** پیام بعدی باید همون شناسه‌های ترد حافظه و resource رو استفاده کنه
+- **`resumeSchema` تعریف‌شده:** ابزار باید یه `resumeSchema` تعریف کنه تا ایجنت بدونه چه ساختار داده‌ای رو از پیام کاربر استخراج کنه
+
+### ادامهٔ دستی در برابر خودکار
+
+| رویکرد | کیس استفاده |
+| - | - |
+| دستی (`resumeStream()`) | کنترل برنامه‌نویسی، وبهوک‌ها، کلیک دکمه‌ها، تریگر‌های بیرونی |
+| خودکار (`autoResumeSuspendedTools`) | فلو‌های گفتگویی که کاربر‌ها دادهٔ resume رو به زبان طبیعی می‌دن |
+
+هر دو رویکرد با همون تعریف‌های ابزار کار می‌کنن. ادامهٔ خودکار فقط وقتی تریگر می‌شه که ابزار‌های معلق توی تاریخچهٔ پیام باشن و کاربر روی همون ترد پیام تازه بفرسته. پیامی که با `sendMessage()` فرستاده شده یا با `queueMessage()` صف شده در حالی که ابزار معلقه اون نوبت رو شروع می‌کنه. ابزاری که منتظر تأییده هر دو رو تا تأیید یا رد شدن منتظر نگه می‌داره.
+
+## ادامه بعد از ری‌استارت
+
+مثال‌های بالا `stream.runId` رو بین ساسپنشن و تأیید نگه می‌دارن. این وقتی کار می‌کنه که پروسه زنده بمونه، ولی توی پروداکشن تأیید اغلب دیرتر میاد، بعد از رفرش صفحه، ری‌استارت سرور یا روی نمونهٔ سرور متفاوتی پشت لودبالانسر.
+
+از [`listSuspendedRuns()`](/reference/agents/listSuspendedRuns) استفاده کن تا اجرای پندینگ برای یه گفتگو رو از استوریج دوباره پیدا کنی:
+
+```typescript
+// In the request handler that receives the user's decision
+const { runs } = await agent.listSuspendedRuns({
+  threadId: 'thread-123',
+  resourceId: 'user-456',
+})
+
+const run = runs[0]
+const toolCall = run?.toolCalls[0]
+
+if (run && toolCall) {
+  let stream
+  if (toolCall.requiresApproval) {
+    // Suspended by requireApproval — approve or decline the tool call
+    stream = await agent.approveToolCall({ runId: run.runId, toolCallId: toolCall.toolCallId })
+  } else {
+    // Suspended by suspend() — resume with the data the tool asked for
+    console.log('Tool asked:', toolCall.suspendPayload)
+    stream = await agent.resumeStream({ name: 'San Francisco' }, { runId: run.runId })
+  }
+  for await (const chunk of stream.textStream) process.stdout.write(chunk)
+}
+```
+
+هر اجرای برگشتی شامل فراخوانی‌های ابزار معلق هست (`toolCallId`، `toolName`، `args` و `requiresApproval`). ساسپنشن‌های تأیید (`requiresApproval: true`) با `approveToolCall()` / `declineToolCall()` جواب داده می‌شن، در حالی که ساسپنشن‌های مبتنی بر `suspend()`، `suspendPayload` خودشون رو حمل می‌کنن و انتظار `resumeStream()` با دادهٔ resume رو دارن، پس می‌تونی UI درست رو برای هر فلو بدون نگه‌داشتن هیچ stateای توی حافظه بازسازی کنی.
+
+`sendToolApproval()` خودکار از همون کشف پشت‌استوریجی استفاده می‌کنه. اگه حافظه هیچ اجرای فعالی برای ترد نداشته باشه، قبل از فیل‌شدن توی استوریج دنبال یه اجرای معلق می‌گرده. وقتی چند اجرای معلق با ترد مچ می‌شن یه `toolCallId` بده.
+
+همون کشف روی HTTP به‌صورت `GET /agents/:agentId/suspended-runs` و توی کلاینت SDK به‌صورت [`agent.listSuspendedRuns()`](/reference/client-js/agents#listsuspendedruns) هم در دسترسه، پس UIهای تأیید مبتنی بر مرورگر می‌تونن اجرای‌های پندینگ رو مستقیم دوباره پیدا کنن.
+
+> **نکته:** اجرای‌های معلق فقط وقتی از ری‌استارت جون سالم به در می‌برن که نمونهٔ Mastra‌ت با یه [provider ذخیره‌سازی](/mastra/storage) پایدار پیکربندی شده باشه. استور پیش‌فرض in-memory وقتی پروسه خارج بشه اسنپ‌شات‌ها رو از دست می‌ده.
+
+### ریکاوری یه تصمیم بعد از کرش
+
+وقتی `approveToolCall()`، `declineToolCall()` یا `resumeStream()` اجرا بشه، اجرا توی استوریج همراه با تصمیم یا دادهٔ resume و `toolCallId` هدف‌گذاری‌شده کلیم می‌شه. اگه پروسه‌ای که resume رو هندل می‌کنه قبل از تموم‌شدن اجرا متوقف بشه، از هر پروسه‌ای `recoverResume()` رو صدا بزن تا اجرا رو با اون تصمیم ذخیره‌شده تموم کنه:
+
+```typescript
+const stream = await agent.recoverResume({ runId })
+
+for await (const chunk of stream.textStream) process.stdout.write(chunk)
+```
+
+`recoverResume()` یه کلیم رها‌شده رو برمی‌داره وقتی ر‌ها شده باشه: کلیم‌شده ولی برای ۶۰ ثانیه استارت‌نشده، یا روی استوریج با فنس اجرا، استارت‌شده و لیزش برای ۶۰ ثانیه تمدید نشده. قبل از اون، با `AGENT_RESUME_ALREADY_CLAIMED` ریجکت می‌کنه. برای اجرایی که هیچ resumeای کلیمش نکرده، با `AGENT_RESUME_NOTHING_TO_RECOVER` ریجکت می‌کنه.
+
+> **هشدار:** فراخوانی ابزار ادامه‌یافته دوباره اجرا می‌شه. یه کلیم بر اساس سنش رها‌شده حساب می‌شه، پس پروسه‌ای که برای ۶۰ ثانیه هنگ کرده ممکنه هنوز در حال اجرای ابزار باشه وقتی ریکاوری دوباره اجراش می‌کنه. ابزارهایی با عوارض جانبی رو امن کن برای تکرار، مثلاً با یه کلید آیدمپوتنسی.
+
+## تأیید ابزار: ایجنت‌های سوپروایزر
+
+یه [ایجنت سوپروایزر](/mastra/subagents) چند زیرایجنت رو با `.stream()` یا `.generate()` هماهنگ می‌کنه. وقتی یه زیرایجنت ابزاری رو صدا می‌زنه که نیاز به تأیید داره، درخواست از زنجیرهٔ دلیگیشن بالا میاد و توی سطح سوپروایزر ظاهر می‌شه:
+
+1. سوپروایزر یه تسک رو به یه زیرایجنت دلیگیت می‌کنه.
+2. زیرایجنت ابزاری رو صدا می‌زنه که `requireApproval: true` داره یا از `suspend()` استفاده می‌کنه.
+3. درخواست تأیید به سوپروایزر حباب می‌کنه.
+4. توی سطح سوپروایزر تأیید یا رد می‌کنی.
+5. تصمیم به زیرایجنت برمی‌گرده.
+
+تأیید‌های ابزار از چندین سطح دلیگیشن هم منتشر می‌شن. اگه سوپروایزری به زیرایجنت A دلیگیت کنه که به زیرایجنت B دلیگیت می‌کنه که ابزاری با `requireApproval: true` داره، درخواست تأیید هنوز توی سوپروایزر سطح بالا ظاهر می‌شه.
+
+### مشخص کن کدوم ابزار زیرایجنت متوقف شده
+
+سوپروایزر توقف یه زیرایجنت رو روی فراخوانی دلیگیشن خودش بالا میاره، پس `toolCallId` روی چانک `tool-call-approval` یا `tool-call-suspended` فراخوانی سوپروایزر به زیرایجنت هست. همیشه وقتی تأیید، رد یا ادامه می‌دی اون `toolCallId` رو بده.
+
+برای نشون‌دادن اینکه کدوم فراخوانی ابزار زیرایجنت متوقف شده، این فیلد‌ها رو از همون پیلود بخون:
+
+- `delegatedToolCallId`: آیدی فراخوانی ابزار زیرایجنت که متوقف شده. ازش استفاده کن تا دو توقف از همون دلیگیشن رو از هم تمیز بدی، مثل یه سؤال که بعدش یه تأیید میاد.
+- `delegatedToolName`: اسم ابزار زیرایجنت که متوقف شده.
+
+با چندین سطح دلیگیشن، هر دو فیلد عمیق‌ترین فراخوانی ابزار رو نام می‌برن، همونی که واقعاً متوقف شده. حافظه اونا رو با توقف ذخیره می‌کنه، پس وقتی گفتگو رو ریلود می‌کنی هنوز هستن و `generate()` روی `suspendPayload` برمی‌گردونتشون.
+
+```typescript
+const stream = await supervisorAgent.stream('Draft and publish the report')
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-approval' || chunk.type === 'tool-call-suspended') {
+    // Label the pause with the subagent tool call that caused it
+    console.log('Paused:', chunk.payload.delegatedToolName, chunk.payload.delegatedToolCallId)
+
+    // Pass the supervisor's delegation call when you approve, decline, or resume
+    console.log('Resume with:', chunk.payload.toolCallId)
+  }
+}
+```
+
+### تأیید و رد در ایجنت‌های سوپروایزر
+
+مثال زیر یه زیرایجنت با ابزاری که نیاز به تأیید داره می‌سازه. وقتی ابزار یه درخواست تأیید تریگر می‌کنه، توی استریم سوپروایزر به‌صورت یه چانک `tool-call-approval` ظاهر می‌شه:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { createTool } from '@mastra/core/tools'
+import { Memory } from '@mastra/memory'
+import { z } from 'zod'
+
+const findUserTool = createTool({
+  id: 'find-user',
+  description: 'Finds user by ID in the database',
+  inputSchema: z.object({
+    userId: z.string(),
+  }),
+  outputSchema: z.object({
+    user: z.object({
+      id: z.string(),
+      name: z.string(),
+      email: z.string(),
+    }),
+  }),
+  // highlight-next-line
+  requireApproval: true,
+  execute: async input => {
+    const user = await database.findUser(input.userId)
+    return { user }
+  },
+})
+
+const dataAgent = new Agent({
+  id: 'data-agent',
+  name: 'Data Agent',
+  description: 'Handles database queries and user data retrieval',
+  instructions: 'You look up users in the database.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: { findUserTool },
+})
+
+const supervisorAgent = new Agent({
+  id: 'supervisor',
+  name: 'Supervisor Agent',
+  instructions: `You coordinate data retrieval tasks.
+    Delegate to data-agent for user lookups.`,
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { dataAgent },
+  memory: new Memory(),
+})
+
+const stream = await supervisorAgent.stream('Find user with ID 12345')
+
+async function consumeSupervisorStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'text-delta') {
+      process.stdout.write(chunk.payload.text)
+    }
+
+    // highlight-next-line
+    if (chunk.type === 'tool-call-approval') {
+      console.log('Tool requires approval:', chunk.payload.toolName)
+      console.log('Arguments:', chunk.payload.args)
+
+      // Approve the tool call. To decline instead, call supervisorAgent.declineToolCall() with the same arguments.
+      // highlight-start
+      const resumeStream = await supervisorAgent.approveToolCall({
+        runId: currentStream.runId,
+        toolCallId: chunk.payload.toolCallId,
+      })
+      // highlight-end
+
+      await consumeSupervisorStream(resumeStream)
+    }
+  }
+}
+
+await consumeSupervisorStream(stream)
+```
+
+`fullStream` استریم ادامه‌یافته رو بخون، نه `textStream` رو. اجرای ادامه‌یافته می‌تونه دوباره برای یه تأیید دیگه متوقف بشه و `textStream` فقط متن حمل می‌کنه، پس حلقه‌ای روش هیچ‌وقت چانک بعدی `tool-call-approval` رو نمی‌بینه و اجرا معلق می‌مونه.
+
+### استفاده از `suspend()` در ایجنت‌های سوپروایزر
+
+ابزار‌ها می‌تونن با [`suspend()`](#تأیید-با-suspend) هم اجرا رو متوقف کنن و کانتکست رو به کاربر برگردونن. این رویکرد از زنجیرهٔ دلیگیشن سوپروایزر درست مثل `requireApproval` کار می‌کنه: ساسپنشن توی سطح سوپروایزر ظاهر می‌شه:
+
+```typescript title="src/mastra/tools/conditional-tool.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const conditionalTool = createTool({
+  id: 'conditional-operation',
+  description: 'Performs an operation that may require confirmation',
+  inputSchema: z.object({
+    operation: z.string(),
+  }),
+  suspendSchema: z.object({
+    message: z.string(),
+  }),
+  resumeSchema: z.object({
+    confirmed: z.boolean(),
+  }),
+  execute: async (input, context) => {
+    const { resumeData } = context?.agent ?? {}
+
+    if (!resumeData?.confirmed) {
+      return context?.agent?.suspend({
+        message: `Confirm: ${input.operation}?`,
+      })
+    }
+
+    // Proceed with operation
+    return await performOperation(input.operation)
+  },
+})
+```
+
+```typescript
+// When using this tool through a subagent in supervisor agents
+async function consumeSupervisorStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'text-delta') {
+      process.stdout.write(chunk.payload.text)
+    }
+
+    if (chunk.type === 'tool-call-suspended') {
+      console.log('Tool suspended:', chunk.payload.suspendPayload.message)
+
+      // Resume with confirmation
+      const resumeStream = await supervisorAgent.resumeStream(
+        { confirmed: true },
+        { runId: currentStream.runId },
+      )
+      await consumeSupervisorStream(resumeStream)
+    }
+
+    if (chunk.type === 'tool-call-approval') {
+      const resumeStream = await supervisorAgent.approveToolCall({
+        runId: currentStream.runId,
+        toolCallId: chunk.payload.toolCallId,
+      })
+      await consumeSupervisorStream(resumeStream)
+    }
+  }
+}
+
+await consumeSupervisorStream(stream)
+```
+
+تابع خودش رو روی هر استریم ادامه‌یافته صدا می‌زنه، پس ساسپنشن یا تأیید دیرتر توی همون اجرا هم هندل می‌شه.
+
+### تأیید سوپروایزر با `generate()`
+
+انتشار تأیید ابزار با `generate()` هم توی ایجنت‌های سوپروایزر کار می‌کنه:
+
+```typescript
+const output = await supervisorAgent.generate('Find user with ID 12345', {
+  maxSteps: 10,
+})
+
+if (output.finishReason === 'suspended') {
+  console.log('Tool requires approval:', output.suspendPayload.toolName)
+
+  // Approve
+  const result = await supervisorAgent.approveToolCallGenerate({
+    runId: output.runId,
+    toolCallId: output.suspendPayload.toolCallId,
+  })
+
+  console.log('Final result:', result.text)
+}
+```
+
+## مرتبط
+
+- [ابزار‌ها](/mastra/agents/tools)
+- [نمای کلی ایجنت](/mastra/agents)
+- [نمای کلی MCP](/mastra/connections/mcp)
+- [حافظه](/mastra/memory)
+- [کانتکست درخواست](/mastra/server/request-context)

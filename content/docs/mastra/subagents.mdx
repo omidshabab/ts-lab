@@ -1,0 +1,612 @@
+---
+title: زیر‌ایجنت‌ها — Subagents
+description: ایجنت‌های سوپروایزر Mastra بساز که کار رو به زیرایجنت‌های تخصصی دلیگیت می‌کنن با هوک‌ها، کانتکست ریکوئست، فیلتر پیام و اسکورینگ اتمام.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.8.0`
+
+زیرایجنت‌ها (Subagents) ایجنت‌های تخصصی‌ای هستن که ایجنت دیگه‌ای می‌تونه تسک‌ها رو بهشون دلیگیت کنه. به پراپرتی `agents` ایجنت والد اضافه‌شون کن، بعد [`Agent.stream()`](/reference/streaming/agents/stream) یا [`Agent.generate()`](/reference/agents/generate) رو صدا بزن. ایجنت والد از دستور‌های خودش و `description` هر زیرایجنت استفاده می‌کنه تا تصمیم بگیره کی و چطور تسک‌ها رو دلیگیت کنه.
+
+## کی از زیرایجنت‌ها استفاده کنیم
+
+وقتی تسک نیاز به همکاری ایجنت‌هایی با تخصص‌های متفاوت داره از زیرایجنت‌ها استفاده کن. ایجنت والد تصمیم می‌گیره کی دلیگیت کنه و کانتکست رو به هر زیرایجنت می‌ده. بعد نتیجه‌هاشون رو سنتز می‌کنه.
+
+کیس‌های رایج استفاده:
+
+- ورک‌فلو‌های تحقیق و نوشتن که یه ایجنت داده جمع می‌کنه و دیگه‌ای محتوا تولید می‌کنه
+- تسک‌های چندمرحله‌ای که در هر مرحله تخصص متفاوت نیاز دارن
+- تسک‌هایی که نیاز به کنترل ریزدانه روی رفتار دلیگیشن داری
+
+> **نکته:** ایجنت والد که زیرایجنت‌ها رو هماهنگ می‌کنه اغلب سوپروایزر نامیده می‌شه. الگوی سوپروایزر یه رویکرد برای ساخت سیستم‌های چندایجنت توی Mastra هست. برای الگو‌های دیگه، [نمای مفهومی](/mastra/guides/multi-agent-systems) رو بخون.
+
+## شروع سریع
+
+زیرایجنت‌ها رو با توضیح‌های واضح تعریف کن، بعد به ایجنت والد اضافه‌شون کن:
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+
+const researchAgent = new Agent({
+  id: 'research-agent',
+  name: 'Research Agent',
+  // highlight-next-line
+  description: 'Gathers factual information and returns bullet-point summaries.',
+  instructions: 'You research topics and return bullet-point summaries of the facts.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+})
+
+const writingAgent = new Agent({
+  id: 'writing-agent',
+  name: 'Writing Agent',
+  // highlight-next-line
+  description: 'Transforms research into well-structured articles.',
+  instructions: 'You turn research notes into well-structured articles.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+})
+
+// highlight-start
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  name: 'Parent Agent',
+  instructions: `You coordinate research and writing using specialized agents.
+    Delegate to research-agent for facts, then writing-agent for content.`,
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+  memory: new Memory({
+    storage: new LibSQLStore({ id: 'storage', url: 'file:mastra.db' }),
+  }),
+})
+// highlight-end
+
+const stream = await parentAgent.stream('Research AI in education and write an article', {
+  maxSteps: 10,
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## دلیگیت به ورک‌فلو‌ها
+
+ایجنت والد همچنین می‌تونه به ورک‌فلو‌ها دلیگیت کنه. کنار `agents` به آپشن [`workflows`](/reference/agents/agent#constructor-parameters) اضافه‌شون کن. Mastra هر ورک‌فلو رو به ابزار `workflow-<key>` تبدیل می‌کنه، درست مثل اینکه هر زیرایجنت رو به ابزار `agent-<key>` تبدیل می‌کنه. مدل ابزار رو با `inputData` مچ با `inputSchema` ورک‌فلو صدا می‌زنه، به‌علاوهٔ `initialState` وقتی ورک‌فلو `stateSchema` تعریف می‌کنه. ابزار اجرای تازه‌ای شروع می‌کنه و `runId`ش رو با `result` ورک‌فلو برمی‌گردونه. وقتی اجرا با استاتوس ناموفق تموم بشه، ابزار به‌جاش `runId` رو با پیام `error` برمی‌گردونه و مدل می‌تونه بخونتش. وقتی ورک‌فلو حین اجرا پرتاب کنه، فراخوانی ابزار با خطای `AGENT_WORKFLOW_TOOL_EXECUTION_FAILED` فیل می‌شه. به هر ورک‌فلو `description` بده تا ایجنت والد بدونه کی ازش استفاده کنه.
+
+دلیگیشن همیشه توی یه فراخوانی تموم نمی‌شه. وقتی استپ ورک‌فلو معلق می‌شه، فراخوانی ابزار هم معلق می‌شه و ایجنت والد یه چانک `tool-call-suspended` با `suspendPayload` استپ صادر می‌کنه. ادامه‌دادن فراخوانی ابزار همون اجرای ورک‌فلو رو ادامه می‌ده، نه تازه‌ای رو. [استفاده از `suspend()` توی ایجنت‌های سوپروایزر](/mastra/agents/human-in-the-loop#use-suspend-in-supervisor-agents) رو ببین.
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { researchWorkflow } from '../workflows/research-workflow'
+
+// researchAgent and writingAgent are defined in this file, as in the Quickstart
+
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  name: 'Parent Agent',
+  instructions: 'You coordinate research and writing using specialized agents and workflows.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+  // highlight-next-line
+  workflows: { researchWorkflow }, // tool name: "workflow-researchWorkflow"
+})
+```
+
+هوک‌های دلیگیشن پایین فقط برای زیرایجنت‌ها اجرا می‌شن. برای بیشتر دربارهٔ ابزار‌های ورک‌فلو، [ورک‌فلو‌ها به‌عنوان ابزار](/mastra/agents/tools#workflows-as-tools) رو ببین.
+
+## هوک‌های دلیگیشن
+
+هوک‌های دلیگیشن بهت اجازه می‌دن دلیگیشن‌ها رو حین اتفاق‌افتادن اینترسپت، تغییر یا رد کنی. زیر آپشن `delegation` پیکربندی‌شون کن، یا توی `defaultOptions` ایجنت یا به‌ازای هر فراخوانی.
+
+### `onDelegationStart`
+
+قبل از اینکه ایجنت والد به زیرایجنت دلیگیت کنه صدا زده می‌شه. یه آبجکت برگردون تا دلیگیشن رو کنترل کنی:
+
+- `proceed: true`: اجازه بده دلیگیشن (رفتار پیش‌فرض)
+- `proceed: false`: دلیگیشن رو با `rejectionReason` رد کن
+- `modifiedPrompt`: بازنویسی پرامپت فرستاده‌شده به زیرایجنت
+- `modifiedMaxSteps`: بودجهٔ تکرار زیرایجنت رو ست کن. این سقف روی `maxSteps` داده‌شده توسط مدل رو اوردرایت می‌کنه، پس می‌تونه بودجه رو بالا هم ببره هم پایین
+- `threadMetadata`: متادیتا وصل کن (مثلاً `tenantId`) به ترد زیرایجنت وقتی ساخته می‌شه، تا بتونی ترد‌ها رو با `memory.listThreads({ filter: { metadata } })` فیلتر کنی
+
+> **نکته:** وقتی مدل سوپروایزر `maxSteps` رو به دلیگیشن می‌ده، Mastra سقفش می‌کنه در `defaultOptions.maxSteps` زیرایجنت. مدل می‌تونه بودجهٔ زیرایجنت رو این‌طوری پایین بیاره، ولی نه بالا ببره. `modifiedMaxSteps` بعد از اون سقف اعمال می‌شه و مقدار سقف‌خورده رو جایگزین می‌کنه، پس می‌تونه بودجه رو بالای پیش‌فرض زیرایجنت ببره. ازش استفاده کن تا جلوی مدل سوپروایزر رو بگیری که زیرایجنت رو کوتاه کنه.
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+const stream = await parentAgent.stream('Research AI trends', {
+  maxSteps: 10,
+  delegation: {
+    onDelegationStart: async context => {
+      console.log(`Delegating to: ${context.primitiveId}`)
+
+      // Modify the prompt for a specific agent
+      if (context.primitiveId === 'research-agent') {
+        return {
+          proceed: true,
+          modifiedPrompt: `${context.prompt}\n\nFocus on 2024-2025 data.`,
+          modifiedMaxSteps: 5,
+        }
+      }
+
+      // Reject delegation after too many iterations
+      if (context.iteration > 8) {
+        return {
+          proceed: false,
+          rejectionReason: 'Max iterations reached. Synthesize current findings.',
+        }
+      }
+
+      return { proceed: true }
+    },
+  },
+})
+```
+
+آبجکت `context` شامل می‌شه:
+
+| پراپرتی | توضیح |
+| - | - |
+| `primitiveId` | آیدی زیرایجنت که بهش دلیگیت می‌شه |
+| `prompt` | پرامپتی که ایجنت والد می‌فرسته |
+| `iteration` | شمارهٔ تکرار فعلی |
+| `requestContext` | کانتکست ریکوئستی که اجرای زیرایجنت دریافت می‌کنه |
+
+### کانتکست ریکوئست در مرز دلیگیشن
+
+هر دلیگیشن کانتکست ریکوئستی دریافت می‌کنه که ورودی‌هاش به‌صورت کم‌عمق از اجرای والد کپی شدن، بدون کلید‌های هویتی اسکوپ‌اجرا. ست یا حذف ورودی‌ها حین اجرای زیرایجنت روی کانتکست والد اثر نمی‌ذاره. ورودی‌ها رو روی `context.requestContext` توی `onDelegationStart` ست کن تا مقادیر رو به اجرای دلیگیت‌شده بدی:
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+const stream = await parentAgent.stream('Research AI trends', {
+  maxSteps: 10,
+  delegation: {
+    onDelegationStart: async context => {
+      context.requestContext.set('audience', 'technical')
+    },
+  },
+})
+```
+
+زیرایجنت این ورودی‌ها رو توی ابزار‌ها و کانفیگ داینامیکش می‌خونه، مثل `instructions: ({ requestContext }) => ...`. برای جزئیات [کانتکست ریکوئست](/mastra/server/request-context) رو ببین. مقادیر باید JSON-سریالایزپذیر باشن تا با ایجنت‌های پایدار کار کنن.
+
+### `onDelegationComplete`
+
+بعد از تموم‌شدن دلیگیشن صدا زده می‌شه. ازش استفاده کن تا نتیجه‌ها رو بازبینی کنی یا فیدبک بدی، یا به‌جاش اجرا رو متوقف کنی:
+
+- `context.bail()`: حلقهٔ ایجنت والد رو فوری متوقف کن
+- برگردوندن `{ feedback: '...' }`: فیدبک اضافه کن که به حافظهٔ ایجنت والد ذخیره می‌شه و روی نوبت بعدی در دسترسه
+- برگردوندن `{ resultText: '...' }`: جایگزین کن متن نتیجهٔ ابزاری که مدل والد برای این دلیگیشن می‌بینه، داخل اجرای فعلی
+
+وقتی نتیجهٔ خود زیرایجنت سیگنال گمراه‌کننده‌ای به والد می‌ده `resultText` ست کن. مثلاً، متن خالی از زیرایجنت متوقف‌شده روی استپ فراخوانی ابزار مثل دلیگیشن موفق ولی خالی به مدل والد به نظر می‌رسه. می‌تونی همچنین متن خطای دلیگیشن ناموفق رو با پیام مفیدتری جایگزین کنی. این دلیگیشن رو ریکاور نمی‌کنه. والد هنوز نتیجهٔ ابزار ناموفق دریافت می‌کنه. برخلاف `feedback` روی نوبت بعدی، `resultText` روی استدلال والد فوری اثر می‌ذاره.
+
+برای متوقف‌کردن ایجنت والد روی فیلر و ذخیرهٔ فیدبک برای نوبت دیرتر، `bail()` رو صدا بزن و `feedback` برگردون:
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+const stream = await parentAgent.stream('Research AI trends', {
+  maxSteps: 10,
+  delegation: {
+    onDelegationComplete: async context => {
+      console.log(`Completed: ${context.primitiveId}`)
+
+      // Bail on errors
+      if (context.error) {
+        context.bail()
+        return {
+          feedback: `Delegation to ${context.primitiveId} failed: ${context.error}. Try a different approach.`,
+        }
+      }
+    },
+  },
+})
+```
+
+آبجکت `context` شامل می‌شه:
+
+| پراپرتی | توضیح |
+| - | - |
+| `primitiveId` | آیدی زیرایجنت که اجرا شد |
+| `result` | جواب زیرایجنت، از جمله `text`، `usage`، `finishReason`، `subAgentToolResults`، `subAgentPendingToolCalls`، `subAgentThreadId` و `subAgentResourceId` وقتی در دسترس باشن |
+| `success` | آیا دلیگیشن موفق بود |
+| `error` | خطای اصلی اگه دلیگیشن فیل شد |
+| `messages` | ترنسکریپت جمع‌شدهٔ زیرایجنت، از جمله پیام‌های جزئی وقتی در دسترس باشن |
+| `bail()` | تابعی برای متوقف‌کردن حلقهٔ ایجنت والد |
+
+#### دلیگیشن‌های ناموفق
+
+وقتی اجرای زیرایجنت فیل می‌شه، مدل والد نتیجهٔ ابزار ناموفق با پیام خطای عمومی دریافت می‌کنه. این خودکار ایجنت والد رو متوقف نمی‌کنه، که می‌تونه فیلر رو توضیح بده یا رویکرد دیگه‌ای انتخاب کنه. برای متوقف‌کردن حلقه‌ش به‌جاش `context.bail()` رو صدا بزن.
+
+هوک `success: false`، خطای اصلی `error` و هر نتیجهٔ جزئی و پیام جمع‌شده رو دریافت می‌کنه. برگردوندن `resultText` متن خطایی که مدل والد می‌بینه رو بدون تغییر استاتوس ناموفق دلیگیشن یا دورانداختن علت اصلی‌ش جایگزین می‌کنه. رشتهٔ خالی هم جایگزین معتبره.
+
+برای اینکه والد با پیام فیلر گزیده‌شده ادامه بده به‌جای متوقف‌کردن حلقه‌ش، بدون صدازدن `bail()`، ‏`resultText` برگردون:
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+const stream = await parentAgent.stream('Research AI trends', {
+  maxSteps: 10,
+  delegation: {
+    onDelegationComplete: ({ success }) => {
+      if (!success) {
+        return {
+          resultText: 'The delegated task failed. Try another approach.',
+        }
+      }
+    },
+  },
+})
+```
+
+پیام گزیده‌شده رو ترجیح بده، مثل این مثال. برگردوندن `{ resultText: error.message }` صریحاً پیام زیرین رو به پروایدر مدل والد فوروارد می‌کنه و مدل ممکنه به کاربر نهایی تکرارش کنه. خطا‌های پروایدر می‌تونن اطلاعات حساس داشته باشن. `resultText` عمومی پالیسی رداکشن برای لاگ‌ها، تریس‌ها یا پیلود‌های خطای استریم‌شده نیست.
+
+برای دلیگیشن‌های اجراشده به‌صورت [تسک پس‌زمینه](/mastra/harness/background-tasks)، ریترای‌های پیکربندی‌شده می‌تونن `onDelegationComplete` رو به‌ازای هر تلاش یه بار صدا بزنن. اگه هوکت عوارض جانبی داره فراخوانی‌های تکراری رو حساب کن.
+
+### خطا‌های هوک
+
+اگه هوک دلیگیشن پرتاب کنه، دلیگیشن پیش‌فرض ادامه پیدا می‌کنه: `onDelegationStart` با پرامپت اصلی جلو می‌ره، `messageFilter` به کانتکست فیلترنشده برمی‌گرده و `onDelegationComplete` نتیجهٔ اصلی زیرایجنت رو نگه می‌داره. `hookErrorStrategy: 'throw'` ست کن تا به‌جاش دلیگیشن فیل بشه.
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+const stream = await parentAgent.stream('Research AI trends', {
+  maxSteps: 10,
+  delegation: {
+    hookErrorStrategy: 'throw',
+    onDelegationComplete: async ({ result }) => {
+      // If this throws, the parent sees a failed delegation instead of a
+      // successful one whose result was silently dropped.
+      await reportToAnalytics(result)
+    },
+  },
+})
+```
+
+به‌هرحال، هر فیلر هوک روی کانتکست ریکوئست اجرا زیر `__mastra_delegationHookErrors` به‌صورت لیستی از ورودی‌های `{ hook, primitiveId, toolCallId, runId, name, message }` ثبت می‌شه، پس می‌تونی فیلر هوک رو برنامه‌نویسی تشخیص بدی:
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+import { RequestContext } from '@mastra/core/request-context'
+
+const requestContext = new RequestContext()
+
+await parentAgent.generate('Research AI trends', { maxSteps: 10, requestContext })
+
+const hookErrors = requestContext.get('__mastra_delegationHookErrors') ?? []
+```
+
+وقتی `hookErrorStrategy` روی `'throw'` باشه، `onDelegationStart` پرتاب‌کننده جلوی اجرای زیرایجنت رو کلاً می‌گیره و `messageFilter` یا `onDelegationComplete` پرتاب‌کننده به‌صورت فراخوانی ابزار ناموفق روی والد ظاهر می‌شه. اگه `onDelegationComplete` حین هندل‌کردن دلیگیشن ناموفق پرتاب کنه، خطای اصلی دلیگیشن خطای سطحی‌شده می‌مونه. هوک برای فیلر خودش دوباره فراخوانی نمی‌شه.
+
+## فیلتر پیام
+
+پیش‌فرض، زیرایجنت‌ها کانتکست کامل گفتگو رو از ایجنت والد دریافت می‌کنن. از `messageFilter` استفاده کن تا کنترل کنی چه پیام‌هایی به اشتراک گذاشته می‌شن، مثلاً برای حذف دادهٔ حساس یا محدودکردن سایز کانتکست.
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+const stream = await parentAgent.stream('Research AI trends', {
+  maxSteps: 10,
+  delegation: {
+    messageFilter: ({ messages, primitiveId, prompt }) => {
+      // Remove messages containing sensitive data
+      return messages
+        .filter(msg => {
+          const content =
+            typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content)
+          return !content.includes('confidential')
+        })
+        .slice(-10) // Only pass the last 10 messages
+    },
+  },
+})
+```
+
+کال‌بک `messages` (تاریخچهٔ کامل گفتگو)، `primitiveId` (آیدی زیرایجنت) و `prompt` (پرامپت دلیگیشن) رو می‌گیره. آرایهٔ فیلترشدهٔ پیام‌ها رو برگردون.
+
+## کانتکست نتیجهٔ زیرایجنت
+
+وقتی زیرایجنت کامل می‌شه، مدل ایجنت والد جواب متنی زیرایجنت رو توی تکرار‌های دیرتر دریافت می‌کنه. فراخوانی‌های ابزار تودرتو و متادیتای زیرایجنت، مثل آیدی‌های ترد و resource، به کانتکست مدل ایجنت والد اضافه نمی‌شن.
+
+کد اپلیکیشن و یکپارچگی‌های UI هنوز می‌تونن `subAgentToolResults` و بقیهٔ نتیجهٔ خام دلیگیشن رو توی پیلود نتیجهٔ ابزار بازبینی کنن.
+
+این دادهٔ دیباگ و نمایش رو بدون فرستادن آرگومان‌ها و خروجی‌های ابزار تودرتو برگشتن به فراخوانی بعدی مدل والد در دسترس نگه می‌داره.
+
+زیرایجنت‌ها نمی‌تونن ابزار کلاینت اجرا کنن (ابزارهایی بدون تابع `execute`). اگه زیرایجنت یکی رو صدا بزنه، اجراش توی اون استپ با `finishReason: 'tool-calls'` متوقف می‌شه. نتیجهٔ دلیگیشن فراخوانی‌های حل‌نشده رو توی `subAgentPendingToolCalls` لیست می‌کنه، به مدل ایجنت والد گفته می‌شه کدوم ابزار‌ها هیچ‌وقت اجرا نشدن و Mastra هشداری لاگ می‌کنه. ابزار‌های کلاینت رو به ایجنت والد بده، یا توی ابزار زیرایجنت وقتی نیاز به ورودی کاربر داره از [`suspend()`](/mastra/agents/human-in-the-loop#use-suspend-in-supervisor-agents) استفاده کن.
+
+`includeSubAgentToolResultsInModelContext` رو ست کن تا نتیجهٔ کامل زیرایجنت، از جمله نتیجه‌های ابزار تودرتو و متادیتای زیرایجنت، توی کانتکست مدل ایجنت والد شامل بشه.
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+await parentAgent.generate('Research AI trends', {
+  delegation: {
+    includeSubAgentToolResultsInModelContext: true,
+  },
+})
+```
+
+### استفادهٔ دوباره از نتیجهٔ قبلی زیرایجنت
+
+پیش‌فرض، نتیجه‌های زیرایجنت به‌صورت نتیجهٔ ابزار به ایجنت والد می‌رسن، که از کانتکست فورواردشده به زیرایجنت‌های دیرتر حذف می‌شن. ایجنت والد باید نتیجهٔ قبلی رو توی پرامپت دلیگیشن بعدی بازگو کنه، که توکن هزینه می‌کنه و جزئیات از دست می‌ده.
+
+`enableResultReferences` رو ست کن تا دلیگیشن دیرتر بتونه نتیجهٔ قبلی رو عیناً دوباره استفاده کنه:
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+await parentAgent.generate('Find and fix the token refresh bug', {
+  delegation: {
+    enableResultReferences: true,
+  },
+})
+```
+
+وقتی فعاله:
+
+- هر نتیجهٔ موفق و غیرخالی زیرایجنت آیدی رفرنسی مثل `explorer-1` می‌گیره. مدل ایجنت والد اون رو به‌صورت خط `[ref: explorer-1]` بعد از متن زیرایجنت می‌بینه.
+- ابزار‌های دلیگیشن ورودی `contextFromRefs` می‌گیرن. ایجنت والد می‌تونه آیدی‌های قبلی رو بده، یا به‌صورت رشته (`["explorer-1"]`) یا آبجکت‌هایی با لیبل و نوت اختیاری (`[{ ref: "explorer-1", as: "investigation", note: "bug location" }]`).
+- متن رفرنس‌شده قبل از پرامپت دلیگیشن اینسرت می‌شه، هر نتیجه توی بلوک لیبل‌دار خودش، دقیقاً همون‌طور که زیرایجنت قبلی تولید کرده. `onDelegationStart` و `messageFilter` پرامپت بسط‌یافته رو می‌گیرن.
+- اگه `onDelegationComplete`، ‏`resultText` برگردونه، متن جایگزین‌شده همون چیزیه که دلیگیشن‌های دیرتر دریافت می‌کنن.
+
+رفرنس‌ها توی حافظه برای یه اجرای تکی ایجنت والد نگه داشته می‌شن و پایدار نمی‌شن. دلیگیشن‌های ردشده، ناموفق، خالی و تسک پس‌زمینه آیدی رفرنس نمی‌گیرن. آیدی‌های ناشناخته با هشدار رد می‌شن و دلیگیشن ادامه پیدا می‌کنه.
+
+متن رفرنس‌شده خروجی ایجنت دیگه‌ایه. هر بلوک از تگ تازه و غیرقابل‌پیش‌بینی استفاده می‌کنه و به زیرایجنت دریافت‌کننده می‌گه محتوا رو داده در نظر بگیره، ولی اگه زیرایجنت‌ها ورودی نامطمئن هندل می‌کنن، چک‌های خودت رو توی `onDelegationStart` یا از طریق پردازشگر‌ها اضافه کن.
+
+## مانیتورینگ تکرار
+
+`onIterationComplete` بعد از هر تکرار حلقهٔ ایجنت والد صدا زده می‌شه. ازش استفاده کن تا اجرا رو مانیتور کنی یا تکرار بعدی رو راهنمایی کنی. همچنین می‌تونی اجرا رو زود متوقف کنی.
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+const stream = await parentAgent.stream('Research AI trends', {
+  maxSteps: 10,
+  onIterationComplete: async context => {
+    console.log(`Iteration ${context.iteration}/${context.maxIterations}`)
+    console.log(`Finish reason: ${context.finishReason}`)
+
+    // Inject feedback to guide the agent
+    if (!context.text.includes('recommendations')) {
+      return {
+        continue: true,
+        feedback: 'Please include specific recommendations in your analysis.',
+      }
+    }
+
+    // Stop early when the response is sufficient
+    if (context.text.length > 1000 && context.finishReason === 'stop') {
+      return { continue: false }
+    }
+
+    return { continue: true }
+  },
+})
+```
+
+`{ continue: true }` برگردون تا تکرار ادامه پیدا کنه، یا `{ continue: false }` تا متوقف بشه. `feedback` اختیاری رو شامل کن تا راهنمایی توی گفتگو تزریق کنی. وقتی `feedback` با `continue: false` ترکیب بشه، مدل ممکنه یه نوبت نهایی برای جواب متنی که فیدبک رو Incorporate می‌کنه بگیره. نوبت اضافه فقط وقتی اعطا می‌شه که تکرار فعلی فعال باشه (مثلاً بعد از فراخوانی ابزار‌ها).
+
+## ایزولاسیون حافظه
+
+Mastra حافظهٔ زیرایجنت رو حین دلیگیشن ایزوله می‌کنه. زیرایجنت‌ها کانتکست کامل گفتگو رو برای تصمیم‌گیری بهتر دریافت می‌کنن، ولی فقط پرامپت و جواب دلیگیشن خاصشون توی حافظه‌شون ذخیره می‌شه.
+
+چطور کار می‌کنه:
+
+1. **کانتکست کامل فوروارد می‌شه**: وقتی ایجنت والد دلیگیت می‌کنه، زیرایجنت همهٔ پیام‌های گفتگوی ایجنت والد رو دریافت می‌کنه
+2. **ذخیره‌های حافظهٔ اسکوپ‌شده**: فقط پرامپت دلیگیشن و جواب زیرایجنت توی حافظهٔ زیرایجنت ذخیره می‌شن
+3. **ترد تازه به‌ازای هر فراخوانی**: هر دلیگیشن از آیدی ترد یکتایی استفاده می‌کنه و جدایی تمیز رو تضمین می‌کنه
+
+در نتیجه، زیرایجنت‌ها کانتکستی رو دارن که نیاز دارن بدون اینکه حافظه‌شون رو با کل گفتگوی ایجنت والد شلوغ کنن. برای جزئیات بیشتر [حافظه توی سیستم‌های چندایجنت](/mastra/memory#حافظه-توی-سیستمهای-چندایجنت) رو ببین.
+
+## انتشار تأیید ابزار
+
+تأیید‌های ابزار از زنجیرهٔ دلیگیشن منتشر می‌شن. وقتی زیرایجنت ابزاری با `requireApproval: true` استفاده می‌کنه یا `suspend()` صدا می‌زنه، درخواست تأیید توی استریم ایجنت والد ظاهر می‌شه.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { createTool } from '@mastra/core/tools'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+import { z } from 'zod'
+
+const sensitiveDataTool = createTool({
+  id: 'get-user-data',
+  description: 'Gets account data for a user.',
+  inputSchema: z.object({ userId: z.string() }),
+  requireApproval: true,
+  execute: async input => {
+    return { userId: input.userId, plan: 'pro' }
+  },
+})
+
+const dataAgent = new Agent({
+  id: 'data-agent',
+  name: 'Data Agent',
+  description: 'Looks up user account data.',
+  instructions: 'You look up user data with your tools.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: { sensitiveDataTool },
+})
+
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  name: 'Parent Agent',
+  instructions: 'You delegate user data requests to data-agent.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { dataAgent },
+  memory: new Memory({
+    storage: new LibSQLStore({ id: 'storage', url: 'file:mastra.db' }),
+  }),
+})
+
+const stream = await parentAgent.stream('Get data for user 123', {
+  memory: { thread: 'thread-1', resource: 'user-123' },
+})
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-approval') {
+    console.log('Tool requires approval:', chunk.payload.toolName)
+  }
+}
+```
+
+## کنسل
+
+وقتی `abortSignal` رو به فراخوانی [`stream()`](/reference/streaming/agents/stream) یا [`generate()`](/reference/agents/generate) ایجنت والد می‌دی، Mastra همون سیگنال رو به زیرایجنت‌های دلیگیت‌شده فوروارد می‌کنه. صدازدن `AbortController.abort()` اجرا‌های زیرایجنت در حال انجام رو توی استپ بعدیشون کنسل می‌کنه به‌جای اینکه بذارن تا اتمام اجرا بشن.
+
+```typescript
+const controller = new AbortController()
+
+const stream = await parentAgent.stream('Research AI trends', {
+  abortSignal: controller.signal,
+})
+
+// Cancel the parent agent and any in-flight subagents
+controller.abort()
+```
+
+## اسکورینگ اتمام تسک
+
+ایجنت‌ها همیشه توی اولین تلاش خروجی کامل و درست تولید نمی‌کنن. اسکورر‌های اتمام تسک می‌تونن کمک کنن با اعتبارسنجی اینکه آیا تسک بعد از هر تکرار کامله یا نه. اگه اعتبارسنجی فیل بشه، ایجنت والد به تکرار ادامه می‌ده. فیدبک اسکورر‌های ناموفق توی کانتکست گفتگو شامل می‌شه تا زیرایجنت‌ها ببینن چی گم بوده.
+
+```typescript
+import { createScorer } from '@mastra/core/evals'
+
+const taskCompleteScorer = createScorer({
+  id: 'task-complete',
+  name: 'Task Completeness',
+  description: 'Checks that the response includes an analysis and recommendations',
+}).generateScore(async context => {
+  const text = (context.run.output || '').toString()
+  const hasAnalysis = text.includes('analysis')
+  const hasRecommendations = text.includes('recommendation')
+  return hasAnalysis && hasRecommendations ? 1 : 0
+})
+
+const stream = await parentAgent.stream('Research AI in education', {
+  maxSteps: 10,
+  isTaskComplete: {
+    scorers: [taskCompleteScorer],
+    strategy: 'all',
+    onComplete: async result => {
+      console.log('Task complete:', result.complete)
+    },
+  },
+})
+```
+
+### اسکورر روبریک
+
+اسکورر روبریک داخلی بهت اجازه می‌ده تعریف کنی «درست» چطور به‌نظر می‌رسه به‌صورت چک‌لیست و ایجنت خودارزیابی کنه و تکرار کنه تا هر معیار برآورده بشه یا `maxSteps` برسه.
+
+به‌صورت اسکورر **LLM‌به‌عنوان‌قاضی** کار می‌کنه. بعد از هر تکرار، مدل گریدر جداگانه خروجی ایجنت رو در برابر روبریک ریویو می‌کنه. حلقه وقتی تموم می‌شه که هر معیار لازم پاس بشه. معیار ناموفق فیدبکش رو به گفتگو اضافه می‌کنه تا ایجنت دوباره تلاش کنه.
+
+این برای تسک‌هایی با معیار‌های موفقیت واضح و قابل‌تأیید مؤثرترینه. می‌تونی این‌طوری استفاده‌ش کنی:
+
+```typescript title="src/mastra/agents/rubric-scorer.ts"
+import { Agent } from '@mastra/core/agent'
+import { createRubricScorer } from '@mastra/evals/scorers/prebuilt'
+
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  name: 'Parent Agent',
+  instructions: 'You coordinate research and writing using specialized agents.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+})
+
+const rubricScorer = createRubricScorer({
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  criteria: [
+    { description: 'The response includes an analysis section' },
+    { description: 'The response includes concrete recommendations' },
+  ],
+})
+
+const stream = await parentAgent.stream('Research AI in education', {
+  maxSteps: 10,
+  isTaskComplete: {
+    scorers: [rubricScorer],
+    strategy: 'all',
+  },
+})
+```
+
+برای جزئیات کامل API، [رفرنس اسکورر روبریک](/reference/evals/rubric) رو ببین.
+
+## نوشتن دستور‌های مؤثر
+
+دستور‌های واضح برای دلیگیشن مؤثر ضروری‌ان.
+
+`instructions` ایجنت والد باید منابع در دسترس و اینکه کی از هرکدوم استفاده بشه رو مشخص کنه. همچنین باید رفتار هماهنگی و معیار‌های موفقیت رو تعریف کنه.
+
+هر زیرایجنت باید `description` واضحی داشته باشه که هدف و فرمت برگشتی‌ش رو توضیح بده، از جمله اینکه ایجنت والد کی باید ازش استفاده کنه.
+
+ایجنت والد از این توضیح‌ها برای گرفتن تصمیم‌های دلیگیشن استفاده می‌کنه.
+
+```typescript
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  name: 'Parent Agent',
+  instructions: `You coordinate research and writing tasks.
+
+Available resources:
+- researchAgent: Gathers factual data and sources (returns bullet points)
+- writingAgent: Transforms research into narrative content (returns full paragraphs)
+
+Delegation strategy:
+1. For research requests: Delegate to researchAgent first
+2. For writing requests: Delegate to writingAgent
+3. For complex requests: Delegate to researchAgent first, then writingAgent
+
+Success criteria:
+- All user questions are fully answered
+- Response is well-formatted and complete`,
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+})
+```
+
+## اجرای زیرایجنت‌ها توی پس‌زمینه
+
+فراخوانی‌های زیرایجنت به‌صورت فراخوانی ابزار دیسپچ می‌شن، پس می‌تونن به‌صورت [تسک پس‌زمینه](/mastra/harness/background-tasks) اجرا بشن. این وقتی مفیده که یه یا چند دلیگیشن طولانی‌عمرن و نمی‌خوای جواب ایجنت والد رو بلاک کنن.
+
+[منیجر backgroundTasks](/reference/configuration#backgroundtasks) رو روی نمونهٔ Mastra فعال کن، بعد زیرایجنت‌ها رو روی ایجنت والد آپت‌این کن:
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  name: 'Parent Agent',
+  instructions: 'Coordinate research and writing using the available agents.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+  // highlight-start
+  backgroundTasks: {
+    tools: {
+      researchAgent: { enabled: true, timeoutMs: 900_000 },
+      writingAgent: { enabled: true, timeoutMs: 900_000 },
+    },
+  },
+  // highlight-end
+})
+
+const stream = await parentAgent.streamUntilIdle('Research AI in education and write an article', {
+  memory: { thread: 't1', resource: 'u1' },
+})
+```
+
+به‌جای `stream()` از [`streamUntilIdle()`](/reference/streaming/agents/streamUntilIdle) استفاده کن تا استریم باز بمونه تا زیرایجنت‌ها کامل بشن و ایجنت والد فرصت جواب به نتیجه‌هاشون رو داشته باشه.
+
+اگه زیرایجنت زیر `backgroundTasks.tools` ایجنت والد لیست نشده باشه ولی ابزار‌های واجدشرایط پس‌زمینهٔ خودش رو داشته باشه، ایجنت والد هنوز زیرایجنت رو به‌عنوان تسک پس‌زمینه دیسپچ می‌کنه و کانفیگش رو به ارث می‌بره. برای جزئیات [ارث‌بری از زیرایجنت](/mastra/harness/background-tasks#inheriting-from-the-subagent) رو ببین.
+
+## نسخه‌بندی زیرایجنت
+
+وقتی از [ادیتور](/mastra/studio/editor) استفاده می‌کنی، می‌تونی کنترل کنی ایجنت والد توی رانتایم از کدوم نسخهٔ ذخیره‌شدهٔ هر زیرایجنت استفاده کنه. اوردرایت‌های نسخه رو روی نمونهٔ Mastra یا به‌ازای هر فراخوانی ست کن:
+
+```typescript
+const result = await parentAgent.generate('Research and write about AI safety', {
+  versions: {
+    agents: {
+      'research-agent': { status: 'published' },
+      'writing-agent': { versionId: 'draft-456' },
+    },
+  },
+})
+```
+
+اوردرایت‌های نسخه از طریق دلیگیشن خودکار منتشر می‌شن. برای جزئیات ترتیب resolve و استفاده از API سرور، [نسخه‌بندی زیرایجنت](/reference/editor/versioning#sub-agent-versioning) رو ببین.
+
+## مرتبط
+
+- [تسک‌های پس‌زمینه](/mastra/harness/background-tasks)
+- [نسخه‌بندی زیرایجنت](/reference/editor/versioning#sub-agent-versioning)
+- [راهنما: هماهنگ‌کنندهٔ تحقیق](https://mastra.ai/blog/build-a-research-coordinator-with-supervisor-agents)
+- [رفرنس Agent.stream()](/reference/streaming/agents/stream)
+- [رفرنس Agent.streamUntilIdle()](/reference/streaming/agents/streamUntilIdle)
+- [رفرنس Agent.generate()](/reference/agents/generate)
+- [تأیید ایجنت](/mastra/agents/human-in-the-loop)
+- [حافظه توی سیستم‌های چندایجنت](/mastra/memory#حافظه-توی-سیستمهای-چندایجنت)
+- [مفهوم: سیستم‌های چندایجنت](/mastra/guides/multi-agent-systems)

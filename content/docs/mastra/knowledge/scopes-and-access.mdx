@@ -1,0 +1,275 @@
+---
+title: scopeها و دسترسی — Scopes and Access
+description: اسکوپ‌هایی رو اعلان کن که محتوای دانش توشون زندگی می‌کنه، ست کن هر اجرا کدوم اسکوپ‌ها رو نگه می‌داره و چک کن یه اجرا به چی می‌تونه برسه.
+---
+
+اسکوپ‌ها (Scopes) کنترل می‌کنن ایجنت چی می‌تونه توی دانش (Knowledge) ببینه و عوض کنه. تو تصمیم می‌گیری هر تایپ اسکوپ چی رو مجاز می‌کنه. سرورت تصمیم می‌گیره هر اجرا یا فراخوانی ایجنت کدوم اسکوپ‌ها رو نگه می‌داره. مدل فقط با صفحات و نوت‌هایی کار می‌کنه که اون اسکوپ‌ها بهش می‌دن و نمی‌تونه هیچ‌کدوم از تصمیم‌ها رو عوض کنه.
+
+> **آلفا:** دانش آلفاست. APIش ممکنه بین نسخه‌ها عوض بشه. برای جدا نگه‌داشتن دادهٔ یه مشتری از مشتری دیگه، [اسکوپ‌ها رو جدا نگه دار](#اسکوپها-رو-جدا-نگه-دار) رو بخون.
+
+## اعلان اسکوپ‌ها
+
+یه **اسکوپ** ناحیه‌ای از دانشه که صفحات و نوت‌ها رو نگه می‌داره. هر اسکوپ یه آدرس داره، مثل `org:acme`، `team:acme:support` یا `resource:dana`. بخش قبل از اولین دونقطه تایپ اسکوپه، مثل `team`. بقیه یه اسکوپ از اون تایپ رو شناسایی می‌کنه.
+
+دانش هیچ تایپ اسکوپ داخلی‌ای نداره. تایپ‌هایی که نیاز داری رو توی آپشن `scopes` روی `Knowledge` اعلان می‌کنی. هر تایپ یه الگوه، مثل `team:$orgId:$teamId`. یه سگمنت `$name` یه پلیس‌هولدره که هر مقداری رو مچ می‌کنه. آدرس `team:acme:support` اون الگو رو با `$orgId = acme` و `$teamId = support` مچ می‌کنه.
+
+مثال این قوانین رو ستاپ می‌کنه:
+
+- اعضای تیم پشتیبانی می‌تونن صفحات تیم خودشون رو ویرایش کنن.
+- همه توی سازمان می‌تونن صفحات تیم و پالیسی‌های شرکت رو بخونن.
+- اعضای سازمان می‌تونن صفحات عمومی بنویسن، که یه ایجنت FAQ عمومی می‌خونتشون.
+- سازمان‌های دیگه هیچ‌کدوم رو نمی‌تونن ببینن.
+
+```typescript title="src/mastra/knowledge.ts"
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+import { LibSQLStore } from '@mastra/libsql'
+
+export const knowledge = new Knowledge({
+  id: 'company',
+  storage: new LibSQLStore({ id: 'knowledge', url: 'file:./knowledge.db' }),
+  tools: true,
+  scopes: {
+    ...knowledgeMemoryScopes(),
+    'team:$orgId:$teamId': {
+      description: 'A team',
+      belongsTo: 'org:$orgId',
+      access: [
+        { principal: 'self', role: 'editor' },
+        { principal: 'org:$orgId', role: 'viewer' },
+      ],
+    },
+    'policy:$orgId': {
+      description: 'Company policies',
+      access: [{ principal: 'org:$orgId', role: 'viewer' }],
+    },
+    'audience:$orgId:public': {
+      description: 'Pages for public visitors',
+      access: [
+        { principal: 'self', role: 'viewer' },
+        { principal: 'org:$orgId', role: 'editor' },
+      ],
+    },
+  },
+})
+```
+
+[`knowledgeMemoryScopes()`](/reference/knowledge/knowledge-memory-scopes) سه تایپ اضافه می‌کنه: `org:` برای هر سازمان، به‌علاوه تایپ `resource:` حافظه برای کاربر‌ها و تایپ `thread:` برای گفتگو‌ها. یه اجرا مالک اسکوپ‌های `resource:` و `thread:`‌ای هست که نگه می‌داره و ادیتور اسکوپ `org:` خودش. ایجنت FAQ توی [برای یه ایجنت](#برای-یه-ایجنت) اسکوپ `audience:` رو می‌خونه.
+
+## قوانین دسترسی و نقش‌ها
+
+لیست `access` هر اعلان می‌گه کی کدوم نقش رو روی اسکوپ‌های اون تایپ می‌گیره. هر ورودی یه **قانونه** با یه `principal` و یه `role`. پرینسیپال می‌گه قانون روی کدوم اجرا‌ها اعمال می‌شه. قانون روی اجرایی اعمال می‌شه وقتی اون اجرا اسکوپی رو نگه داره که با پرینسیپال مچ بشه. پرینسیپال یا `self` هست یا یکی از الگو‌های اعلام‌شده‌ت. توی اعلان `team:$orgId:$teamId`:
+
+- `self` یعنی همون اسکوپ تیمی که داره دسترسی پیدا می‌شه. اجرایی که `team:acme:support` رو نگه داره اون‌جا ادیتوره.
+- `org:$orgId` یعنی سازمان خود تیم، چون `$orgId` تیم رو دوباره استفاده می‌کنه. اجرایی که `org:acme` رو نگه داره می‌تونه `team:acme:support` رو بخونه، ولی نه `team:globex:support` رو.
+
+هر نقش می‌تونه همه‌چیزی رو انجام بده که نقش‌های بالای خودش می‌تونن:
+
+| نقش | می‌تونه |
+| - | - |
+| `viewer` | صفحات و نوت‌ها رو جست‌وجو و بخونه |
+| `contributor` | صفحه بسازه و نوت اضافه کنه |
+| `editor` | صفحات رو ویرایش کنه، داخل یه اسکوپ جابه‌جاشون کنه، عوض کنه کی می‌تونه نوت رو ببینه، نوت‌ها رو حذف کنه و صفحات رو پین کنه |
+| `owner` | صفحات رو به اسکوپ دیگه‌ای جابه‌جا کنه، صفحه‌ای رو توی صفحهٔ دیگه‌ای مرج کنه و صفحات رو حذف کنه |
+
+`belongsTo` اسکوپی رو زیر اسکوپ دیگه‌ای توی درخت می‌ذاره، مثل پوشهٔ داخل پوشه. به‌تنهایی هیچ دسترسی‌ای نمی‌ده. اعلان‌ها همچنین می‌تونن صفحه‌های تمپلیت، اسکوپ‌های فرزند و یه لیبل نمایشی اضافه کنن. [اعلان‌های اسکوپ](/reference/knowledge/scope-declarations) هر فیلد و خطاهایی رو که دانش موقع استارتاپ گزارش می‌کنه لیست می‌کنه.
+
+## ست‌کردن اسکوپ‌های یه اجرا
+
+**اسکوپ‌های اجرا** اسکوپ‌هایی هستن که یه اجرا نگه می‌داره. کاربر، تیم یا گفتگویی رو شناسایی می‌کنه که اجرا براش کار می‌کنه. فقط کد سرورت ست‌شون می‌کنه. مدل نمی‌تونه عوضشون کنه و کلاینت نمی‌تونه توی بادی ریکوئست بفرستتشون.
+
+یه اجرا فقط وقتی توی اسکوپی نقش می‌گیره که قانونی بهش بده. هر اسکوپ اجرا هم باید با یه تایپ اعلام‌شده مچ بشه، وگرنه ابزار‌های دانش فیل می‌شن.
+
+### از سرورت
+
+سرورت می‌دونه کاربر کیه. اسکوپ‌های کاربر رو توی میدل‌ور، روی کلید کانتکست ریکوئست `MASTRA_SCOPES_KEY`، به‌صورت رشته‌هایی مثل `org:acme` ست کن. توی این مثال، `getUser()` لوک‌آپ لاگین خود اپته و `support` ایجنتی با دانش وصل‌شده‌ست:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_SCOPES_KEY } from '@mastra/core/request-context'
+
+export const mastra = new Mastra({
+  agents: { support },
+  server: {
+    middleware: [
+      async (c, next) => {
+        const user = await getUser(c.req.header('Authorization'))
+        const requestContext = c.get('requestContext')
+
+        requestContext.set(MASTRA_SCOPES_KEY, [
+          `org:${user.orgId}`,
+          ...user.teams.map(team => `team:${user.orgId}:${team}`),
+          `resource:${user.id}`,
+        ])
+        requestContext.set(MASTRA_RESOURCE_ID_KEY, user.id)
+
+        await next()
+      },
+    ],
+  },
+})
+```
+
+`MASTRA_RESOURCE_ID_KEY` رو هم روی آیدی کاربر ست کن. سرور بعدش مالکیت ترد رو در برابر همون کاربر چک می‌کنه. [کانتکست ریکوئست](/mastra/server/request-context#reserved-keys) رو ببین.
+
+### توی یه فراخوانی مستقیم ایجنت
+
+وقتی کدت ایجنت رو مستقیم صدا می‌زنه، اسکوپ‌ها رو توی آپشن `scopes` بده:
+
+```typescript
+await support.generate('How do I handle a chargeback?', {
+  scopes: ['org:acme', 'team:acme:support'],
+  memory: { resource: 'dana', thread: 'ticket-91' },
+})
+```
+
+با Memory، اجرا همچنین اسکوپ‌های `resource:` و `thread:` رو از آپشن `memory` نگه می‌داره، این‌جا `resource:dana` و `thread:ticket-91`. یه اجرا فقط می‌تونه یکی از هرکدوم رو نگه داره. اگه اسکوپ `resource:` بدی که با `memory.resource` متفاوت باشه، اجرا فیل می‌شه. اسکوپ‌های `resource:` و `thread:` آیدی‌های Memory رو بدون تغییر می‌گیرن و دانش انکودشون می‌کنه. هر اسکوپ دیگه‌ای یه آدرس کانونیکاله: آیدی‌ای که شامل `:`, `/`, `#` یا `%` می‌شه رو با [`encodeKnowledgeScopeId()`](/reference/knowledge/knowledge-memory-scopes#encodeknowledgescopeid) انکود کن، مثل `` `org:${encodeKnowledgeScopeId(user.orgId)}` ``.
+
+### برای یه ایجنت
+
+آپشن `scopes` یه ایجنت اسکوپ‌های اجرا‌های اون ایجنت رو عوض می‌کنه. یه لیست به اسکوپ‌های کانتکست ریکوئست و فراخوانی اضافه می‌کنه. یه تابع اون اسکوپ‌ها رو می‌گیره و لیست نهایی رو برمی‌گردونه، پس می‌تونه به ایجنت دسترسی کمتر از کاربر بده. این ایجنت FAQ عمومی اسکوپ `org:` کاربر رو با اسکوپ `audience:` سازمان جایگزین می‌کنه، پس صفحات عمومی سازمان رو می‌خونه ولی هیچ صفحهٔ دیگه‌ش رو نه. اسکوپ‌های `resource:` و `thread:` کاربر رو نگه می‌داره، پس هنوز می‌تونه صفحات توی اونا رو بخونه:
+
+```typescript
+export const faq = new Agent({
+  id: 'faq',
+  name: 'FAQ',
+  instructions: 'You answer public questions about Acme.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  knowledge,
+  memory,
+  scopes: ({ scopes }) =>
+    scopes.flatMap(scope => {
+      if (scope.startsWith('org:')) return [`audience:${scope.slice(4)}:public`]
+      if (scope.startsWith('resource:') || scope.startsWith('thread:')) return [scope]
+      return []
+    }),
+})
+```
+
+تابع باید هر اسکوپ `resource:` و `thread:` رو که دریافت می‌کنه برگردونه. حافظه ازشون برای شناسایی کاربر و ترد استفاده می‌کنه. اگه یکی گم بشه اجرا فیل می‌شه.
+
+### هویت‌های ایجنت
+
+`knowledgeAgentScopes()` رو توی `scopes`‌ت اسپرد کن تا به هر اجرای ایجنت هویت خودش رو بدی. اجرای ایجنتی بعدش همچنین `agent:<agentId>` رو نگه می‌داره. با اسکوپ `org:`، ‏`agent:<agentId>:org:<orgId>` رو نگه می‌داره و با resource حافظه، `agent:<agentId>:user:<resourceId>` رو. وقتی `metadata.persona` ایجنت `role` یا `teamId` داره، اجرا همچنین اسکوپ‌های `agent:persona:role:<role>` یا `agent:persona:team:<teamId>` رو نگه می‌داره:
+
+```typescript
+import { Knowledge, knowledgeAgentScopes, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+
+const knowledge = new Knowledge({
+  storage,
+  scopes: { ...knowledgeMemoryScopes(), ...knowledgeAgentScopes() },
+})
+
+export const support = new Agent({
+  id: 'support',
+  name: 'Support',
+  instructions: 'You help customers with billing questions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  metadata: { persona: { role: 'support', teamId: 'billing' } },
+  knowledge,
+})
+```
+
+این هویت‌ها به‌تنهایی هیچی گرنت نمی‌کنن. توی قانون دسترسی نام‌بُردشون، مثلاً `{ principal: 'agent:support:org:$orgId', role: 'viewer' }`، تا به اون ایجنت دسترسی به اسکوپی داخل سازمان اجرا بدی. `agent:support` هیچ سازمانی رو بایند نمی‌کنه، پس قانونی که اون رو روی اسکوپ هرسازمانی مثل `team:$orgId:$teamId` نام ببره توی هر سازمانی دسترسی می‌ده. فقط برای دسترسی‌ای استفاده‌ش کن که منظورت به اشتراک‌گذاری بین‌سازمانی‌ه.
+
+`knowledgePersonaScopes()` یه کنوانسیون فقط‌خواندنی روی این اضافه می‌کنه: هر ایجنت صفحهٔ `#persona` خودش رو می‌خونه و هر ایجنت یه نقش یا تیم صفحهٔ `#rules` اون اسکوپ رو می‌خونه، که توی کانتکستش پین شده. برای اینکه یه ایجنت بتونه اون قوانین رو ویرایش کنه، `agent:persona:role:<role>:edit` یا `agent:persona:team:<teamId>:edit` رو توی اسکوپ‌های اون اجرا بده.
+
+## دسترسی چطور تصمیم گرفته می‌شه
+
+هر بار ابزاری اجرا می‌شه، دانش حساب می‌کنه اجرا به کدوم اسکوپ‌ها می‌تونه برسه و با کدوم نقش:
+
+1. با اسکوپ‌های اجرا شروع می‌کنه.
+2. هر قانونی که پرینسیپالش با یکی از اون اسکوپ‌ها مچ بشه پیدا می‌کنه و نقش اون قانون رو به اجرا می‌ده.
+3. اون‌جا متوقف می‌شه. نقش از یه قانون به نقش‌های بیشتر منجر نمی‌شه.
+
+مثلاً، برای اجرایی که `org:acme` و `team:acme:support` رو نگه می‌داره:
+
+اسکوپ‌ها دسترسی رو به ارث هم نمی‌برن. نقش توی `org:acme` هیچی توی اسکوپ‌های زیرش نمی‌ده مگر قانونی بگه.
+
+برای یه اجرا، هرچیزی بیرون از برداشتش مثل اینکه وجود نداره به نظر می‌رسه. صفحهٔ پنهان مثل صفحهٔ گمشده به نظر می‌رسه. وقتی اجرا می‌تونه به اسکوپی برسه ولی نقشش ضعیف‌تره، خطا می‌گه به کدوم نقش نیاز داره.
+
+### دید نوت
+
+هر نوت با یه یا چند اسکوپ **مهر** می‌خوره. اجرا نوت رو فقط وقتی می‌بینه که بتونه صفحه رو بخونه و حداقل یکی از مهر‌های نوت رو. اجرا نیازی نداره مهر رو نگه داره. وقتی نوت به صفحات دیگه‌ای با `[[...]]` لینک می‌کنه، اجرا همچنین باید بتونه اسکوپ هر صفحهٔ لینک‌شده رو بخونه، هرچند لینکی که با هیچ صفحه‌ای مچ نشه نادیده گرفته می‌شه. مثلاً، روی صفحهٔ تیم:
+
+- نوتی که با `resource:dana` مهر خورده فقط برای اجرا‌های دانا قابل‌مشاهده‌ست، چون فقط اونا می‌تونن `resource:dana` رو بخونن.
+- نوتی که با `team:acme:support` مهر خورده برای هر اجرایی قابل‌مشاهده‌ست که بتونه اسکوپ تیم رو بخونه. با قوانین بالا، اون کل `org:acme` هست، نه فقط تیم.
+
+### تست دسترسی با `explainAccess()`
+
+[`explainAccess()`](/reference/knowledge/knowledge-class#explainaccess) لیستی از اسکوپ‌های اجرا و یه اسکوپ یا صفحه رو می‌گیره. نقش اون اسکوپ‌های اجرا رو اون‌جا برمی‌گردونه، و قوانین‌شی که می‌دن رو.
+
+قوانینی که از آدرس اسکوپ بایند می‌شن، مثل همهٔ قوانین بالا، فقط به اعلان‌هات بستگی دارن. یه تست می‌تونه بدون صدازدن مدل یا نوشتن صفحه چک‌شون کنه. قانونی که از طریق [جای اسکوپ توی درخت](/reference/knowledge/scope-declarations#place-scopes-with-belongsto) بایند می‌شه تا وقتی اجرای نویسنده اسکوپ رو نذاره هیچ نقشی نمی‌ده، پس اونا رو بعد از یه رایت تست کن:
+
+```typescript title="src/mastra/knowledge.test.ts"
+import { describe, expect, it } from 'vitest'
+import { knowledge } from './knowledge'
+
+const roleOn = async (scopes: string[], scope: string) =>
+  (await knowledge.explainAccess(scopes, { scope })).role
+
+describe('team access', () => {
+  it('lets a team edit its own scope', async () => {
+    expect(await roleOn(['org:acme', 'team:acme:support'], 'team:acme:support')).toBe('editor')
+  })
+  it('lets the org read it', async () => {
+    expect(await roleOn(['org:acme'], 'team:acme:support')).toBe('viewer')
+  })
+  it('hides it from another org', async () => {
+    expect(await roleOn(['org:globex'], 'team:acme:support')).toBeNull()
+  })
+})
+```
+
+> **هشدار:** فقط توی کد سرور از `explainAccess()` استفاده کن. نشون می‌ده آیا صفحه گمشده‌ست یا پنهانه و اجرا هیچ‌وقت نباید بفهمه. از طریق ابزار ایجنت اکسپوزش نکن، یا از طریق روت سرور بدون احراز هویت سطح ادمین.
+
+## اسکوپ‌ها رو جدا نگه دار
+
+به هر ایجنت فقط اسکوپ‌هایی رو بده که تسکش نیاز داره و بفهم دادن بیش از یه اسکوپ به یه ایجنت یعنی چی.
+
+دانش دادهٔ هر اسکوپ رو جدا نگه می‌داره. هر بار ایجنت ابزار دانش رو صدا می‌زنه، دانش چک می‌کنه ایجنت به کدوم اسکوپ‌ها دسترسی داره. ایجنت هیچ‌وقت صفحات یا نوت‌ها رو توی اسکوپ‌هایی که نمی‌تونه برسه نمی‌بینه. ایجنت‌هایی که برای مشتری‌های متفاوت کار می‌کنن نمی‌تونن دادهٔ همدیگه رو ببینن، تا وقتی دو چیز برقرار باشه. اول، سرورت به هر اجرا فقط اسکوپ‌ها و آیدی‌های حافظهٔ مشتری خودش رو می‌ده. دانش به اسکوپ‌ها و آیدی‌های `memory` که کدت می‌ده اعتماد می‌کنه، پس مشتری رو احراز کن قبل از اینکه [ستشون کنی](#ستکردن-اسکوپهای-یه-اجرا). دوم، هر [قانون دسترسی](#قوانین-دسترسی-و-نقشها) به پرینسیپال مشتری نقش‌ها رو فقط روی اسکوپ‌های خود اون مشتری می‌ده. پرینسیپال هر قانون و اسکوپ‌هایی که روش اعمال می‌شه رو چک کن و قوانین رو برای هر مشتری تست کن.
+
+ایجنت می‌تونه محتوا رو بین هر دو اسکوپی که دسترسی داره جابه‌جا کنه. فرض کن ایجنت به `team:acme:support` و `resource:dana` دسترسی داره. می‌تونه صفحه‌ای رو توی اسکوپ خصوصی دانا بخونه و توی صفحهٔ تیم نقلش کنه. هر استپ به‌تنهایی مجازه و دانش نمی‌تونه بگه با هم صفحهٔ دانا رو لو می‌دن. یه قانون `none` یا یه اسکوپ `exclusive` جلوی نگه‌داشتن هر دو سمت همزمان توسط اجرا رو می‌گیره.
+
+### انکار پرینسیپال با `role: 'none'`
+
+قانونی با `role: 'none'` اسکوپی رو از هر اجرایی پنهون می‌کنه که پرینسیپال اون قانون رو نگه داره، صرف‌نظر از اینکه قوانین دیگه چی به اون اجرا می‌دن، از جمله `self`:
+
+```typescript title="src/mastra/knowledge.ts" oxfmt:false
+scopes: {
+  ...knowledgeMemoryScopes(),
+  'audience:$orgId:public': {},
+  'team:$orgId:$teamId': {
+    belongsTo: 'org:$orgId',
+    access: [
+      { principal: 'self', role: 'owner' },
+      { principal: 'org:$orgId', role: 'editor' },
+      { principal: 'audience:$orgId:public', role: 'none' },
+    ],
+  },
+}
+```
+
+اجرایی که `org:acme` رو نگه داره `team:acme:eng` رو ویرایش می‌کنه. اجرایی که `org:acme` و `audience:acme:public` رو نگه داره نمی‌تونه ببینتش: صفحات، نوت‌ها، هیت‌های جست‌وجو، لینک‌ها، شمارش‌ها و پین‌هاش غایبن و رایت توش فیل می‌شه مثل اینکه اسکوپ وجود نداره. اسکوپ‌هایی که زیرش با `children` اعلان شدن قوانین `none` والد رو نگه می‌دارن.
+
+### رد اجرایی که دوتا از یه تایپ نگه می‌داره با `exclusive`
+
+`exclusive` هر اسکوپ یه تایپ رو توی یه گروه می‌ذاره. اجرایی که به بیش از یکی از اونا برسه قبل از خواندن هرچیزی رد می‌شه:
+
+```typescript title="src/mastra/knowledge.ts" oxfmt:false
+scopes: {
+  ...knowledgeMemoryScopes(),
+  'client:$orgId:$clientId': {
+    belongsTo: 'org:$orgId',
+    access: [{ principal: 'self', role: 'editor' }],
+    exclusive: true,
+  },
+}
+```
+
+اجرایی که `client:acme:a` رو نگه داره توی کلاینت A کار می‌کنه. اجرایی که `client:acme:a` و `client:acme:b` رو نگه داره `KnowledgeExclusiveScopeError` پرتاب می‌کنه و سرور `403` جواب می‌ده. اسکوپ‌های داخلی حافظه و ایجنت از قبل exclusive هستن: یه اجرا به یه اسکوپ `resource:` و یه آیدی ایجنت می‌رسه. [اسکوپ‌های exclusive](/reference/knowledge/scope-declarations#exclusive-scopes) رو ببین.
+
+هر دو قانون کنترل می‌کنن اجرا به چی می‌تونه برسه. هیچکدوم محتوایی رو که اجرایی قبل از اضافه‌کردن قانون کپی کرده حذف نمی‌کنه و هیچکدوم جلوی کپی‌کردن ایجنت بین اسکوپ‌هایی که همون اجرا هنوز می‌رسه رو نمی‌گیرن. وقتی محتوا هیچ‌وقت نباید بین دو اسکوپ جابه‌جا بشه، مطمئن شو هیچ اجرایی به هر دو نمی‌رسه.
+
+## گام‌های بعدی
+
+بعدش، [ابزار‌های دانش رو به یه ایجنت بده](/mastra/knowledge/agents-and-tools) تا بتونه توی اسکوپ‌هایی که اجرا‌هاش نگه می‌دارن جست‌وجو، خواندن و نوشتن کنه.

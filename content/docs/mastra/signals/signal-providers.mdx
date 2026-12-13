@@ -1,0 +1,293 @@
+---
+title: providerهای سیگنال — Signal Providers
+description: providerهای سیگنال Mastra بساز که سیستم‌های بیرونی رو از طریق پولینگ یا وب‌هوک مانیتور می‌کنن و نوتیفیکیشن‌ها رو به ترد‌های ایجنت طولانی‌عمر تحویل می‌دن.
+---
+
+provider سیگنال (Signal Provider) سیستم بیرونی‌ای رو واچ می‌کنه و [نوتیفیکیشن‌ها](/mastra/signals/notifications) رو به ترد‌های ایجنت اسب‌کرایب‌شده می‌فرسته. مثلاً، پروایدر می‌تونه پایپ‌لاین بیلد رو واچ کنه و وقتی بیلدی فیل شد به هر تردی که اون پایپ‌لاین رو اسب‌کرایب کرده نوتیفای کنه.
+
+وقتی اپلیکیشن‌ت نیاز داره مدیریت کنه کدوم ترد‌ها از کدوم سورس‌ها رویداد بگیرن از پروایدر استفاده کن. کلاس پایهٔ [`SignalProvider`](/reference/signals/signal-provider) اون سابسکریپشن‌ها رو ترک می‌کنه، پولینگ رو اجرا می‌کنه و نوتیفیکیشن‌ها رو به ایجنت فوروارد می‌کنه. پروایدرت کدی رو فراهم می‌کنه که سیستم بیرونی رو می‌خونه و رویداد‌ها رو با سابسکریپشن‌ها مچ می‌کنه. همچنین می‌تونه ابزار‌ها و پردازشگر‌ها رو به ایجنت فراهم کنه.
+
+اگه سرورت از قبل رویدادی رو دریافت می‌کنه و ترد هدفش رو می‌دونه، مستقیم [`agent.sendNotificationSignal()`](/reference/agents/agent#sendnotificationsignalnotification-options) رو صدا بزن. برای کانتکست متغیر اپلیکیشن، از [سیگنال state](/mastra/signals/state-signals) استفاده کن. برای کانتکست لازم یه ریکوئست مدل، از [سیگنال واکنشی گذرا](/mastra/signals/sending-signals#فرستادن-کانتکست-از-سیستم) استفاده کن.
+
+## پروایدر چطور کار می‌کنه
+
+پروایدر رو توی آرایهٔ `signals` ایجنت رجیستر کن. رویداد‌ها رو به یکی از دو روش دریافت می‌کنه:
+
+- **پولینگ:** ‏[`poll()`](/reference/signals/signal-provider#polling) سیستم بیرونی رو در بازه‌های منظم چک می‌کنه.
+- **وب‌هوک‌ها:** سرورت رویداد‌های ورودی رو به [`handleWebhook()`](/reference/signals/signal-provider#webhooks) پاس می‌ده.
+
+برای هر سابسکریپشن مچ‌شونده، پروایدرت متد محافظت‌شدهٔ [`notify()`](/reference/signals/signal-provider#notifications) رو صدا می‌زنه. این رویداد رو به `Agent.sendNotificationSignal()` فوروارد می‌کنه، با استفاده از پالیسی تحویل نوتیفیکیشن، ریترای‌ها و اینباکس.
+
+## مپ‌کردن هویت‌های بیرونی به ترد‌ها
+
+از [`resourceId` و `threadId`](/mastra/memory/message-history#threads-and-resources) ترد هدف استفاده کن تا نوتیفیکیشن‌ها رو روت کنی. پروایدر همچنین نیاز به `externalResourceId` داره تا شناسایی کنه ترد چی رو واچ می‌کنه، مثل پایپ‌لاین `acme-app-main`. مقدار پایداری انتخاب کن که بتونی با رویداد‌های ورودی مچ کنی.
+
+سابسکریپشن با هر سه مقدار کلید می‌خوره، پس یه ترد می‌تونه چند resource رو واچ کنه و چند ترد می‌تونن همون یکی رو واچ کنن. دادهٔ اضافه رو توی `metadata` ذخیره کن نه توی آیدی بیرونی. برای وب‌هوک‌ها، پیلود رو با `externalResourceId` مچ کن، بعد از `resourceId` و `threadId` سابسکریپشن به‌عنوان تارگت استفاده کن.
+
+## شروع سریع
+
+این مثال استاتوس بیلد پایپ‌لاین رو چک می‌کنه و وقتی فیل بشه به ترد‌های اسب‌کرایب‌شده نوتیفای می‌کنه. مپ `builds` جایگزین سرویس CIـته. `fetchBuildStatus()` رو با فراخوانی به اون سرویس جایگزین کن.
+
+قبل از استفاده از پروایدر روی نمونهٔ `Mastra`‌ت [استوریج نوتیفیکیشن پیکربندی کن](/mastra/signals/notifications#ستاپ-استوریج-و-دیسپچر). بدون اون، `notify()` نمی‌تونه رکورد بسازه.
+
+```typescript title="src/mastra/signals/ci-signals.ts"
+import { SignalProvider } from '@mastra/core/signals'
+import type { SignalProviderTarget, SignalSubscription } from '@mastra/core/signals'
+
+type BuildStatus = {
+  id: string
+  status: 'passed' | 'failed'
+}
+
+const builds = new Map<string, BuildStatus>([
+  ['acme-app-main', { id: 'build_123', status: 'failed' }],
+])
+
+async function fetchBuildStatus(pipeline: string): Promise<BuildStatus> {
+  return builds.get(pipeline) ?? { id: 'build_unknown', status: 'passed' }
+}
+
+export class CiSignals extends SignalProvider<'ci-signals'> {
+  readonly id = 'ci-signals' as const
+  readonly pollInterval = 30_000
+
+  watch(target: SignalProviderTarget, pipeline: string) {
+    return this.subscribe(target, pipeline)
+  }
+
+  unwatch(target: SignalProviderTarget, pipeline: string) {
+    return this.unsubscribe(target, pipeline)
+  }
+
+  async poll(subscriptions: SignalSubscription[]) {
+    for (const sub of subscriptions) {
+      const build = await fetchBuildStatus(sub.externalResourceId)
+
+      if (build.status !== 'failed') continue
+
+      await this.notify(
+        {
+          source: this.id,
+          kind: 'ci-status',
+          priority: 'high',
+          summary: `Build failed for ${sub.externalResourceId}`,
+          payload: build,
+          dedupeKey: `${this.id}:${sub.externalResourceId}:${build.id}`,
+        },
+        { resourceId: sub.resourceId, threadId: sub.threadId },
+      )
+    }
+  }
+}
+```
+
+پروایدر رو با ایجنت رجیستر کن، بعد ترد رو به پایپ‌لاینی اسب‌کرایب کن که باید واچ کنه:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { CiSignals } from '../signals/ci-signals'
+
+export const ciSignals = new CiSignals()
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  instructions: 'Help the user triage CI updates.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  signals: [ciSignals],
+})
+
+ciSignals.watch({ resourceId: 'user_123', threadId: 'thread_456' }, 'acme-app-main')
+```
+
+ایجنت وصلش می‌کنه، پول می‌کنه و وقتی پایپ‌لاین فیل بشه نوتیفیکیشن می‌فرسته. `supportAgent` رو روی نمونهٔ `Mastra`‌ت رجیستر کن تا `notify()` بتونه به استوریج نوتیفیکیشنش برسه.
+
+## ساخت پروایدر
+
+### کانکشن و سابسکریپشن‌ها
+
+فقط وقتی نیاز به ستاپ وابسته به ایجنت وصل‌شده داری، ‏[`connect()`](/reference/signals/signal-provider#connection) رو اوردرایت کن. همیشه اول `super.connect(agent)` رو صدا بزن.
+
+سابسکریپشن‌ها پشت متد‌های محافظت‌شده زندگی می‌کنن:
+
+- `subscribe(target, externalResourceId, metadata?)` سابسکریپشن اضافه می‌کنه یا متادیتا رو توی موجودی مرج می‌کنه.
+- `unsubscribe(target, externalResourceId)` یکی رو حذف می‌کنه و `unsubscribeAll(target)` هر سابسکریپشن برای تردی رو حذف می‌کنه.
+- `getSubscriptions()`، ‏`getSubscriptionsForResource()`، ‏`getSubscriptionsForThread()`، ‏`hasSubscription()` و `subscriptionCount` رجیستری رو برای دیگنوستیک و گارد‌ها می‌خونن.
+
+فقط چیزی رو اکسپوز کن که اپلیکیشن‌ت نیاز داره. مثال CI، ‏`subscribe()` و `unsubscribe()` رو توی متد‌های عمومی `watch()` و `unwatch()` رپ می‌کنه.
+
+### پولینگ
+
+وقتی سورس نمی‌تونه رویداد‌ها رو پوش کنه، `pollInterval` رو برحسب میلی‌ثانیه ست کن و `poll(subscriptions)` رو پیاده کن.
+
+کلاس پایه تایمر رو هندل می‌کنه:
+
+- وقتی سابسکریپشنی نباشه چرخه‌ای رو رد می‌کنه و هیچ‌وقت چرخه‌ها رو هم‌پوشانی نمی‌کنه، پس `poll()` کند با خودش همزمان اجرا نمی‌شه.
+- خطا‌های از `poll()` رو می‌گیره و لاگ می‌کنه، بعد منتظر چرخهٔ بعدی می‌مونه.
+- روی تایمر `unref()` صدا می‌زنه تا پولینگ به‌تنهایی پروسه رو زنده نگه نداره.
+
+کلاس پایه پول ناموفق رو فوری ریترای نمی‌کنه. بذار بازهٔ بعدی ریترای کنه، یا بک‌آف خودت رو داخل `poll()` اضافه کن.
+
+### وب‌هوک‌ها
+
+وقتی سورس می‌تونه به اپ‌ت کال کنه از وب‌هوک‌ها استفاده کن. ‏`handleWebhook(request)` رو اوردرایت کن تا پیلود رو پارس کنی، سابسکریپشن‌ها رو لوک‌آپ کنی و برای هر مچی `notify()` رو صدا بزنی:
+
+```typescript title="src/mastra/signals/ci-signals.ts"
+import { SignalProvider } from '@mastra/core/signals'
+import type { SignalProviderWebhookRequest } from '@mastra/core/signals'
+
+export class CiSignals extends SignalProvider<'ci-signals'> {
+  readonly id = 'ci-signals' as const
+
+  async handleWebhook(request: SignalProviderWebhookRequest) {
+    const payload = request.body as { pipeline: string; status: string }
+    const subscriptions = this.getSubscriptionsForResource(payload.pipeline)
+
+    for (const sub of subscriptions) {
+      await this.notify(
+        {
+          source: this.id,
+          kind: 'ci-status',
+          priority: 'high',
+          summary: `Build ${payload.status} for ${payload.pipeline}`,
+          payload,
+        },
+        { resourceId: sub.resourceId, threadId: sub.threadId },
+      )
+    }
+
+    return { status: 200, body: { matched: subscriptions.length } }
+  }
+}
+```
+
+`handleWebhook()` متد پروایدره. از اندپوینت خودت صداش بزن و امضای سورس رو در برابر بادی خام قبل از پارس‌کردن تأیید کن جایی که سورس نیاز داره.
+
+### سابسکریپشن‌های پایدار
+
+رجیستری پایه in-memory هست و مال یه نمونهٔ پروایدر توی یه پروسه‌ست. از ری‌استارت جون سالم به در نمی‌بره یا از مرز نمونه‌ها رد نمی‌شه.
+
+اگه سابسکریپشن‌ها باید از ری‌استارت جون سالم به در ببرن، توی استوریج خودت پایدارشون کن و توی [`start()`](/reference/signals/signal-provider#start) ری‌هایدریتشون کن. پروسهٔ دوم رجیستری خالی داره تا وقتی کپی خودش رو ری‌هایدریت کنه.
+
+### هوک‌های lifecycle
+
+ایجنت وقتی ساخته می‌شه `connect()` رو صدا می‌زنه، پولینگ رو شروع می‌کنه، بعد `start()` رو بدون await فراخوانی می‌کنه. `start()` رو مستقل از اولین چرخهٔ پول نگه دار و خطاهاش رو هندل کن.
+
+[`stop()`](/reference/signals/signal-provider#stop) همگامه. پیاده‌سازی پیش‌فرض پولینگ رو متوقف می‌کنه و هر ایندکس سابسکریپشن رو پاک می‌کنه. برای پاک‌سازی اوردرایت کن، ولی `super.stop()` رو صدا بزن تا رجیستری آزاد بشه:
+
+```typescript oxfmt:false
+override stop() {
+  this.closeClient()
+  super.stop()
+}
+```
+
+از مسیر خاموشی‌ت `stop()` رو صدا بزن. ایجنت صدا نمی‌زنه. اگه بستن کلاینت ناهمگامه، متد خاموشی ناهمگام اکسپوز کن و قبل از صدازدن `stop()` awaitش کن.
+
+### پردازشگر‌ها و ابزار‌ها
+
+پروایدر‌ها می‌تونن رفتار رو به ایجنت وصل‌شده مشارکت بدن:
+
+- پردازشگر‌های ورودی رو از `getInputProcessors()` و پردازشگر‌های خروجی رو از `getOutputProcessors()` برگردون.
+- ابزار‌های قابل‌صدازدن توسط ایجنت رو از `getTools()` برگردون.
+
+ایجنت این‌ها رو یه بار بعد از `connect()` resolve می‌کنه و پردازشگر‌ها رو با نمونهٔ Mastra رجیستر می‌کنه.
+
+### فرستادن نوتیفیکیشن‌ها
+
+[`notify()`](/reference/signals/signal-provider#notifications) ‏`sendNotificationSignal()` ایجنت وصل‌شده رو رپ می‌کنه و همون فیلد‌ها رو قبول می‌کنه: `source`، ‏`kind`، ‏`summary`، ‏`priority` اختیاری، `payload`، ‏`dedupeKey`، ‏`coalesceKey` و `attributes`.
+
+از `dedupeKey` برای رویدادی استفاده کن که ممکنه دوبار برسه، مثل همون بیلد ناموفق روی پول‌های پشت سر هم، و از `coalesceKey` وقتی رویداد‌های مرتبط باید توی یه رکورد پندینگ واحد مرج بشن. [راهنمای اعلان‌ها](/mastra/signals/notifications#ساخت-و-کولس-رکوردها) قوانین مرج رو پوشش می‌ده.
+
+`notify()` وقتی پروایدر وصل نشده پرتاب می‌کنه. همچنین خطا‌های استوریج رو منتشر می‌کنه، پس بذار به هندلینگ خطای پول یا وب‌هوکت برسن.
+
+### تمیز خاموش شو
+
+حین خاموشی:
+
+1. پذیرفتن کار وب‌هوک تازه رو متوقف کن.
+2. پولینگ رو با `stopPolling()` یا `stop()` متوقف کن.
+3. رجیستری سابسکریپشن رو پاک کن.
+4. کلاینت‌ها و کانکشن‌های بیرونی رو ببند یا آزاد کن.
+5. بذار فراخوانی‌های `notify()` در حال انجام جایی که رانتایمت اجازه می‌ده تموم بشن.
+
+کلاس پایه رجیستری رو توی `stop()` پاک می‌کنه. نمی‌تونه هندلر وب‌هوک در حال انجام رو درین کنه یا کلاینت ناهمگام رو ببنده، پس اونا رو توی مسیر خاموشی‌ت هماهنگ کن.
+
+## پروایدر‌های داخلی
+
+### پروایدر سیگنال تسک
+
+[`TaskSignalProvider`](/reference/signals/task-signal-provider) ابزار‌های تسک و `TaskStateProcessor` رو پشت یه رجیستر واحد باندل می‌کنه. وقتی می‌خوای ایجنت لیست تسک رو بین نوبت‌ها حفظ کنه اضافهش کن:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { TaskSignalProvider } from '@mastra/core/signals'
+
+const agent = new Agent({
+  // ...
+  signals: [new TaskSignalProvider()],
+})
+```
+
+اون `task_write`، ‏`task_update`، ‏`task_complete` و `task_check` رو مشارکت می‌ده، به‌علاوهٔ پردازشگری که لیست تسک رو روی لاین سیگنال state پروجکت می‌کنه. ترک تسک نیاز به ترد پشت‌حافظه و نمونهٔ `storage` داره. بدون حافظه، ابزار‌ها گزارش می‌دن ترک نیاز به حافظهٔ ایجنت داره.
+
+### پروایدر سیگنال زمان
+
+[`TimeSignalProvider`](/reference/signals/time-signal-provider) سیگنال state ‏`<current-time>` رو توی کانتکست ایجنت نگه می‌داره. مدل می‌تونه زمان رو بدون صدازدن ابزار بخونه:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { TimeSignalProvider } from '@mastra/core/signals'
+
+const agent = new Agent({
+  // ...
+  signals: [new TimeSignalProvider({ interval: 'minute', timeZone: 'Europe/Paris' })],
+})
+```
+
+پروایدر ساعت رو در هر استپ مدل می‌خونه. یه اسنپ‌شات کامل اضافه می‌کنه، بعد دلتای کوتاهی مثل `Europe/Paris: 8:16 AM GMT+1` هر بار که بازه (پیش‌فرض ۱۵ دقیقه) جلو بره، بدون تایمر یا بیدارکردن ترد‌های idle. نیاز به ترد پشت‌حافظه داره.
+
+### پروایدر سیگنال وب‌هوک
+
+برای سورس‌های وب‌هوک عمومی، به‌جای نوشتن ساب‌کلاس از [`WebhookSignalProvider`](/reference/signals/webhook-signal-provider) استفاده کن. تابعی پیکربندی کن که آیدی resource رو استخراج می‌کنه و تابعی اختیاری که نوتیفیکیشن رو می‌سازه:
+
+```typescript title="src/mastra/index.ts"
+import { Agent } from '@mastra/core/agent'
+import { WebhookSignalProvider } from '@mastra/core/signals'
+
+const webhooks = new WebhookSignalProvider({
+  extractResourceId: payload => (payload as { repository: string }).repository,
+  buildNotification: (payload, sub) => ({
+    source: 'ci',
+    kind: 'build-status',
+    priority: 'medium',
+    summary: `Build ${(payload as { status: string }).status} for ${sub.externalResourceId}`,
+  }),
+})
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  instructions: 'Help the user triage updates.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  signals: [webhooks],
+})
+
+webhooks.subscribeThread({ resourceId: 'user_123', threadId: 'thread_456' }, 'acme/app')
+```
+
+`webhooks.handleWebhook({ body, headers })` رو از روت‌ت صدا بزن. پروایدر آیدی resource استخراج‌شده رو در برابر سابسکریپشن‌هاش مچ می‌کنه و به هر ترد مچ‌شونده نوتیفای می‌کنه.
+
+بدون `extractResourceId`، از پیلود `resource` یا `externalResourceId` رو می‌خونه. بدون `buildNotification`، نوتیفیکیشن `webhook-event` با اولویت `medium` می‌فرسته.
+
+## چک‌لیست پروداکشن
+
+قبل از دیپلوی:
+
+- **ریترای‌ها رو دی‌دوپ کن:** به هر رویداد `dedupeKey` یا `coalesceKey` پایدار بده. تحویل‌های وب‌هوک و چرخه‌های پول تکرار می‌شن و پروایدر قبل از `notify()` دی‌دوپ نمی‌کنه.
+- **وب‌هوک‌ها رو تأیید کن:** امضا‌ها رو در برابر بادی خام قبل از پارس‌کردن چک کن و ریکوئست‌های نامعتبر رو توی اندپوینت HTTP‌ت رد کن.
+- **قطعی‌های سورس رو هندل کن:** پولینگ روی بازهٔ بعدی ریترای می‌کنه، پس اگه لازم بود بک‌آف رو داخل `poll()` اضافه کن. سورس‌های وب‌هوک معمولاً سمت خودشون رو ریترای می‌کنن، پس وقتی نتونستی رویداد رو قبول کنی استاتوس غیر-`2xx` برگردون.
+- **اگه مهمن سابسکریپشن‌ها رو پایدار کن:** رجیستری in-memory هست. وقتی ری‌استارت باید واچ‌ها رو حفظ کنه توی `start()` ری‌هایدریتش کن.
+- **از استوریج مشترک استفاده کن:** رکورد‌های نوتیفیکیشن و پالیسی تحویل به استوریج Mastra ایجنت وابسته‌ان.
+- **برنامهٔ خاموشی:** پذیرفتن وب‌هوک‌ها رو متوقف کن، پولینگ رو متوقف کن، کلاینت‌ها رو ببند و بذار نوتیفیکیشن‌های در حال انجام ستل بشن.
+- **صف نوتیفیکیشن رو واچ کن:** خلاصه‌ها و تحویل‌های عقب‌انداخته‌شده به [دیسپچر نوتیفیکیشن](/mastra/signals/notifications#دیسپچ) تکیه می‌کنن، مخصوصاً بین استوریج مشترک.

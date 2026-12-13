@@ -1,0 +1,314 @@
+---
+title: اکسپورتر ذخیره‌سازی — Storage Exporter
+description: تریس‌ها و متریک‌های Mastra رو با MastraStorageExporter پایدار کن، پروایدر استوریج و استراتژی تریسینگ انتخاب کن و دادهٔ دیده‌بانی رو توی استودیو بازبینی کن.
+---
+
+‏`MastraStorageExporter` تریس‌ها رو توی بک‌اند استوریج پیکربندی‌شده‌ت پایدار می‌کنه و از طریق استودیو در دسترس‌شون می‌کنه. نیاز به سرویس بیرونی نداره.
+
+> **نکته:** ‏`MastraStorageExporter` قبلاً ‏`DefaultExporter` نامیده می‌شد. کلاس اصلی ‏`DefaultExporter` هنوز از ‏`@mastra/observability` برای سازگاری به‌عقب اکسپورت می‌شه، ولی منسوخه. کد تازه باید از ‏`MastraStorageExporter` استفاده کنه.
+
+> **هشدار دیده‌بانی پروداکشن:** دادهٔ دیده‌بانی می‌تونه دیتابیس‌های جنریک رو توی پروداکشن مغلوب کنه. برای اپ‌های پرترافیک دامنهٔ استوریج دیده‌بانی رو از طریق [استوریج کامپوزیت](/reference/storage/composite) به [ClickHouse](/integrations/databases/clickhouse) روت کن. برای جزئیات [توصیه‌های پروداکشن](#توصیه‌های-پروداکشن) رو ببین.
+
+## پیکربندی
+
+### پیش‌نیاز‌ها
+
+1. **بک‌اند استوریج**: پروایدر استوریج پیکربندی کن (libSQL، PostgreSQL و غیره)
+1. **استودیو**: برای دیدن لوکال تریس‌ها نصب کن
+
+### ستاپ پایه
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+import { LibSQLStore } from '@mastra/libsql'
+
+export const mastra = new Mastra({
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db', // Required for trace persistence
+  }),
+  observability: new Observability({
+    configs: {
+      local: {
+        serviceName: 'my-service',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+### کانفیگ توصیه‌شده
+
+‏MastraStorageExporter رو توی کانفیگ دیده‌بانی‌ت شامل کن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import {
+  Observability,
+  MastraStorageExporter,
+  MastraPlatformExporter,
+  SensitiveDataFilter,
+} from '@mastra/observability'
+import { LibSQLStore } from '@mastra/libsql'
+
+export const mastra = new Mastra({
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db',
+  }),
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'mastra',
+        exporters: [
+          new MastraStorageExporter(), // Persists observability events to Mastra Storage
+          new MastraPlatformExporter(), // Sends observability events to Mastra platform (requires MASTRA_PLATFORM_ACCESS_TOKEN)
+        ],
+        spanOutputProcessors: [new SensitiveDataFilter()],
+      },
+    },
+  }),
+})
+```
+
+## اکسپورت به استوریج و Platform
+
+روی پلتفرم Mastra ‏`MASTRA_DEPLOYMENT_ID` غیرخالی ‏`MastraStorageExporter` و ‏`DefaultExporter` منسوخ رو پیش‌فرض خاموش می‌کنه. اکسپورتر‌های دیگه روشن می‌مونن. آپت‌این پایین فقط روی ‏`MastraStorageExporter` اعمال می‌شه. ‏`DefaultExporter` منسوخ حتی با ست‌شدن فلگ روی ‏`true` روی Platform خاموش می‌مونه. برای استفاده از این آپشن به ‏`MastraStorageExporter` مهاجرت کن.
+
+> **هشدار استوریج لوکال حتی با آپت‌این بلاک می‌مونه:** ‏`retainStorageExporterOnPlatform: true` رایت‌های in-memory، libSQL لوکال یا DuckDB ‏دیده‌بانی روی Platform رو فعال **نمی‌کنه**. وقتی دامنهٔ دیده‌بانی پایداری لوکال گزارش بده اکسپورتر استوریج داخلی خاموش می‌مونه: تریس‌ها، لاگ‌ها، متریک‌ها، اسکور‌ها یا فیدبک رو توی اون دیتابیس پایدار نمی‌کنه. اکسپورتر‌های دیگه ادامه می‌دن رویداد‌ها رو دریافت کنن.
+
+با آداپتور‌های آپدیت‌شده و ‏`retainStorageExporterOnPlatform: true` رفتار روی Platform اینه:
+
+| دیتابیس دیده‌بانی | اکسپورت استوریج روی Platform |
+| - | - |
+| PostgreSQL | مجاز |
+| libSQL/Turso ریموت (`libsql://` یا `https://`) | مجاز |
+| libSQL لوکال (`file:` یا `:memory:`) | بلاک‌شده |
+| رپلیکای امبدد libSQL با URL سینک ریموت | بلاک‌شده: هنوز لوکال می‌نویسه |
+| DuckDB، از جمله دیتابیس‌های in-memory | بلاک‌شده |
+| `InMemoryStore`، از جمله فالبک وقتی استوریج پیکربندی نشده | بلاک‌شده |
+
+برای ادامه‌دادن نوشتن توی دیتابیس ریموت خودت کنار دیده‌بانی Platform، ‏[`retainStorageExporterOnPlatform`](/reference/observability/tracing/configuration#observabilityinstanceconfig) رو روی `true` روی کانفیگ دیده‌بانی ست کن:
+
+```typescript
+import { Observability, MastraStorageExporter, MastraPlatformExporter } from '@mastra/observability'
+
+const observability = new Observability({
+  configs: {
+    production: {
+      serviceName: 'my-service',
+      retainStorageExporterOnPlatform: true,
+      exporters: [new MastraStorageExporter(), new MastraPlatformExporter()],
+    },
+  },
+})
+```
+
+این نمونهٔ ‏`observability` رو کنار پروایدر ‏`storage` پیکربندی‌شده‌ت به ‏`new Mastra()` بده. آپشن فقط روی این کانفیگ اعمال می‌شه، از جمله اکسپورترهایی که بعدتر رجیستر می‌شن. دیتابیس پیکربندی نمی‌کنه یا اکسپورتر‌ها رو خودکار اضافه نمی‌کنه. کانفیگ‌های دیگه سرکوب پیش‌فرض رو نگه می‌دارن مگر اینکه خودشون هم آپت‌این کنن.
+
+محدودیت روی **دامنهٔ دیده‌بانی** اعمال می‌شه، که می‌تونه پروایدر متفاوتی از استوریج اصلی اپلیکیشن‌ت استفاده کنه. دامنه‌های استوریج دیگه رو خاموش نمی‌کنه. بیرون Platform استوریج لوکال دیده‌بانی ادامه می‌ده کار کنه.
+
+برای فعال‌کردن این گارد ‏`@mastra/core` و هر آداپتور ‏`@mastra/libsql` یا `@mastra/duckdb` رو کنار ‏`@mastra/observability` آپگرید کن: آداپتور‌های قدیمی‌تر یا سفارشی بدون قابلیت ‏`persistenceLocation` رفتار آپت‌این موجود رو نگه می‌دارن و برای پایداری لوکال چک نمی‌شن.
+
+اکسپورتر بلاک‌شده حین مقداردهی هشدار لاگ می‌کنه، ولی محدودیت حتی اگه ستاپ لاگ‌ت اون هشدار رو پنهون کنه اعمال می‌شه. اگه اکسپورت دوگانه توی دیتابیس‌ت نمی‌نویسه پروایدر دیده‌بانی رو در برابر جدول بالا چک کن و دیتابیس ریموت پیکربندی کن. ریترای یا زیادکردن بازهٔ بچ اکسپورتر بلاک‌شده رو فعال نمی‌کنه.
+
+## استودیو
+
+تریس‌هات رو از طریق استودیو دسترسی داشته باش:
+
+1. استودیو رو استارت کن
+1. به Observability نویگیت کن
+1. تریس‌های لوکال‌ت رو فیلتر و جست‌وجو کن
+1. اطلاعات مفصل اسپن رو بازبینی کن
+
+## استراتژی‌های تریسینگ
+
+‏MastraStorageExporter استراتژی تریسینگ بهینه رو بر اساس پروایدر استوریج‌ت خودکار انتخاب می‌کنه. همچنین می‌تونی اگه لازم شد این انتخاب رو اوردرایت کنی.
+
+### استراتژی‌های در دسترس
+
+| استراتژی | توضیح | کیس استفاده |
+| - | - | - |
+| **realtime** | پردازش هر رویداد فوراً | توسعه و دیباگ لوکال تک‌پروسه‌ای |
+| **batch-with-updates** | بافر رویداد‌ها و رایت بچ با پشتیبانی کامل lifecycle | پروداکشن کم‌حجم |
+| **insert-only** | فقط پردازش اسپن‌های کامل‌شده، نادیده‌گرفتن آپدیت‌ها | پروداکشن پرحجم |
+| **event-sourced** | نوشتن یه ردیف وقتی اسپن شروع می‌شه و یکی وقتی تموم می‌شه، بعد کوپلپس‌کردنشون موقع خواندن | پروداکشن پرحجم، تریس‌های در حال انجام |
+
+> **نکته:** ‏`realtime` فرض می‌کنه یه پروسه مالک اسپنی از شروع تا پایانه، پس با اجرای پایدار (ایجنت‌های پایدار و ورک‌فلو‌های Inngest، Temporal یا ایونتِد) پشتیبانی نمی‌شه. وقتی هرکدوم از این‌ها رجیستر شده باشه اکسپورتر یه هشدار لاگ می‌کنه و ‏`batch-with-updates` رو اجرا می‌کنه.
+
+### پیکربندی استراتژی
+
+```typescript
+new MastraStorageExporter({
+  strategy: 'auto', // Default - let storage provider decide
+  // or explicitly set:
+  // strategy: 'realtime' | 'batch-with-updates' | 'insert-only' | 'event-sourced'
+
+  // Batching configuration (applies to both batch-with-updates and insert-only)
+  maxBatchSize: 1000, // Max spans per batch
+  maxBatchWaitMs: 5000, // Max wait before flushing
+  maxBufferSize: 10000, // Max spans to buffer
+})
+```
+
+## پشتیبانی پروایدر استوریج
+
+پروایدر‌های استوریج مختلف استراتژی‌های تریسینگ متفاوتی پشتیبانی می‌کنن. بعضی پروایدر‌ها برای ورک‌لود‌های پروداکشن از دیده‌بانی پشتیبانی می‌کنن، در حالی که بقیه عمدتاً برای توسعهٔ لوکال در نظر گرفته شدن.
+
+اگه استراتژی رو روی ‏`'auto'` ست کنی ‏`MastraStorageExporter` خودکار استراتژی بهینه رو برای پروایدر استوریج انتخاب می‌کنه. اگه استراتژی صریحی ست کنی که پروایدر استوریج پشتیبانی نمی‌کنه اکسپورتر هشدار لاگ می‌کنه و به استراتژی ترجیحی پروایدر فالبک می‌کنه.
+
+### پروایدر‌های با پشتیبانی دیده‌بانی
+
+| پروایدر استوریج | استراتژی ترجیحی | استراتژی‌های پشتیبانی‌شده | استفادهٔ توصیه‌شده |
+| - | - | - | - |
+| **[ClickHouse](/integrations/databases/clickhouse)** | insert-only | insert-only | پروداکشن (پرحجم) |
+| **[PostgresStore](/integrations/databases/postgresql)** | batch-with-updates | batch-with-updates، insert-only | پروداکشن (کم‌حجم) |
+| **[PostgresStoreVNext](/integrations/databases/postgresql)** | event-sourced | event-sourced | پروداکشن (پرحجم) |
+| **[MSSQL](/integrations/databases/mssql)** | batch-with-updates | batch-with-updates، insert-only | پروداکشن (کم‌حجم) |
+| **[MongoDB](/integrations/databases/mongodb)** | batch-with-updates | batch-with-updates، insert-only | پروداکشن (کم‌حجم) |
+| **[OracleDB](/integrations/databases/oracledb)** | batch-with-updates | batch-with-updates، insert-only | پروداکشن (کم‌حجم) |
+| **[libSQL](/integrations/databases/libsql)** | batch-with-updates | batch-with-updates، insert-only | استوریج پیش‌فرض، خوب برای توسعه |
+
+> **نکته:** زیر ‏`insert-only` فقط اسپن‌های کامل‌شده پایدار می‌شن و رویداد‌های شروع و آپدیت اسپن نادیده گرفته می‌شن. پس تریس فقط بعد از تموم‌شدن اسپن ریشه‌اش توی استودیو قابل‌مشاهده می‌شه و فیلترکردن تریس‌ها با ‏`status: 'running'` هیچ نتیجه‌ای برنمی‌گردونه. ‏`PostgresStoreVNext` به‌جاش از تریسینگ ‏`event-sourced` استفاده می‌کنه، پس تریس‌های در حال انجام قابل‌مشاهده می‌مونن در حالی که رایت‌های اپند-اونلی حفظ می‌شن.
+
+### پروایدر‌های بدون پشتیبانی دیده‌بانی
+
+پروایدر‌های استوریج زیر از دامنهٔ دیده‌بانی **پشتیبانی نمی‌کنن**. اگه از یکی از این پروایدر‌ها استفاده می‌کنی و نیاز به دیده‌بانی داری از [استوریج کامپوزیت](/reference/storage/composite) استفاده کن تا دادهٔ دیده‌بانی رو به پروایدر پشتیبانی‌شده روت کنی:
+
+- [Convex](/integrations/databases/convex)
+- [DynamoDB](/integrations/databases/dynamodb)
+- [Cloudflare D1](/integrations/databases/cloudflare-d1)
+- [Cloudflare Durable Objects](/integrations/databases/cloudflare-kv)
+- [Upstash](/integrations/databases/upstash)
+- [LanceDB](/integrations/databases/lancedb)
+
+### مزایای استراتژی
+
+- **realtime**: دید فوری، بهترین برای دیباگ توی پروسهٔ تکی
+- **batch-with-updates**: بهبود ۱۰ تا ۱۰۰ برابری توان عملیاتی، lifecycle کامل اسپن
+- **insert-only**: کاهش اضافی ۷۰٪ در عملیات‌های دیتابیس، عالی برای آنالیتیکس
+- **event-sourced**: اپند-اونلی مثل insert-only، ولی تریس‌های در حال انجام توی استودیو قابل‌مشاهده می‌مونن در حالی که اجرا در حال انجامه
+
+## توصیه‌های پروداکشن
+
+دادهٔ دیده‌بانی توی محیط‌های پروداکشن سریع رشد می‌کنه. تعامل تکی ایجنت می‌تونه صد‌ها اسپن تولید کنه و اپ‌های پرترافیک می‌تونن هزاران تریس در روز تولید کنن. بیشتر دیتابیس‌های جنریک برای این ورک‌لود پررایت و اپند-اونلی بهینه نیستن.
+
+### توصیه‌شده: ClickHouse برای پروداکشن پرحجم
+
+[ClickHouse](/integrations/databases/clickhouse) دیتابیس ستونیه که برای ورک‌لود‌های آنالیتیکس پرحجم طراحی شده. انتخاب توصیه‌شده برای دیده‌بانی پروداکشنه چون:
+
+- **بهینه‌شده برای رایت‌ها**: میلیون‌ها اینسرت در ثانیه رو هندل می‌کنه
+- **فشرده‌سازی کارآمد**: هزینه‌های استوریج رو برای دادهٔ تریس کم می‌کنه
+- **کوئری‌های سریع**: استوریج ستونی لوک‌آپ‌های سریع تریس و تجمیع‌ها رو فعال می‌کنه
+- **نیتیو سری زمانی**: پشتیبانی داخلی برای ریتنشن و پارتیشن‌بندی مبتنی بر زمان
+
+### استفاده از استوریج کامپوزیت
+
+اگه از پروایدری بدون پشتیبانی دیده‌بانی استفاده می‌کنی (مثل Convex یا DynamoDB) یا می‌خوای پرفورمنس رو بهینه کنی، از [استوریج کامپوزیت](/reference/storage/composite#specialized-storage-for-observability) استفاده کن تا دادهٔ دیده‌بانی رو به ClickHouse روت کنی در حالی که بقیهٔ داده رو توی دیتابیس اصلی‌ت نگه می‌داری.
+
+## رفتار بچینگ
+
+### تریگر‌های فلاش
+
+برای هر دو استراتژی بچ (`batch-with-updates` و `insert-only`) تریس‌ها وقتی هرکدوم از این شرایط برقرار بشه به استوریج فلاش می‌شن:
+
+1. **تریگر سایز**: بافر به ‏`maxBatchSize` اسپن می‌رسه
+1. **تریگر زمان**: ‏`maxBatchWaitMs` از اولین رویداد گذشته باشه
+1. **فلاش اضطراری**: بافر به سقف ‏`maxBufferSize` نزدیک بشه
+1. **خاموشی**: فلاش اجباری همهٔ رویداد‌های پندینگ
+
+### هندلینگ خطا
+
+‏MastraStorageExporter هندلینگ خطای مطمئنی برای استفادهٔ پروداکشن شامل می‌کنه:
+
+- **منطق ریترای**: بک‌آف نمایی (۵۰۰ms، ۱s، ۲s، ۴s)
+- **فیلر‌های گذرا**: ریترای خودکار با بک‌آف
+- **فیلر‌های پایدار**: دراپ بچ بعد از ۴ تلاش ناموفق
+- **سرریز بافر**: جلوی ایشو‌های حافظه حین قطعی استوریج رو می‌گیره
+
+### اسپن‌های تموم‌شده توسط پروسهٔ دیگه
+
+با اجرای پایدار ورکر می‌تونه اسپنی رو تموم کنه قبل از اینکه پروسه‌ای که شروعش کرده اسپن رو ذخیره کنه. با ‏`batch-with-updates` اکسپورتر ورکر اون پایان رو نگه می‌داره و با ‏`maxRetries` و ‏`retryDelayMs` ریترایش می‌کنه. فلاش‌های دیگه قبل از زمان ریترایش نمی‌فرستنش. با ‏`realtime` اکسپورتر ریترای نمی‌کنه و پایان رو فوراً دراپ می‌کنه. آپدیتی که اعمال نشه فوراً دراپ می‌شه، چون آپدیت ریترای‌شده می‌تونه روی آپدیت تازه‌تری بازنویسی کنه. فقط پایان ریترای می‌شه، چون state کامل اسپن رو حمل می‌کنه.
+
+این ریترای نیاز به استور با آپدیت‌های شرطی اسپن داره: libSQL، PostgreSQL یا استور in-memory. روی استور‌های دیگه اکسپورتر پایان رو تا تموم‌شدن ریترای‌هاش نگه می‌داره، بعد با ‏`retry-exhausted` دراپش می‌کنه.
+
+ریترای‌ها باید طولانی‌تر از زمانی باشن که پروسهٔ دیگه می‌بره تا اسپن رو ذخیره کنه:
+
+- **ورکر**: پیش‌فرض‌ها حدود ۷.۵ ثانیه ریترای می‌کنن (۵۰۰ms، ۱s، ۲s، ۴s).
+- **پروسه‌ای که اسپن رو شروع کرده**: توی ‏`maxBatchWaitMs` خودش (پیش‌فرض ۵ ثانیه) ذخیره می‌کنه، به‌علاوهٔ زمان رایت و هر ریترای خودش.
+
+اگه روی اون پروسه ‏`maxBatchWaitMs` رو بالا ببری، یا روی ورکر ‏`maxRetries` یا ‏`retryDelayMs` رو پایین بیاری، بقیهٔ ستینگ‌ها رو عوض کن تا این حاشیه رو نگه داری. وقتی ریترای‌ها تموم بشن اکسپورتر پایان رو با ‏`span-not-updatable` دراپ می‌کنه و اسپن توی استودیو باز می‌مونه.
+
+در ‏`shutdown()` اکسپورتر هر پایان نگه‌داشته‌شده رو یه بار آخر امتحان می‌کنه. پایانی که هنوز اعمال نشه رو به‌صورت ‏`span-not-updatable` و پایانی که رایتش فیل بشه رو به‌صورت ‏`retry-exhausted` گزارش می‌کنه.
+
+ورکر سرورلس می‌تونه بلافاصله بعد از فلاش اجرا فریز بشه. تایمر ریترای ممکنه هیچ‌وقت فایر نشه، پس پایان ذخیره نمی‌شه و رویداد دراپی صادر نمی‌شه.
+
+## رویداد‌های دیده‌بانی دراپ‌شده
+
+‏`DefaultExporter` وقتی نتونه دادهٔ دیده‌بانی رو پایدار کنه رویداد‌های دراپ ساختاریافته صادر می‌کنه. اکسپورتر یا بریجی رو با ‏`onDroppedEvent` رجیستر کن تا این دراپ‌ها رو به هشدار یا مانیتورینگ فوروارد کنی.
+
+رویداد‌ها به این دلایل دراپ می‌شن:
+
+- `unsupported-storage`: پروایدر استوریج تایپ سیگنال رو پیاده نمی‌کنه.
+- `retry-exhausted`: اکسپورتر بچ رو تا `maxRetries` بار ریترای کرد و بعد دراپش کرد.
+- `span-not-updatable`: زیر ‏`realtime` یا ‏`batch-with-updates` آپدیت یا پایان اسپن به استوریج رسید ولی اعمال نشد، چون اسپن هیچ‌وقت ذخیره نشده بود یا از قبل تموم شده بود. اسپن‌های تموم‌شده عوض نمی‌شن. با ‏`batch-with-updates` پایانی برای اسپنی که پروسهٔ دیگه‌ای شروع کرده فقط بعد از تموم‌شدن [ریترای‌هاش](#spans-ended-by-another-process) دراپ می‌شه.
+
+مثال زیر فورواردکردن جزئیات دراپ به اندپوینت مانیتورینگ رو نشون می‌ده:
+
+```typescript title="src/mastra/observability.ts"
+import { BaseExporter } from '@mastra/observability'
+import type { ObservabilityDropEvent, TracingEvent } from '@mastra/core/observability'
+
+class DropAlertExporter extends BaseExporter {
+  name = 'drop-alerts'
+
+  async onDroppedEvent(event: ObservabilityDropEvent) {
+    await fetch('https://monitoring.example.com/observability-drops', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        count: event.count,
+        signal: event.signal,
+        reason: event.reason,
+        exporterName: event.exporterName,
+      }),
+    })
+  }
+
+  protected async _exportTracingEvent(_event: TracingEvent) {}
+}
+```
+
+## مثال‌های پیکربندی
+
+```typescript
+// Zero config - recommended for most users
+new MastraStorageExporter()
+
+// Single-process development override
+new MastraStorageExporter({
+  strategy: 'realtime', // Immediate visibility for debugging
+})
+
+// High-throughput production
+new MastraStorageExporter({
+  maxBatchSize: 2000, // Larger batches
+  maxBatchWaitMs: 10000, // Wait longer to fill batches
+  maxBufferSize: 50000, // Handle longer outages
+})
+
+// Low-latency production
+new MastraStorageExporter({
+  maxBatchSize: 100, // Smaller batches
+  maxBatchWaitMs: 1000, // Flush quickly
+})
+```
+
+## مرتبط
+
+- [استفاده از تریس‌ها](/mastra/observability/tracing)
+- [MastraPlatformExporter](/mastra/mastra-platform/observability)
+- [استوریج کامپوزیت](/reference/storage/composite): ترکیب چند پروایدر استوریج
+- [پیکربندی استوریج](/mastra/storage)

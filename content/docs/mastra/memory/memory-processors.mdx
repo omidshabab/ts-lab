@@ -1,0 +1,446 @@
+---
+title: پردازشگر‌های حافظه — Memory Processors
+description: پردازشگر‌های حافظهٔ Mastra رو پیکربندی کن تا پیام‌ها رو قبل از رسیدن به مدل فیلتر، هرس، تبدیل و دی‌دوپ کنی در حالی که سقف‌های کانتکست رو مدیریت می‌کنی.
+---
+
+پردازشگر‌های حافظه (Memory Processors) پیام‌ها رو وقتی از ایجنتی با حافظهٔ فعال رد می‌شن تبدیل و فیلتر می‌کنن. سقف‌های پنجرهٔ کانتکست رو مدیریت می‌کنن و محتوای غیرضروری رو حذف می‌کنن، به‌علاوه اطلاعاتی رو که به مدل زبانی فرستاده می‌شه بهینه می‌کنن.
+
+وقتی حافظه روی ایجنت فعاله، Mastra پردازشگر‌های حافظه رو به پایپ‌لاین پردازشگر ایجنت اضافه می‌کنه. این پردازشگر‌ها تاریخچهٔ پیام و حافظهٔ کاری، به‌علاوه پیام‌های معنایی مرتبط رو بازیابی می‌کنن، بعد پیام‌های تازه رو بعد از جواب مدل پایدار می‌کنن.
+
+پردازشگر‌های حافظه [پردازشگرهایی](/mastra/agents/processors) هستن که مشخصاً روی پیام‌ها و state مرتبط با حافظه عمل می‌کنن.
+
+## پردازشگر‌های حافظهٔ داخلی
+
+Mastra این پردازشگر‌ها رو وقتی حافظه فعاله خودکار اضافه می‌کنه. `MemoryInputFilter` فقط وقتی اضافه می‌شه که استور حافظه در دسترس باشه و تاریخچهٔ ذخیره‌شده لود بشه:
+
+### `MemoryInputFilter`
+
+قبل از اجرای لودر‌های حافظه، تاریخچهٔ اکوشده توسط کلاینت رو هرس می‌کنه. برای یه ترد موجود، فقط نوبت فعلی کاربر یا نتیجه‌های ابزار تازه رو نگه می‌داره. برای یه ترد خالی، ورودی اولیهٔ کامل رو نگه می‌داره و متادیتای آیتم پروایدر رو از پارتی‌های دستیار که ممکنه به آیتم‌هایی رفرنس بدن که توی استوریج وجود ندارن حذف می‌کنه. وقتی `retainFullInput: true` ست شده باشه، هم هرس و هم حذف متادیتا رو رد می‌کنه و ورودی رو دقیقاً همون‌طور که داده شده پردازش می‌کنه، در حالی که تاریخچهٔ ذخیره‌شده هنوز لود می‌شه.
+
+پیش‌فرض، این پردازشگر اول اجرا می‌شه تا `MessageHistory`، `SemanticRecall` و حافظهٔ مشاهده‌ای فقط ورودی تازه‌ای رو بگیرن که نیاز دارن.
+
+### `MessageHistory`
+
+تاریخچهٔ پیام رو بازیابی می‌کنه و پیام‌های تازه رو پایدار می‌کنه.
+
+**وقتی پیکربندی می‌کنی:**
+
+```typescript
+memory: new Memory({
+  options: {
+    lastMessages: 10,
+  },
+})
+```
+
+**Mastra داخلیاً:**
+
+1. یه پردازشگر `MessageHistory` با `lastMessages: 10` می‌سازه
+2. به پردازشگر‌های ورودی ایجنت اضافه‌ش می‌کنه (قبل از LLM اجرا می‌شه)
+3. به پردازشگر‌های خروجی ایجنت اضافه‌ش می‌کنه (بعد از LLM اجرا می‌شه)
+
+**چی کار می‌کنه:**
+
+- **ورودی**: ۱۰ پیام آخر رو از استوریج می‌گیره و به گفتگو پری‌پند می‌کنه
+- **خروجی**: پیام‌های تازه رو بعد از جواب مدل توی استوریج پایدار می‌کنه
+
+**مثال:**
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+import { openai } from '@ai-sdk/openai'
+
+const agent = new Agent({
+  id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new LibSQLStore({
+      id: 'memory-store',
+      url: 'file:memory.db',
+    }),
+    options: {
+      lastMessages: 10, // MessageHistory processor automatically added
+    },
+  }),
+})
+```
+
+### `SemanticRecall`
+
+بر اساس ورودی فعلی پیام‌های معنایی مرتبط رو بازیابی می‌کنه و برای پیام‌های تازه امبدینگ می‌سازه.
+
+**وقتی پیکربندی می‌کنی:**
+
+```typescript
+memory: new Memory({
+  options: { semanticRecall: true },
+  vector: myVectorStore,
+  embedder: myEmbedder,
+})
+```
+
+**Mastra داخلیاً:**
+
+1. یه پردازشگر `SemanticRecall` می‌سازه
+2. به پردازشگر‌های ورودی ایجنت اضافه‌ش می‌کنه (قبل از LLM اجرا می‌شه)
+3. به پردازشگر‌های خروجی ایجنت اضافه‌ش می‌کنه (بعد از LLM اجرا می‌شه)
+4. نیاز به استور برداری داره، به‌علاوه امبدِر مگر اینکه خود استور برداری امبدینگ تولید کنه
+
+**چی کار می‌کنه:**
+
+- **ورودی**: جست‌وجوی شباهت برداری انجام می‌ده تا پیام‌های گذشتهٔ مرتبط رو پیدا کنه و به گفتگو پری‌پندشون می‌کنه
+- **خروجی**: برای پیام‌های تازه امبدینگ می‌سازه و توی استور برداری برای بازیابی آینده ذخیره‌شون می‌کنه
+
+**مثال:**
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+import { PineconeVector } from '@mastra/pinecone'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { openai } from '@ai-sdk/openai'
+
+const agent = new Agent({
+  id: 'semantic-agent',
+  name: 'semantic-agent',
+  instructions: 'You are a helpful assistant with semantic memory',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new LibSQLStore({
+      id: 'memory-store',
+      url: 'file:memory.db',
+    }),
+    vector: new PineconeVector({
+      id: 'memory-vector',
+      apiKey: process.env.PINECONE_API_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+    options: { semanticRecall: true }, // SemanticRecall processor automatically added
+  }),
+})
+```
+
+### `WorkingMemory`
+
+state حافظهٔ کاری رو بین گفتگو‌ها مدیریت می‌کنه.
+
+**وقتی پیکربندی می‌کنی:**
+
+```typescript
+memory: new Memory({
+  options: { workingMemory: { enabled: true } },
+})
+```
+
+**Mastra داخلیاً:**
+
+1. یه پردازشگر `WorkingMemory` می‌سازه
+2. به پردازشگر‌های ورودی ایجنت اضافه‌ش می‌کنه (قبل از LLM اجرا می‌شه)
+3. نیاز به پیکربندی آداپتور استوریج داره
+
+**چی کار می‌کنه:**
+
+- **ورودی**: state حافظهٔ کاری برای ترد فعلی رو بازیابی می‌کنه و به گفتگو پری‌پندش می‌کنه
+- **خروجی**: پردازش خروجی نداره
+
+**مثال:**
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+import { openai } from '@ai-sdk/openai'
+
+const agent = new Agent({
+  id: 'working-memory-agent',
+  name: 'working-memory-agent',
+  instructions: 'You are an assistant with working memory',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new LibSQLStore({
+      id: 'memory-store',
+      url: 'file:memory.db',
+    }),
+    options: { workingMemory: { enabled: true } }, // WorkingMemory processor automatically added
+  }),
+})
+```
+
+## کنترل دستی و دی‌دوپ
+
+اگه خودت پردازشگر حافظه رو به‌صورت دستی به `inputProcessors` یا `outputProcessors` اضافه کنی، Mastra **اون رو خودکار اضافه نمی‌کنه**. پیکربندی دستی کنترل کامل روی ترتیب پردازشگر‌ها بهت می‌ده:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { MessageHistory } from '@mastra/core/processors'
+import { TokenLimiter } from '@mastra/core/processors'
+import { LibSQLStore } from '@mastra/libsql'
+import { openai } from '@ai-sdk/openai'
+
+const storage = new LibSQLStore({ id: 'memory-store', url: 'file:memory.db' })
+
+// Custom MessageHistory with different configuration
+const customMessageHistory = new MessageHistory({
+  storage: (await storage.getStore('memory'))!,
+  lastMessages: 20,
+})
+
+const agent = new Agent({
+  id: 'custom-memory-agent',
+  name: 'custom-memory-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage,
+    options: {
+      lastMessages: 10, // This would normally add MessageHistory(10)
+    },
+  }),
+  inputProcessors: [
+    customMessageHistory, // Your custom one is used instead
+    new TokenLimiter({ limit: 4000 }), // Runs after your custom MessageHistory
+  ],
+})
+```
+
+## ترتیب اجرای پردازشگر‌ها
+
+فهمیدن ترتیب اجرا وقتی گاردریل‌ها رو با حافظه ترکیب می‌کنی مهمه:
+
+### پردازشگر‌های ورودی
+
+```text
+[Memory Processors] → [Your inputProcessors]
+```
+
+1. **پردازشگر‌های حافظه اول اجرا می‌شن**: `MemoryInputFilter`، بعد `WorkingMemory`، `MessageHistory` و `SemanticRecall`
+2. **پردازشگر‌های ورودی‌ت بعد اجرا می‌شن**: گاردریل‌ها، فیلتر‌ها، ولیدیتور‌ها
+
+در نتیجه، حافظه تاریخچهٔ پیام رو قبل از اینکه پردازشگرهات بتونن ورودی رو اعتبارسنجی یا فیلتر کنن لود می‌کنه.
+
+### پردازشگر‌های خروجی
+
+```text
+[Your outputProcessors] → [Memory Processors]
+```
+
+1. **پردازشگر‌های خروجی‌ت اول اجرا می‌شن**: گاردریل‌ها، فیلتر‌ها، ولیدیتور‌ها
+2. **پردازشگر‌های حافظه بعد اجرا می‌شن**: `SemanticRecall` (امبدینگ‌ها)، `MessageHistory` (پایداری)
+
+این ترتیب طراحی شده تا **پیش‌فرض امن** باشه: اگه گاردریل خروجی‌ت `abort()` صدا بزنه، پردازشگر‌های حافظه هیچ‌وقت اجرا نمی‌شن و **هیچ پیامی ذخیره نمی‌شه**.
+
+## گاردریل‌ها و حافظه
+
+ترتیب اجرای پیش‌فرض رفتار گاردریل امن فراهم می‌کنه:
+
+### گاردریل‌های خروجی (پیشنهادی)
+
+گاردریل‌های خروجی **قبل** از اینکه پردازشگر‌های حافظه پیام‌ها رو ذخیره کنن اجرا می‌شن. اگه گاردریل ابورت کنه:
+
+- تریپ‌وایر تریگر می‌شه
+- پردازشگر‌های حافظه رد می‌شن
+- **هیچ پیامی توی استوریج پایدار نمی‌شه**
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { openai } from '@ai-sdk/openai'
+
+// Output guardrail that blocks inappropriate content
+const contentBlocker = {
+  id: 'content-blocker',
+  processOutputResult: async ({ messages, abort }) => {
+    const hasInappropriateContent = messages.some(msg => containsBadContent(msg))
+    if (hasInappropriateContent) {
+      abort('Content blocked by guardrail')
+    }
+    return messages
+  },
+}
+
+const agent = new Agent({
+  id: 'safe-agent',
+  name: 'safe-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ options: { lastMessages: 10 } }),
+  // Your guardrail runs BEFORE memory saves
+  outputProcessors: [contentBlocker],
+})
+
+// If the guardrail aborts, nothing is saved to memory
+const result = await agent.generate('Hello')
+if (result.tripwire) {
+  console.log('Blocked:', result.tripwire.reason)
+  // Memory is empty - no messages were persisted
+}
+```
+
+### گاردریل‌های ورودی
+
+گاردریل‌های ورودی **بعد** از اینکه پردازشگر‌های حافظه تاریخچه رو لود کردن اجرا می‌شن. اگه گاردریل ابورت کنه:
+
+- تریپ‌وایر تریگر می‌شه
+- LLM هیچ‌وقت صدا زده نمی‌شه
+- پردازشگر‌های خروجی (از جمله پایداری حافظه) رد می‌شن
+- **هیچ پیامی توی استوریج پایدار نمی‌شه**
+
+```typescript
+// Input guardrail that validates user input
+const inputValidator = {
+  id: 'input-validator',
+  processInput: async ({ messages, abort }) => {
+    const lastUserMessage = messages.findLast(m => m.role === 'user')
+    if (isInvalidInput(lastUserMessage)) {
+      abort('Invalid input detected')
+    }
+    return messages
+  },
+}
+
+const agent = new Agent({
+  id: 'validated-agent',
+  name: 'validated-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ options: { lastMessages: 10 } }),
+  // Your guardrail runs AFTER memory loads history
+  inputProcessors: [inputValidator],
+})
+```
+
+### خلاصه
+
+| تایپ گاردریل | کی اجرا می‌شه | اگه ابورت کنه |
+| - | - | - |
+| ورودی | بعد از اینکه حافظه تاریخچه رو لود کرد | LLM صدا زده نمی‌شه، هیچی ذخیره نمی‌شه |
+| خروجی | قبل از اینکه حافظه ذخیره کنه | هیچی توی استوریج ذخیره نمی‌شه |
+
+هر دو سناریو امن‌ان — گاردریل‌ها جلوی پایدارشدن محتوای نامناسب توی حافظه رو می‌گیرن.
+
+## اجرا‌های ابورت‌شده و پیام‌های ذخیره‌شده
+
+کنسل‌کردن یه اجرا و بلاک‌کردنش با `abort()` یه پردازشگر هر دو تولید رو متوقف می‌کنن، ولی چیز‌های متفاوتی ذخیره می‌کنن:
+
+| چی اجرا رو متوقف می‌کنه | پردازشگر‌های حافظه | چی پایدار می‌شه |
+| - | - | - |
+| `abortSignal` از کالر | هنوز اجرا می‌شن | پیام کاربر و متن دستیاری که کاربر از قبل دیده |
+| `abort()` داخل پردازشگر | رد می‌شن | هیچی؛ تریپ‌وایر ذخیره رو بلاک می‌کنه |
+
+کنسل کالر مثل هر اجرای دیگه‌ای از پردازشگر‌های خروجی رد می‌شه، پس پردازشگر داخلی `MessageHistory` ترد رو ذخیره می‌کنه. جواب جزئی به‌صورت یه پیام دستیار معمولی بدون پارتی خطا ذخیره می‌شه، که یعنی نوبت بعدی از همون چیزی شروع می‌کنه که کاربر واقعاً خونده.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({ options: { lastMessages: 20 } })
+const agent = new Agent({
+  id: 'writer',
+  name: 'writer',
+  instructions: 'You write step-by-step migration guides.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory,
+})
+
+const controller = new AbortController()
+const stream = await agent.stream('Write the migration guide.', {
+  memory: { thread: 'thread-1', resource: 'user-1' },
+  abortSignal: controller.signal,
+  onAbort: ({ steps, text }) => {
+    console.log(`Aborted after ${steps.length} steps with ${text?.length ?? 0} characters streamed`)
+  },
+})
+
+let streamed = ''
+for await (const chunk of stream.fullStream) {
+  if (chunk.type !== 'text-delta') continue
+  streamed += chunk.payload.text
+  if (streamed.length > 200) controller.abort()
+}
+
+// The partial answer is already in the thread
+const { messages } = await memory.recall({ threadId: 'thread-1', resourceId: 'user-1' })
+```
+
+`onAbort` استپ‌های کامل‌شده قبل از کنسل و متن دستیار استریم‌شده برای استپ در حال انجام رو دریافت می‌کنه. برای خود lifecycle ابورت، از جمله اجرا‌های پایدار ابورت‌شده با `runId`، [رفرنس `stream()`](/reference/streaming/agents/stream#aborting-a-run) رو ببین.
+
+## هندل‌کردن پیچ‌های بزرگ
+
+بعضی پروایدر‌های استوریج سقف سایز رکورد دارن که پیچ‌های فایل انکودشده با بیس۶۴ می‌تونن ردش کنن:
+
+| پروایدر | سقف سایز رکورد |
+| - | - |
+| [DynamoDB](/integrations/databases/dynamodb) | 400 KB |
+| [Convex](/integrations/databases/convex) | 1 MiB |
+| [Cloudflare D1](/integrations/databases/cloudflare-d1) | 1 MiB |
+
+PostgreSQL، MongoDB و libSQL سقف‌های بالاتری دارن و معمولاً تحت تأثیر نیستن.
+
+از یه پردازشگر ورودی استفاده کن تا پیچ‌ها رو به استوریج بیرونی آپلود کنی، بعد با رفرنس‌های URL قبل از پایدارشدن پیام‌ها جایگزینشون کنی.
+
+```typescript title="src/mastra/processors/attachment-uploader.ts"
+import type { Processor } from '@mastra/core/processors'
+import type { MastraDBMessage } from '@mastra/core/memory'
+
+export class AttachmentUploader implements Processor {
+  id = 'attachment-uploader'
+
+  async processInput({ messages }: { messages: MastraDBMessage[] }) {
+    return Promise.all(messages.map(message => this.processMessage(message)))
+  }
+
+  async processMessage(message: MastraDBMessage) {
+    const attachments = message.content.experimental_attachments
+    if (!attachments?.length) return message
+
+    const uploaded = await Promise.all(
+      attachments.map(async attachment => {
+        if (!attachment.url?.startsWith('data:')) return attachment
+
+        const url = await this.upload(attachment.url, attachment.contentType)
+        return { ...attachment, url }
+      }),
+    )
+
+    return { ...message, content: { ...message.content, experimental_attachments: uploaded } }
+  }
+
+  async upload(dataUri: string, contentType?: string): Promise<string> {
+    const base64 = dataUri.split(',')[1]
+    const buffer = Buffer.from(base64, 'base64')
+
+    throw new Error('Implement upload() with your storage provider')
+  }
+}
+```
+
+پردازشگر رو با ایجنتت استفاده کن:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { AttachmentUploader } from '../processors/attachment-uploader'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support agent',
+  instructions: 'Answer customer support questions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ options: { lastMessages: 10 } }),
+  inputProcessors: [new AttachmentUploader()],
+})
+```
+
+## مستندات مرتبط
+
+- [پردازشگر‌ها](/mastra/agents/processors): مفاهیم عمومی پردازشگر و ساخت پردازشگر سفارشی
+- [گاردریل‌ها](/mastra/agents/guardrails): پردازشگر‌های امنیت و اعتبارسنجی
+- [نمای کلی حافظه](/mastra/memory): تایپ‌های حافظه و پیکربندی
+
+وقتی پردازشگر سفارشی می‌سازی از موتیت‌کردن مستقیم آرایهٔ ورودی `messages` یا آبجکت‌هاش خودداری کن.

@@ -1,0 +1,150 @@
+---
+title: ارزیابی با حافظه — Evals with Memory
+description: ارزیابی‌های Mastra رو در برابر ایجنت‌های فعال‌با-حافظه با ترد‌های مشترک یا هرآیتمی، حافظهٔ مشاهده‌ای، runEvals و آزمایش‌های دیتاست اجرا کن.
+---
+
+ایجنت‌هایی که در اسکوپ ‏`thread` از حافظه استفاده می‌کنن، از جمله حافظهٔ مشاهده‌ای، موقع اجرا نیاز به آیدی ترد دارن. وقتی ارزیابی ایجنت رو بدون یکی صدا بزنه می‌بینی:
+
+```text
+ObservationalMemory (scope: 'thread') requires a threadId, but none was found in RequestContext or MessageList.
+```
+
+رویکرد رو بر اساس اینکه می‌خوای حافظه چطور بین آیتم‌های ارزیابی به اشتراک گذاشته بشه انتخاب کن. برای مثال‌های قابل‌اجرا [`examples/evals-with-memory`](https://github.com/mastra-ai/mastra/tree/main/examples/evals-with-memory) رو ببین.
+
+## کی کدوم رویکرد رو استفاده کنیم
+
+| هدف | رویکرد |
+| - | - |
+| یه گفتگوی مشترک در همهٔ آیتم‌ها | [`runEvals` با ‏`targetOptions.memory` گلوبال](#ترد-مشترک-با-runevals) |
+| یه ترد مستقل به‌ازای هر آیتم، حلقهٔ CI متمرکز | [`runEvals` به‌ازای هر آیتم](#تردهای-هرآیتمی-با-runevals) |
+| ترد تازه به‌ازای هر آیتم توی ‏`Dataset` ذخیره‌شده | [`dataset.startExperiment` با ایجنت رجیسترشده](/mastra/evals/experiments#ایجنتهای-فعال-با-حافظه) |
+| انتخاب صریح ترد به‌ازای هر آیتم توی ‏`Dataset` ذخیره‌شده | [`dataset.startExperiment` با تسک اینلاین](#آزمایش-دیتاست-با-تسک-اینلاین) |
+
+سیدکردن ‏`RequestContext` با ‏`MastraMemory` راه پشتیبانی‌شده‌ای برای درایو حافظه به ایجنت **نیست**. ریزالوشن ترد ‏`args.memory.thread` رو می‌خونه، ‏`RequestContext.MastraMemory` توسط ‏`prepare-memory-step` بعد از اینکه ایجنت تردش رو از قبل resolve کرده پر می‌شه.
+
+## ترد مشترک با `runEvals`
+
+‏`runEvals` آپشن ‏`targetOptions` قبول می‌کنه که به ‏`agent.generate()` فوروارد می‌شه. دادن ‏`memory: { thread, resource }` هر آیتم داده رو در برابر همون ترد اجرا می‌کنه، مفید برای تست ریکال در گفتگوی چند‌نوبتی.
+
+```typescript title="src/mastra/agents/support-agent.test.ts"
+import { runEvals } from '@mastra/core/evals'
+import { supportAgent } from './support-agent'
+import { recallScorer } from '../scorers/recall-scorer'
+
+const memory = await supportAgent.getMemory()
+await memory!.createThread({ threadId: 'eval-thread', resourceId: 'ci-user' })
+
+const result = await runEvals({
+  target: supportAgent,
+  scorers: [recallScorer],
+  targetOptions: {
+    memory: { thread: 'eval-thread', resource: 'ci-user' },
+  },
+  data: [
+    { input: 'My order number is 12345' },
+    { input: 'What is my order number?', groundTruth: '12345' },
+  ],
+})
+```
+
+‏`targetOptions` **به‌ازای هر فراخوانی گلوباله**. امروز اوردرایت هرآیتمی روی ‏`RunEvalsDataItem` در دسترس نیست.
+
+## ترد‌های هرآیتمی با `runEvals`
+
+وقتی هر آیتم داده نیاز به ترد خودش داره (شکل رایج CI)، ‏`runEvals` رو به‌ازای هر آیتم با ‏`targetOptions.memory` یکتایی صدا بزن و اسکور‌ها رو خودت تجمیع کن.
+
+```typescript title="src/mastra/agents/support-agent.test.ts"
+import { randomUUID } from 'node:crypto'
+import { runEvals } from '@mastra/core/evals'
+import { supportAgent } from './support-agent'
+import { recallScorer } from '../scorers/recall-scorer'
+
+const memory = await supportAgent.getMemory()
+const resourceId = 'ci-user'
+
+const items = [
+  { input: 'Cats are mammals', groundTruth: 'mammals' },
+  { input: 'Dogs are mammals too', groundTruth: 'mammals' },
+]
+
+// `runEvals` returns `{ scores: Record<string, number>; summary: { totalItems } }`.
+const scores: number[] = []
+for (const item of items) {
+  const threadId = `eval-${randomUUID()}`
+  await memory!.createThread({ threadId, resourceId, title: item.input })
+
+  const result = await runEvals({
+    target: supportAgent,
+    scorers: [recallScorer],
+    targetOptions: { memory: { thread: threadId, resource: resourceId } },
+    data: [item],
+  })
+
+  scores.push(result.scores[recallScorer.id])
+}
+
+const average = scores.reduce((a, b) => a + b, 0) / scores.length
+```
+
+> **نکته:** قبل از اجرای ارزیابی ترد رو بساز. حافظهٔ مشاهده‌ای توی اسکوپ ‏`thread` از رکوردی می‌خونه که باید از قبل وجود داشته باشه.
+
+## آزمایش دیتاست با تسک اینلاین
+
+‏`dataset.startExperiment()`، ‏`targetType` و ‏`targetId` رو برای تارگت رجیسترشده قبول می‌کنه، یا تابع اینلاین ‏`task` رو قبول می‌کنه. برای ایجنت فعال‌با-حافظهٔ رجیسترشده رانر پیش‌فرض به‌ازای هر آیتم ترد تازه‌ای می‌سازه. برای ایزولاسیون ریسورس و آپشن‌های کانتکست ریکوئست [تارگت‌های آزمایش فعال‌با-حافظه](/mastra/evals/experiments#ایجنتهای-فعال-با-حافظه) رو ببین.
+
+برای انتخاب صریح ترد هر آیتم از طریق ‏`agent.generate()` از ‏`task` اینلاین استفاده کن و ‏`{ threadId, resourceId }` رو توی ‏`metadata` هر آیتم ذخیره کن. پایپ‌لاین اسکورر هنوز مثل معمول اجرا می‌شه.
+
+```typescript title="src/mastra/evals/dataset-experiment.ts"
+import { randomUUID } from 'node:crypto'
+import { mastra } from '../index'
+import { supportAgent } from '../agents/support-agent'
+import { recallScorer } from '../scorers/recall-scorer'
+
+const memory = await supportAgent.getMemory()
+const resourceId = 'ci-user'
+
+const items = [
+  { input: 'Cats are mammals', groundTruth: 'mammals', thread: `ds-${randomUUID()}` },
+  { input: 'Dogs are mammals too', groundTruth: 'mammals', thread: `ds-${randomUUID()}` },
+]
+
+for (const it of items) {
+  await memory!.createThread({ threadId: it.thread, resourceId, title: it.input })
+}
+
+const dataset = await mastra.datasets.create({
+  name: 'support-recall',
+  description: 'Per-item memory via inline task + item metadata',
+})
+
+await dataset.addItems({
+  items: items.map(it => ({
+    input: it.input,
+    groundTruth: it.groundTruth,
+    metadata: { threadId: it.thread, resourceId },
+  })),
+})
+
+const summary = await dataset.startExperiment({
+  scorers: [recallScorer],
+  task: async ({ input, metadata }) => {
+    const { threadId, resourceId: rid } = (metadata ?? {}) as {
+      threadId: string
+      resourceId: string
+    }
+    const result = await supportAgent.generate(input as string, {
+      memory: { thread: threadId, resource: rid },
+    })
+    return result.text
+  },
+})
+```
+
+‏`task` اینلاین ‏`metadata` آیتم رو دریافت می‌کنه، پس هر ردیف می‌تونه ترد خودش رو درایو کنه بدون عوض‌کردن ایجنت یا هیچ اسکورری. برای پیکربندی کامل [رفرنس runEvals](/reference/evals/run-evals) و [رفرنس Dataset](/reference/datasets/dataset) رو ببین.
+
+## مرتبط
+
+- [اجرای اسکورر‌ها در CI](/mastra/evals/running-in-ci)
+- [اجرای آزمایش‌ها](/mastra/evals/experiments)
+- [حافظهٔ مشاهده‌ای](/mastra/memory/observational-memory)
+- [رفرنس API ‏runEvals](/reference/evals/run-evals)
