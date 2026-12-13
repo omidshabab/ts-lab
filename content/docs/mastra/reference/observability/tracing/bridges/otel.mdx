@@ -1,0 +1,189 @@
+---
+title: بریج OtelBridge — OtelBridge
+description: یکپارچه‌سازی دوطرفه‌ی تریسینگ Mastra با زیرساخت OpenTelemetry؛ برای عملیات‌های Mastra اسپن‌های نیتیو OTEL می‌سازه و کانرکت‌ رو از اسپن‌های فعال OTEL به ارث می‌بره.
+packages:
+  - "@mastra/core"
+  - "@mastra/langfuse"
+  - "@mastra/observability"
+  - "@mastra/otel-bridge"
+---
+
+> **هشدار:** بریج OpenTelemetry الان **آزمایشی**ـه. API‌ها و آپشن‌های کانفیگ ممکنه تو ریلیز‌های بعدی عوض بشن.
+
+یکپارچه‌سازی دوطرفه‌ی تریسینگ Mastra با زیرساخت OpenTelemetry رو فعال می‌کنه. برای عملیات‌های Mastra اسپن‌های نیتیو OTEL می‌سازه و کانکست رو از اسپن‌های فعال OTEL به ارث می‌بره. رویداد‌های لاگ Mastra رو هم به `LoggerProvider` سراسری ثبت‌شده‌ی OTEL فوروارد می‌کنه و هر لاگ رو زیر کانکست OTEL اسپن مبدأ Mastra صادر می‌کنه، پس همبستگی تریس و لاگ به‌صورت خودکار کار می‌کنه.
+
+## کانستراکتور
+
+```typescript
+new OtelBridge(config?: OtelBridgeConfig)
+```
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `tracerProvider` | `TracerProvider` | پروایدر ثبت‌شده به‌صورت سراسری | پروایدر تریسر OpenTelemetry که اسپن‌ها باهاش ساخته می‌شن. وقتی پروایدرت سراسری ثبت نشده پاسش بده؛ مثلاً وقتی یه فریم‌ورک پروایدر رو بدون صدازدن `trace.setGlobalTracerProvider()` می‌سازه. اختیاری. |
+| `loggerProvider` | `LoggerProvider` | پروایدر ثبت‌شده به‌صورت سراسری | پروایدر لاگر OpenTelemetry که رویداد‌های لاگ Mastra بهش فوروارد می‌شه. اختیاری. |
+
+## متد‌ها
+
+### `executeInContext`
+
+```typescript
+executeInContext<T>(spanId: string, fn: () => Promise<T>): Promise<T>
+```
+
+یه تابع async رو تو کانکست OTEL یه اسپن Mastra اجرا می‌کنه. کد instrument‌شده با OTEL که داخل تابع اجرا می‌شه رابطه‌ی والد درست می‌گیره.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `spanId` | `string` | آیدی اسپن Mastra که به‌عنوان کانکست استفاده می‌شه. اجباری. |
+| `fn` | `() => Promise<T>` | تابع async که باید تو کانکست اسپن اجرا بشه. اجباری. |
+
+**برگردوندنی:** `Promise<T>` — نتیجه‌ی اجرای تابع.
+
+### `executeInContextSync`
+
+```typescript
+executeInContextSync<T>(spanId: string, fn: () => T): T
+```
+
+یه تابع sync رو تو کانکست OTEL یه اسپن Mastra اجرا می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `spanId` | `string` | آیدی اسپن Mastra که به‌عنوان کانکست استفاده می‌شه. اجباری. |
+| `fn` | `() => T` | تابع sync که باید تو کانکست اسپن اجرا بشه. اجباری. |
+
+**برگردوندنی:** `T` — نتیجه‌ی اجرای تابع.
+
+### `onLogEvent`
+
+```typescript
+async onLogEvent(event: LogEvent): Promise<void>
+```
+
+یه رویداد لاگ Mastra رو به `LoggerProvider` سراسری ثبت‌شده‌ی OTEL فوروارد می‌کنه. همبستگی تریس به این ترتیب انجام می‌شه:
+
+1. اگه لاگ `spanId` داشته باشه که بریج براش اسپن OTEL داره، لاگ زیر کانکست OTEL ذخیره‌شده‌ی اون اسپن صادر می‌شه.
+2. وگرنه اگه لاگ `traceId` و `spanId` داشته باشه، اون آیدی‌ها به `SpanContext` رکورد لاگ صادرشده وصل می‌شن.
+3. وگرنه لاگ زیر هر کانکست OTEL که الآن فعّاله صادر می‌شه.
+
+اگه هیچ `LoggerProvider`ـی سراسری ثبت نشده باشه، صدور یه no-op بی‌صداس.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `event` | `LogEvent` | رویداد لاگ Mastra که باید فوروارد بشه، همون‌طور که باس آبزرووبیلیتی تحویلش می‌ده. اجباری. |
+
+### `flush`
+
+```typescript
+async flush(): Promise<void>
+```
+
+تریسر پروایدر و لاگر پروایدر رو با اجبار فلش می‌کنه اگه `forceFlush` رو ساپورت کنن. پروایدر‌های سراسری موقع فلش حل می‌شن، پس `LoggerProvider` که بعد از ساخته‌شدن بریج ثبت شده هم فلش می‌شه. تو محیط‌های سرورلس به‌درد می‌خوره که باید قبل از تموم‌شدن ران‌تایم تله‌متری رو تخلیه کنی. قبل از خروج پروسس `sdk.shutdown()` رو هم صدا بزن تا منتظر بچ‌ای بمونی که SDK OTELت از قبل شروع کرده صادر‌کردنش. نه این متد و نه `forceFlush()` خود پروایدر منتظر اون بچ نمی‌مونن.
+
+### `shutdown`
+
+```typescript
+async shutdown(): Promise<void>
+```
+
+بریج رو خاموش می‌کنه و منابع رو پاک می‌کنه. هر اسپنی که تمیز بسته نشده رو تموم می‌کنه، بعد پروایدر‌ها رو فلش می‌کنه تا اون اسپن‌ها صادر بشن.
+
+## مثال‌های استفاده
+
+### استفاده‌ی پایه
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { OtelBridge } from '@mastra/otel-bridge'
+
+const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        bridge: new OtelBridge(),
+      },
+    },
+  }),
+  agents: { myAgent },
+})
+```
+
+### ترکیب با اکسپورتر‌ها
+
+بریج رو می‌تونی کنار اکسپورتر‌ها استفاده کنی. بریج کانکست OTEL رو هندل می‌کنه و اکسپورتر‌ها داده رو به مقصد‌های اضافه می‌فرستن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+import { OtelBridge } from '@mastra/otel-bridge'
+import { LangfuseExporter } from '@mastra/langfuse'
+
+const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        bridge: new OtelBridge(), // Handles OTEL context
+        exporters: [
+          new MastraStorageExporter(), // Studio access
+          new LangfuseExporter({
+            // Additional destination
+            publicKey: process.env.LANGFUSE_PUBLIC_KEY,
+            secretKey: process.env.LANGFUSE_SECRET_KEY,
+          }),
+        ],
+      },
+    },
+  }),
+})
+```
+
+## الزامات راه‌اندازی
+
+بریج اسپن‌ها رو با یه پروایدر تریسر OpenTelemetry می‌سازه. برای این‌که اسپن‌های Mastra صادر بشن:
+
+- **یه پروایدر تریسر باید موجود باشه.** قبل از اجرای Mastra یه پروایدر رو سراسری ثبت کن؛ مثلاً با صدازدن `sdk.start()` روی `NodeSDK` از `@opentelemetry/sdk-node`، یا با `trace.setGlobalTracerProvider(provider)`. اگه پروایدر سراسری ثبت نشده، با `new OtelBridge({ tracerProvider })` پاسش بده.
+- **یه کانتکست منیجر باید نصب باشه تا اسپن‌های Mastra زیر اسپن‌های بیرونی nest بشن.** `NodeSDK` خودش به‌صورت خودکار یکی نصب می‌کنه. بدون کانتکست منیجر، اسپن‌ها باز هم صادر می‌شن، ولی اسپن‌های روت Mastra نمی‌تونن اسپن فعال رو بخونن، پس به‌جای وصل‌شدن به تریس بیرونی، تریس‌های جدید شروع می‌کنن.
+
+وقتی هیچ پروایدر تریسری موجود نیست، ایجنت‌ها و ورک‌فلو‌ها باز هم اجرا می‌شن، ولی هیچ اسپن Mastraـای از طریق OpenTelemetry صادر نمی‌شه. بریج این وارنینگ رو یه بار لاگ می‌کنه:
+
+```text
+[OtelBridge] No OpenTelemetry tracer provider is registered globally, so Mastra spans will not be exported through OpenTelemetry. ...
+```
+
+برای دستورالعمل‌های کامل راه‌اندازی، از جمله کانفیگ instrumentation OTEL و اجرای اپت، ببین [گاید OtelBridge](/mastra/integrations/observability/opentelemetry#bridge).
+
+## پشتیبانی تگ
+
+OtelBridge تگ‌زدن تریس برای دسته‌بندی و فیلتر رو ساپورت می‌کنه. تگ‌ها فقط روی اسپن‌های روت اعمال می‌شن و به‌صورت اتربیوت `mastra.tags` روی اسپن‌های نیتیو OTEL میان.
+
+### استفاده
+
+```typescript
+const result = await agent.generate('Hello', {
+  tracingOptions: {
+    tags: ['production', 'experiment-v2', 'user-request'],
+  },
+})
+```
+
+### تگ‌ها چطوری ذخیره می‌شن
+
+تگ‌ها به‌صورت آرایه‌ای JSON-stringify‌شده تو اتربیوت اسپن `mastra.tags` ذخیره می‌شن:
+
+```json
+{
+  "mastra.tags": "[\"production\",\"experiment-v2\",\"user-request\"]"
+}
+```
+
+فرمت با همه‌ی بک‌اند‌ها و کالکتور‌های سازگار با OTEL سازگاره.
+
+## مرتبط
+
+- [گاید OtelBridge](/mastra/integrations/observability/opentelemetry#bridge): گاید راه‌اندازی با مثال‌ها
+- [نمای کلی تریسینگ](/mastra/observability/tracing): کانسپت‌های عمومی تریسینگ
+- [مرجع OtelExporter](/mastra/reference/observability/tracing/exporters/otel): اکسپورتر OTEL برای فرستادن تریس‌ها

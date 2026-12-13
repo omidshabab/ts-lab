@@ -1,0 +1,157 @@
+---
+title: مرورگر برای ابزار‌های CLI — BrowserViewer
+description: ابزار‌های مرورگر CLI رو با BrowserViewer اجرا کن؛ با سشن کروم مدیریت‌شده با Playwright، دسترسی CDP، مشاهده‌ی زنده و یکپارچه‌سازی با workspace ـی Mastra.
+---
+
+پکیج `@mastra/browser-viewer` خودکارسازی مرورگر رو برای ابزار‌های مبتنی بر CLI مثل [agent-browser](https://www.npmjs.com/package/agent-browser)، [browser-use](https://pypi.org/project/browser-use/) و [browse](https://www.npmjs.com/package/browse) فراهم می‌کنه. BrowserViewer کروم رو با Playwright لانچ می‌کنه، یه URL ـی پروتکل Chrome DevTools (CDP) می‌ده و اون رو خودکار به دستور‌هایی که از طریق [ابزار‌های sandbox](/mastra/sandbox#using-the-sandbox) اجرا می‌شن تزریق می‌کنه.
+
+## کی BrowserViewer رو استفاده کنی
+
+BrowserViewer رو وقتی استفاده کن که ایجنتت مرورگر رو با یه ابزار CLI هدایت می‌کنه، نه با یه SDK. BrowserViewer این کار‌ها رو انجام می‌ده:
+
+- لانچ و مدیریت کروم برای اتصال ابزار‌های CLI بهش
+- تزریق خودکار URL ـی CDP به فراخوانی‌های `workspace_execute_command`
+- استریم زنده‌ی اسکرین‌کست به Studio
+- ایزوله‌سازی مرورگر بر اساس thread
+
+برای خودکارسازی مرورگر مبتنی بر SDK، به‌جاش از [AgentBrowser](/mastra/integrations/browsers/agent-browser) یا [Stagehand](/mastra/integrations/browsers/stagehand) استفاده کن.
+
+## شروع سریع
+
+`@mastra/browser-viewer` رو نصب کن، به‌همراه `@mastra/memory` و `@mastra/libsql` برای حافظه‌ی ایجنت توی مثال پایین. BrowserViewer کروم رو مدیریت می‌کنه، ولی ابزار CLI ـی مورداستفاده‌ی ایجنتت باید جدا نصب بشه.
+
+```bash npm2yarn
+npm install @mastra/browser-viewer @mastra/memory @mastra/libsql
+```
+
+ابزار CLI رو توی محیط workspace ـت نصب کن. این مثال از `browser-use` استفاده می‌کنه:
+
+```bash
+pip install browser-use
+```
+
+[skill](/mastra/sandbox/skills) متناظر رو هم نصب کن تا ایجنت بدونه چطور از CLI استفاده کنه:
+
+```bash
+npx skills add browser-use/browser-use --skill browser-use
+```
+
+یه workspace با BrowserViewer بساز و به یه ایجنت بده:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+import { Workspace, LocalSandbox } from '@mastra/core/workspace'
+import { BrowserViewer } from '@mastra/browser-viewer'
+
+const workspace = new Workspace({
+  sandbox: new LocalSandbox({
+    workingDirectory: './workspace',
+  }),
+  browser: new BrowserViewer({
+    cli: 'browser-use',
+    headless: false,
+  }),
+})
+
+const browserAgent = new Agent({
+  id: 'browser-agent',
+  name: 'Browser Agent',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  workspace,
+  instructions: `You are a web automation assistant.
+Use browser-use commands to navigate and interact with websites.`,
+  memory: new Memory(),
+})
+
+export const mastra = new Mastra({
+  agents: { browserAgent },
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db',
+  }),
+})
+```
+
+وقتی ایجنت یه دستور CLI مرورگر رو اجرا می‌کنه، Mastra خودکار کروم رو لانچ می‌کنه، اتصال CDP رو به CLI می‌ده و استریم اسکرین‌کست رو به Studio شروع می‌کنه. برای Browser Use، ایجنت می‌تونه پایتون رو از طریق stdin بده:
+
+```bash
+browser-use <<'PY'
+print("Connected to the managed browser")
+PY
+```
+
+## بررسی راه‌اندازی
+
+سرور توسعه رو شروع کن:
+
+```bash
+mastra dev
+```
+
+توی [Studio](/mastra/studio)، **Browser Agent** رو باز کن و این رو بفرست:
+
+```text
+Go to https://example.com and tell me the main heading on the page.
+```
+
+ایجنت یه دستور `browser-use` رو از طریق sandbox ـی workspace اجرا می‌کنه، BrowserViewer کروم رو لانچ می‌کنه و URL ـی CDP رو بهش می‌ده، و ایجنت جواب می‌ده که تیتر «Example Domain» ـه. اسکرین‌کست مرورگر موقع اجرای دستور به Studio استریم می‌شه.
+
+## چطور کار می‌کنه
+
+1. ایجنت `workspace_execute_command` رو با یه دستور CLI مرورگر صدا می‌زنه.
+2. Mastra دستور CLI رو پیدا می‌کنه و کروم رو با Playwright لانچ می‌کنه (اگه از قبل در حال اجرا نیست).
+3. URL ـی CDP به دستور تزریق می‌شه تا CLI به مرورگر مدیریت‌شده وصل بشه.
+4. فریم‌های اسکرین‌کست از سشن‌های CDP ـی سطح صفحه به Studio استریم می‌شن.
+
+## CLI‌های پشتیبانی‌شده
+
+BrowserViewer از سه provider ـی CLI پشتیبانی می‌کنه. هر CLI باید جدا توی محیط workspace ـت نصب بشه. هر CLI یه [skill](/mastra/sandbox/skills) هم منتشر می‌کنه که دستور‌ها و ورک‌فلو‌هاش رو به ایجنت یاد می‌ده.
+
+گزینه‌ی `cli` رو طوری ست کن که با CLI ـی مورداستفاده‌ی ایجنتت جور باشه:
+
+```typescript
+const viewer = new BrowserViewer({
+  cli: 'browser-use',
+  headless: false,
+})
+```
+
+### `agent-browser`
+
+```bash
+npm install -g agent-browser
+npx skills add vercel-labs/agent-browser
+```
+
+فلگ CDP: `--cdp`
+
+### `browser-use`
+
+```bash
+pip install browser-use
+npx skills add browser-use/browser-use --skill browser-use
+```
+
+برای فراخوانی‌های مستقیم از stdin (`browser-use`، `browseruse`، `browser` یا `bu`، که می‌تونن با redirection ـی `<` یا heredoc بیان)، Mastra متغیر `BU_CDP_WS` رو به URL ـی CDP ـی مرورگر مدیریت‌شده و `BU_NAME` رو به یه نام ثابت daemon ست می‌کنه. این نام برای thread و endpoint مرورگر یکتاست، پس فراخوانی‌های تکراری از همون daemon استفاده می‌کنن و thread‌ها یا endpoint‌های متفاوت جدا می‌مونن. Mastra اسکریپت stdin رو بدون اضافه‌کردن آرگومان CLI حفظ می‌کنه.
+
+ساب‌کامند‌های قدیمی تزریق `--cdp-url` و `--session` رو برای سازگاری نگه می‌دارن. این فلگ‌ها به فراخوانی‌های stdin اضافه نمی‌شن.
+
+### `browse`
+
+```bash
+npm install -g browse
+browse skills install
+```
+
+فلگ CDP: `--ws` برای همه‌ی گزینه‌های تنظیمات، حالت‌های اتصال پیشرفته و جزئیات متد‌ها، [مرجع BrowserViewer](/mastra/reference/browser/browser-viewer) رو ببین.
+
+## مرتبط‌ها
+
+- [مرور کلی مرورگر](/mastra/browser)
+- [AgentBrowser](/mastra/integrations/browsers/agent-browser)
+- [Stagehand](/mastra/integrations/browsers/stagehand)
+- [Sandbox](/mastra/sandbox)
+- [skill‌های workspace](/mastra/sandbox/skills)

@@ -1,0 +1,230 @@
+---
+title: چک‌های سریع — Quick checks
+description: با Quick Checks یه سری میکرواسکورر بدون LLM و قابل‌ترکیب داری برای match متن، استفاده از ابزار، ترتیب ابزار، تأخیر و assertion‌های قطعی دیگه.
+---
+
+Quick Checks میکرواسکورر‌های بدون LLM و قابل‌ترکیبن برای assertion‌های رایج. هرجا اسکورر استفاده می‌شه می‌تونن وارد آرایه‌ی `scorers: [...]` بشن: توی `runEvals`، امتیازدهی زنده، آزمایش‌ها و Studio.
+
+داخلاً نمونه‌های استاندارد `createScorer()` هستن، پس همون observability، استوریج و یکپارچگی پایپ‌لاین بقیه اسکورر‌ها رو دارن.
+
+> **نکته:** امتیاز یه چک فقط وقتی توی score store نوشته می‌شه که چک روی نمونه‌ی Mastra، کنار `storage`، ثبت شده باشه. هر چک یه آی‌دی ثابت داره (`checks.includes()` می‌شه `check-includes`، `checks.calledTool()` می‌شه `check-called-tool` و هم‌چنین بقیه)، پس یه نمونه‌ی ثبت‌شده همه‌ی استفاده‌های اون چک رو صرف‌نظر از آرگومان‌هاش پوشش می‌ده. [ماندگاری امتیاز](/mastra/evals#score-persistence) رو ببین.
+
+## مثال استفاده
+
+```typescript title="src/evals/weather-checks.ts"
+import { checks } from '@mastra/evals/checks'
+import { runEvals } from '@mastra/core/evals'
+import { myAgent } from '../agents'
+
+const result = await runEvals({
+  data: [{ input: 'What is the weather in Brooklyn?' }],
+  target: myAgent,
+  scorers: [
+    checks.includes('sunny'),
+    checks.calledTool('get_weather'),
+    checks.toolOrder(['get_weather', 'summarize']),
+    checks.noToolErrors(),
+  ],
+})
+
+console.log(result.scores)
+```
+
+## چک‌های متن
+
+### `checks.includes(expected, options?)`
+
+اگه متن خروجی ایجنت شامل زیررشته‌ی موردانتظار باشه امتیاز ۱ می‌ده، وگرنه ۰.
+
+```typescript
+checks.includes('sunny')
+checks.includes('Sunny', { ignoreCase: false })
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `expected` | `string` | بله | زیررشته‌ای که باید توی خروجی دنبالش بگردی |
+| `options.ignoreCase` | `boolean` | نه | match بدون حساسیت به بزرگی و کوچیکی حروف. پیش‌فرض: `true` |
+
+برمی‌گردونه: اگه پیدا بشه `1`، وگرنه `0`.
+
+### `checks.excludes(unwanted, options?)`
+
+اگه متن خروجی ایجنت شامل زیررشته نباشه امتیاز ۱ می‌ده، وگرنه ۰.
+
+```typescript
+checks.excludes('error')
+checks.excludes('Error', { ignoreCase: false })
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `unwanted` | `string` | بله | زیررشته‌ای که نباید توی خروجی بیاد |
+| `options.ignoreCase` | `boolean` | نه | match بدون حساسیت به بزرگی و کوچیکی حروف. پیش‌فرض: `true` |
+
+برمی‌گردونه: اگه نباشه `1`، وگرنه `0`.
+
+### `checks.equals(expected, options?)`
+
+اگه متن خروجی بعد از نرمال‌سازی اختیاری دقیقاً با رشته‌ی موردانتظار برابر باشه امتیاز ۱ می‌ده.
+
+```typescript
+checks.equals('Hello, world!')
+checks.equals('Hello', { ignoreCase: false })
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `expected` | `string` | بله | رشته‌ی دقیقی که خروجی باید باهاش match بشه |
+| `options.ignoreCase` | `boolean` | نه | match بدون حساسیت به بزرگی و کوچیکی حروف. پیش‌فرض: `true` |
+
+برمی‌گردونه: اگه برابر باشه `1`، وگرنه `0`.
+
+### `checks.matches(pattern, options?)`
+
+اگه خروجی با رگکس match بشه امتیاز ۱ می‌ده.
+
+```typescript
+checks.matches(/\d+°[FC]/)
+checks.matches(/^hello$/, { exact: true })
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `pattern` | `RegExp` | بله | رگکسی که روی خروجی تست می‌شه |
+| `options.exact` | `boolean` | نه | الگو رو قفل می‌کنه تا با کل خروجی match بشه (`^` و `$` اضافه می‌کنه). پیش‌فرض: `false` |
+
+برمی‌گردونه: اگه match بشه `1`، وگرنه `0`.
+
+### `checks.similarity(expected, options?)`
+
+امتیاز شباهت رشته‌ای (۰ تا ۱) بین خروجی و یه رشته‌ی موردانتظار رو با ضریب Dice برمی‌گردونه. وقتی `threshold` ست بشه، به‌جاش ۱ یا ۰ دودویی برمی‌گردونه.
+
+```typescript
+checks.similarity('Sunny, 72°F')
+checks.similarity('Sunny, 72°F', { threshold: 0.7 })
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `expected` | `string` | بله | رشته‌ی مرجعی که باهاش مقایسه می‌کنی |
+| `options.threshold` | `number` | نه | کمترین امتیاز شباهت (۰ تا ۱) برای برگردوندن ۱. وقتی داده نشه، امتیاز خام شباهت برمی‌گرده |
+| `options.ignoreCase` | `boolean` | نه | مقایسه‌ی بدون حساسیت به بزرگی و کوچیکی حروف. پیش‌فرض: `true` |
+
+برمی‌گردونه: امتیاز خام شباهت (۰ تا ۱)، یا وقتی `threshold` ست باشه `1` یا `0` دودویی.
+
+## چک‌های فراخوانی ابزار
+
+### `checks.calledTool(toolName, options?)`
+
+اگه ایجنت ابزار مشخص‌شده رو حداقل به تعداد لازم صدا زده باشه امتیاز ۱ می‌ده.
+
+```typescript
+checks.calledTool('get_weather')
+checks.calledTool('search', { times: 2 })
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `toolName` | `string` | بله | اسم ابزاری که دنبالشی |
+| `options.times` | `number` | نه | کمترین تعداد دفعاتی که ابزار باید صدا زده بشه. پیش‌فرض: `1` |
+
+برمی‌گردونه: اگه حداقل `times` بار صدا زده بشه `1`، وگرنه `0`.
+
+### `checks.didNotCall(toolName)`
+
+اگه ایجنت ابزار مشخص‌شده رو صدا نزده باشه امتیاز ۱ می‌ده.
+
+```typescript
+checks.didNotCall('delete_user')
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `toolName` | `string` | بله | اسم ابزاری که نباید بیاد |
+
+برمی‌گردونه: اگه ابزار صدا زده نشده باشه `1`، وگرنه `0`.
+
+### `checks.toolOrder(expectedOrder)`
+
+اگه ابزار‌ها به ترتیب مشخص صدا زده شده باشن امتیاز ۱ می‌ده. از match سست استفاده می‌کنه. فراخوانی‌های ابزار دیگه بین ابزار‌های موردانتظار مجازن.
+
+```typescript
+checks.toolOrder(['search', 'summarize', 'respond'])
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `expectedOrder` | `string[]` | بله | اسم‌های ابزار به ترتیب فراخوانی موردانتظار. باید به‌صورت زیردنباله‌ای از فراخوانی‌های واقعی ابزار بیادن |
+
+برمی‌گردونه: اگه ترتیب موردانتظار رعایت بشه `1`، وگرنه `0`.
+
+### `checks.maxToolCalls(max)`
+
+اگه ایجنت بیشتر از `max` بار ابزار صدا نزده باشه امتیاز ۱ می‌ده.
+
+```typescript
+checks.maxToolCalls(5)
+```
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `max` | `number` | بله | بیشترین تعداد فراخوانی ابزار مجاز |
+
+برمی‌گردونه: اگه داخل محدوده باشه `1`، وگرنه `0`.
+
+### `checks.usedNoTools()`
+
+اگه ایجنت اصلاً ابزار صدا نزده باشه امتیاز ۱ می‌ده.
+
+```typescript
+checks.usedNoTools()
+```
+
+برمی‌گردونه: اگه هیچ ابزاری صدا زده نشده باشه `1`، وگرنه `0`.
+
+### `checks.noToolErrors()`
+
+اگه هیچ‌کدوم از فراخوانی‌های ابزار به وضعیت خطا نرسیده باشن امتیاز ۱ می‌ده. هم نتیجه‌های خطا (`result.error` موجود باشه) و هم فراخوانی‌های ابزار ناقص (`state === 'call'`) رو تشخیص می‌ده.
+
+```typescript
+checks.noToolErrors()
+```
+
+برمی‌گردونه: اگه همه‌ی فراخوانی‌های ابزار موفق باشن `1`، وگرنه `0`.
+
+## ترکیب چک‌ها با اسکورر‌های دیگه
+
+چک‌ها توی همون آرایه‌ی `scorers` با اسکورر‌های مبتنی بر LLM و مبتنی بر کد ترکیب می‌شن:
+
+```typescript title="src/evals/combined-eval.ts"
+import { checks } from '@mastra/evals/checks'
+import { createAnswerRelevancyScorer } from '@mastra/evals/scorers/prebuilt'
+import { runEvals } from '@mastra/core/evals'
+import { myAgent } from '../agents'
+
+const result = await runEvals({
+  data: [{ input: 'What is the weather in Brooklyn?' }],
+  target: myAgent,
+  scorers: [
+    // Zero-LLM checks
+    checks.includes('Brooklyn'),
+    checks.calledTool('get_weather'),
+    checks.noToolErrors(),
+    // LLM-based scorer
+    createAnswerRelevancyScorer({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+  ],
+})
+```
+
+## رفتار چند‌نوبتی
+
+چک‌ها `run.output` انباشته‌شده رو می‌خونن، پس توی [ارزیابی چند‌نوبتی](/mastra/evals/multi-turn) همه‌ی نوبت‌ها رو می‌بینن. `checks.calledTool('get_weather', { times: 2 })` فراخوانی‌ها رو توی کل مکالمه می‌شمره و `checks.includes()` همه‌ی متن دستیار رو جست‌وجو می‌کنه. وقتی یه نوبت مشخص باید چک رو رعایت کنه، از `turns[].scorers` به‌ازای هر نوبت استفاده کن.
+
+## موارد مرتبط
+
+- [مروری بر Quick Checks](/mastra/evals/quick-checks)
+- [اسکورر‌های داخلی](/mastra/evals/built-in-scorers)
+- [مرجع `createScorer()`](/mastra/reference/evals/create-scorer)
+- [مرجع `runEvals()`](/mastra/reference/evals/run-evals)
+- [اسکورر‌های سفارشی](/mastra/evals/custom-scorers)

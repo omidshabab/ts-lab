@@ -1,0 +1,275 @@
+---
+title: کلاس Step — Step class
+description: کلاس Step واحد‌های تکی کار توی ورک‌فلو رو تعریف می‌کنه و منطق اجرا، اعتبارسنجی دیتا و هندل ورودی/خروجی رو یه‌جا جمع می‌کنه.
+---
+
+کلاس `Step` واحد‌های تکی کار توی ورک‌فلو رو تعریف می‌کنه؛ منطق اجرا، اعتبارسنجی دیتا و هندل ورودی/خروجی رو یه‌جا جمع می‌کنه. می‌تونی یه tool، ایجنت یا classifier پیکربندی‌شده رو هم بهش بدی تا استپ خودش خودکار ساخته بشه.
+
+## مثال استفاده
+
+```typescript title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow, createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'step-1',
+  description: 'passes value from input to output',
+  inputSchema: z.object({
+    value: z.number(),
+  }),
+  outputSchema: z.object({
+    value: z.number(),
+  }),
+  execute: async ({ inputData }) => {
+    const { value } = inputData
+    return {
+      value,
+    }
+  },
+})
+```
+
+## تعریف اسکیما‌ها
+
+`inputSchema` و `outputSchema` استپ رو می‌تونی با هر کتابخونه‌ای تعریف کنی که از [Standard JSON Schema](https://standardschema.dev/json-schema) پشتیبانی می‌کنه؛ مثل [Zod](https://zod.dev/)، [Valibot](https://valibot.dev/) و [ArkType](https://arktype.io/).
+
+### Zod
+
+```typescript {7,10,16} title="src/mastra/workflows/test-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: z.object({
+    message: z.string(),
+  }),
+  outputSchema: z.object({
+    formatted: z.string(),
+  }),
+  execute: async ({ inputData }) => {
+    const { message } = inputData
+
+    return {
+      formatted: message.toUpperCase(),
+    }
+  },
+})
+```
+
+### Valibot
+
+```typescript {9,14,21} title="src/mastra/workflows/test-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+import * as v from 'valibot'
+import { toStandardJsonSchema } from '@valibot/to-json-schema'
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: toStandardJsonSchema(
+    v.object({
+      message: v.string(),
+    }),
+  ),
+  outputSchema: toStandardJsonSchema(
+    v.object({
+      formatted: v.string(),
+    }),
+  ),
+  execute: async ({ inputData }) => {
+    const { message } = inputData
+
+    return {
+      formatted: message.toUpperCase(),
+    }
+  },
+})
+```
+
+### ArkType
+
+```typescript {7,10,16} title="src/mastra/workflows/test-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+import { type } from 'arktype'
+
+const step1 = createStep({
+  id: 'step-1',
+  inputSchema: type({
+    message: 'string',
+  }),
+  outputSchema: type({
+    formatted: 'string',
+  }),
+  execute: async ({ inputData }) => {
+    const { message } = inputData
+
+    return {
+      formatted: message.toUpperCase(),
+    }
+  },
+})
+```
+
+## ساختن استپ از ایجنت
+
+می‌تونی مستقیم از یه ایجنت استپ بسازی. استپ اسم ایجنت رو به‌عنوان آی‌دی برمی‌داره.
+
+### استپ ایجنت ساده
+
+```typescript title="src/mastra/workflows/test-workflow.ts"
+import { testAgent } from '../agents/test-agent'
+import { createStep } from '@mastra/core/workflows'
+
+const agentStep = createStep(testAgent)
+// inputSchema: { prompt: string }
+// outputSchema: { text: string }
+```
+
+### استپ ایجنت با خروجی ساخت‌یافته
+
+با `structuredOutput` کاری می‌کنی ایجنت دیتای ساخت‌یافته و تایپ‌دار برگردونه:
+
+```typescript title="src/mastra/workflows/test-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const articleSchema = z.object({
+  title: z.string(),
+  summary: z.string(),
+  tags: z.array(z.string()),
+})
+
+const agentStep = createStep(testAgent, {
+  structuredOutput: { schema: articleSchema },
+})
+// inputSchema: { prompt: string }
+// outputSchema: { title: string, summary: string, tags: string[] }
+```
+
+### آپشن‌های استپ ایجنت
+
+| آپشن | تایپ | توضیح | اجباری |
+|---|---|---|---|
+| `structuredOutput` | `{ schema: StandardJSONSchemaV1 }` | اگه بدی، ایجنت به‌جای متن ساده دیتای ساخت‌یافته منطبق با این اسکیما برمی‌گردونه. `outputSchema` استپ هم همون اسکیمای داده‌شده می‌شه | نه |
+| `onFinish` | `(result: AgentResult) => void` | کال‌بک هنگام تموم شدن generation ایجنت | نه |
+
+## ساختن استپ از classifier
+
+یه [`Classifier`](/mastra/reference/classifier/classifier) با سوال‌های پیکربندی‌شده توی کانستراکتور رو به `createStep()` بده. Classifier کل `inputData` رو ارزیابی می‌کنه.
+
+```typescript title="src/mastra/workflows/ticket-triage.ts"
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { createStep } from '@mastra/core/workflows'
+
+const router = new Classifier({
+  id: 'ticket-router',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    route: {
+      type: 'choice',
+      criteria: {
+        billing: 'Billing, invoices, and payments',
+        support: 'Account access and product help',
+        other: 'Anything else',
+      },
+    },
+    urgent: { type: 'boolean' },
+  },
+})
+
+const classifyTicket = createStep(router, {
+  maxRetries: 2,
+  retries: 1,
+})
+```
+
+خروجی تایپ‌دار استپ امن برای JSONه:
+
+- `answers.route.choice` همون literal انتخاب‌شده‌ست.
+- `answers.urgent.probability` احتمال `true` بودن جواب booleanه، نه یه boolean آستانه‌دار.
+- جواب‌های choice و score ممکنه distribution داشته باشن.
+- سوالی که مدل تصمیم ردش کرده `{ type: 'refusal' }`ه و نه `choice` داره، نه `score`، نه `probability`.
+- `usage` شامل مصرف نرمال‌شدهٔ توکن‌هاست.
+
+`maxRetries` retry‌های فراخوانی مدل classifier رو کنترل می‌کنه؛ `retries` retry‌های استپ ورک‌فلو رو. هشدار‌های classifier، متادیتای پاسخ و دیتای خام provider توی خروجی ورک‌فلو نمیان.
+
+Classifier بدون سوال پیکربندی‌شده توی کانستراکتور نمی‌تونه استپ ورک‌فلو باشه. استپ کل ورودیش رو ارزیابی می‌کنه. اگه ورک‌فلو باید ورودی رو انتخاب یا reshape کنه، یه `.map()` قبلش بذار.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح | اجباری |
+|---|---|---|---|
+| `id` | `string` | شناسهٔ یکتای استپ | بله |
+| `description` | `string` | توضیح اختیاری کار استپ | نه |
+| `inputSchema` | `StandardJSONSchemaV1` | Standard JSON Schema ساختار ورودی | بله |
+| `outputSchema` | `StandardJSONSchemaV1` | Standard JSON Schema ساختار خروجی | بله |
+| `resumeSchema` | `StandardJSONSchemaV1` | Standard JSON Schema اختیاری برای ازسرگیری استپ | نه |
+| `suspendSchema` | `StandardJSONSchemaV1` | Standard JSON Schema اختیاری برای متوقف کردن استپ | نه |
+| `stateSchema` | `StandardJSONSchemaV1` | Standard JSON Schema اختیاری وضعیت استپ؛ وقتی از سیستم state مسترا استفاده می‌کنی خودکار تزریق می‌شه. باید زیرمجموعهٔ `stateSchema` ورک‌فلو باشه. اگه مشخص نشه تایپش `'any'`ه | نه |
+| `requestContextSchema` | `StandardJSONSchemaV1` | Standard JSON Schema اعتبارسنجی مقادیر Request Context. اگه بدی، قبل از اجرای `execute()` استپ کانتکست اعتبارسنجی می‌شه و اگه خطا بده استپ fail می‌شه | نه |
+| `execute` | `(params: ExecuteParams) => Promise<any>` | تابع async منطق استپ (پارامتر‌هاش پایین اومده) | بله |
+| `scorers` | `MastraScorers \| (({ requestContext }) => MastraScorers \| Promise<MastraScorers>)` | اسکورر‌هایی که بعد از موفقیت استپ خودکار اجرا می‌شن؛ هرکدوم ورودی و خروجی خود استپ رو ارزیابی می‌کنه و نتیجه ذخیره و به trace استپ وصل می‌شه. یه مپ `{ [name]: { scorer, sampling? } }` بده یا تابعی که همچین مپی برمی‌گردونه. امتیازدهی asyncه و ورک‌فلو رو بلاک نمی‌کنه. ببین [امتیازدهی به خروجی استپ](#scoring-step-output) | نه |
+| `retries` | `number` | چند بار تابع `execute` استپ رو اگه خطا بده ریترای کنی | نه |
+| `metadata` | `Record<string, any>` | جفت‌کلید/مقدار اختیاری برای اطلاعات اضافهٔ استپ. مقادیر باید serialize‌پذیر باشن (نه تابع، نه رفرنس چرخه‌ای و...) | نه |
+
+پارامتر‌های `execute` (`ExecuteParams`):
+
+- `inputData: z.infer<TStepInput>` — دیتای ورودی منطبق با `inputSchema`.
+- `resumeData: z.infer<TResumeSchema>` — دیتای ازسرگیری منطبق با `resumeSchema`، وقتی استپ از حالت متوقف‌شده ازسر گرفته می‌شه. فقط وقتی استپ در حال ازسرگیریه وجود داره.
+- `suspendData: z.infer<TSuspendSchema>` — دیتایی که موقع توقف به `suspend()` داده شده بود. فقط وقتی استپ در حال ازسرگیریه و قبلاً با دیتا متوقف شده وجود داره.
+- `mastra: Mastra` — دسترسی به سرویس‌های مسترا (ایجنت‌ها، tool‌ها و...).
+- `getStepResultAsync: (step: Step | string) => Promise<any>` — دسترسی به نتایج استپ‌های دیگه؛ خروجی استپ رو حل می‌کنه، یا اگه استپ با موفقیت تموم نشده باشه `null`.
+- `getStepResult: (step: Step | string) => any` — منسوخ شده؛ به‌جاش `await getStepResultAsync(step)` استفاده کن. توی یه ریلیز عمدهٔ آینده حذف می‌شه.
+- `getInitData: () => any` — دسترسی به دیتای ورودی اولیهٔ ورک‌فلو از هر استپی.
+- `suspend: (suspendPayload: any, suspendOptions?: { resumeLabel?: string | string[] }) => Promise<void>` — تابع متوقف کردن اجرای ورک‌فلو.
+- `state: z.infer<TState>` — وضعیت فعلی ورک‌فلو؛ مقادیر مشترکی که بین همهٔ استپ‌ها و چرخه‌های suspend/resume پایدار می‌مونن. ساختارش رو `stateSchema` استپ تعریف می‌کنه. خوندنش توی یه اجرای ذخیره‌شده با `storageVersion: 2` خطا می‌ده؛ به‌جاش `await getState()` استفاده کن.
+- `getState` — وضعیت فعلی ورک‌فلو رو حل می‌کنه، شامل تغییر‌های `setState` همین استپ. با پاس دادن کلید‌های سطح بالا، یه `Pick` از وضعیت با فقط همون کلید‌ها می‌گیری. اگه استپ اسکیمای state نداره، هر دو فرم به `Record<string, any>` حل می‌شن. روی همهٔ انجین‌ها و نسخه‌های ذخیره‌سازی کار می‌کنه.
+- `setState: (state: z.infer<TState>) => Promise<void>` — وضعیت درانتظار استپ رو با مقداری که می‌دی جایگزین می‌کنه و جداگانه علیه `stateSchema` استپ اعتبارسنجی می‌شه؛ پس باید همهٔ فیلد‌های اجباری اون اسکیما رو داشته باشه. کلید‌های سطح بالایی که حذفشون کنی مقدار فعلی‌شون رو نگه می‌دارن. فراخوانی دوم توی همون استپ، اولی رو جایگزین می‌کنه. روی انجین رویدادمحور، `setState` به‌جاش کلید‌هایی که می‌دی رو بدون اعتبارسنجی توی وضعیت merge می‌کنه و فراخوانی دوم به اولی اضافه می‌شه. awaitش کن تا آپدیت قبل از برگشتن استپ اعمال بشه و خطای اعتبارسنجی استپ رو fail کنه.
+- `updateState: (state: Partial<z.infer<TState>>) => Promise<void>` — کلید‌های سطح بالایی که بهش می‌دی رو توی وضعیت ورک‌فلو merge می‌کنه و وضعیت merge‌شده رو علیه `stateSchema` استپ اعتبارسنجی می‌کنه. فقط کلید‌هایی که عوض می‌شن رو بده؛ spread کردن یه state خونده‌شدهٔ قبلی می‌تونه تغییر‌های استپ‌های موازی رو overwrite کنه. کلیدی که `undefined` باشه حذف می‌شه. awaitش کن تا آپدیت قبل از برگشتن استپ اعمال بشه.
+- `runId: string` — آی‌دی اجرای فعلی.
+- `requestContext: RequestContext` — Request Context برای dependency injection و اطلاعات کانتکستی.
+- `retryCount: number` — تعداد retry همین استپ؛ هر بار که استپ ریترای می‌شه خودکار زیاد می‌شه.
+- `metrics: MetricsContext` (اختیاری) — متریک‌های سفارشی مرتبط با همین استپ emit می‌کنه، مثل `metrics?.emit('orders_processed', 1, { status: 'ok' })`. وقتی observability پیکربندی نشده، no-opه. ببین [مرجع MetricsContext](/mastra/reference/observability/metrics/metrics-context).
+
+## امتیازدهی به خروجی استپ
+
+`scorers` رو به یه استپ وصل کن تا خروجی همون استپ، سر جای خودش اجرا، خودکار ارزیابی بشه؛ نه فقط جواب نهایی ورک‌فلو. این برای ورک‌فلو‌های چند‌مرحله‌ای و RAG به کار میاد که می‌خوای ببینی کدوم استپ کیفیت رو پایین آورده؛ مثلاً آیا یه استپ بازیابی قبل از اینکه استپ‌های بعدی روش استدلال کنن، چانک‌های مرتبط برگردونده یا نه.
+
+هر اسکورر `input` و `output` خود استپ رو می‌گیره. امتیازدهی بعد از موفقیت استپ به‌صورت async اجرا می‌شه و نتیجه علیه trace استپ ذخیره می‌شه. با `sampling` کنترل کن هر چند وقت یه بار اسکورر اجرا بشه.
+
+این مثال یه اسکورر به استپ بازیابی وصل می‌کنه تا هر اجرا امتیاز بگیره:
+
+```typescript title="src/mastra/workflows/rag-workflow.ts"
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+import { retrievalRelevanceScorer } from '../scorers/retrieval-relevance'
+
+const retrievalStep = createStep({
+  id: 'retrieval',
+  inputSchema: z.object({ query: z.string() }),
+  outputSchema: z.object({ query: z.string(), chunks: z.array(z.string()) }),
+  scorers: {
+    retrievalRelevance: {
+      scorer: retrievalRelevanceScorer(),
+      sampling: { type: 'ratio', rate: 1 },
+    },
+  },
+  execute: async ({ inputData }) => {
+    const chunks = await retrieve(inputData.query)
+    return { query: inputData.query, chunks }
+  },
+})
+```
+
+به هر استپی که می‌خوای اندازه بگیری، یه اسکورر وصل کن تا توی یه ورک‌فلوی چند‌مرحله‌ای اسکور‌های per-step بسازی. چون امتیازدهی محدود به یه استپه، برای دیدن اینکه کیفیت کجا عوض می‌شه نیازی به یه متریک اختصاصی cross-step نداری.
+
+استپ‌های ایجنت و tool که با [`Workflow.agent()`](/mastra/reference/workflows/workflow-methods/agent) و [`Workflow.tool()`](/mastra/reference/workflows/workflow-methods/tool) اضافه می‌شن، همون آپشن `scorers` رو توی آپشن‌های استپ‌شون قبول می‌کنن.
+
+> **نکته:** برای اینکه ببینی ارزیابی‌های زنده چطوری اجرا می‌شن و نتیجه‌ها کجا ذخیره می‌شن، [مروری بر اسکورر‌ها](/mastra/evals) رو ببین و برای ساختن اسکورر خودت [اسکورر‌های سفارشی](/mastra/evals/custom-scorers).
+
+## مرتبط
+
+- [وضعیت ورک‌فلو](/mastra/workflows/workflow-state)
+- [کنترل جریان](/mastra/workflows/control-flow)
+- [استفاده از ایجنت‌ها و tool‌ها](/mastra/workflows/agents-and-tools)

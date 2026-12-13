@@ -1,0 +1,238 @@
+---
+title: زمان‌بندی‌ها — mastra.schedules
+description: mastra.schedules سرویس CRUD برای زمان‌بندی‌های cron ذخیره‌شده‌ست؛ باهاش برای ایجنت‌ها یا ورک‌فلو‌ها زمان‌بندی بساز، لیست کن، آپدیت کن، pause و resume کن، دستی اجرا کن و حذف کن.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.50.0`
+
+`mastra.schedules` سرویس CRUD برای زمان‌بندی‌های cron ماندگارشده‌ست. باهاش برای ایجنت‌ها یا ورک‌فلو‌ها زمان‌بندی بساز، لیست کن، آپدیت کن، pause و resume کن، دستی اجرا کن و حذف کن.
+
+برای الگو‌های استفاده و مفاهیم، [Schedules](/mastra/harness/schedules) رو ببین.
+
+## تضمین‌های تحویل
+
+انتشار زمان‌بندی‌شده best-effortه، نه تحویل at-least-once. زمان‌بند یه رخداد رو اتمیک claim می‌کنه و `nextFireAt` رو جلو می‌بره، بعد رویداد شروع ایجنت یا ورک‌فلو رو منتشر می‌کنه. یه زمان‌بندی cron تموم‌شده توی همون claim روی `completed` می‌ره. کامل‌شدن یعنی رخداد باقی‌مونده‌ای نیست، نه این‌که تارگت شروع شده یا موفق بوده.
+
+زمان‌بند برای یه رخداد claim‌شده تا سه بار تلاش انتشار می‌کنه و بین تلاش‌ها ۱۰۰ میلی‌ثانیه و بعد ۲۰۰ میلی‌ثانیه صبر می‌کنه. یه ترنسپورت می‌تونه قبل از برگردوندن خطا یه رویداد رو قبول کرده باشه، پس retry‌ها می‌تونن duplicate با همون run ID منتشر کنن.
+
+بعد از این‌که هر سه تلاش fail شدن، زمان‌بند schedule ID، run ID، زمان fire برنامه‌ریزی‌شده، `publicationOutcome: 'unknown'` و `automaticReplay: false` رو لاگ می‌کنه. هوک پیکربندی‌شده‌ی `scheduler.onError` رو صدا می‌زنه و سعی می‌کنه یه تریگر با نتیجه‌ی `failed` ثبت کنه. این fail تلاش‌های انتشار رو توصیف می‌کنه. ثابت نمی‌کنه تارگت هیچ‌وقت شروع نشده.
+
+وقتی اون تلاش‌ها تموم شدن، زمان‌بند رخداد رو replay نمی‌کنه. زمان‌بندی‌های تکرارشونده فعال می‌مونن و توی زمان بعدی‌شون fire می‌تونن بشن. زمان‌بندی‌های پایانی completed می‌مونن و جزئیات fail ثبت‌شده‌شون توی تاریخچه‌ی تریگر می‌مونه.
+
+بعد از یه claim موفق، یه لاگ info با عنوان `Claimed schedule occurrence`، schedule ID، run ID و زمان fire برنامه‌ریزی‌شده رو مشخص می‌کنه. یه لاگ متناظر `Published schedule occurrence` قبول‌شدن توسط ترنسپورت رو گزارش می‌ده. اگه بعد از claim نه اون لاگ موفقیت و نه لاگ fail نهایی نیاد، انتشار تأییدنشده‌ست. این لاگ‌ها وضعیت ماندگار نیستن: یه کرش بین کامیت claim و لاگ‌کردن، یا قبل از فلاش‌شدن لاگ‌ها، می‌تونه هیچ رکورد لاگی نذاره.
+
+اگه یه پروسه‌ی publisher بعد از کامیت claim بمیره، یا تأیید گم بشه، اون رخداد ممکنه بدون تریگر failed رد بشه. یه زمان‌بند جایگزین نمی‌تونه با متادیتای claim یا نبود تاریخچه‌ی تریگر، یه رویداد منتشرنشده رو از یه رویدادی که قبل از کرش قبول شده تشخیص بده. رخداد رو replay نمی‌کنه و fire‌های تکرارشونده‌ی بعدی رو بلاک نمی‌کنه. یه ack انتشار هم اجرای تارگت رو تضمین نمی‌کنه و redelivery ترنسپورت می‌تونه duplicate بسازه.
+
+قبل از این‌که کار ازدست‌رفته رو دستی دوباره اجرا کنی، اجرای تارگت و رکورد‌های ترنسپورت رو مستقل چک کن. نبود تاریخچه‌ی تریگر یا تلاش انتشار failed به‌تنهایی نشون نمی‌ده دوباره اجرا کردن امنه.
+
+## مثال استفاده
+
+یه زمان‌بندی ایجنت بساز:
+
+```typescript title="src/mastra/schedules.ts"
+const schedule = await mastra.schedules.create({
+  agentId: 'pinger',
+  cron: '0 * * * *',
+  prompt: 'Give me a status update.',
+})
+```
+
+یه زمان‌بندی ورک‌فلو بساز:
+
+```typescript title="src/mastra/schedules.ts"
+const schedule = await mastra.schedules.create({
+  workflowId: 'daily-report',
+  cron: '0 9 * * *',
+  inputData: { reportType: 'summary' },
+})
+```
+
+زمان‌بندی‌ها به یه آداپتر استوریج نیاز دارن که دامنه‌ی schedules رو پیاده کنه. آداپتر‌های پشتیبانی‌شده شامل `@mastra/libsql`، `@mastra/pg`، `@mastra/mysql`، `@mastra/mongodb`، `@mastra/convex` و `@mastra/spanner` می‌شن.
+
+برای اجرای یک‌باره توی یه زمان ثابت، به‌جای `cron`، `runAt` بده:
+
+```typescript
+await mastra.schedules.create({
+  workflowId: 'send-report',
+  runAt: new Date(Date.now() + 60 * 60 * 1000), // One hour from now
+})
+```
+
+## متد‌ها
+
+### ساخت زمان‌بندی
+
+#### `create(input)`
+
+یه زمان‌بندی ایجنت یا ورک‌فلو می‌سازه. `agentId` بده تا زمان‌بندی ایجنت بسازی، یا `workflowId` بده تا زمان‌بندی ورک‌فلو بسازی.
+
+```typescript
+const schedule = await mastra.schedules.create({
+  agentId: 'pinger',
+  cron: '0 * * * *',
+  prompt: 'Give me a status update.',
+})
+```
+
+##### ورودی زمان‌بندی ایجنت
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | — | شناسه‌ی پایدار اختیاری زمان‌بندی. مقدار به `agent_<slug>` نرمال می‌شه. اگه نباشه، Mastra یه ID از نوع `agent_<uuid>` می‌سازه. |
+| `agentId` | `string` | — | ID ایجنتی که توی هر fire اجرا می‌شه. |
+| `cron` | `string` | — | عبارت cron برای زمان‌بندی تکرارشونده. عبارت‌های ۵، ۶ یا ۷ قسمتی و nickname‌های Croner رو قبول می‌کنه. دقیقاً یکی از `cron` یا `runAt` رو بده. اختیاریه. |
+| `runAt` | `number \| Date` | — | زمان‌بندی رو یه بار توی این زمان fire کن (میلی‌ثانیه‌ی epoch یا `Date`). بعد از fire، زمان‌بندی به `completed` می‌ره. باید توی آینده باشه. اختیاریه. |
+| `endAt` | `number \| Date` | — | فقط با `cron`. بعد از این زمان fire رو متوقف کن؛ وقتی رخداد بعدی‌ش از `endAt` رد بشه، زمان‌بندی به `completed` می‌ره. باید توی آینده باشه. اختیاریه. |
+| `prompt` | `string` | — | پرامپتی که توی هر fire به ایجنت فرستاده می‌شه. |
+| `name` | `string` | — | لیبل آزاد برای تشخیص چند زمان‌بندی روی همون ایجنت یا ترد. اختیاریه. |
+| `timezone` | `string` | — | تایم‌زون IANA برای resolve کردن زمان‌های fire کرون، مثل `America/New_York`. اختیاریه. |
+| `threadId` | `string` | — | تردی که سیگنال زمان‌بندی‌شده رو دریافت می‌کنه. اگه نباشه، هر fire بدون ترد با `agent.generate()` اجرا می‌شه. اختیاریه. |
+| `resourceId` | `string` | — | ID ریسورس برای زمان‌بندی‌های ترددار. وقتی `threadId` ست شده، لازمه. اختیاریه. |
+| `signalType` | `AgentSignalType` | `notification` | تایپ سیگنال برای fire‌های ترددار. پیش‌فرض `notification`ـه. اختیاریه. |
+| `tagName` | `string` | `schedule` | نام تگ XML برای رندر سیگنال زمان‌بندی‌شده. پیش‌فرض `schedule`ـه. اختیاریه. |
+| `attributes` | `AgentSignalAttributes` | — | اتربیوت‌هایی که روی تگ XML سیگنال زمان‌بندی‌شده رندر می‌شن. اختیاریه. |
+| `providerOptions` | `Record<string, unknown>` | — | آپشن‌های پرووایدر JSON-safe که توی هر fire توی payload سیگنال زمان‌بندی merge می‌شن. اختیاریه. |
+| `ifActive` | `ScheduleIfActive` | — | رفتار وقتی ترد تارگت فعالانه در حال استریمه. `threadId` می‌خواد. اختیاریه. |
+| `ifIdle` | `ScheduleIfIdle` | — | رفتار وقتی ترد تارگت idleـه. `threadId` می‌خواد. اختیاریه. |
+| `metadata` | `Record<string, unknown>` | — | متادیتای دلخواه ذخیره‌شده کنار ردیف زمان‌بندی. اختیاریه. |
+| `status` | `'active' \| 'paused'` | `'active'` | وضعیت اولیه‌ی چرخه‌ی عمر. پیش‌فرض `active`ـه. اختیاریه. |
+
+##### ورودی زمان‌بندی ورک‌فلو
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | — | شناسه‌ی پایدار اختیاری زمان‌بندی. مقدار به `schedule_<slug>` نرمال می‌شه. اگه نباشه، Mastra یه ID از نوع `schedule_<uuid>` می‌سازه. |
+| `workflowId` | `string` | — | ID ورک‌فلویی که توی هر fire شروع می‌شه. |
+| `cron` | `string` | — | عبارت cron برای زمان‌بندی تکرارشونده. عبارت‌های ۵، ۶ یا ۷ قسمتی و nickname‌های Croner رو قبول می‌کنه. دقیقاً یکی از `cron` یا `runAt` رو بده. اختیاریه. |
+| `runAt` | `number \| Date` | — | زمان‌بندی رو یه بار توی این زمان fire کن (میلی‌ثانیه‌ی epoch یا `Date`). بعد از fire، زمان‌بندی به `completed` می‌ره. باید توی آینده باشه. اختیاریه. |
+| `endAt` | `number \| Date` | — | فقط با `cron`. بعد از این زمان fire رو متوقف کن؛ وقتی رخداد بعدی‌ش از `endAt` رد بشه، زمان‌بندی به `completed` می‌ره. باید توی آینده باشه. اختیاریه. |
+| `timezone` | `string` | — | تایم‌زون IANA برای resolve کردن زمان‌های fire کرون. اختیاریه. |
+| `inputData` | `unknown` | — | دیتای ورودی پاس‌داده‌شده به اجرای ورک‌فلو. اختیاریه. |
+| `initialState` | `unknown` | — | وضعیت اولیه‌ی ورک‌فلو برای اجرای زمان‌بندی‌شده. اختیاریه. |
+| `requestContext` | `Record<string, unknown>` | — | کانتکست درخواستی پاس‌داده‌شده به اجرای ورک‌فلو. اختیاریه. |
+| `metadata` | `Record<string, unknown>` | — | متادیتای دلخواه ذخیره‌شده کنار ردیف زمان‌بندی. اختیاریه. |
+| `status` | `'active' \| 'paused'` | `'active'` | وضعیت اولیه‌ی چرخه‌ی عمر. پیش‌فرض `active`ـه. اختیاریه. |
+
+### خواندن زمان‌بندی‌ها
+
+#### `get(id)`
+
+یه زمان‌بندی رو با ID می‌گیره. ID‌های خام زمان‌بندی ایجنت هم به فرم نرمال‌شده‌ی `agent_<slug>` resolve می‌شن.
+
+```typescript
+const schedule = await mastra.schedules.get('pinger')
+```
+
+#### `list(filter?)`
+
+زمان‌بندی‌ها رو لیست می‌کنه. بدون فیلتر، هم زمان‌بندی‌های ایجنت و هم ورک‌فلو رو برمی‌گردونه.
+
+```typescript
+const schedules = await mastra.schedules.list({
+  agentId: 'pinger',
+  status: 'active',
+})
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `filter` | `ListSchedulesFilter` | فیلتر‌های اختیاری برای عملیات لیست. اختیاریه. |
+| `filter.agentId` | `string` | فقط زمان‌بندی‌های ایجنت برای این ایجنت رو برگردون. اختیاریه. |
+| `filter.workflowId` | `string` | فقط زمان‌بندی‌های ورک‌فلو برای این ورک‌فلو رو برگردون. اختیاریه. |
+| `filter.threadId` | `string` | فقط زمان‌بندی‌های ایجنت برای این ترد رو برگردون. اختیاریه. |
+| `filter.resourceId` | `string` | فقط زمان‌بندی‌های ایجنت و ورک‌فلو برای این ریسورس رو برگردون. اختیاریه. |
+| `filter.name` | `string` | فقط زمان‌بندی‌های ایجنت با این لیبل رو برگردون. اختیاریه. |
+| `filter.status` | `'active' \| 'paused' \| 'completed'` | فقط زمان‌بندی‌ها با این وضعیت رو برگردون. لیست پیش‌فرض زمان‌بندی‌های completed رو حذف می‌کنه. اختیاریه. |
+
+### آپدیت زمان‌بندی‌ها
+
+#### `update(id, patch)`
+
+یه زمان‌بندی رو آپدیت می‌کنه. عوض‌کردن `cron` یا `timezone` زمان fire بعدی رو دوباره محاسبه می‌کنه. آپدیت‌کردن `status` از `paused` به `active` هم همین کار رو می‌کنه. یه زمان‌بندی وقتی `completed` می‌شه که کرونش دیگه رخداد آینده‌ای نداشته باشه. یه ویرایش cadence که رخداد آینده‌ای نذاره، ردیف رو completed می‌کنه حتی اگه `paused` بوده باشه. ویرایش cadence یه زمان‌بندی completed وقتی cadence جدید هنوز بتونه fire بشه دوباره فعالش می‌کنه و وقتی نتونه، completed نگهش می‌داره.
+
+```typescript
+const updated = await mastra.schedules.update('pinger', {
+  cron: '*/30 * * * *',
+  prompt: 'Give me a status update every 30 minutes.',
+})
+```
+
+patch‌های زمان‌بندی ایجنت می‌تونن `cron`، `timezone`، `prompt`، `name`، `signalType`، `tagName`، `attributes`، `providerOptions`، `ifActive`، `ifIdle`، `metadata` و `status` رو آپدیت کنن. `threadId` و `resourceId` قابل patch نیستن. وقتی تارگت ترد باید عوض بشه، یه زمان‌بندی جدید بساز.
+
+patch‌های زمان‌بندی ورک‌فلو می‌تونن `cron`، `timezone`، `inputData`، `initialState`، `requestContext`، `resourceId`، `metadata` و `status` رو آپدیت کنن. فیلد‌های patch مخصوص ایجنت مثل `prompt`، `signalType` و `ifIdle` روی زمان‌بندی‌های ورک‌فلو خطا می‌دن.
+
+### چرخه‌ی عمر
+
+#### `pause(id)`
+
+یه زمان‌بندی رو pause می‌کنه. pause ماندگار و idempotentـه. pause کردن یه زمان‌بندی `completed` خطای `409` می‌ده.
+
+```typescript
+const paused = await mastra.schedules.pause('pinger')
+```
+
+#### `resume(id)`
+
+یه زمان‌بندی pause‌شده رو resume می‌کنه و زمان fire بعدی رو از زمان فعلی دوباره محاسبه می‌کنه. زمان‌بندی‌های یک‌باره `runAt` خودشون رو نگه می‌دارن؛ اگه وقتی pause بوده گذشته باشه، زمان‌بندی توی تیک بعدی زمان‌بند fire می‌شه. یه زمان‌بندی pause‌شده که کرونش رخداد آینده‌ای نداره، به‌جای resume شدن completed می‌شه. resume کردن یه زمان‌بندی `completed` خطای `409` می‌ده؛ به‌جاش timingش رو آپدیت کن تا دوباره فعال بشه.
+
+```typescript
+const active = await mastra.schedules.resume('pinger')
+```
+
+#### `run(id)`
+
+یه زمان‌بندی رو یه بار فوراً fire می‌کنه، بدون این‌که cadence کرونش رو عوض کنه.
+
+```typescript
+const run = await mastra.schedules.run('pinger')
+```
+
+برای زمان‌بندی‌های ایجنت، `claimId` از `manual_<scheduleId>_<timestamp>` استفاده می‌کنه. برای زمان‌بندی‌های ورک‌فلو، `claimId` از `sched_<scheduleId>_<timestamp>` استفاده می‌کنه و به‌عنوان run ID ورک‌فلو reuse می‌شه.
+
+#### `delete(id)`
+
+یه زمان‌بندی رو حذف می‌کنه. حذف یه زمان‌بندی ناموجود no-opـه.
+
+```typescript
+await mastra.schedules.delete('pinger')
+```
+
+## آبجکت زمان‌بندی
+
+`create()`، `get()`، `list()`، `update()`، `pause()` و `resume()` آبجکت‌های زمان‌بندی برمی‌گردونن. یه زمان‌بندی ایجنت `agentId` داره و یه زمان‌بندی ورک‌فلو `workflowId` داره، پس برای تشخیص‌شون هرکدوم از این فیلد‌ها رو چک کن. کنار فیلد‌های ورودی که به `create()` یا `update()` دادی، هر زمان‌بندی این فیلد‌ها رو هم داره:
+
+| فیلد | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | ID زمان‌بندی. |
+| `status` | `'active' \| 'paused' \| 'completed'` | وضعیت چرخه‌ی عمر. برای این‌که کی یه زمان‌بندی `completed` می‌شه، [رفتار زمان‌بندی](#schedule-behavior) رو ببین. |
+| `nextFireAt` | `number` | زمان ذخیره‌شده‌ی رخداد بعدی، برحسب میلی‌ثانیه از Unix epoch. وقتی یه claim یه زمان‌بندی رو کامل می‌کنه، فیلد یه timestamp نگه می‌داره ولی زمان‌بندی دیگه fire نمی‌شه؛ `status` رو چک کن. زمان‌بند in-process وقتی یه رخداد رو claim می‌کنه این رو جلو می‌بره، قبل از انتشار رویداد شروع. برای زمان‌بندی‌های tenant که با `runScheduleTick()` رانده می‌شن، هاست اول رخداد رو dispatch می‌کنه و ردیف بعدش جلو می‌ره. |
+| `lastFireAt` | `number` | وقتی زمان‌بند آخرین بار یه رخداد رو claim کرده، برحسب میلی‌ثانیه از Unix epoch. تا اولین fire غایبه. اختیاریه. |
+| `lastRunId` | `string` | run ID آخرین رخداد auto-claim‌شده، مثل `sched_<scheduleId>_<fireAt>`. برای زمان‌بندی‌های ورک‌فلو، اجرای ورک‌فلو از همین ID استفاده می‌کنه. برای زمان‌بندی‌های ایجنت، این claim ID زمان‌بنده، نه run ID ایجنت، پس نمی‌تونی باهاش اجرای ایجنت رو lookup کنی. fire‌های دستی از `run()` این رو آپدیت نمی‌کنن. تا اولین fire خودکار غایبه. اختیاریه. |
+| `createdAt` | `number` | وقتی زمان‌بندی ساخته شده، برحسب میلی‌ثانیه از Unix epoch. |
+| `updatedAt` | `number` | وقتی زمان‌بندی آخرین بار آپدیت شده، برحسب میلی‌ثانیه از Unix epoch. |
+
+زمان‌بندی نتیجه‌ی اجرا‌هاش رو ذخیره نمی‌کنه. برای چک‌کردن آخرین اجرای خودکار یه زمان‌بندی ورک‌فلو، با `lastRunId` lookupش کن. برای یه fire دستی، به‌جاش از `claimId`ای استفاده کن که `run()` برمی‌گردونه. اجرا‌های ورک‌فلو از اون به‌عنوان run ID خودشون استفاده می‌کنن. `status` اجرا یکی از مقدار‌های [`WorkflowRunStatus`](/mastra/workflows/error-handling#result-object-structure)ـه، مثل `running`، `success`، `failed` یا `suspended`:
+
+```typescript
+const schedule = await mastra.schedules.get('daily-report-schedule')
+
+if (schedule?.workflowId && schedule.lastRunId) {
+  const run = await mastra
+    .getWorkflowById(schedule.workflowId)
+    .getWorkflowRunById(schedule.lastRunId)
+  console.log(run?.status)
+}
+```
+
+`getWorkflowRunById()` ممکنه حتی وقتی `lastRunId` ست شده، هیچ اجرایی رو برنگردونه. زمان‌بند in-process ID رو وقتی رخداد رو claim می‌کنه ثبت می‌کنه، قبل از این‌که رویداد شروع رو منتشر کنه، پس یه انتشار failed، یه کرش publisher، یا اجرایی که هنوز اولین اسنپ‌شاتش رو ننوشته، اجرایی برای پیدا کردن نمی‌ذاره. برای زمان‌بندی‌های tenant که با `runScheduleTick()` رانده می‌شن، هاست اول dispatch می‌کنه و ID بعدش ثبت می‌شه، ولی اجرایی که هنوز اولین اسنپ‌شاتش رو ننوشته باز هم چیزی برنمی‌گردونه. تاریخچه‌ی تریگر زمان‌بندی رو چک کن که توی صفحه‌ی detailش توی Studio نشون داده می‌شه، تا نتیجه‌ی انتشار ثبت‌شده رو ببینی. [تضمین‌های تحویل](#delivery-guarantees) رو ببین.
+
+## رفتار زمان‌بندی
+
+- ID‌های زمان‌بندی ایجنت از پیشوند `agent_` استفاده می‌کنن. ID‌های زمان‌بندی ورک‌فلو که از طریق `mastra.schedules.create()` ساخته می‌شن از پیشوند `schedule_` استفاده می‌کنن.
+- زمان‌بندی‌های ایجنت ترددار وقتی `threadId` ست شده، `resourceId` می‌خوان.
+- روی زمان‌بندی‌های ایجنت، `signalType`، `ifActive`، `ifIdle` و `resourceId` به `threadId` نیاز دارن. زمان‌بندی‌های ورک‌فلو `resourceId` رو بدون ترد قبول می‌کنن.
+- زمان‌بندی‌های ورک‌فلو فیلد‌های patch مخصوص ایجنت مثل `prompt`، `signalType` یا `ifIdle` رو قبول نمی‌کنن.
+- `run()` یه fire دستی رو فوراً منتشر می‌کنه و cadence کرون ذخیره‌شده رو عوض نمی‌کنه.
+- زمان‌بندی‌ها سه وضعیت دارن: `active`، `paused` و `completed`. یه زمان‌بندی وقتی `completed` می‌شه که دیگه fire خودکار باقی‌مونده نداشته باشه: بعد از این‌که یه زمان‌بندی یک‌باره fire بشه، وقتی یه کرون محدود یا تموم‌شده رخداد آینده‌ای نداشته باشه، یا وقتی ثبت declarative ببینه timingش گذشته. `update()` و `resume()` هم زمان‌بندی‌های کرون تموم‌شده رو completed می‌کنن. `run()` یه زمان‌بندی یک‌باره رو کامل نمی‌کنه.
+- آپدیت `runAt` روی یه زمان‌بندی یک‌باره، یا `endAt` روی یه زمان‌بندی کرون (`null` bound رو حذف می‌کنه)، یه زمان‌بندی `completed` رو فقط وقتی دوباره فعال می‌کنه که timing نتیجه بتونه fire بشه. یه زمان‌بندی کرون بدون رخداد قبل از `endAt` جدیدش completed می‌مونه.
+- `list()` زمان‌بندی‌های `completed` رو پنهان می‌کنه مگر این‌که `status: 'completed'` بدی.

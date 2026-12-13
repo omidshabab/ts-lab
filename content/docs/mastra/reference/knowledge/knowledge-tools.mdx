@@ -1,0 +1,369 @@
+---
+title: ابزار‌های Knowledge — Knowledge tools
+description: آرگومان‌ها، عملیات‌ها، نقش‌های لازم و خطا‌های هشت ابزار Knowledge.
+---
+
+> **نکته:** Knowledge هنوز توی حالت alpha هست و APIش ممکنه بین نسخه‌ها عوض بشه.
+
+Knowledge به ایجنت‌ها هشت ابزار می‌ده. اینکه یه ایجنت کدوم‌ها رو بگیره، به آپشن‌های `tools` و `pinnedContext` روی Knowledge بستگی داره، یا به گروه‌هایی که به [`createTools()`](/mastra/reference/knowledge/knowledge-class#createtools) پاس می‌دی. ببین [ایجنت‌ها و ابزار‌ها](/mastra/knowledge/agents-and-tools) که ایجنت‌ها چطوری ازشون استفاده می‌کنن.
+
+| گروه | ابزار‌ها | فعال‌کننده |
+| --- | --- | --- |
+| Read | `knowledge_list`، `knowledge_search`، `knowledge_read`، `knowledge_activity` | `tools: true` یا `tools: { read: true }` |
+| Write | `knowledge_page`، `knowledge_note`، `knowledge_sequence` | `tools: true` یا `tools: { write: true }` یا `tools: { write: { allowBulkEdits: true } }` |
+| Pins | `knowledge_pin` | `pinnedContext` |
+
+هر ابزار با scopeهای run و نقش‌هایی عمل می‌کنه که declarationهای Knowledge بهشون می‌دن. runی که هیچ scopeی نداشته باشه، با این خطا فیل می‌شه:
+
+```text
+Knowledge tools need run scopes: give the agent or the call `scopes`, or run it with Memory.
+```
+
+خطا‌های ابزار به‌صورت نتیجه‌ی ابزار برمی‌گردن به مدل، نه exception. صفحه یا نوتی که run نمی‌تونه بخونه، انگار نیست؛ خطا می‌گه پیدا نشده، هیچ‌وقت نمی‌گه دسترسی رد شده.
+
+## ارجاع صفحه‌ها
+
+آرگومان‌هایی به اسم `page` (و `into` و `parent` و `from`) هرکدوم از این‌ها رو می‌تونن بگیرن:
+
+- ID صفحه.
+- آدرس scope، مثل `org:acme`، برای صفحه‌ی خود scope.
+- مسیر صفحه، `<scope>#<key>[/<key>…]`، مثل `policy:acme#refund-policy` یا `org:acme#policies/refund`.
+- اسم دقیق صفحه.
+
+توی مسیر صفحه، `/` قبل از `#` یه scope فرزند رو نام می‌بره و `/` بعدش یه صفحه‌ی فرزند. اسلش‌های اول، آخر و دوبل توی بخش صفحه حذف می‌شن، پس `org:acme#policies/` و `org:acme#policies` یه صفحه‌ان. مسیر‌ها وقتی استفاده بشن حل می‌شن. صفحه‌ی جابه‌جاشده فقط به مسیر جدیدش جواب می‌ده.
+
+اسمی که با بیش از یه صفحه‌ی خواندنی مچ بشه با ref کاندید‌ها رد می‌شه:
+
+```text
+Knowledge page name "Chargeback Playbook" is ambiguous; use one of these refs: team:acme:billing#chargeback-playbook, team:acme:support#chargeback-playbook.
+```
+
+نتیجه‌های ابزار هر صفحه رو با `ref` نام می‌برن، و هرکدوم از این آرگومان‌ها اون رو قبول می‌کنه:
+
+- آدرس scope، برای صفحه‌ی یه scope.
+- مسیر کامل، برای صفحه‌ای که توی هر لول `key` داره، مثل `docs:acme#guides/observability/logging`.
+- در غیر این صورت، ID صفحه.
+
+خوندن صفحه‌ای که نیست، تا سه مچ نزدیک رو با `ref` لیست می‌کنه.
+
+## `knowledge_search`
+
+صفحه‌ها، نوت‌ها و آیتم‌های sequenceای رو می‌گرده که run می‌تونه بخونه. sequence صفحه‌ایه که آیتم‌های مرتب نگه می‌داره: تاریخ‌دار‌ها، مثل پیام‌های یه کانال Slack، یا ترتیب‌دار‌ها، مثل گام‌های یه runbook. صفحه‌های فرزندِ یه sequence هم آیتمن.
+
+کوئری به کلمه‌ها شکسته می‌شه و علامت نقل‌قول نادیده گرفته می‌شه. هر کلمه بدون حساسیت به بزرگی‌ـ‌کوچکی، به‌صورت بخشی از هر کلمه مچ می‌شه، پس `refund` با `refunds` مچ می‌شه. صفحه وقتی مچ می‌شه که اسم، توضیح یا بدنه‌اش دست‌کم یه کلمه رو داشته باشه. نوت وقتی مچ می‌شه که متن خودش یکی از کلمه‌ها رو داشته باشه. جستجو از ۱۶ کلمه‌ی متمایز اول استفاده می‌کنه. کلمه‌ای بلندتر از ۱۲۸ کاراکتر، جستجو رو با `KnowledgeInvalidSearchError` فیل می‌کنه، به‌جای اینکه حذف یا بریده بشه.
+
+ناهیه‌های keyword با این ترتیب رتبه‌بندی می‌شن:
+
+1. صفحه‌هایی که اسمشون کل کوئری رو داره.
+2. بقیه‌ی صفحه‌ها و نوت‌ها با هم، توی یه لیست. هر کلمه‌ی کوئری هرچی صفحه‌ها و نوت‌های خواندنی کمتری داشته باشنش، بیشتر حساب می‌شه. امتیاز نتیجه جمع شمارش کلمه‌هایی‌ـه که داره. پس دو تا کلمه‌ی رایج می‌تونن از یه کلمه‌ی کمیاب جلو بزنن. برابری‌ها می‌رن سراغ: کلمه‌های کوئری مچ‌شده‌ی بیشتر، بعد جای کلمه‌ها (اسم روی توضیح، توضیح روی بدنه؛ نوت بدنه حساب می‌شه)، بعد تازه‌آپدیت‌شده‌ترین، بعد اول صفحه‌ها بعد نوت‌ها، بعد ID.
+
+چک دسترسی و فیلتر `scope` قبل از رتبه‌بندی نتیجه‌ها رو فیلتر می‌کنن. `limit` بعدش اعمال می‌شه. با `vector` و `embedder` روی نمونه‌ی Knowledge، نتیجه‌های keyword و معنایی بر اساس رتبه ادغام می‌شن، پس این ترتیب دیگه برقرار نیست.
+
+آیتم‌های sequence با keyword مچ می‌شن، و وقتی نمونه‌ی Knowledge `vector` و `embedder` داره، با معنا هم. با keyword، آیتم وقتی مچ می‌شه که عنوان، بدنه، عنوان یه لینک یا یه پراپرتی متنی‌اش دست‌کم یه کلمه داشته باشه. آیتم صفحه‌ی فرزند بر اساس اسم صفحه مچ می‌شه. آیتم‌ها بر اساس تعداد کلمه‌های داخلشون رتبه می‌گیرن، بعد تازه‌ترین اول (یا بر اساس position، توی sequence مرتب‌شده با position)، و با رتبه به نتیجه‌های صفحه و نوت می‌پیوندن. با `in` یا `since` یا `until` یا `types` یا `untyped`، جستجو فقط آیتم برمی‌گردونه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `query` | `string` | کلمه‌هایی که دنبالی. مچ keyword دست‌کم یکیشون رو داره، بدون حساسیت به بزرگی‌ـ‌کوچکی؛ مچ معنایی ممکنه هیچ‌کدوم رو نداشته باشه. کوئری خالی هیچی برنمی‌گردونه. |
+| `scope` | `string[]` (اختیاری) | فقط صفحه‌های این آدرس‌های scope رو بگرد. |
+| `limit` | `number` (اختیاری، پیش‌فرض `10`) | حداکثر نتیجه، ۱ تا ۵۰. |
+| `in` | `string` (اختیاری) | فقط آیتم‌های این صفحه‌ی sequence. |
+| `since` | `string` (اختیاری) | فقط آیتم‌هایی که موقعشون در این date-time ایزوی ISO 8601 با زون یا بعدشه. |
+| `until` | `string` (اختیاری) | فقط آیتم‌هایی قبل از این date-time. |
+| `types` | `string[]` (اختیاری) | فقط آیتم‌های این تایپ‌ها، مثل `["deploy"]`. با `untyped`، آیتم‌های بدون تایپ هم. |
+| `untyped` | `boolean` (اختیاری) | فقط آیتم‌های بدون تایپ. |
+
+برمی‌گردونه `{ results }`، هرکدوم `{ type: 'page', page }` یا `{ type: 'note', page, note }` یا `{ type: 'item', page, item }`. آیتم `{ ref, externalId, occurredAt?, position?, editedAt?, deleted?, type?, title?, page?, body?, links?, properties? }`ـه: فیلدهایی که نداره حذف می‌شن و `page`، ref صفحه‌ی فرزندی‌ـه که نشونش می‌ده. `page` خود نتیجه sequence‌اشه. `page` نتیجه‌ی صفحه می‌تونه مچ‌های بدنه هم داشته باشه: `snippet` حدود ۶۰ توکن دور کلمه‌های مچ‌شده، نمی‌شمره `…`ای رو که جای بریدگی بدنه می‌ذاره؛ `line`ای که snippet روش مرکز شده، با شماره‌گذاری `knowledge_read`؛ و `matchingLines`، چند خط کلمه‌ی مچ‌شده دارن. هر خط snippet شماره خطش رو داره، مثل `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`)، و خط بریده در هر دو سر شماره و `…` رو نگه می‌داره. وقتی نزدیک‌ترین heading مارک‌داون بالای snippet توش نیست، snippet با اون خط heading و شمارش شروع می‌شه (`6│## Expenses`)، بعد excerpt. مچینگ مال خود جستجوه (علامت نقل‌قول حذف‌شده، بدون حساسیت به بزرگی‌ـ‌کوچکی)، پس این فیلد‌ها فقط وقتی میان که بدنه دست‌کم یه کلمه داشته باشه، و وقتی فقط اسم یا توضیح مچ شده باشه حذف می‌شن. وقتی هر نتیجه‌ی صفحه‌ای اون‌ها رو داره، `more` می‌گه چطوری از `line` با `knowledge_read` (`from`) ادامه بدی یا همه‌ی مچ‌ها رو ببینی (`match`). snippetها فقط برای صفحه‌های خواندنیِ run ساخته می‌شن.
+
+این جستجو‌ها هم `more` برمی‌گردونن:
+
+- جستجویی که هیچی پیدا نمی‌کنه، کلیدواژه‌های متفاوت یا `knowledge_list` پیشنهاد می‌ده:
+
+  ```text
+  results: no page or note contains any word of "enterprise pricing tiers". Search again with different key words, or browse with knowledge_list.
+  ```
+
+- جستجویی که `limit` رو پر کنه، می‌گه چند نتیجه نشون داده شده، و وقتی هیچ‌کدوم نمی‌خوره، کوئری رو باریک کنی یا `limit` رو (تا ۵۰) بالا ببری.
+
+`scope` فقط آدرس scope می‌گیره. ref صفحه‌ای مثل `docs:acme#billing` با اشاره به `knowledge_list` رد می‌شه.
+
+## `knowledge_list`
+
+درخت صفحه‌ها رو زیر یه نقطه‌ی شروع لیست می‌کنه، تا ایجنت قبل از جستجو یا خوندن ببینه scope یا بخش چطوری سازماندهی شده. بدون `from`، هر scopeی که run داره لیست می‌شه. هر ورودی وقتی نقش داره `role` داره، و `can` می‌گه run اونجا چی می‌تونه بکنه: `write` یا `read` یا `none`. scopeهایی که هنوز هیچ صفحه‌ی خواندنی ندارن هم لیست می‌شن با `empty: true`. scope نگه‌داشته‌ای که run نمی‌تونه بخونه فقط آدرسش رو نشون می‌ده، نه اسم یا توضیح ذخیره‌شده‌اش رو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `from` | `string` (اختیاری) | کجا شروع کنه: ارجاع صفحه. |
+| `depth` | `number` (اختیاری، پیش‌فرض `1`) | چند لول زیر `from` لیست بشه، ۱ تا ۳. |
+| `limit` | `number` (اختیاری، پیش‌فرض `50`) | حداکثر ورودی، ۱ تا ۱۰۰. |
+| `descriptions` | `boolean` (اختیاری، پیش‌فرض `false`) | توضیح هر صفحه رو به ورودی‌اش اضافه می‌کنه. |
+| `cursor` | `string` (اختیاری) | `nextCursor` نتیجه‌ی قبلی، یا cursorای که `more` می‌ده. همون `from` رو پاس بده. cursor، `depth` و `limit` نتیجه‌ای که ازش اومده رو نگه می‌داره. |
+
+برمی‌گردونه `{ from?, entries, nextCursor?, more? }`. `from` برابر `{ ref, name }`ـه. هر ورودی `{ ref, name, depth, children, scope? }`ـه، به‌علاوه‌ی `description` وقتی `descriptions` برابر `true` باشه: `depth` برای فرزند‌های نقطه‌ی شروع ۱‌ـه، `children` صفحه‌های فرزند خواندنی رو می‌شمره (و scopeهای فرزند، برای یه scope)، و `scope` برای یه scope برابر `true`‌ـه. ورودی‌های scopeهای نگه‌داشته‌شده همچنین `role?` و `can?` (`write`، `read` یا `none`) و `empty?` دارن. ورودی `empty: true` صفحه‌ای نداره که run بتونه بخونه، و `name` آن آدرس scope‌ـه.
+
+نتیجه یا در `limit` ورودی متوقف می‌شه یا در سقف خوندن (پیش‌فرض حدود ۱۰۰۰ توکن ورودی)، هرکدوم زودتر بیاد، و همیشه دست‌کم یه ورودی داره. وقتی زود متوقف بشه، `more` می‌گه چند ورودی جا مونده و cursor ادامه‌دهنده رو می‌ده.
+
+## `knowledge_read`
+
+یه صفحه رو می‌خونه: بدنه، نوت‌ها، صفحه‌های فرزند، و نوت‌های صفحه‌های دیگه که بهش اشاره می‌کنن. آدرس scope، صفحه‌ی اون scope رو می‌خونه، که صفحه‌ها و scopeهای فرزندش رو لیست می‌کنه. بدون `page`، برمی‌گردونه `{ scopes }`: هر scopeی که run داره، شامل scopeهای قبل از وجود هر صفحه. هر scope `{ address, name, description?, role?, can, empty? }`ـه. `role` وقتی هست که run یکی داشته باشه. `can` می‌گه run اونجا چی می‌تونه بکنه: `write` یا `read` یا `none`. scopeای بدون صفحه‌ی خواندنی `empty: true` داره و `name` آن آدرس scope‌ـه. scope نگه‌داشته‌ی ناخواندنی فقط آدرس نشون می‌ده.
+
+صفحه‌ی sequence همچنین ۲۰ آیتم اولش رو به‌صورت `sequence: { orderBy, itemSchema, items, nextCursor? }` برمی‌گردونه: وقتی آیتم‌ها تاریخ‌دارن تازه‌ترین اول، وگرنه بر اساس position. `sequence` رو پاس بده تا به‌جای صفحه بیشترشون رو بخونی. `itemSchema` برای آیتم‌های آزاد `null`‌ـه، یا `{ name, resolved, schemaMissing, schemaUnavailable? }`: اسکیمای پراپرتی‌ای که sequence نام می‌بره، اول از کانفیگ `propertySchemas` روی Knowledge حل‌شده، بعد از اسکیما‌های اعلام‌شده‌ی store. `schemaMissing: true` یعنی هیچ‌کدوم نداره. `schemaUnavailable: true` یعنی بررسی فیل شده، پس خوندن نمی‌تونه بگه. توی هر دو حالت آیتم‌ها خونده می‌شن، ولی append و ویرایش رد می‌شه. حذف‌های مجاز هنوز کار می‌کنن. صفحه‌ی بعدی آیتم‌ها (با `cursor`) `items` و `orderBy` برمی‌گردونه، به‌علاوه‌ی `nextCursor` وقتی آیتم بیشتری هست، بدون `itemSchema`. هر آیتم `ref` و `version` خودش رو داره. اون version رو پاس بده تا ویرایش یا حذفش کنی. ref آیتم، `<page ref>@<item id>`، اون یه آیتم رو به‌صورت `{ page, item }` می‌خونه. آیتم حذف‌شده با `deleted: true` و بدون محتوا خونده می‌شه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `page` | `string` (اختیاری) | ارجاع صفحه. |
+| `outline` | `boolean` (اختیاری) | به‌جای بدنه، headingهای بدنه رو برمی‌گردونه، هرکدوم با لول، خط و اندازه‌ی توکنی. |
+| `section` | `string` (اختیاری) | فقط بخش زیر این heading، با زیربخش‌ها، به‌صورت خط‌های شماره‌دار با `range` خودش. بخشی یکتای عنوان کار می‌کنه. |
+| `match` | `string \| string[]` (اختیاری) | فقط خط‌هایی که این ترم، یا هرکدوم از این ترم‌ها (تا ۱۰ تا)، بدون حساسیت به بزرگی‌ـ‌کوچکی دارن، با خط‌های `context` دور هرکدوم، مثل `grep -C`. |
+| `context` | `number` (اختیاری، پیش‌فرض `2`) | با `match`: خط‌های نشون‌داده‌شده قبل و بعد هر خط مچ‌شده، ۰ تا ۲۰. |
+| `from` | `{ line: number; col?: number }` (اختیاری) | کجا شروع به خوندن کنه: توی `section` منتخب، وگرنه توی بدنه. با `match`، کجا ادامه‌ی مچینگ بده. `more` وقتی نتیجه کوتاه شده باشه اون رو می‌ده. `col` (مبنای صفر) فقط توی خطی میاد که برای یه خوندن خیلی بلنده. |
+| `notes` | `boolean` (اختیاری) | فقط نوت‌های صفحه رو برمی‌گردونه، هرچقدر بلند، بدون بدنه. |
+| `mentionedIn` | `boolean` (اختیاری) | فقط نوت‌های صفحه‌های دیگه که به این صفحه اشاره می‌کنن رو برمی‌گردونه، بدون بدنه. |
+| `cursor` | `string` (اختیاری) | `nextCursor` نتیجه‌ی قبلی. فقط نوت‌های بعدی رو برمی‌گردونه. |
+| `mentionedInCursor` | `string` (اختیاری) | `mentionedInCursor` نتیجه‌ی قبلی. فقط نوت‌های بعدیِ اشاره‌کننده رو برمی‌گردونه. |
+| `limit` | `number` (اختیاری، پیش‌فرض `10`) | حداکثر نوت‌ها، صفحه‌های فرزند و نوت‌های اشاره‌کننده، ۱ تا ۵۰. |
+| `sequence` | `{ since?: string; until?: string; order?: "desc" \| "asc"; types?: string[]; untyped?: boolean; cursor?: string; limit?: number }` (اختیاری) | به‌جای صفحه، آیتم‌های صفحه‌ی sequence رو بخون. `since` و `until` date-timeهای ISO 8601‌ان، روی sequence مرتب‌شده با position رد می‌شن؛ `order` برابر `desc` یا `asc`‌ـه، پیش‌فرض `desc` (تازه‌ترین اول) روی sequence تاریخ‌دار و `asc` (اول‌ترین اول) روی مرتب‌شده با position؛ `types` و `untyped` فقط آیتم‌های اون تایپ‌ها یا بدون تایپ رو نگه می‌دارن؛ `cursor` برابر `nextCursor` خوندن قبلی‌ـه، با بقیه‌ی آرگومان‌های یکسان؛ `limit` یک تا ۱۰۰، پیش‌فرض ۲۰. نمی‌تونه با `outline` یا `section` یا `match` یا `from` یا `notes` یا `mentionedIn` ترکیب بشه. |
+
+خوندن کامل برمی‌گردونه `{ page, notes, children, childScopes?, mentionedIn, nextCursor?, mentionedInCursor?, more? }`، با بدنه روی `page`. هرچی کوتاه شده توی `more` لیست شده، با راه گرفتن بقیه:
+
+- **بدنه.** بدنه‌ای که توی سقف خوندن جا بشه (پیش‌فرض ۱۰۰۰ توکن مگر [`tools.read.maxTokens`](/mastra/reference/knowledge/knowledge-class#constructor-options) ست کنه) به‌صورت `page.body` برمی‌گرده. بدنه‌ی بلندتر به‌صورت `page.lines`، شماره‌دار (`12│text`)، با `page.range` (خط‌های پوشش‌داده‌شده) و `page.lineCount` برمی‌گرده. `more` می‌گه از کجا ادامه بدی، مثل `body: showing lines 1–40 of 412. Read on with from: {"line":41}.`
+- **اولین خوندن صفحه‌ی بلند.** خوندن ساده (بدون `section` یا `from`) بدنه‌ای با heading، کل صفحه رو یه‌نگاه نشون می‌ده: `page.lines` همه‌ی headingها با شماره خط و خط‌های اولی زیرشون رو داره، تقسیم‌شده توی سقف خوندن، با `⋯ lines a–b` جایی که خط‌ها جا موندن و `…` جایی که خط کوتاه شده. `page.lineCount` داره ولی `page.range` نداره، پس نمی‌شه برگردوندش: اول یه `section` یا از یه خط بخون، و با `range`ای که اون خوندن برمی‌گردونه ویرایش کن. بدنه‌ی بدون heading، یا با headingهای بیشتر از جا‌شدنی توی سقف، به‌صورت خط‌های اولش با `page.range` برمی‌گرده، به‌علاوه‌ی `page.outline` headingهایی که بهشون نرسیده (تا حدود ۵۰۰ توکن).
+- **نوت‌ها و اشاره‌ها.** خوندن کامل تا `limit` نوت و تا `limit` نوت اشاره‌کننده واکشی می‌کنه. هر لیست تا وقتی اون نوت‌های واکشی‌شده زیر ۱۰۰۰ توکن بمونن میاد. لیست بلندتر با `notesLeftOut` یا `mentionedInLeftOut` (تعداد نوت‌های واکشی‌شده) جایگزین می‌شه و `more` می‌گه با `notes: true` یا `mentionedIn: true` بخونش. وقتی نوت‌ها بیشتر از `limit`ن، هم اون عدد و هم تخمین توکن توی `more` فقط نوت‌های واکشی‌شده رو پوشش می‌ده، پس لیست بزرگ‌تره.
+- **صفحه‌ها و scopeهای فرزند.** بعد از `limit`، `more` می‌گه با `knowledge_list` لیستشون کن.
+
+`range` برابر `{ start: { line, col? }, end: { line, col? } }`ـه. خط‌ها از ۱ شروع می‌شن. خوندن `col` رو فقط وقتی می‌ده که خط برای یه خوندن خیلی بلند باشه. مبناش صفره و `col` انتهایی انحصاریه. یه range رو به `knowledge_page` پاس بده تا اون خط‌ها رو جایگزین کنه.
+
+`match` برمی‌گردونه `matches`، هرکدوم `{ range, lines }`. وقتی مچ‌ها از سقف خوندن رد بشن (پیش‌فرض ۱۰۰۰ توکن)، `more` خط ادامه رو می‌ده، مثل `match: stopped at about 1,000 tokens; more matches from line 120. Read again with the same match and from: {"line":120}.`
+
+`outline` و `section` و `match` و `from` فقط اون بخش بدنه رو برمی‌گردونن، بدون نوت، صفحه‌ی فرزند یا اشاره. حداکثر یکیشون از `outline` و `section` و `match` رو پاس بده. `notes` و `mentionedIn` و هر دو cursor فقط اون نوت‌ها رو برمی‌گردونن، بدون بدنه، و نمی‌تونن با آپشن‌های بدن ترکیب بشن:
+
+```text
+knowledge_read: read notes or mentionedIn on their own, without outline, section, match or from.
+```
+
+## `knowledge_activity`
+
+تغییرات Knowledge توی یه بازه رو لیست می‌کنه، پیش‌فرض تازه‌ترین اول، تا ایجنت بتونه به سؤال‌هایی مثل «از Q3 چی عوض شده؟» جواب بده. ساخت، ویرایش، جابه‌جایی، ادغام و حذف صفحه‌ها، و نوت‌های اضافه‌شده، restamp‌شده، حذف‌شده یا برگردونده‌شده رو پوشش می‌ده. فقط تغییرات صفحه‌ها و نوت‌هایی رو نشون می‌ده که run الان می‌تونه بخونه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `since` | `string` (اختیاری) | تغییرات از این زمان به بعد: تاریخی مثل `2026-07-01` (نیمه‌شب UTC)، یا date-time با زون مثل `2026-07-01T09:30:00Z` یا `2026-07-01T09:30:00+02:00`. date-time بدون زون یا تاریخ ناموجود رد می‌شه. `since` یا `until` یا هر دو رو بده. |
+| `until` | `string` (اختیاری) | تغییرات قبل از این زمان، با همون فرمت‌ها. |
+| `from` | `string` (اختیاری) | فقط تغییرات این صفحه، یا صفحه‌های این scope: ارجاع صفحه. |
+| `order` | `'newest' \| 'oldest'` (اختیاری، پیش‌فرض `'newest'`) | `newest` تازه‌ترین‌ها رو اول لیست می‌کنه. `oldest` با ترتیب فید لیست می‌کنه، جایی که هیچ تغییری پشت cursor نگه‌داشته‌شده نمی‌افته، برای ایجنتی که تغییرات رو از جایی که دفعه‌ی قبل وایساد طی می‌کنه. |
+| `limit` | `number` (اختیاری، پیش‌فرض `25`) | حداکثر تغییرات، ۱ تا ۱۰۰. |
+| `cursor` | `string` (اختیاری) | `cursor` نتیجه‌ی قبلی. همون `since` و `until` و `from` و `order` رو پاس بده؛ cursor از بقیه رد می‌شه. |
+
+برمی‌گردونه `{ from?, changes, more?, cursor? }`. هر تغییر `{ at, action, page, author, note? }`ـه:
+
+- `page` برابر `{ ref, name }` با اسم جاری صفحه‌ست، به‌علاوه‌ی `deleted: true` وقتی از اون موقع حذف شده باشه.
+- `note`، روی تغییر نوت، برابر `{ ref, text, current: true }` با متن **جاری** نوت‌ـه، نه متنش وقتی تغییر اتفاق افتاده. نوتی که از اون موقع حذف شده `{ ref, removed: true }` نشون می‌ده و متنی نداره.
+
+تغییر صفحه یا نوتی که run دیگه نمی‌تونه بخونه جا می‌مونه. نتیجه در `limit` تغییر، در سقف خوندن، یا بعد از اسکن هشت بچ، هرکدوم زودتر بیاد متوقف می‌شه. سقف خوندن هیچ‌وقت اولین تغییر خواندنی توی اون بچ‌ها رو حذف نمی‌کنه. وقتی زود متوقف بشه، `more` برابر `true`ـه و `cursor` بعد آخرین تغییر مصرف‌شده ادامه می‌ده، شامل تغییرات جا‌مونده به‌خاطر ناخواندنی‌شدن. نتیجه می‌تونه تغییری نداشته باشه و هنوز `more: true` داشته باشه وقتی به سقف اسکن برسه. با cursorاش ادامه بده تا تغییرات بعدی رو بخونی: قدیمی‌تر‌ها، یا تازه‌تر‌ها با `order: 'oldest'`. نوت تکی خیلی بزرگ برای سقف خوندن، کوتاه‌شده با `truncated: true` برمی‌گرده.
+
+این ابزار استوریج می‌خواد که اکتیویتی رو بر اساس تاریخ فیلتر کنه: استوریج این‌مموری، LibSQL و PostgreSQL. روی استوریج‌های دیگه رد می‌کنه به‌جای برگردوندن کل تاریخچه. `order: 'oldest'` هم همون استوریج‌ها رو می‌خواد.
+
+با `order: 'oldest'`، تغییرات با ترتیبی میان که هیچ‌کدوم نمی‌تونه پشت cursor نگه‌داشته‌شده‌ی ایجنت بیفته: تغییری که دیر کامیت شده یا از سروری با ساعت عقب اومده، هنوز بعدش میاد. اون ترتیب همیشه ترتیب اتفاق‌افتادن تغییرات نیست، و `since` و `until` هنوز بر اساس زمان ثبت تغییر فیلتر می‌کنن. روی PostgreSQL، تغییرات با ترتیب آی‌دی تراکنش میان (ترتیب اولین نوشتن تراکنش‌هاشون)، و تغییر تا وقتی تراکنش پیش ازش شروع‌شده روی سرور دیتابیس بازه، از نتیجه‌ها بیرونه. نتیجه همیشه `cursor` داره، حتی وقتی ایجنت رسیده باشه یا هنوز چیزی عوض نشده: نگهش دار و بعداً باهاش ادامه بده تا فقط تغییراتی که لیست نکرده رو بگیری. صفحه‌ای که به scope خواندنی جابه‌جا شده، یا نوتی که restamp یا به دید برگردونده شده، تغییرات قبلی‌اش رو هم باهاش میاره. اون تغییرات جاشون توی فید رو نگه می‌دارن، پس می‌تونن پشت cursor نگه‌داشته‌شده بیفتن و وقتی ایجنت باهاش ادامه می‌ده برگردونده نمی‌شن. خود جابه‌جایی، restamp یا برگردوندن، به‌صورت تغییر جدیدِ صفحه‌ای که عوض کرده میاد: توی خوندنی بدون `from`، یا با `from` روی اون صفحه یا scopeای که الان توشه، ولی نه با `from` روی صفحه‌ی دیگه. وقتی ایجنت اون رو دید، می‌تونه تغییرات قبلی اون صفحه رو تازه‌ترین اول با `from` بخونه. برای فولدر جابه‌جاشده، فقط صفحه‌ی جابه‌جاشده اون تغییر رو می‌گیره، نه صفحه‌های زیرش.
+
+## `knowledge_page`
+
+صفحه‌ها رو می‌سازه، ویرایش و جابه‌جا و ادغام و حذف می‌کنه. `scope` فقط مقصد رو نام می‌بره: scope خونه موقع ساخت، scope مقصد موقع move. ویرایش‌ها و ادغام‌ها `scope` نمی‌گیرن، و حذف نادیده‌اش می‌گیره. هر سه روی scope خود صفحه عمل می‌کنن.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `op` | `'write' \| 'move' \| 'merge' \| 'delete'` | `write` با `page` ویرایشش می‌کنه؛ بدون `page` می‌سازتش. |
+| `page` | `string` (اختیاری) | صفحه‌ای که ویرایش، جابه‌جا، ادغام یا حذف بشه. |
+| `scope` | `string` (اختیاری) | ساخت: scope خونه. move: scope مقصد. |
+| `parent` | `string` (اختیاری) | ساخت یا move: صفحه‌ی پدر توی اون scope؛ `ref`ـش رو از نتیجه‌ی Knowledge یا صفحه‌ی پین‌شده پاس بده. ID صفحه، آدرس scope (org:acme)، مسیر کلید (`<scope>#<key>/<child key>`، مثل policy:acme#policies/refund)، یا اسم دقیق صفحه. |
+| `into` | `string` (اختیاری) | ادغام: صفحه‌ای که می‌مونه. نوت‌های هر دو صفحه نگه داشته می‌شن. |
+| `key` | `string` (اختیاری) | ساخت: یه سگمنت مسیر، یکتا بین خواهر‌ها، بدون `/` و `#` و `%`. `parent` بقیه‌ی مسیر رو می‌ده. با مسیر توی `name`، فقط صفحه‌ی جدید رو کلید می‌زنه. |
+| `name` | `string` (اختیاری) | عنوان صفحه. موقع ساخت، مسیر مثل `a/b/c` صفحه رو تو‌در‌تو می‌کنه: عنوانش `c`ـه و زیر `a/b` می‌ره (زیر `parent` یا scope)، که صفحه‌هاش reuse یا خالی ساخته می‌شن؛ نتیجه اون‌هایی که ساخته رو توی `createdParents` لیست می‌کنه. |
+| `description` | `string` (اختیاری) | خلاصه‌ی کوتاه، حداکثر حدود ۱۰۰ توکن. رشته‌ی خالی پاکش می‌کنه. |
+| `body` | `string` (اختیاری) | خلاصه‌ی بلندفرم curated، به مارک‌داون. کل بدنه رو جایگزین می‌کنه، یا با `range` فقط اون خط‌ها رو. `body` خالی با `range` خط‌ها رو حذف می‌کنه. |
+| `range` | `{ start: { line: number; col?: number }; end: { line: number; col?: number } }` (اختیاری) | ویرایش: خط‌هایی که جایگزین بشن، از `range` یا ورودی `matches` یه `knowledge_read`، یا range کوچکتری توش. `expectedVersion` لازم داره. |
+| `expectedVersion` | `number` (اختیاری) | نسخه‌ای که خوندی. اگه صفحه از اون موقع عوض شده باشه، رایت رد می‌شه. |
+| `withChildren` | `boolean` (اختیاری) | حذف: هر صفحه زیر `page` رو هم حذف می‌کنه. `expectedPages` لازم داره. وقتی هرکدوم از اون صفحه‌ها توی کانفیگ اعلام شده باشن رد می‌شه. فقط با `tools: { write: { allowBulkEdits: true } }` ارائه می‌شه. |
+| `expectedPages` | `number` (اختیاری) | حذف با `withChildren`: چند صفحه انتظار داری حذف بشه، خود صفحه شامل، حداکثر ۱۰۰۰۰. شمارش دیگه هیچی حذف نمی‌کنه. فقط با `allowBulkEdits` ارائه می‌شه. |
+| `sequence` | `{ orderBy: 'timeline' \| 'position'; itemSchema?: string }` (اختیاری) | فقط ساخت: صفحه‌ی جدید رو sequence کن، برای آیتم‌هایی که با `knowledge_sequence` نوشته می‌شن. `timeline` آیتم‌ها رو بر اساس زمان وقوع، تازه‌ترین اول مرتب می‌کنه؛ `position` ترتیب ثابت نگه می‌داره. ترتیب بعداً نمی‌تونه عوض بشه. `itemSchema` اسکیمای پراپرتی نام می‌بره، از کانفیگ `propertySchemas` روی Knowledge یا اسکیما‌های store، که پراپرتی آیتم‌ها باید برآورده کنن؛ حذف‌شده یعنی پراپرتی‌ها آزادن. اسم ناشناخته کال رو بدون ساخت صفحه رد می‌کنه (صفحه‌های scope نگه‌داشته‌شده‌ی run ممکنه از قبل باشن، مثل هر رایت). روی هر عملیات به‌جز ساخت صفحه، و روی استوریج بدون sequence یا تراکنش رد می‌شه. |
+| `occurredAt` | `string \| null` (اختیاری) | فقط `write`: وقتی موضوع صفحه اتفاق افتاده، date-time ایزوی ISO 8601 با زون، مثل `2026-11-23T12:00:00Z`. زیر sequence `timeline` صفحه در این زمان مرتب می‌شه به‌جای زمان ساخت. زیر هر پدر دیگه نگه داشته و با خوندن‌ها برگردونده می‌شه ولی ترتیب رو عوض نمی‌کنه. `null` روی ویرایش پاکش می‌کنه و روی ساخت رد می‌شه. روی عملیات دیگه، روی صفحه‌های scope، و وقتی مقدار زون نداره رد می‌شه. ساختی که صفحه‌های پدر هم بسازه، فقط روی صفحه‌ی جدید ست می‌کنه. |
+
+`body` رایت بدون `range` وقتی رد می‌شه که بدنه‌ی ذخیره‌شده بلندتر از یه خوندنه باشه (سقف خوندن، پیش‌فرض ۱۰۰۰ توکن). `range` بدون `expectedVersion`، وقتی بعد از پایانش شروع می‌شه یا از آخر بدنه رد می‌شه، و وقتی بیشتر از چیزی رو پوشش می‌ده که یه خوندن از خط اولش نشون می‌ده رد می‌شه:
+
+```text
+Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't be a range a read gave you. Edit the body part by part: write each part back with the range its own read returned.
+```
+
+`body`ای که هنوز شماره‌خط‌های یه خوندن رو داره رد می‌شه: `This body still has the line numbers a knowledge_read put in front of each line ("12│"). Write the text without them.`
+
+`write` برمی‌گردونه `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. موقع ساخت، `name` با `/` مسیرِـه: `runbooks/deploy` صفحه‌ای با عنوان `deploy` زیر `runbooks` می‌سازه، زیر `parent` یا در ریشه‌ی scope. هر سگمنت trim می‌شه، پس `CI / CD` یعنی `CD` زیر `CI`. هر سگمنت قبلی مثل فولدر مسیر ایمپورتر کلید می‌خوره (`/` و `#` و `%` و `:` و `~` اسکیپ‌شده). صفحه‌ای که از قبل در اون مسیر کلید باشه reuse می‌شه، و گمشده با بدنه‌ی خالی ساخته می‌شه. `createdParents` پدرهایی رو لیست می‌کنه که این رایت ساخته، هرکدوم `{ id, name, ref }`، و حذف می‌شه وقتی هیچی نساخته. صفحه‌ی جدید `key` رو می‌گیره وقتی داده شده باشه، وگرنه کلید عنوانش رو. ساخت قبل از هر نوشتن رد می‌شه وقتی سگمنتی خالی یا blankـه (`a//b` یا `/a` یا `a/`)، کلید صفحه بلندتر از ۲۵۵ کاراکتره، `ref` برگشتی بلندتر از ۵۱۲ واحد UTF-16ـه که یه `[[link]]` می‌تونه برسه، صفحه بیش از ۱۰ لول زیر scopeش می‌شینه، `parent` یا یکی از پدرهاش کلید نداره، صفحه‌ای از قبل اون مسیر کلید رو داره، یا `key` یا `description` صفحه‌ی جدید رد بشه. روی استوریج‌های با تراکنش، پدر‌ها و صفحه توی یه تراکنش نوشته می‌شن: ساخت فیل‌شده هیچی نمی‌نویسه. روی استوریج‌های بدون تراکنش، خطای استوریج بعد از ساخت بعضی پدر‌ها اون‌ها رو جا می‌ذاره. scope نگه‌داشته‌شده (و پدر `belongsTo` نگه‌داشته‌شده‌اش) که ساخت برای اولین رایتش ساخته، هم جا می‌مونه، چون قبل از پدر‌ها ساخته شده. ساخت‌های هم‌زمان که به همون پدرِ گمشده نیاز دارن، یکیش رو به اشتراک می‌ذارن، و ساخت هم‌زمان همون صفحه به‌عنوان موجود رد می‌شه. عنوان موقع ساخت نمی‌تونه `/` داشته باشه: بعداً صفحه رو rename کن تا یکی بگیره. `unresolvedLinks` لینک‌های `[[links]]` بدنه‌ی ذخیره‌شده رو لیست می‌کنه (بعد از ویرایش `range`، کل بدنه، پس لینک توی code fence رد می‌شه) که به یه صفحه‌ی خواندنیِ run حل نمی‌شن. نامی که با چند صفحه‌ی خواندنی مچ بشه وقتی حل‌شده حساب می‌شه که دقیقاً یکیشون توی scope خود صفحه باشه، scopeای که لینک‌های ذخیره‌شده اول توش نگاه می‌کنن (صفحه‌های ناخواندنی شمرده نمی‌شن، پس این می‌تونه با لینک ذخیره‌شده فرق کنه). هر ورودی `{ ref, candidates?, incomplete? }`‌ـه: `candidates` ref صفحه‌های خواندنی رو داره که اسم مبهم باهاشون مچ می‌شه، به‌علاوه‌ی آدرس scope نگه‌داشته‌ای با اون اسم که هنوز ساخته نشده. صفحه‌ی گمشده و صفحه‌ی ناخواندنی یه‌جور به نظر می‌رسن. تا ۲۰ لینک متمایز چک می‌شه؛ `uncheckedLinks` بقیه رو می‌شمره و هر وقت چیزی چک‌نشده بمونه ست می‌شه، حتی اگه هر لینک چک‌شده حل شده باشه. `hint` می‌گه با refی لینک بده که نتیجه‌ی Knowledge یا صفحه‌ی پین‌شده نشون می‌ده. قبل از رایت، `[[key]]` لختی که run و ایندکس لینک به یه صفحه حلش نمی‌کنن، با کلید نزدیک صفحه سرچ می‌شه. سرچ اول پدر رو چک می‌کنه، بعد هر جد تا scope. توی هرکدوم مستقیم زیرش و یه لول پایین‌تر نگاه می‌کنه، و در اولین جدِ مچ‌دار متوقف می‌شه. فقط صفحه‌های خواندنیِ run رو می‌بینه. یه مچ به ref کاملش بازنویسی می‌شه و توی `rewrittenLinks` به‌صورت `{ ref, to }` لیست می‌شه. چند مچ لینک رو همون‌طورکه نوشته شده جا می‌ذاره و به‌صورت `candidates` برمی‌گرده. سرچ حداکثر ۲۰۰ lookup به هر رایت خرج می‌کنه. refی که نتونه تموم کنه با `incomplete: true` برمی‌گرده، و صفحه ممکنه هنوز باشه. این فیدبک بعد از کامیت رایت لوک‌آپ می‌شه، پس اگه lookup فیل بشه رایت هنوز موفق می‌شه و فیدبک حذف می‌شه.
+
+| عملیات | نقش لازم |
+| --- | --- |
+| ساخت (`write` بدون `page`) | `contributor` روی `scope` |
+| ویرایش (`write` با `page`) | `editor` روی scope صفحه |
+| move توی scope | `editor` روی scope صفحه |
+| move به scope دیگه | `owner` روی scope صفحه و روی `scope` |
+| ادغام | `owner` روی scope صفحه‌ی ادغام‌شونده؛ روی scope `into`، `editor` اگه همون scope‌ـه و `owner` اگه دیگه‌ست، چون فرزند‌های صفحه‌ی ادغام‌شده اونجا می‌رن |
+| حذف | `owner` روی scope صفحه |
+
+صفحه‌های تمپلیت، اعلام‌شده توی `pages` یه scope، می‌تونن ویرایش بشن، نوت بگیرن و توشون ادغام بشه، ولی نمی‌تونن move، ادغام‌شونده یا حذف بشن، هر نقشِ run هرچی باشه.
+
+اسم و توضیح `scope page` از کانفیگ میاد، پس `write` روی scope page فقط بدنه‌ش رو عوض می‌کنه. scope page رو نمی‌شه move، merge یا delete کرد.
+
+`delete` صفحه رو از خوندن‌ها، جستجو و پین‌ها حذف می‌کنه. وقتی صفحه صفحه‌ی فرزند داره، برای scope page و برای تمپلیت پیج رد می‌شه.
+
+با `tools: { write: { allowBulkEdits: true } }`، حذفی با `withChildren: true` و `expectedPages` صفحه و هر صفحه زیرش رو تا ۱۰۰۰۰ صفحه حذف می‌کنه و صفحه‌های حذف‌شده رو توی `deleted` برمی‌گردونه. بدون `withChildren`، ردشدن برای صفحه‌ی دارای فرزند، شمارش پاس‌داده‌شده رو می‌ده. شمارشی که دیگه مچ نمی‌کنه، صفحه‌ی تمپلیت یا scope زیر یکی از صفحه‌ها کل حذف رو رد می‌کنه. بدون `allowBulkEdits`، پاس‌دادن `withChildren` یا `expectedPages` رد می‌شه.
+
+خطا‌ها:
+
+```text
+Creating a page needs scope and name.
+Editing a page needs at least one of name, description or body.
+Editing a page takes no scope, parent or key; use op "move" to relocate it.
+Moving a page needs the destination scope.
+Merging needs into: the page that remains.
+"Escalation" has child pages; move or delete them first.
+"org:acme" is a scope page; scope pages can't be moved, merged or deleted.
+"org:acme" is a scope page; its name and description come from config, so only its body can be written.
+Knowledge page "org:acme#policies/escalation" not found.
+Knowledge page key "a/b" must not contain "/", "#" or "%"
+Knowledge page key "escalation" already exists under page aa8f6099-6111-4952-b9cb-04cb97eb2bb5. Keys are unique among siblings; pick another key or move one of the pages.
+"org:acme#policies/refund" is declared in config; change the scope's pages to move it.
+"org:acme#policies/refund" is declared in config; change the scope's pages to remove it.
+Editing a page needs editor on "team:acme:support"; this run has viewer there.
+Moving a page across scopes needs owner on "org:acme"; this run has editor there.
+Merging a page away needs owner on "team:acme:support"; this run has editor there.
+Merging a page across scopes needs owner on "team-public:acme:support"; this run has editor there.
+Deleting a page needs owner on "org:acme"; this run has editor there.
+Knowledge page description exceeds the 100 token limit; put long-form text in the page body
+Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
+```
+
+## `knowledge_sequence`
+
+روی صفحه‌ی sequence آیتم می‌نویسه: لاگ تاریخ‌دار، مثل deployها یا پیام‌های کانال، یا لیست مرتب، مثل گام‌های runbook. ایجنت فقط آیتم‌هایی رو ویرایش و حذف می‌کنه که خودش نوشته. owner scope همچنین می‌تونه آیتم عادی نویسنده‌ی دیگه رو حذف کنه. آیتم‌هایی که نماینده‌ی صفحه‌های فرزندن، با عملیات‌های صفحه‌ی `knowledge_page` عوض می‌شن، نه اینکه اینجا حذف بشن. آیتم‌هایی که ایمپورتر نوشته رو ایجنت‌ها نمی‌تونن ویرایش کنن. برای راهنمای sequenceها، ببین [Sequenceها](/mastra/knowledge/sequences).
+
+run باید agent ID داشته باشه: نویسنده‌ی آیتم رو نام می‌بره (`agent:<agentId>`) و بخشی از `externalId` آیتم‌ـه، که Knowledge خودش می‌سازه. مالکیت برای هر agent IDـه، نه هر resource یا thread. runهایی با همون agent ID می‌تونن آیتم‌های اون ایجنت رو بین contextهای resource و thread ویرایش و حذف کنن وقتی دسترسی scope لازم رو دارن. ابزار `externalId` یا `writtenBy` یا author نمی‌گیره، و کالی که یکی پاس بده رو رد می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `op` | `'append' \| 'edit' \| 'remove'` | چی کار کنه. |
+| `in` | `string` (اختیاری) | append: صفحه‌ی sequence، به‌صورت ارجاع صفحه. |
+| `item` | `string` (اختیاری) | edit یا remove: ref آیتم، `<page ref>@<item id>`، همون‌طورکه `knowledge_read` و `append` برمی‌گردونن. |
+| `version` | `number` (اختیاری) | edit یا remove: نسخه‌ای که آخرین بار خوندی. اگه آیتم از اون موقع عوض شده باشه کال رد می‌شه. |
+| `title` | `string` (اختیاری) | append یا edit: یه خط. |
+| `body` | `string` (اختیاری) | append یا edit: مارک‌داون. |
+| `links` | `{ url: string; title?: string }[]` (اختیاری) | append یا edit: تا ۱۰ لینک http(s). |
+| `properties` | `object` (اختیاری) | append یا edit: فیلد‌های ساخت‌یافته، اگه sequence اسکیما داره بر اساسش چک می‌شن. |
+| `type` | `string` (اختیاری) | append یا edit: نوع آیتم، مثل `deploy`. |
+| `occurredAt` | `string` (اختیاری) | append: وقتی اتفاق افتاده، date-time ایزوی ISO 8601 با زون، حداکثر یه دقیقه جلوتر از الان و یه روز عقب‌تر. روی timeline پیش‌فرضش الان‌ـه. edit زمان ذخیره‌شده رو نگه می‌داره. |
+| `position` | `string` (اختیاری) | append یا edit، لیست‌های مرتب: کلید position صریح. بدون `position` یا `after` یا `before`، append آیتم رو ته اضافه می‌کنه. |
+| `after` | `string` (اختیاری) | append یا edit، لیست‌های مرتب: بعد این ref آیتم بذار. |
+| `before` | `string` (اختیاری) | append یا edit، لیست‌های مرتب: قبل این ref آیتم بذار. |
+
+append نیاز به `in` داره. edit و remove نیاز به `item` و `version` دارن. آیتم دست‌کم یکی از `title` یا `body` یا `links` یا `properties` رو لازم داره. edit کل محتوای آیتم رو جایگزین می‌کنه، پس هر فیلدی که می‌خوای نگه داری رو پاس بده. append و edit برمی‌گردونن `{ item }`، با `ref` و `version` جدید آیتم. remove برمی‌گردونه `{ removed }`. هر رایت که آیتمی رو بسازه، عوض کنه یا حذف کنه، لیسنر‌های `Knowledge.onChange` رو با `{ kind: 'item', op, pageId, itemId }` خبر می‌کنه. `pageId` صفحه‌ی sequence‌ـه. اگه صفحه‌ی sequence موقع کال به scope دیگه move بشه یا حذف بشه، رایت آیتم رد می‌شه و هیچ آیتمی عوض نمی‌شه. append و edit همچنین اسکیمای آیتم عوض‌شده رو رد می‌کنن. edit و remove آیتمی که دیگه مال تو نیست رو رد می‌کنن، به‌جز اینکه owner scope، یا owner تایپ آیتم، هنوز می‌تونه آیتم نویسنده‌ی دیگه رو حذف کنه. ردشدن فقط رایت آیتم رو پوشش می‌ده: صفحه‌های scopeی که run موقع شروع ساخته، می‌مونن. ref برگشتی نام می‌بره کجای صفحه‌ی sequence وقتی رایت کامیت می‌شه. حداکثر یکیشون از `position` و `after` و `before` رو بده. آیتم حذف‌شده توی sequence به‌صورت حذف‌شده می‌مونه، بدون محتوا.
+
+| عملیات | نقش لازم |
+| --- | --- |
+| Append | `contributor` روی scope صفحه‌ی sequence |
+| ویرایش آیتم خودت | `contributor` روی scope صفحه‌ی sequence |
+| حذف آیتم خودت | `contributor` روی scope صفحه‌ی sequence |
+| حذف آیتم نویسنده‌ی دیگه (نه آیتم صفحه‌ی فرزند) | `owner` روی scope صفحه‌ی sequence، یا روی تایپ آیتم وقتی `itemTypeAccess` لیستش کرده |
+
+[`itemTypeAccess`](/mastra/reference/knowledge/scope-declarations#item-type-access-with-itemtypeaccess) یه scope می‌تونه برای تایپ آیتم قواعد دیگه ست کنه. برای آیتم تایپ لیست‌شده، قواعد تایپ جای قواعد scope توی جدول بالا رو می‌گیرن: نوشتنش نیاز به `contributor` روی تایپ داره، و حذف آیتم نویسنده‌ی دیگه نیاز به `owner` روی تایپ. پس viewer scopeای که owner تایپ باشه می‌تونه هر آیتم اون تایپ رو حذف کنه، و owner scopeای که توی تایپ مهرشده جا مونده نمی‌تونه. ویرایشی که تایپ آیتم رو عوض می‌کنه، نیاز به `contributor` روی هر دو تایپ ذخیره‌شده و جدید داره. مثلاً runی با `contributor` روی `note` و `viewer` روی `refund` نمی‌تونه نوتش رو به refund عوض کنه. run بدون نقش روی تایپ، اون آیتم‌ها رو نمی‌بینه. آیتمی که run نمی‌تونه ببینه، یا نمی‌تونه ویرایش یا حذف کنه چون نویسنده‌ی دیگه نوشته، به‌صورت پیدا‌نشده خونده می‌شه. runی که آیتم رو می‌بینه ولی کمتر از `contributor` روی تایپش داره، به‌جاش خطای نقش می‌گیره، مثل `Editing a "refund" item needs contributor on "refund" items in "org:acme"; this run has viewer there.` هر کال که آیتم رو عوض می‌کنه، یه رویداد `sequence-updated` روی صفحه‌ی sequence لاگ می‌کنه، که `knowledge_activity` برمی‌گردونه.
+
+خطا‌ها:
+
+```text
+knowledge_sequence needs the run's agent id: items belong to the agent that wrote them.
+Appending an item needs in: the sequence page.
+op "edit" needs item and version.
+Knowledge page "Plain" is not a sequence.
+knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.
+knowledge_sequence: this sequence's item schema "deploys" is no longer in Knowledge config, so its items can't be written until it is back.
+knowledge_sequence: this sequence's item schema changed while writing to it; read it again.
+A sequence item's "env" property is not one of its allowed values (type "deploy").
+Appending an item needs contributor on "org:acme"; this run has viewer there.
+```
+
+## `knowledge_note`
+
+نوت اضافه، restamp و حذف می‌کنه. نوت یه فکت ماندگار روی یه صفحه‌ـه. صفحه رو با `ref`ای لینک کن که نتیجه‌ی Knowledge یا صفحه‌ی پین‌شده نشون می‌ده، مثل `[[org:acme#policies/refund]]`. هیچ‌وقت آدرس scope از خودت نساز و مسیر لخت `[[a/b]]` ننویس. stamp scopeهاش می‌گن کی می‌تونه ببینتش: run نوت رو می‌خونه وقتی بتونه صفحه رو بخونه و دست‌کم یه stamp scope رو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `op` | `'add' \| 'restamp' \| 'remove'` | چی کار کنه. |
+| `page` | `string` (اختیاری) | add: صفحه. |
+| `note` | `string` (اختیاری) | restamp یا remove: ID نوت. |
+| `scope` | `string[]` (اختیاری) | add: آدرس‌های stamp scope؛ پیش‌فرض scope خود صفحه. برای خصوصی نگه‌داشتن نوت، scopeهای باریک‌تر پاس بده. restamp: آدرس‌های جدید stamp scope (الزامی). |
+| `text` | `string` (اختیاری) | add: نوت، حداکثر حدود ۲۵۰ توکن؛ مارک‌داون درون‌خطی اوکیه. |
+| `when` | `string` (اختیاری) | add: کی درست بوده یا مشاهده شده، به‌صورت date-time ایزوی ISO 8601 (`2026-10-29T14:30:00Z`) یا تاریخ ساده (`2026-10-29`). |
+
+`add` برمی‌گردونه `{ note, page, unresolvedLinks?, hint? }`. `unresolvedLinks` لینک‌های `[[links]]` متن رو لیست می‌کنه که به یه صفحه‌ی خواندنیِ run حل نمی‌شن، با همون فرم `{ ref, candidates? }`. اون لینک‌ها متن ساده می‌مونن. نوتی که متنش اسم مبهمی رو ذکر می‌کنه، حالا اضافه می‌شه با اسم گزارش‌شده اینجا، به‌جای ردشدن.
+
+| عملیات | نقش لازم |
+| --- | --- |
+| `add` | `contributor` روی scope صفحه و روی هر stamp scope |
+| `restamp` | `editor` روی scope صفحه، `contributor` روی هر stamp scope جدید |
+| `remove` | `editor` روی scope صفحه |
+
+حذف نوت و اضافه‌کردن دوباره‌اش، ID نوت جدید می‌سازه. خطا‌ها:
+
+```text
+Adding a note needs page and text.
+Restamping a note needs scope: the stamp scopes.
+Adding a note needs contributor on "team:acme:support"; this run has viewer there.
+Removing a note needs editor on "team:acme:support"; this run has viewer there.
+Knowledge note text exceeds the 250 token limit; split it into separate notes or put long-form text in the page body
+```
+
+## `knowledge_pin`
+
+صفحه‌ای، یا لیستی از صفحه‌های زیرش، رو توی کانتکست هر runی پین می‌کنه که یه scope از audienceها رو داره، هر turn، یا آن‌پینش می‌کنه. نیاز به Memory برای تحویل پین‌ها داره. ببین [کانتکست پین‌شده](/mastra/knowledge/pinned-context).
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `op` | `'pin' \| 'unpin'` | چی کار کنه. |
+| `page` | `string` | صفحه‌ای که پین یا آن‌پین بشه. |
+| `audience` | `string[]` | آدرس scopeهایی که runهاشون پین رو می‌گیرن. |
+| `kind` | `'page' \| 'list'` (اختیاری، پیش‌فرض `'page'`) | `page` صفحه رو پین می‌کنه. `list` لیست صفحه‌های زیرش رو پین می‌کنه. صفحه می‌تونه از هر نوع یه پین داشته باشه، جداگانه پین و آن‌پین‌شده. |
+| `depth` | `number` (اختیاری، پیش‌فرض `1`) | لول‌هایی که پین `list` زیر صفحه نشون می‌ده، ۱ تا ۳. پین‌کردن دوباره‌ی لیست، عمق جدیدش رو ست می‌کنه. فقط با `op: "pin"` و `kind: "list"`. |
+
+پین و آن‌پین نیاز به `editor` روی scope صفحه داره و، برای هر scope از audience، نگه‌داشتنش یا `editor` روی اون. صفحه‌ی پین‌شده فقط به runهایی می‌رسه که می‌تونن بخوننش، و لیست پین‌شده فقط صفحه‌های خواندنیِ run رو نشون می‌ده. پین‌کردن لیست، نسخه‌ی آداپتور استوریجی می‌خواد که نوع‌های پین رو ذخیره کنه. با آداپتور قدیمی، پین صفحه هنوز کار می‌کنه و پین لیست قبل از ذخیره‌ی هرچیزی رد می‌شه.
+
+```text
+Pinning a page needs editor on "policy:acme"; this run has viewer there.
+Pinning for "role:acme:sales" needs holding it or editor on it; this run has neither.
+Pin audience "project:x" does not match a declared scope type.
+```
+
+## هر عملیات چی لازم داره
+
+| عملیات | نقش | روی |
+| --- | --- | --- |
+| جستجو، خوندن، لیست، فعالیت | `viewer` | scope صفحه (و، برای تغییر نوت، stampهای نوت) |
+| ساخت صفحه | `contributor` | `scope` |
+| ویرایش صفحه | `editor` | scope صفحه |
+| move توی scope | `editor` | scope صفحه |
+| move به scope دیگه | `owner` | هر دو scope |
+| ادغام | `owner` | صفحه‌ای که می‌ره |
+| | `editor` | صفحه‌ای که می‌مونه، توی همون scope |
+| | `owner` | صفحه‌ای که می‌مونه، توی scope دیگه |
+| حذف صفحه | `owner` | scope صفحه |
+| اضافه‌کردن نوت | `contributor` | scope صفحه و هر stamp |
+| append، ویرایش یا حذف آیتم sequence خودت | `contributor` | scope صفحه‌ی sequence |
+| حذف آیتم sequence نویسنده‌ی دیگه (نه آیتم صفحه‌ی فرزند) | `owner` | scope صفحه‌ی sequence |
+| restamp، حذف نوت | `editor` | scope صفحه (و `contributor` روی هر stamp جدید) |
+| پین، آن‌پین صفحه یا لیست | `editor` | scope صفحه، به‌علاوه‌ی اختیار روی هر audience |
+
+کالی که در دسترسه ولی نقش قوی‌تر می‌خواد، نقش لازمش رو نام می‌بره:
+
+```text
+Adding a note needs contributor on "team:acme:support"; this run has viewer there.
+```
+
+## مرتبط
+
+- [ایجنت‌ها و ابزار‌ها](/mastra/knowledge/agents-and-tools)
+- [کلاس Knowledge](/mastra/reference/knowledge/knowledge-class)
+- [محدودیت‌ها](/mastra/reference/knowledge/limits)
+- [دستورالعمل ابزار‌ها](/mastra/reference/knowledge/tool-instructions)

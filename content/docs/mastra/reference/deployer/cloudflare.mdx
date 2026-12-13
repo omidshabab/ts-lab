@@ -1,0 +1,182 @@
+---
+title: دیپلوی روی Cloudflare — CloudflareDeployer
+description: CloudflareDeployer سرور Mastra رو باندل می‌کنه و یه فایل wrangler.jsonc طبق کانفیگ Cloudflare می‌سازه.
+packages:
+  - "@mastra/deployer-cloudflare"
+---
+
+`CloudflareDeployer` سرور Mastraـت رو باندل می‌کنه و یه فایل `wrangler.jsonc` طبق [کانفیگ wrangler](https://developers.cloudflare.com/workers/wrangler/configuration/) در Cloudflare می‌سازه. Cloudflare این رو به‌عنوان یه Cloudflare Worker دیپلوی می‌کنه.
+
+> **نکته:** برای پروژه‌های جدید، مسیر پیشنهادی راهنمای [Deploy to Cloudflare](/mastra/integrations/deploy/cloudflare)ـه. اون راهنما Mastra رو توی یه ورکر entry که خودت با آداپتر Hono و CLI ‏`cf` می‌نویسی اجرا می‌کنه.
+
+## نصب
+
+برای استفاده از `CloudflareDeployer`، پکیج `@mastra/deployer-cloudflare` رو نصب کن:
+
+```bash
+npm install @mastra/deployer-cloudflare@latest
+```
+
+از `zod` نسخهٔ 4.5.0 یا بالاتر استفاده کن، چون نسخه‌های قبلی دیرتر لود می‌شن و می‌تونن یه Worker رو از محدودیت startup time در Cloudflare رد کنن.
+
+## مثال استفاده
+
+`CloudflareDeployer` رو ایمپورت کن و به‌عنوان deployer توی کانفیگ Mastra ست کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+
+export const mastra = new Mastra({
+  deployer: new CloudflareDeployer({
+    name: 'your-project-name',
+    routes: [
+      {
+        pattern: 'example.com/*',
+        zone_name: 'example.com',
+        custom_domain: true,
+      },
+    ],
+    vars: {
+      NODE_ENV: 'production',
+    },
+    d1_databases: [
+      {
+        binding: 'DB',
+        database_name: 'my-database',
+        database_id: 'd1-database-id',
+        preview_database_id: 'your-preview-database-id',
+      },
+    ],
+    kv_namespaces: [
+      {
+        binding: 'CACHE',
+        id: 'kv-namespace-id',
+      },
+    ],
+  }),
+})
+```
+
+## آپشن‌های سازنده
+
+سازندهٔ `CloudflareDeployer` همون آپشن‌های کانفیگ `wrangler.jsonc` رو قبول می‌کنه. همهٔ آپشن‌ها رو توی [مستندات کانفیگ Wrangler](https://developers.cloudflare.com/workers/wrangler/configuration/) ببین.
+
+## سکرت‌ها
+
+متغیر‌های محیطی از فایل `.env`ـت توی `wrangler.jsonc` نوشته نمی‌شن. این کار جلوی commit‌شدن سکرت‌ها توی سورس کنترل رو می‌گیره.
+
+برای اینکه سکرت‌های `.env`ـت توی Cloudflare Worker در دسترس باشن، اون‌ها رو به‌عنوان [Cloudflare Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) آپلود کن:
+
+```bash
+npx wrangler secret bulk .env
+```
+
+از `vars` توی سازندهٔ `CloudflareDeployer` فقط برای مقدار‌های کانفیگ غیرحساس مثل `NODE_ENV` استفاده کن.
+
+## خروجی بیلد
+
+بعد از اجرای `mastra build`، دیپلایر یه فایل `wrangler.jsonc` طبق [کانفیگ wrangler](https://developers.cloudflare.com/workers/wrangler/configuration/) در Cloudflare می‌سازه. این فایل به فایل‌های داخل `.mastra/output` اشاره می‌کنه، پس قبل از دیپلوی با Wrangler باید `mastra build` رو اجرا کنی.
+
+## مینیفای و سورس مپ
+
+فایل `wrangler.jsonc` تولیدشده، `minify: true` رو ست می‌کنه. Wrangler موقع باندل‌کردن Worker برای دیپلوی، اون رو مینیفای می‌کنه که سایز آپلود رو تقریباً نصف می‌کنه. یه Worker سورس کدش رو توی حافظه نگه می‌داره، پس باندل کوچک‌تر فضای بیشتری از لیمیت حافظهٔ Worker برای ایجنت‌هات می‌ذاره.
+
+Wrangler موقع مینیفای، نام‌های فانکشن و کلاس رو نگه می‌داره — `keep_names` پیش‌فرضش `true`ـه — پس کدی که `constructor.name` یا `name` یه ارور رو می‌خونه کار می‌کنه. `keep_names` رو روشن نگه دار.
+
+Stack traceهای یه Worker مینیفای‌شده به موقعیت‌هایی توی فایل مینیفای‌شده اشاره می‌کنن. Wrangler 4.150 و بالاتر به‌صورت پیش‌فرض سورس مپ آپلود می‌کنن، اون‌هایی که نتونن resolve کنن رو skip می‌کنن، و Cloudflare ازشون استفاده می‌کنه تا stack trace استثنا‌های uncaught رو توی [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) و لاگ‌های real-time برگردونه به فایل‌هایی که `mastra build` توی `.mastra/output` نوشته. ارورهایی که Mastra می‌گیره و لاگ می‌کنه، مثل یه route handler فیل‌شده، به‌صورت پیام لاگ میان و مپ نمی‌شن. پراپرتی `stack` که کدت توی runtime می‌خونه هم مپ نمی‌شه. سورس مپ‌ها به‌حساب لیمیت سایز Worker نمی‌آن و روی startup time اثر نمی‌ذارن.
+
+نسخه‌های قدیمی‌تر Wrangler فقط وقتی `upload_source_maps: true` رو توی آپشن‌های دیپلایر ست کنی سورس مپ آپلود می‌کنن. با اون تنظیم، Wrangler اگه نتونه یه سورس مپ رو resolve کنه دیپلوی رو fail می‌کنه.
+
+برای اینکه stack traceها تا فایل‌های خودت توی `src/` برگردن، سورس مپ رو برای بیلد Mastra هم روشن کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+
+export const mastra = new Mastra({
+  bundler: {
+    sourcemap: true,
+  },
+  deployer: new CloudflareDeployer({
+    name: 'your-project-name',
+  }),
+})
+```
+
+برای خاموش‌کردن مینیفای یا آپلود سورس مپ، تنظیم رو به سازنده بده:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+
+export const mastra = new Mastra({
+  deployer: new CloudflareDeployer({
+    name: 'your-project-name',
+    minify: false,
+    upload_source_maps: false,
+  }),
+})
+```
+
+برای skip‌کردن مینیفای توی یه دیپلوی منفرد، `npx wrangler deploy --no-minify` رو اجرا کن.
+
+## اعتبارسنجی schema ابزار‌ها
+
+Cloudflare Workers موقع هندل‌کردن یه درخواست اجازهٔ code generation از رشته‌ها رو نمی‌دن، پس Ajv نمی‌تونه روی Workers اسکیما‌های JSON رو کامپایل کنه. روی Workers، Mastra اسکیما‌های ابزار که به‌صورت JSON Schema نوشته شدن و ورودی و خروجی ابزار‌های MCP رو با اینترپریتر `@cfworker/json-schema` اعتبارسنجی می‌کنه. `CloudflareDeployer` این رو برات ستاپ می‌کنه. اگه Worker رو خودت باندل می‌کنی، Wrangler، پلاگین Vite در Cloudflare و CLI ‏`cf` اینترپریتر رو از طریق شرط export ‏`workerd` انتخاب می‌کنن.
+
+Ajv روی Workers در دسترس نیست، پس دو آپشن مخصوص Ajv اونجا throw می‌کنن به‌جای اینکه چک‌هایی که خواستی رو skip کنن:
+
+- پاس‌دادن `ajvOptions` به `toStandardSchema()`، مثلاً برای اضافه‌کردن فرمت‌ها یا keywordهای کاستوم
+- صدا‌زدن `getAjv()` روی یه اسکیمای wrap‌شده
+
+اینترپریتر همون ورودی رو قبول و رد می‌کنه که Ajv می‌کنه، به‌جز توی سه مورد شناخته‌شده:
+
+- `0.3` رو به‌عنوان مضربی از `0.1` قبول می‌کنه
+- ‏`a@b` رو به‌عنوان `email` قبول می‌کنه
+- اسکیما‌هایی که `$schema`ـشون غیر از draft-07 یا 2020-12ـه رو اعتبارسنجی می‌کنه، مثل 2019-09 یا draft-04. بیرون از Workers، این اسکیما‌ها با ارور `no schema with key or ref` فیل می‌شن
+
+ابزار‌های AI SDK v4 که `parameters` رو به‌صورت JSON Schema ساده تعریف می‌کنن هنوز روی Workers فیل می‌شن ([#32132](https://github.com/mastra-ai/mastra/issues/32132)). برای این ابزار‌ها به‌جاش از `createTool()` استفاده کن.
+
+## بایندینگ‌های Cloudflare
+
+وقتی از دیپلایر Cloudflare استفاده می‌کنی، می‌تونی بایندینگ‌های runtime رو از `cloudflare:workers` توی فایل کانفیگ Mastra ایمپورت کنی. Mastra به‌صورت خودکار ایمپورت‌های runtime مبتنی‌بر پروتکل مثل `cloudflare:workers` رو موقع `mastra build` نگه می‌داره، بدون اینکه سعی کنه اون‌ها رو به‌عنوان وابستگی npm نصب کنه.
+
+```typescript title="src/mastra/index.ts"
+import { env } from 'cloudflare:workers'
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+
+export const mastra = new Mastra({
+  deployer: new CloudflareDeployer({
+    name: 'my-worker',
+    kv_namespaces: [{ binding: 'CACHE', id: 'your-kv-namespace-id' }],
+  }),
+  server: {
+    apiRoutes: [
+      registerApiRoute('/bindings', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async c => {
+          await env.CACHE.put('status', 'ok')
+          return c.json({ status: await env.CACHE.get('status') })
+        },
+      }),
+    ],
+  },
+})
+```
+
+> **نکته:** بایندینگ‌ها رو داخل `new Mastra({...})` اینلاین نگه دار. پلاگین Babel در Mastra، `new Mastra(...)` رو defer می‌کنه تا وقتی اجرا می‌شه که `env` در دسترس باشه. کد بیرون از اون کال موقع لود ماژول evaluate می‌شه، قبل از اینکه `env` پر بشه.
+
+```typescript
+// ✅ Works — binding is inside new Mastra(), so it's deferred
+export const mastra = new Mastra({
+  storage: new D1Store({ binding: env.DB }),
+})
+
+// ❌ Breaks — env.DB is undefined at module load
+const storage = new D1Store({ binding: env.DB })
+export const mastra = new Mastra({ storage })
+```

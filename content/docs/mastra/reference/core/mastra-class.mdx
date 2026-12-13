@@ -1,0 +1,139 @@
+---
+title: کلاس Mastra — Mastra class
+description: کلاس Mastra ارکستریتور مرکزی هر اپ Mastraست؛ ایجنت‌ها، ورک‌فلو‌ها، ذخیره‌سازی، لاگ و observability رو مدیریت می‌کنه.
+packages:
+  - "@mastra/core"
+  - "@mastra/libsql"
+  - "@mastra/loggers"
+---
+
+کلاس `Mastra` ارکستریتور مرکزی هر اپ Mastraست و ایجنت‌ها، ورک‌فلو‌ها، ذخیره‌سازی، لاگ، observability و بقیه رو مدیریت می‌کنه. معمولاً یه اینستنس منفرد از `Mastra` می‌سازی تا اپت رو هماهنگ کنه.
+
+`Mastra` registry سطح بالاست؛ جایی ایجنت‌ها، ورک‌فلو‌ها، ابزار‌ها و بقیهٔ کامپوننت‌هایی که باید توی کل اپ در دسترس باشن رو ثبت می‌کنی.
+
+## مثال استفاده
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PinoLogger } from '@mastra/loggers'
+import { LibSQLStore } from '@mastra/libsql'
+import { weatherWorkflow } from './workflows/weather-workflow'
+import { weatherAgent } from './agents/weather-agent'
+
+export const mastra = new Mastra({
+  workflows: { weatherWorkflow },
+  agents: { weatherAgent },
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: ':memory:',
+  }),
+  logger: new PinoLogger({
+    name: 'Mastra',
+    level: 'info',
+  }),
+})
+```
+
+وقتی رکورد‌های notification به‌تعویق‌افتاده و خلاصه‌های notification باید خودکار از طریق scheduler ورک‌فلو تحویل داده بشن، ارسال زمان‌بندی‌شدهٔ notification رو فعال کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  agents: { supportAgent },
+  storage,
+  notifications: {
+    dispatch: {
+      enabled: true,
+      cron: '*/1 * * * *',
+      batchSize: 100,
+    },
+  },
+})
+```
+
+`notifications.dispatch.enabled` اجازه می‌ده یه ورک‌فلوی dispatcher داخلی با cron پیش‌فرض `*/1 * * * *` اجرا بشه. dispatcher رکورد‌های notification آماده رو از storage می‌خونه، خلاصه‌ها رو برحسب `agentId`، `resourceId` و `threadId` گروه‌بندی می‌کنه و سیگنال‌ها رو از طریق runtime ترد ایجنت emit می‌کنه. این یه entrypoint روبه‌روی کاربر نیست. زمان‌بندی dispatch (و scheduler ورک‌فلویی که پشتبانیشه) تنبلانه موقع اولین notification به‌تعویق‌افتاده یا خلاصه‌شده فعال می‌شه؛ پس اپ‌هایی که هیچ‌وقت notification رو عقب نمی‌ندازن، اصلاً scheduler اجرا نمی‌کنن.
+
+## پارامتر‌های constructor
+
+برای جزئیات همهٔ آپشن‌های پیکربندی، [مرجع پیکربندی](/mastra/reference/configuration) رو ببین.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `agents` | `Record<string, Agent>` | اختیاری؛ اینستنس‌های ایجنت برای ثبت، با کلید اسم. پیش‌فرض `{}`. |
+| `tools` | `Record<string, ToolApi>` | اختیاری؛ اینستنس‌های ابزار برای ثبت. کلید‌ها کلید‌های ثبتن که [`getTool()`](/mastra/reference/core/getTool) استفاده‌شون می‌کنه و مقادیر اینستنس ابزارها‌ان. برای lookup با ID ذاتی از [`getToolById()`](/mastra/reference/core/getToolById) استفاده کن و برای خوندن registry از [`listTools()`](/mastra/reference/core/listTools). پیش‌فرض `{}`. |
+| `storage` | `MastraCompositeStore` | اختیاری؛ اینستنس موتور ذخیره‌سازی برای persist داده. |
+| `vectors` | `Record<string, MastraVector>` | اختیاری؛ اینستنس vector store برای جست‌وجوی معنایی و ابزار‌های مبتنی بر وکتور (مثل Pinecone، PgVector یا Qdrant). |
+| `logger` | `Logger` | اختیاری؛ اینستنس logger که با `new PinoLogger()` ساخته می‌شه. پیش‌فرض لاگر کنسول با سطح INFO. |
+| `loggerOptions` | `{ correlation?: boolean; export?: boolean }` | اختیاری؛ رفتار observability لاگر رو کنترل می‌کنه. `correlation`، `trace_id`/`span_id` رو موقع عملیات traced به خروجی لاگ نیتیو تزریق می‌کنه؛ `export` رکورد‌های لاگ رو به ذخیره‌سازی observability فوروارد می‌کنه. پیش‌فرض `{ correlation: true, export: true }`. |
+| `idGenerator` | `(context?: IdGeneratorContext) => string` | اختیاری؛ تابع سفارشی ساخت ID برای ایجنت‌ها، ورک‌فلو‌ها، memory و بقیهٔ کامپوننت‌ها. context اختیاری مثل `idType`، `source`، `entityId` و `threadId` می‌گیره تا فرمت‌های ID وابسته به context بسازه. |
+| `workflows` | `Record<string, Workflow>` | اختیاری؛ ورک‌فلو‌های ثبت‌شده، به‌صورت زوج کلید-مقدار با کلید اسم ورک‌فلو و مقدار اینستنسش. پیش‌فرض `{}`. |
+| `tts` | `Record<string, MastraVoice>` | اختیاری؛ providerهای text-to-speech برای سنتز صدا. |
+| `observability` | `ObservabilityEntrypoint` | اختیاری؛ پیکربندی observability برای tracing و مانیتورینگ. |
+| `environment` | `string` | اختیاری؛ اسم محیط deploy (مثلاً `production`، `staging`، `development`). وقتی ست بشه، خودکار به همهٔ سیگنال‌های observability چسبیده می‌شه تا بدون پاس دادن `tracingOptions.metadata.environment` توی هر call برحسب محیط فیلتر بشن. وقتی ست نشده، برای اجرا‌های `mastra dev` به `development` می‌رسه، بعد برمی‌گرده به `process.env.NODE_ENV`؛ اگه هیچ‌کدوم نباشن `undefined` می‌مونه. `tracingOptions.metadata.environment` به‌ازای هر call همیشه مقدمه. |
+| `deployer` | `IDeployer` | اختیاری؛ یه deployer برای مدیریت deployها، مثل `VercelDeployer` از `@mastra/deployer-vercel`. |
+| `server` | `ServerConfig` | اختیاری؛ پیکربندی سرور شامل port، host، timeout، routeهای API، middleware، تنظیمات CORS و آپشن‌های build برای Swagger UI، لاگ requestهای API و داک‌های OpenAPI. |
+| `mcpServers` | `Record<string, MCPServerBase>` | اختیاری؛ آبجکتی که کلیداش کلید‌های registry‌ان (برای `getMCPServer()`) و مقادیرش اینستنس‌های `MCPServer` یا کلاس‌هایی هستن که `MCPServerBase` رو extend می‌کنن. هر `MCPServer` باید property به اسم `id` داشته باشه. سرور‌ها رو می‌شه با کلید registry با `getMCPServer()` یا با ID ذاتیشون با `getMCPServerById()` گرفت. |
+| `bundler` | `BundlerConfig` | اختیاری؛ پیکربندی asset bundler با آپشن‌های externals، sourcemap، transpilePackages و dynamicPackages. پیش‌فرض `{ externals: [], sourcemap: false, transpilePackages: [], dynamicPackages: [] }`. |
+| `scorers` | `Record<string, Scorer>` | اختیاری؛ اسکورر‌ها برای ارزیابی پاسخ‌های ایجنت و خروجی‌های ورک‌فلو. ثبت، یه اسکورر رو با ID هم resolveپذیر می‌کنه، چیزی که برای persist اسکور‌هاش لازمه. ببین [persist اسکور](/mastra/evals#score-persistence). پیش‌فرض `{}`. |
+| `classifiers` | `Record<string, Classifier>` | اختیاری؛ classifierها برای ارزیابی تایپ‌دار با آپشن ثابت. classifierهای ثبت‌شده رو می‌شه با کلید یا ID گرفت. ببین [classifier](/mastra/reference/classifier/classifier). پیش‌فرض `{}`. |
+| `processors` | `Record<string, Processor>` | اختیاری؛ پردازنده‌های ورودی/خروجی برای تبدیل ورودی‌ها و خروجی‌های ایجنت. پیش‌فرض `{}`. |
+| `gateways` | `Record<string, MastraModelGateway>` | اختیاری؛ gatewayهای سفارشی مدل برای دسترسی به مدل‌های AI از طریق providerهای جایگزین یا deploy خصوصی. ساختار زوج کلید-مقدار با کلید registry (برای `getGateway()`) و مقدار اینستنس gateway. پیش‌فرض `{}`. |
+| `memory` | `Record<string, MastraMemory>` | اختیاری؛ اینستنس‌های memory برای ثبت، قابل ارجاع از ایجنت‌های ذخیره‌شده و قابل resolve موقع runtime. ساختار زوج کلید-مقدار با کلید registry و مقدار اینستنس memory. پیش‌فرض `{}`. |
+| `notifications` | `object` | اختیاری؛ پیکربندی runtime برای dispatch سیگنال‌های notification. زیرآپشن `dispatch` از نوع `NotificationDispatchConfig`ه و برای notificationهای به‌تعویق‌افتاده و خلاصه‌هاشون استفاده می‌شه؛ dispatch به‌صورت پیش‌فرض فعّاله. |
+| `notifications.dispatch.enabled` | `boolean` | اختیاری؛ پیش‌فرض `true`. `false` ست کن تا از dispatch زمان‌بندی‌شدهٔ خودکار notification opt out کنی. |
+| `notifications.dispatch.cron` | `string` | اختیاری؛ پیش‌فرض `` `*/1 * * * *` ``. زمان‌بندی cron ورک‌فلوی داخلی dispatcher. |
+| `notifications.dispatch.batchSize` | `number` | اختیاری؛ پیش‌فرض `100`. حداکثر رکورد notification آماده به پردازش توی هر اجرای dispatch. |
+| `versions` | `VersionOverrides` | اختیاری؛ overrideهای سراسری نسخه برای واگذاری زیر‌ایجنت. وقتی یه ایجنت supervisor به زیر‌ایجنت واگذار می‌کنه، این overrideها تعیین می‌کنن کدوم نسخهٔ ذخیره‌شدهٔ اون زیر‌ایجنت استفاده بشه، به‌جای پیش‌فرض تعریف‌شده با کد. نیاز داره پکیج editor ست شده باشه. جزئیات توی [نسخه‌بندی editor](/mastra/studio/editor#versioning). |
+| `versions.agents` | `Record<string, VersionSelector>` | اختیاری؛ نقشهٔ ID ایجنت به selector نسخه‌شون. هر selector می‌تونه یه نسخهٔ مشخص رو با ID یا وضعیت انتشار هدف بگیره. |
+| `versions.agents.versionId` | `string` | اختیاری؛ ID یه نسخهٔ مشخص برای استفاده. |
+| `versions.agents.status` | `'draft' \| 'published'` | اختیاری؛ آخرین نسخهٔ ایجنت با این وضعیت انتشار رو انتخاب کن. |
+| `durable` | `ExecutionEngineDefaults` | اختیاری؛ پیش‌فرض‌های ایجنت‌های نیتیو ثبت‌شده از طریق `agents` یا `addAgent()`. `executionEngine` رو `"default"` ست کن تا توی پروسهٔ فعلی با پشتیبانی checkpoint اجرا بشه، `"evented"` تا روی workerها اجرا بشه، یا `false` تا از حلقهٔ سادهٔ ایجنت استفاده بشه. تنظیمات ایجنت فیلدبه‌فیلد روی پیش‌فرض‌های Mastra مقدم‌ان. ببین [اجرای ایجنت نیتیو](/mastra/reference/agents/durable-agent#native-agent-execution) و [پیش‌فرض‌های stream قابل‌ازسرگیری](/mastra/agents/resumable-streams#defaults). |
+| `workers` | `MastraWorker[] \| false` | اختیاری؛ تنظیم کن کدوم [workerها](/mastra/deployment/workers) توی این اینستنس Mastra اجرا بشن. وقتی حذف بشه، Mastra بر اساس PubSub و پیکربندیت workerهای پیش‌فرض خودکار می‌سازه. `false` بده تا همهٔ پردازش رویداد غیرفعال بشه (وقتی workerهای standalone رو جدا اجرا می‌کنی مفیده). آرایهٔ `MastraWorker[]` بده تا worker سفارشی اضافه کنی؛ اونا با پیش‌فرض‌های خودکار merge می‌شن و worker سفارشی با همون `name` پیش‌فرض رو جایگزین می‌کنه. |
+| `backgroundTasks` | `BackgroundTaskManagerConfig` | اختیاری؛ اجرای [تسک‌های پس‌زمینه](/mastra/harness/background-tasks) برای ایجنت‌ها رو تنظیم کن. همهٔ آپشن‌ها توی [مرجع پیکربندی تسک‌های پس‌زمینه](/mastra/reference/configuration#backgroundtasks). |
+| `backgroundTasks.enabled` | `boolean` | اختیاری؛ پیش‌فرض `false`. dispatch تسک پس‌زمینه رو فعال کن. |
+| `backgroundTasks.globalConcurrency` | `number` | اختیاری؛ پیش‌فرض `10`. حداکثر تسک هم‌زمان روی همهٔ ایجنت‌ها. |
+| `backgroundTasks.perAgentConcurrency` | `number` | اختیاری؛ پیش‌فرض `5`. حداکثر تسک هم‌زمان به‌ازای هر ایجنت. |
+| `backgroundTasks.perOwnerConcurrency` | `Record<string, number>` | اختیاری؛ override به‌ازای هر owner روی `perAgentConcurrency`، با کلید `agentId`. ownerهای overrideشده باز هم توی `globalConcurrency` شمرده می‌شن. |
+| `backgroundTasks.backpressure` | `'queue' \| 'reject' \| 'fallback-sync'` | اختیاری؛ پیش‌فرض `'queue'`. رفتار وقتی سقف هم‌زمانی رسیده. |
+| `backgroundTasks.defaultTimeoutMs` | `number` | اختیاری؛ پیش‌فرض `300000`. timeout پیش‌فرض تسک برحسب میلی‌ثانیه. `0` یعنی بدون timeout. |
+| `backgroundTasks.defaultRetries` | `RetryConfig` | اختیاری؛ پیکربندی پیش‌فرض retry. |
+| `scheduler` | `object` | اختیاری؛ [worker زمان‌بند](/mastra/deployment/workers#scheduler-worker) رو برای triggerهای ورک‌فلوی cron-driven تنظیم کن. وقتی هر ورک‌فلویی `schedule` داشته باشه، وقتی ردیف‌های schedule از قبل توی storage باشن، یا وقتی schedule موقع runtime ساخته بشه، خودکار فعال می‌شه. اپ‌هایی که هیچ‌وقت چیزی رو زمان‌بندی نمی‌کنن، موقع boot یه چک `listSchedules()` می‌کنن و بعدش هیچ‌وقت polling نمی‌کنن. ببین [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows). |
+| `scheduler.enabled` | `boolean` | اختیاری؛ scheduler رو صریحاً فعال یا غیرفعال کن. |
+| `recovery` | `MastraRecoveryConfig` | اختیاری؛ رفتار بازیابی موقع boot برای اجرا‌های orphan ایجنت و ورک‌فلو. ببین [بازیابی از کرش](/mastra/harness/durable-agents#crash-recovery). پیش‌فرض `{ durableAgents: 'off', workflows: 'auto', workflowConcurrency: 5, workflowGraceMs: 2000, workflowScanIntervalMs: 60000 }`. |
+| `recovery.durableAgents` | `'auto' \| 'off'` | اختیاری؛ پیش‌فرض `'off'`. `'auto'` ست کن تا اجرا‌های `running` orphan‌ ایجنت‌های durable موقع boot سرور خودکار دوباره drive بشن. این سیاست پیش‌فرض persist اسنپ‌شات برای ایجنت‌های durable رو هم کنترل می‌کنه: checkpointهای `running` فقط وقتی نوشته می‌شن که `'auto'` ست شده باشه (یا ایجنت یه `shouldPersistSnapshot` سفارشی داشته باشه که `running` رو شامل بشه). بازیابی می‌تونه یه call ابزار قطع‌شده رو دوباره اجرا کنه و به‌جای پاسخ مدلی که ذخیره نشده بود، پاسخ تازه بخواد؛ پس ابزار‌ها باید idempotent باشن. ببین [امن کردن ابزار‌ها برای تکرار](/mastra/harness/durable-agents#make-tools-safe-to-repeat). |
+| `recovery.workflows` | `'auto' \| 'off'` | اختیاری؛ پیش‌فرض `'auto'`. `'off'` ست کن تا restart اجرا‌های فعال ورک‌فلو موقع boot سرور skip بشه و هیچ حلقهٔ بازیابی ورک‌فلویی اجرا نشه. ورک‌فلو‌های منفرد هم می‌تونن با `autoRestartActiveRuns: false` opt out کنن. |
+| `recovery.workflowConcurrency` | `number` | اختیاری؛ پیش‌فرض `5`. حداکثر تعداد اجرای ورک‌فلویی که هم‌زمان توسط بازیابی boot و حلقهٔ بازیابی restart می‌شن. برای بدون محدودیت `Infinity` بده. اجرای restartشده اسلاتش رو تا تموم شدن نگه می‌داره. بازیابی ورک‌فلو و ایجنت durable موازی اجرا می‌شن. |
+| `recovery.workflowGraceMs` | `number` | اختیاری؛ پیش‌فرض `2000`. چقدر یه اجرای ورک‌فلوی موتور پیش‌فرض با وضعیت `running` یا `waiting` باید بدون اینکه اینستنسی leaseش رو نگه داره و بدون هیچ تغییری بگذره تا بازیابی restartش کنه. اجرایی که تازه‌تر متوقف شده به [حلقهٔ بازیابی](/mastra/workflows#recovery-loop) سپرده می‌شه. این grace روی adapter ذخیره‌سازی‌ای اعمال می‌شه که پشتیبانی از مالکیت اجرا داره؛ بدون اون، هر اجرای فعال موتور پیش‌فرض restart می‌شه، مثل قبل. اجرا‌های evented ازش استفاده نمی‌کنن: brokerای که رویداد‌های acknowledgeنشده رو redeliver می‌کنه بازشون می‌گردونه و روی هر pubsub دیگه‌ای فوراً restart می‌شن. |
+| `recovery.workflowScanIntervalMs` | `number` | اختیاری؛ پیش‌فرض `60000`. هر چند وقت حلقهٔ بازیابی که `startWorkers()` شروعش می‌کنه دنبال اجرا‌های موتور پیش‌فرض می‌گرده که اینستنسشون متوقف شده. هر انتظار تا یه پنجم کوتاه‌تر یا بلندتره و وقتی اجرایی که پاس قبلی دیده زودتر از graceش بیرون میاد، کوتاه‌تر می‌شه. سقف `2^31 - 1` میلی‌ثانیه. پاس‌ها رو یه اینستنس در هر لحظه اجرا می‌کنه. اجرایی که اینستنسش کرش کرده توی اولین پاس بعد از اینکه leaseش (`MASTRA_AGENT_THREAD_LEASE_TTL_MS`، پیش‌فرض ۱۵ ثانیه) تموم بشه و `workflowGraceMs` بگذره restart می‌شه؛ یعنی حدوداً تا یه interval بعد از اون. interval کمتر، همچین اجراهایی رو زودتر بازیابی می‌کنه و اجرا‌ها رو بیشتر لیست می‌کنه. |
+
+## متد‌ها
+
+### `recoverAllDurableAgents()`
+
+هر اجرای `running` orphan‌ ایجنت durable رو روی همهٔ ایجنت‌های durable ثبت‌شده دوباره drive می‌کنه. وقتی `recovery.durableAgents` روی `'auto'` باشه، موقع boot خودکار صدا زده می‌شه. می‌تونی مستقیم هم برای بازیابی دستی یا از یه تسک زمان‌بندی‌شده صداش بزنی.
+
+نیاز به ذخیره‌سازی پایدار داره. با store توی حافظه، بعد از restart پروسه چیزی برای بازیابی نیست.
+
+بازیابی حداکثر پنج ایجنت رو هم‌زمان پردازش می‌کنه، با حداکثر پنج انتظار اجرا به‌ازای هر ایجنت، مستقل از `recovery.workflowConcurrency`. هر تلاش داخلی `recoverActiveRuns()` در مجموع تا ۳۰ ثانیه برای ستاپ `recover()` و حل شدن کل ورک‌فلوی بازیابی‌شده منتظر می‌مونه، بعد اسلاتش رو برای اجرای دیگه آزاد می‌کنه. این محدودیت‌ها انتظار رو bound می‌کنن، نه اجرا‌های زنده رو. این یه deadline کلی بازیابی نیست: discovery و متد‌های بازیابی سفارشی overrideشده توی این بودجه bound نمی‌شن.
+
+تلاش تایم‌اوت‌شده توی پس‌زمینه ادامه پیدا می‌کنه. خروجیش `status: 'skipped'` با `reason: 'recovery-timeout'` و یه `retryAt` آینده‌ست. فقط توی `skipped` میاد، نه `recovered`، `succeeded` یا `failed`. Mastra چک‌های دوباره رو خودکار زمان‌بندی می‌کنه و تا وقتی تلاش اصلی settle بشه عقبشون می‌ندازه تا اجرای دیگه‌ای شروع نکنه. بعد بازیابی اسنپ‌شات ذخیره‌شده و مالکیت رو قبل از retry چک می‌کنه و اجرا‌های تموم‌شده یا suspended رو skip می‌کنه. شمارنده‌های برگشتی با settle شدن دیرهنگام عوض نمی‌شن.
+
+وقتی shutdown شروع بشه، بازیابی دیگه ایجنت یا اجرای تازه‌ای dispatch نمی‌کنه. traversal بازیابی و تلاش‌های اصلی، از جمله ستاپ یا اجرای تایم‌اوت‌شده، توی همون drain مشترک shutdown با اجرا‌های فعال شرکت می‌کنن. تایم‌اوت انتظار بازیابی، تلاش رو cancel نمی‌کنه و یه پنجرهٔ drain جدا براش نمی‌ده.
+
+Mastra یه اجرا رو زیر کنترل اجرای فعلیش می‌ذاره و توی `skipped` می‌شمرتش. چک‌های دوبارهٔ خودکار وقتی شروع می‌شن که claim اون اجرا می‌تونسته منقضی شده باشه؛ یعنی بازیابی بعد از کرش پروسه بدون call دیگه‌ای ممکن بشه. ‏`shutdown()` چک‌های در انتظار رو cancel می‌کنه. ببین [مالکیت اجرا](/mastra/harness/durable-agents#run-ownership).
+
+```typescript
+const result = await mastra.recoverAllDurableAgents()
+// { agents: 2, recovered: 3, succeeded: 3, failed: 0, skipped: 1 }
+```
+
+برمی‌گردونه:
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `agents` | `number` | تعداد ایجنت‌های durable اسکن‌شده. |
+| `recovered` | `number` | مجموع اجراهایی که دوباره drive شدن: `succeeded` به‌علاوهٔ `failed`. |
+| `succeeded` | `number` | اجراهایی که با موفقیت restart شدن. |
+| `failed` | `number` | اجراهایی که restartشون خطا پرتاب کرد. |
+| `skipped` | `number` | اجراهایی که skip شدن چون از قبل فعال‌ان، بازیابی از قبل در جریانه، یا انتظار بازیابی تایم‌اوت شده. skipهایی با `retryAt` آینده، از جمله تایم‌اوت‌های بازیابی، خودکار دوباره چک می‌شن. چک‌های دوبارهٔ تایم‌اوت منتظر می‌مونن تا تلاش اصلی settle بشه بعد تصمیم بگیرن retry کنن یا نه. |

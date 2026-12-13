@@ -1,0 +1,85 @@
+---
+title: پاب‌ساب گوگل‌کلاد — GoogleCloudPubSub
+description: GoogleCloudPubSub رو کانفیگ کن تا رویداد‌های Mastra رو از طریق تاپیک‌ها و سابسکرایپشن‌های Google Cloud Pub/Sub توی استقرار‌های توزیع‌شده تحویل بده.
+---
+
+`GoogleCloudPubSub` یه پیاده‌سازی [`PubSub`](/mastra/reference/pubsub/base)ه که روی [Google Cloud Pub/Sub](https://cloud.google.com/pubsub/docs) سواره. رویداد‌ها رو بین پروسه‌ها و هاست‌ها با تاپیک‌ها و سابسکرایپشن‌های گوگل‌کلاد، با تحویل مرتب و تأیید پیام تحویل می‌ده.
+
+برای استقرار‌های توزیع‌شده روی گوگل‌کلاد ازش استفاده کن. برای تحویل تک‌پروسه‌ای، [`EventEmitterPubSub`](/mastra/reference/pubsub/event-emitter). برای ردیس، [`RedisStreamsPubSub`](/mastra/reference/pubsub/redis-streams).
+
+هر تاپیک به یه تاپیک گوگل‌کلاد مپ می‌شه. سابسکرایپشن‌های با گروه یه سابسکرایپشن مشترک دارن و اعضا برای رویداد‌ها رقابت می‌کنن. سابسکرایپشن‌های بدون گروه یه سابسکرایپشن به‌ازای هر اینستنس می‌سازن و هر اینستنس هر رویداد رو می‌گیره.
+
+## نصب
+
+```bash
+npm install @mastra/google-cloud-pubsub @mastra/redis ioredis
+```
+
+`@mastra/redis` و `ioredis` کش سروری مشترک توی مثال استفاده رو می‌دن.
+
+## مثال استفاده
+
+یه کانفیگ کلاینت گوگل‌کلاد پاس بده، مثل آیدی پروژه. گوگل‌کلاد Pub/Sub کش سروری هم‌تایی نداره، پس از هر کشی استفاده کن که همه‌ی پروسه‌ها به اشتراک بذارن: `RedisServerCache` از `@mastra/redis` مثل پایین، `ValkeyServerCache` از `@mastra/valkey`، یا `ConvexServerCache` از `@mastra/convex`. اجرا‌های ایجنت رویداد‌های استریم شماره‌دار و رکورد مالکیت‌شون رو توی اون کش نگه می‌دارن، پس مشاهده و سرگیری یه اجرا از یه آفست از هر پروسه‌ای کار می‌کنه.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub'
+import { RedisServerCache } from '@mastra/redis'
+import { Redis } from 'ioredis'
+
+export const mastra = new Mastra({
+  // Without a project ID, the client reads it from Application Default Credentials.
+  pubsub: new GoogleCloudPubSub({ projectId: process.env.GCP_PROJECT_ID }),
+  cache: new RedisServerCache({
+    client: new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379'),
+  }),
+})
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `config` | `ClientConfig` | کانفیگ کلاینت Google Cloud Pub/Sub، شامل کردنشال‌ها و آیدی پروژه. برای همه‌ی فیلد‌ها داکیومنت کلاینت `@google-cloud/pubsub` رو ببین. اجباریه. |
+
+## متد‌ها
+
+`GoogleCloudPubSub` قرارداد [`PubSub`](/mastra/reference/pubsub/base) رو پیاده می‌کنه. متد‌های زیر مخصوص این پیاده‌سازی‌ان.
+
+### `init(topicName, group?)`
+
+تاپیک و یه سابسکرایپشن می‌سازه اگه از قبل وجود نداشته باشن و سابسکرایپشن رو برمی‌گردونه. `subscribe` داخلی این رو صدا می‌زنه، پس معمولاً مستقیم صداش نمی‌کنی.
+
+```typescript
+await pubsub.init('workflow.events')
+```
+
+### `subscribe(topic, cb, options?)`
+
+به یه تاپیک سابسکرایب می‌کنه. با `options.group`، اعضای گروه یه سابسکرایپشن رو به اشتراک می‌ذارن و برای رویداد‌ها رقابت می‌کنن. بدون گروه، اینستنس هر رویداد رو از طریق سابسکرایپشن خودش می‌گیره.
+
+```typescript
+await pubsub.subscribe('workflow.events', (event, ack, nack) => {
+  console.log(event)
+})
+```
+
+### `flush()`
+
+منتظر می‌مونه تا تأیید‌های pending کامل بشن.
+
+```typescript
+await pubsub.flush()
+```
+
+### `destroy(topicName)`
+
+سابسکرایپشن و تاپیک رو برای یه اسم تاپیک حذف می‌کنه. برای پاک‌سازی منابع گوگل‌کلاد ازش استفاده کن.
+
+```typescript
+await pubsub.destroy('workflow.events')
+```
+
+## تأیید
+
+هر رویداد تحویل‌شده توابع `ack` و `nack` داره. بعد از پردازش موفق `ack` رو صدا بزن تا رویداد از سابسکرایپشن حذف بشه. وقتی هیچ‌کدوم صدا زده نشن، گوگل‌کلاد رویداد رو دوباره تحویل می‌ده وقتی مهلت تأییدش تموم بشه.

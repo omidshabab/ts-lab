@@ -1,0 +1,371 @@
+---
+title: ذخیره‌ساز برداری Amazon S3 — Amazon S3 Vectors Store
+description: امبدینگ‌هات را توی باکت‌های برداری S3 ذخیره کن و از داخل Mastra روش جست‌وجوی شباهت بزن.
+---
+
+`S3Vectors` امبدینگ‌ها را توی **vector bucket**های [Amazon S3 Vectors](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors.html) ذخیره می‌کنه و توی **vector index**ها جست‌وجوی شباهت اجرا می‌کنه، با فیلتر‌های متادیتای JSON-محور. باهاش Mastra سرچ کن اسناد خودت را، یا بدهش به `Memory` تا ایجنتت یادآوری معنایی داشته باشه. جزو پکیج `@mastra/s3vectors`ـه.
+
+> **هشدار:** Amazon S3 Vectors سرویس Previewـه. قابلیت‌های Preview ممکنه بی‌خبر عوض بشن یا حذف بشن و زیر پوشش SLAهای AWS نیستن. رفتار، محدودیت‌ها و دسترس‌پذیری منطقه‌ای می‌تونه هر لحظه عوض بشه. این کتابخانه هم ممکنه بریکینگ‌چنج بده تا با AWS هم‌گام بمونه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/s3vectors@latest
+```
+
+## نحوهٔ استفاده
+
+### تنظیم اتصال
+
+توی [کنسول Amazon S3](https://console.aws.amazon.com/s3/) یه vector bucket بساز، توی ریجنی که S3 Vectors را پشتیبانی می‌کنه. `S3Vectors` نام باکت و ریجن را به‌صورت آپشن سازنده می‌گیره. این راهنما آن‌ها را از `.env` می‌خونه:
+
+```bash title=".env"
+S3_VECTORS_BUCKET_NAME=my-vector-bucket
+AWS_REGION=us-east-1
+```
+
+AWS SDK کردنشال‌ها را از زنجیرهٔ پیش‌فرض provider خودش پیدا می‌کنه؛ مثلا `AWS_ACCESS_KEY_ID` و `AWS_SECRET_ACCESS_KEY` توی محیط، یا `AWS_PROFILE`. می‌تونی `credentials` را هم داخل `clientConfig` بدی.
+
+برای اینکه فیلد‌های متنی بزرگی مثل `content` بیرون از متادیتای قابل‌فیلتر بمونن، `nonFilterableMetadataKeys: ['content']` را به سازنده بده. وقتی استور ایندکس می‌سازه اعمال می‌شه.
+
+### ثبت ذخیره‌ساز برداری
+
+استور را بساز و زیر `vectors` روی نمونهٔ `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { S3Vectors } from '@mastra/s3vectors'
+
+export const mastra = new Mastra({
+  vectors: {
+    s3Vectors: new S3Vectors({
+      id: 's3-vectors',
+      vectorBucketName: process.env.S3_VECTORS_BUCKET_NAME!,
+      clientConfig: {
+        region: process.env.AWS_REGION!,
+      },
+    }),
+  },
+})
+```
+
+هرجا نمونهٔ `Mastra` را داری، با `mastra.getVector('s3Vectors')` استور را بگیر.
+
+### ذخیره و کوئری بردار‌ها
+
+یه ایندکس بساز که دیمنشنش با مدل امبدینگت یکی باشه، بردار‌ها را با متادیتا آپسرت کن و با فیلتر‌های متادیتا کوئری بزن:
+
+```typescript
+const store = mastra.getVector('s3Vectors')
+
+// Create an index (names are normalized: "_" → "-" and lowercased)
+await store.createIndex({
+  indexName: 'my_index',
+  dimension: 1536,
+  metric: 'cosine', // "euclidean" also supported; "dotproduct" is NOT supported
+})
+
+// Upsert vectors (ids auto-generated if omitted). Date values in metadata are serialized to epoch ms.
+const ids = await store.upsert({
+  indexName: 'my_index',
+  vectors: [
+    [0.1, 0.2 /* … */],
+    [0.3, 0.4 /* … */],
+  ],
+  metadata: [
+    {
+      text: 'doc1',
+      genre: 'documentary',
+      year: 2023,
+      createdAt: new Date('2024-01-01'),
+    },
+    { text: 'doc2', genre: 'comedy', year: 2021 },
+  ],
+})
+
+// Query with metadata filters (implicit AND is canonicalized)
+const results = await store.query({
+  indexName: 'my-index',
+  queryVector: [0.1, 0.2 /* … */],
+  topK: 10, // Service-side limits may apply (commonly 30)
+  filter: { genre: { $in: ['documentary', 'comedy'] }, year: { $gte: 2020 } },
+  includeVector: false, // set true to include raw vectors (may trigger a secondary fetch)
+})
+```
+
+وقتی پروسست دیگه به استور نیاز نداره، با `store.disconnect()` هندلر HTTP زیرین را ببند.
+
+### استفاده برای یادآوری معنایی
+
+برای اینکه ایجنت پیام‌های قبلی را بر اساس معنا یادآوری کنه، استور را هم‌راه یه امبددر به `Memory` بده. Memory یه آداپتور storage هم لازم داره. بدون آپشن `storage`، از storage نمونهٔ `Mastra` استفاده می‌کنه، به شرط اینکه ایجنت را زیر `agents` روی همون نمونه ثبت کرده باشی. اگه نمونه `storage` نداره، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) ثبتش کن، یا `storage` را مستقیم به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/s3vectors-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { S3Vectors } from '@mastra/s3vectors'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new S3Vectors({
+      id: 's3-vectors',
+      vectorBucketName: process.env.S3_VECTORS_BUCKET_NAME!,
+      clientConfig: {
+        region: process.env.AWS_REGION!,
+      },
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## چک کردن راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه بردار آپسرت می‌کنه، برمی‌گردونه و ایندکس را پاک می‌کنه. از بردار سه‌بعدی استفاده می‌کنه، پس مدل امبدینگ نمی‌خواد:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('s3Vectors')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` و نتیجهٔ پیداشده را چاپ می‌کنه. اگه خطا داد، `S3_VECTORS_BUCKET_NAME`، `AWS_REGION` و اینکه کردنشال‌های AWSات اجازهٔ اکشن‌های `s3vectors` روی باکت را می‌دن چک کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتا برای این نمونهٔ استور برداری | |
+| `vectorBucketName` | `string` | نام باکت برداری هدف S3 Vectors | |
+| `clientConfig` | `S3VectorsClientConfig` | آپشن‌های کلاینت AWS SDK v3؛ مثلا `region`، `credentials` (اختیاری) | |
+| `nonFilterableMetadataKeys` | `string[]` | کلید‌های متادیتایی که **نباید** قابل‌فیلتر باشن؛ موقع ساخت ایندکس اعمال می‌شه. برای فیلد‌های متنی بزرگی مثل `content` استفاده کن (اختیاری) | |
+
+## متد‌ها
+
+### `createIndex()`
+
+توی باکت برداری پیکربندی‌شده یه ایندکس برداری جدید می‌سازه. اگه ایندکس از قبل باشه، کال schema را اعتبارسنجی می‌کنه و ناپ می‌شه (متریک و دیمنشن موجود حفظ می‌شن).
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام منطقی ایندکس؛ داخلی نرمالایز می‌شه: آندرلاین‌ها با هایفن جایگزین می‌شن و اسم lowercase می‌شه | |
+| `dimension` | `number` | دیمنشن بردار؛ باید با مدل امبدینگت یکی باشه | |
+| `metric` | `'cosine' \| 'euclidean'` | متریک فاصله برای جست‌وجوی شباهت؛ `dotproduct` توسط S3 Vectors پشتیبانی نمی‌شه (اختیاری) | `'cosine'` |
+
+### `upsert()`
+
+بردار‌ها را اضافه یا جایگزین می‌کنه (put کل رکورد). اگه `ids` ندی، UUID ساخته می‌شه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که توش آپسرت می‌کنی |
+| `vectors` | `number[][]` | آرایهٔ بردار‌های امبدینگ |
+| `metadata` | `Record<string, any>[]` | متادیتای هر بردار (اختیاری) |
+| `ids` | `string[]` | آیدی بردار‌ها؛ اگه ندی خودکار ساخته می‌شه (اختیاری) |
+
+### `query()`
+
+نزدیک‌ترین همسایه‌ها را با فیلتر متادیتای اختیاری جست‌وجو می‌کنه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که کوئری می‌زنی | |
+| `queryVector` | `number[]` | بردار کوئری برای پیدا کردن بردار‌های مشابه | |
+| `topK` | `number` | تعداد نتیجهٔ برگشتی (اختیاری) | `10` |
+| `filter` | `S3VectorsFilter` | فیلتر متادیتای JSON-محور با پشتیبانی از `$and`، `$or`، `$eq`، `$ne`، `$gt`، `$gte`، `$lt`، `$lte`، `$in`، `$nin`، `$exists` (اختیاری) | |
+| `includeVector` | `boolean` | برگردوندن بردار‌ها توی نتیجه (اختیاری) | `false` |
+
+> **نکته:** نتایج `score = 1/(1 + distance)` دارن تا هر چی بزرگ‌تر، بهتر باشه، و در عین حال رتبه‌بندی زیرین فاصله حفظ می‌شه.
+
+### `describeIndex()`
+
+اطلاعات ایندکس را برمی‌گردونه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که توصیفش می‌خوای |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number // computed via ListVectors pagination (O(n))
+  metric: 'cosine' | 'euclidean'
+}
+```
+
+### `deleteIndex()`
+
+ایندکس و داده‌هایش را پاک می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | ایندکسی که پاکش می‌کنی |
+
+### `listIndexes()`
+
+همهٔ ایندکس‌های باکت برداری پیکربندی‌شده را لیست می‌کنه.
+
+برمی‌گردونه: `Promise<string[]>`
+
+### `updateVector()`
+
+بردار یا متادیتای یه آیدی مشخص را توی یه ایندکس به‌روز می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | ایندکسی که بردار توش هست |
+| `id` | `string` | آیدی برای به‌روزرسانی |
+| `update` | `object` | دادهٔ به‌روزرسانی شامل بردار و/یا متادیتا |
+| `update.vector` | `number[]` | دادهٔ بردار جدید برای به‌روزرسانی (اختیاری) |
+| `update.metadata` | `Record<string, any>` | متادیتای جدید برای به‌روزرسانی (اختیاری) |
+
+### `deleteVector()`
+
+یه بردار مشخص را با آیدی پاک می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | ایندکسی که بردار توش هست |
+| `id` | `string` | آیدی برای حذف |
+
+### `deleteVectors()`
+
+چند بردار را با آیدی پاک می‌کنه. حذف با فیلتر متادیتا پشتیبانی نمی‌شه: به‌جاش `ids` بده، و یا `ids` یا `filter`، هیچ‌وقت هر دو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | ایندکسی که بردار‌های حذف‌شونده توش هستن |
+| `ids` | `string[]` | آیدی بردار‌های حذف‌شونده؛ برای S3 Vectors لازمه |
+| `filter` | `Record<string, any>` | فیلتر متادیتا؛ اینترفیس قبولش می‌کنه ولی S3 Vectors پشتیبانی نمی‌کنه و اگه بگیره خطا می‌ده (اختیاری) |
+
+### `disconnect()`
+
+هندلر HTTP زیرین AWS SDK را می‌بنده تا سوکت‌ها آزاد بشن.
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number // 1/(1 + distance)
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## سینتکس فیلتر
+
+S3 Vectors زیرمجموعهٔ سخت‌گیرانه‌ای از اپراتور‌ها و تایپ‌های مقدار را پشتیبانی می‌کنه. مترجم فیلتر Mastra:
+
+- **AND ضمنی را کاننیکالایز می‌کنه**: `{a:1,b:2}` → `{ $and: [{a:1},{b:2}] }`
+- **مقدار‌های Date را نرمالایز می‌کنه** به epoch ms برای مقایسه‌های عددی و المان‌های آرایه.
+- **Date را توی موقعیت برابری** (`field: value` یا `$eq/$ne`) **قبول نمی‌کنه**. مقدار‌های برابری باید **string | number | boolean** باشن.
+- برای برابری، null/undefined را **رد می‌کنه**. **برابری آرایه** پشتیبانی نمی‌شه (از `$in`/`$nin` استفاده کن).
+- فقط **`$and` / `$or`** به‌عنوان اپراتور منطقی سطح بالا مجازن.
+- اپراتور‌های منطقی باید **شرط فیلدی** داشته باشن (نه اپراتور مستقیم).
+
+**اپراتور‌های پشتیبانی‌شده:**
+
+- **منطقی:** `$and`، `$or` (آرایه‌های غیرخالی)
+- **پایه‌ای:** `$eq`، `$ne` (string | number | boolean)
+- **عددی:** `$gt`، `$gte`، `$lt`، `$lte` (عدد یا `Date` → epoch ms)
+- **آرایه‌ای:** `$in`، `$nin` (آرایه‌های غیرخالی از string | number | boolean؛ `Date` → epoch ms)
+- **المانی:** `$exists` (boolean)
+
+**پشتیبانی‌نشده / ممنوع (رد می‌شن):** `$not`، `$nor`، `$regex`، `$all`، `$elemMatch`، `$size`، `$text` و غیره.
+
+**مثال‌ها:**
+
+```typescript oxfmt:false
+// Implicit AND
+{ genre: { $in: ["documentary", "comedy"] }, year: { $gte: 2020 } }
+
+// Explicit logicals and ranges
+{
+  $and: [
+    { price: { $gte: 100, $lte: 1000 } },
+    { $or: [{ stock: { $gt: 0 } }, { preorder: true }] }
+  ]
+}
+
+// Dates in range (converted to epoch ms)
+{ timestamp: { $gt: new Date("2024-01-01T00:00:00Z") } }
+```
+
+> **نکته:** اگه موقع ساخت ایندکس `nonFilterableMetadataKeys` بذاری، اون کلید‌ها ذخیره می‌شن ولی **نمی‌تونن** توی فیلتر‌ها استفاده بشن.
+
+## مدیریت خطا
+
+استور از `@mastra/core/error` نمونه‌های `MastraError` پرتاب می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index-name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_S3VECTORS_QUERY_FAILED'
+    console.log(error.domain) // 'STORAGE'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## بهترین روش‌ها
+
+- متریک (`cosine` یا `euclidean`) را متناسب با مدل امبدینگت انتخاب کن. `dotproduct` پشتیبانی نمی‌شه.
+- متادیتای **قابل‌فیلتر** را کوچیک و ساخت‌یافته نگه دار (string/number/boolean). متن بزرگ (مثلا `content`) را به‌صورت **غیرقابل‌فیلتر** ذخیره کن.
+- برای متادیتای توکار از **dotted path** استفاده کن و برای منطق پیچیده از `$and`/`$or` صریح.
+- از صدا زدن `describeIndex()` توی هات‌پث‌ها خودداری کن. `count` با صفحه‌بندی `ListVectors` محاسبه می‌شه (**O(n)**).
+- `includeVector: true` را فقط وقتی بردار خام لازم داری استفاده کن.
+
+## مرتبط‌ها
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

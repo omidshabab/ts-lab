@@ -1,0 +1,267 @@
+---
+title: مهاجرت از @mastra/mcp نسخهٔ ۱ به ۲ — Migrate @mastra/mcp from v1 to v2
+description: نسخهٔ ۲ از @mastra/mcp فقط ریویژن 2026-07-28 از MCP رو سرو می‌کنه و elicitation رو با suspend/resume جایگزین می‌کنه؛ کلاینت هنوز به سرور‌های قدیمی هم وصل می‌شه.
+---
+
+نسخهٔ ۲ از `@mastra/mcp` فقط ریویژن **2026-07-28** از MCP رو سرو می‌کنه. سرور‌ها دیگه روی ریویژن‌های قدیمی پروتکل negotiate نمی‌کنن. هر ریکوئست خودبسنده‌ست: هندشیک `initialize`، هدر session، ترنسپورت مستقل HTTP+SSE و ریکوئست‌های سرورآغاز حذف شدن. یه tool، resource یا prompt که از صدازننده ورودی لازم داره، `suspend()` می‌کنه. سرور با یه ادامهٔ بومی `input_required` جواب می‌ده و هندلر رو دوباره با جواب صدازننده توی `resumeData` اجرا می‌کنه.
+
+کلاینت 2026-07-28 حرف می‌زنه و به‌صورت پیش‌فرض هر سرور رو probe می‌کنه و هر ریویژنی که سرور پیشنهاد بده رو صحبت می‌کنه، پس یه `MCPClient` می‌تونه هم به سرور‌های آپگریدشده وصل بشه هم به سرور‌های شخص ثالث. فیچرهایی که ریویژن‌های قدیمی ندارن، به‌جای شبیه‌سازی، روی اتصال legacy-negotiated با خطای صریح fail می‌شن.
+
+اگه می‌خوای **سروکردن** کلاینت‌های قبل از ۲۰۲۶ رو نگه داری، روی `@mastra/mcp` نسخهٔ 1.x بمون. این نسخه در برابر `@mastra/core` فعلی هنوز پشتیبانی می‌شه و یه نمونهٔ Mastra می‌تونه سرور‌های 1.x و 2.x رو کنار هم ثبت کنه.
+
+Streamable HTTP هنوز پاسخ‌ها رو به‌صورت Server-Sent Events استریم می‌کنه. چیزی که حذف شده ترنسپورت مستقل `GET /sse` + `POST /messages` هست، نه فریم‌بندی SSE.
+
+## تغییرات
+
+### بازهٔ peer برای @mastra/core
+
+نسخهٔ ۲ از `@mastra/mcp` به `@mastra/core` نسخهٔ 1.76 یا یه ریلیز 1.x بالاتر لازم داره که قرارداد اشتراکی سرور (`mcpVersion`، `MCPToolExecutionResultV2`، `context.mcp.protocolVersion`) رو داره. هر دو پکیج رو باهم آپدیت کن.
+
+```diff
+- "@mastra/core": "^1.60.0",
+- "@mastra/mcp": "^1.17.0"
++ "@mastra/core": "^1.76.0",
++ "@mastra/mcp": "^2.0.0"
+```
+
+### toolهایی که از صدازننده ورودی می‌خوان، suspend و resume می‌کنن
+
+توی 1.x یه tool با `context.mcp.elicitation.sendRequest()` ورودی می‌خواست و درحالی‌که ریکوئست باز می‌موند، منتظر جواب می‌شد. توی 2.0 ابزار `context.suspend(payload)` رو صدا می‌زنه و برمی‌گرده؛ سرور ریکوئست رو به‌صورت `input_required` تموم می‌کنه و وقتی صدازننده جواب بده، ابزار با `context.resumeData` (جواب، اعتبارسنجی‌شده با `resumeSchema`) و `context.suspendPayload` (چیزی که باهاش suspend کرده، اعتبارسنجی‌شده با `suspendSchema`) دوباره اجرا می‌شه. این همون واژگان `suspend`/`resume` هست که ایجنت‌ها و ورک‌فلو‌ها هم استفاده می‌کنن، پس یه تعریف `createTool` هر سه‌تاشون رو سرو می‌کنه.
+
+برای مهاجرت، هر `sendRequest` رو ببر توی یه suspension. استیتی که دور بعدی لازم داره رو توی suspend payload بذار و وقتی ابزار resume شد، روش branch کن. سرور هیچ‌وقت دور‌های قبلی رو replay نمی‌کنه: هر دور فقط payload قبلی و جواب فعلی رو می‌بینه.
+
+```diff
+  export const bookDelivery = createTool({
+    id: 'bookDelivery',
+    inputSchema: z.object({ orderId: z.string() }),
+    outputSchema: z.object({ confirmed: z.boolean() }),
++   suspendSchema: z.object({ phase: z.literal('address'), message: z.string() }),
++   resumeSchema: z.object({ address: z.string() }),
+    execute: async ({ orderId }, context) => {
+-     const answer = await context.mcp!.elicitation.sendRequest({
+-       message: 'Delivery address?',
+-       requestedSchema: addressSchema,
+-     });
+-     if (answer.action !== 'accept') return { confirmed: false };
+-     await book(orderId, answer.content.address);
+-     return { confirmed: true };
++     if (!context.resumeData) {
++       await context.suspend?.({ phase: 'address', message: 'Delivery address?' });
++       return;
++     }
++     await book(orderId, context.resumeData.address);
++     return { confirmed: true };
+    },
+  });
+```
+
+`resumeSchema` می‌شه فرمی که صدازننده پر می‌کنه، پس باید یه آبجکت تخت از پریمیتیو‌ها رو توصیف کنه. صدازننده‌ای که فرم رو رد یا کنسل می‌کنه، تماس رو با خطا تموم می‌کنه و ابزار دیگه اجرا نمی‌شه.
+
+ادامه به شکل یه رشتهٔ مات `requestState` سفر می‌کنه که کلاینت بایت‌به‌بایت echo می‌کنه. سرور امضاش می‌کنه و `requestState` دستکاری‌شده، منقضی‌شده یا بیگانه (یه tool دیگه، آرگومان‌های دیگه یا یه صدازنندهٔ دیگه) رو قبل از اجرای هندلرت رد می‌کنه. صدازننده سابجکت توکنه وقتی لایهٔ authorization یکی بده، وگرنه `id` کاربری که `mapAuthInfoToUser` برمی‌گردونه، وگرنه خود bearer token، پس دو کاربر پشت یه OAuth client نمی‌تونن دور‌های هم رو resume کنن. روی سروری بدون authorization همهٔ صدازننده‌ها یه principal ناشناس مشترک دارن، پس `requestState` مثل یه credential از نوع bearer رفتار می‌کنه تا وقتی `ttlSeconds`ش منقضی بشه: هرکی به دستش بیاره می‌تونه به دور جواب بده. ابزارهایی که suspension‌هاشون اختیار داره (نوشتن، خرید، تغییر حساب) رو پشت authorization بذار. payload امضاشده‌ست، نه رمزنگاری‌شده، پس کوچیک و غیرمحرمانه نگهش دار (ID و phase، نه دیتای محرمانه). `requestState: { key }` رو از محیط ست کن تا هر نمونه‌ای که ممکنه به یه ادامه جواب بده، کلید مشترک داشته باشه. بدون این کار سرور برای هر پروسه یه کلید می‌سازه و ادامه‌ها فقط روی همون پروسه موفق‌ان.
+
+```diff
+  const server = new MCPServer({
+    name: 'booking',
+    version: '2.0.0',
+    tools: { bookDelivery },
++   requestState: { key: process.env.MCP_REQUEST_STATE_KEY!, ttlSeconds: 600 },
+  });
+```
+
+### context.mcp همون آبجکته، ولی ریکوئست‌های سرورآغاز حذف شدن
+
+toolها روی سرور 2.0 هنوز `context.mcp` رو می‌گیرن: `extra` (سیگنال کنسل `signal`، `requestId`، `authInfo`، `_meta`)، `log` و `progress` مثل قبل کار می‌کنن و `context.mcp.protocolVersion` برابر `'2026-07-28'` هست. اعضایی که به ریکوئست‌های سرورآغاز تکیه داشتن منسوخ‌ان و روی سرور 2.0 با پیامی که جایگزین رو نام می‌بره throw می‌کنن: `elicitation.sendRequest` (از `suspend` استفاده کن)، `extra.sendRequest` و `extra.sendNotification` (از `log` و `progress` استفاده کن).
+
+### executeTool یه suspension رو گزارش می‌کنه
+
+`server.executeTool()` و روت REST ماستری `POST /api/mcp/:serverId/tools/:toolId/execute` برای تماس تموم‌شده `{ status: 'completed', output }` و وقتی ابزار ورودی خواست `{ status: 'suspended', suspendPayload, resumeSchema }` برمی‌گردونن. ادامه بده با فرستادن دوبارهٔ همون `data` با `resumeData` و `suspendPayload` echoشده. `resumeData` نامعتبر تماس رو reject می‌کنه.
+
+```diff
+- const output = await server.executeTool('bookDelivery', { orderId });
++ const result = await server.executeTool('bookDelivery', { orderId });
++ if (result.status === 'suspended') {
++   const answer = await askUser(result.suspendPayload, result.resumeSchema);
++   await server.executeTool('bookDelivery', { orderId }, { resumeData: answer, suspendPayload: result.suspendPayload });
++ }
+```
+
+### کال‌بک‌های resource و prompt هم می‌تونن suspend کنن
+
+`getResourceContent` و `getPromptMessages` کنار پارامتر‌های قبلی‌شون `{ extra, requestContext, suspend, resumeData, suspendPayload }` رو هم می‌گیرن. `extra` همون کانتکست پروتکلیه که toolها به‌صورت `context.mcp.extra` می‌بینن و `requestContext` کانتکست مورداعتماد اپلیکیشنه که از قبل `authInfo` و کاربر مپشده با `mapAuthInfoToUser` رو حمل می‌کنه. روی `resources` یا `prompts`، `resumeSchema` تعریف کن تا `suspend` قابل استفاده بشه.
+
+```diff
+  resources: {
+    listResources: async ({ requestContext }) => listFor(requestContext.get('authInfo')?.clientId),
+-   getResourceContent: async ({ uri, extra }) => read(uri, extra?.signal),
++   resumeSchema: z.object({ reader: z.string() }),
++   getResourceContent: async ({ uri, extra, suspend, resumeData }) => {
++     if (!resumeData) return suspend({ message: 'Who is reading?' });
++     return read(uri, resumeData.reader, extra.signal);
++   },
+  },
+```
+
+### لاگ per-request جای لول‌های لاگ session رو گرفته
+
+سرور‌ها دیگه `logging/setLevel` رو قبول نمی‌کنن و برای هر اتصال لول لاگ نگه نمی‌دارن. کلاینت برای هر ریکوئست با فرستادن کلید متادیتای `io.modelcontextprotocol/logLevel` آپت‌این می‌کنه و سرور `notifications/message` رو فقط برای همون ریکوئست، فیلترشده به severity درخواستی، تحویل می‌ده. یه دور بعدی از همون تماس ابزار یه ریکوئست جدیده: باید دوباره آپت‌این کنه. toolها از مسیر `context.mcp.log(level, message, data)` لاگ می‌گیرن. لاگر و observability ماستری دست نخورده‌ان.
+
+روی کلاینت، `enableServerLogs` (پیش‌فرض `true`) کلید متادیتا رو روی هر ریکوئست در `serverLogLevel` (پیش‌فرض `'info'`) می‌چسبونه. با `enableServerLogs: false` هیچی نمی‌گیری. پیام‌های تحویل‌شده هنوز به هندلر `logger`ت می‌رسن.
+
+```diff
+  servers: {
+    weather: {
+      url: new URL('http://localhost:4111/api/mcp/weather/mcp'),
+      enableServerLogs: true,
++     serverLogLevel: 'warning',
+      logger: msg => console.log(msg.serverName, msg.level, msg.message),
+    },
+  },
+```
+
+### سابسکریپشن‌های resource APIشون رو نگه می‌دارن و روی یه استریم listen سوارن
+
+`resources.subscribe` و `resources.unsubscribe` سیگنچرهاشون رو نگه می‌دارن. زیر کاپوت، کلاینت همهٔ سابسکریپشن‌ها و هندلر‌های list-changed رو روی یه استریم `subscriptions/listen` برای هر سرور حمل می‌کنه، وقتی ست عوض می‌شه استریم رو جایگزین می‌کنه و بعد از reconnect دوباره بازش می‌کنه. هندلر‌ها رو قبل از سابسکرایب ثبت کن تا چیزی جا نمونه. سابسکریپشنی که سرور رد می‌کنه، reject می‌شه و سابسکریپشن‌های قبلی سر جاشون می‌مونن.
+
+```ts
+await mcp.resources.onUpdated('weather', ({ uri }) => refresh(uri))
+await mcp.resources.subscribe('weather', 'weather://forecast')
+// later
+await mcp.resources.unsubscribe('weather', 'weather://forecast')
+```
+
+### هندلر‌های ورودی کلاینت برای هر سرور تنظیم می‌شن
+
+کلاینت به elicitation سرور با `mcp.elicitation.onRequest(serverName, handler)` جواب می‌داد. چون ریکوئست‌های ورودی حالا توی نتیجه‌های `input_required` جاسازی شدن، هندلر بخشی از تعریف سروره و هر بار یه ریکوئست می‌گیره. تنظیم‌کردنش قابلیت `elicitation.form` رو advertise می‌کنه. بدون هندلر، نتیجهٔ `input_required` به‌جای اینکه از طرفت جواب داده بشه، به‌صورت خطا surface می‌شه.
+
+```diff
+  const mcp = new MCPClient({
+    servers: {
+      booking: {
+        url: new URL('http://localhost:4111/api/mcp/booking/mcp'),
++       inputRequests: async ({ key, params }) => askUser(key, params),
+      },
+    },
+  });
+- await mcp.elicitation.onRequest('booking', async params => askUser(params));
+```
+
+### protocolVersion کلاینت pin می‌کنه، نه اینکه ریویژن انتخاب کنه
+
+کلاینت 1.x مقدار `protocolVersion: '2025-11-25' | '2026-07-28' | 'auto'` رو قبول می‌کرد. کلاینت 2.0 همیشه 2026-07-28 حرف می‌زنه و وقتی آپشن داده نشده باشه، سرور رو با `server/discover` probe می‌کنه و برای سرورهایی که آپگرید نشدن، به هندشیک `initialize` برمی‌گرده. `'2026-07-28'` رو pin کن تا probe رو رد کنی و روی سرور legacy fail بشی، یا `'legacy'` رو pin کن تا probe رو رد کنی و مستقیم از هندشیک استفاده کنی. ریویژن negotiateشده برای هر اتصال cache می‌شه تا برای reconnect استفاده بشه و با `mcp.getServerProtocolVersions()` گزارش می‌شه.
+
+روی اتصال legacy-negotiated وراب‌های مشترک کار می‌کنن (`tools/list`، `tools/call`، `resources/read`، `prompts/get`). سابسکریپشن‌های resource، هندلر‌های list-changed و ریکوئست‌های ورودی جاسازی‌شده با خطایی که ریویژن negotiateشده رو نام می‌بره throw می‌کنن.
+
+```diff
+  servers: {
+    thirdParty: {
+      url: new URL('https://example.com/mcp'),
+-     protocolVersion: 'auto',
++     protocolVersion: 'legacy', // optional: skip the probe for a server known not to have upgraded
+    },
+  },
+```
+
+### کلاینت‌های OAuth از قبل ثبت‌شده‌ان یا از سند متادیتای client ID استفاده می‌کنن
+
+`MCPOAuthClientProvider` دیگه کلاینت‌ها رو به‌صورت داینامیک ثبت نمی‌کنه. یا `clientInformation` رو برای کلاینتی که با authorization server ثبتش کردی بده، یا `clientMetadataUrl` (SEP-991) رو بده تا سرور متادیتای کلاینتت رو از یه URL از نوع HTTPS بگیره. ساختن provider بدون هیچ‌کدوم throw می‌کنه و هیچ ریکوئستی هیچ‌وقت به `registration_endpoint` فرستاده نمی‌شه.
+
+```diff
+  const authProvider = new MCPOAuthClientProvider({
+    redirectUrl: 'http://localhost:3000/oauth/callback',
+    clientMetadata: { client_name: 'My Agent', redirect_uris: ['http://localhost:3000/oauth/callback'] },
++   clientInformation: { client_id: process.env.MCP_OAUTH_CLIENT_ID! },
+  });
+```
+
+شکل credentialهای persistشده هم عوض شده: توکن‌ها برای هر `issuer` سرور authorization جدا ذخیره می‌شن (کانتکست `tokens(ctx)`/`saveTokens(tokens, ctx)` در SDK) و provider استیت discovery مربوط به OAuth رو persist می‌کنه تا کد authorization فقط با سروری که redirect رو صادر کرده exchange بشه. بک‌اند‌های سفارشی `OAuthStorage` همون قرارداد کلید-مقدار رو نگه می‌دارن، ولی یه نیم‌اسپیس ذخیره‌سازی نباید بین providerها share بشه. `createOAuthCallbackServer` حالا پارامتر RFC 9207 به نام `iss` رو هم برمی‌گردونه. اون رو به code exchange بده تا SDK بتونه mismatch ایشوئر رو رد کنه.
+
+### آپشن‌های startHTTP
+
+`startHTTP` مقدار‌های `url`، `httpPath`، `req` و `res` رو نگه می‌داره. آبجکت `options` فقط امنیت ریکوئست (`enableDnsRebindingProtection`، `allowedHosts`، `allowedOrigins`) رو حمل می‌کنه. پرچم‌های session و serverless حذف شدن چون هر ریکوئست stateless هست.
+
+```diff
+  await server.startHTTP({
+    url: new URL(req.url!, 'http://localhost'),
+    httpPath: '/mcp',
+    req,
+    res,
+-   options: { sessionIdGenerator: () => randomUUID(), serverless: false },
++   options: { enableDnsRebindingProtection: true, allowedHosts: ['localhost:4111'] },
+  });
+```
+
+### متادیتای Prompt در سرور داکس
+
+`MastraPrompt` و فیلد منسوخ‌شدهٔ `version` حذف شدن؛ پراوایدر‌های prompt تایپ SDK به نام `Prompt` رو برمی‌گردونن که از `@mastra/mcp` ری‌اکسپورت می‌شه.
+
+```diff
+- import type { MastraPrompt } from '@mastra/mcp';
++ import type { Prompt } from '@mastra/mcp';
+```
+
+## حذف‌شده‌ها
+
+### آپشن protocolVersion سرور
+
+سرور‌ها `protocolVersion` رو قبول می‌کردن (`'2025-11-25'`، `'2026-07-28'` یا `'auto'`). حالا فقط `2026-07-28` سرو می‌شه که به‌صورت ثابت `MCP_PROTOCOL_VERSION` در دسترسه. آپشن رو حذف کن؛ کلاینتی که `2026-07-28` پیشنهاد نده با خطای صریح negotiation fail می‌شه، نه با downgrade. برای نگه‌داشتن سروکردن کلاینت‌هایی که هنوز با `initialize` روی HTTP باز می‌شن، روی سرور `legacy: 'stateless'` ست کن. هرکدوم از ریکوئست‌هاشون بدون session جواب داده می‌شن.
+
+```diff
+  const server = new MCPServer({
+    name: 'weather',
+    version: '1.0.0',
+-   protocolVersion: '2026-07-28',
+    tools,
+  });
+```
+
+### startSSE، startHonoSSE، connectSSE و روت‌های /sse و /messages
+
+ترنسپورت مستقل HTTP+SSE دیگه سرو نمی‌شه و کلاینت وقتی Streamable HTTP در دسترس نیست دیگه بهش برنمی‌گرده. `startSSE` و `startHonoSSE` روی `MCPServerBase` اشتراکی برای سرور‌های 1.x می‌مونن ولی روی سرور 2.0 reject می‌کنن. `connectSSE` حذف شده. آداپتر‌های سرور Mastra برای سرور‌های 2.0 روی `/sse` و `/messages` جواب `404` می‌دن و Studio دیگه برای اون‌ها endpoint مربوط به SSE نشون نمی‌ده. همهٔ کلاینت‌ها رو به endpoint مربوط به `/mcp` نشونه بگیر.
+
+```diff
+- url: new URL('http://localhost:4111/api/mcp/weather/sse'),
++ url: new URL('http://localhost:4111/api/mcp/weather/mcp'),
+```
+
+### handleServerlessRequest، sessionId، sessionIds، reconnectionOptions، eventSourceInit
+
+ریکوئست‌ها stateless‌ان، پس چیزی برای resume یا شناسایی نیست. `startHTTP` سرور‌های serverless و long-lived رو یک‌جور هندل می‌کنه. آپشن‌های session رو از تعریف‌های سرور و کلاینت حذف کن.
+
+```diff
+  servers: {
+    weather: {
+      url: new URL('http://localhost:4111/api/mcp/weather/mcp'),
+-     sessionId: savedSessionId,
+-     reconnectionOptions: { maxRetries: 3 },
+    },
+  },
+```
+
+### اکشن‌های elicitation روی سرور و کلاینت
+
+`server.elicitation.sendRequest()` و `mcp.elicitation.onRequest()` حذف شدن. از tool suspend کن و روی کلاینت `inputRequests` رو تنظیم کن.
+
+### roots و sampling
+
+کلاینت‌ها دیگه `roots` رو advertise نمی‌کنن. `setRoots()` و `sendRootsListChanged()` حذف شدن. سرور‌ها نه sampling درخواست می‌کنن نه advertiseش می‌کنن. سروری که ریکوئست `roots/list` یا `sampling/createMessage` رو توی `input_required` جاسازی کنه، جواب داده نمی‌شه: کلاینت برای اون متد‌ها هندلری نداره. تماس fail می‌شه به‌جای اینکه پاسخ ساختگی بسازه.
+
+### logging/setLevel و sendLoggingMessage
+
+سرور‌ها قابلیت استاتیک `logging` لازم برای اسپک رو نگه می‌دارن ولی `logging/setLevel` رو با method-not-found رد می‌کنن. `server.sendLoggingMessage()` و `server.getServer()` حذف شدن. برای هر ریکوئست از مسیر `context.mcp.log` لاگ بگیر یا از لاگر Mastra استفاده کن.
+
+### resources/subscribe و resources/unsubscribe
+
+`resources/subscribe` قدیمی از هر دو طرف حذف شده. `resources.subscribe` حالا از `subscriptions/listen` استفاده می‌کنه.
+
+### ثبت داینامیک کلاینت
+
+`registerClient`، `OAuthClientRegistrationError` و فال‌بک ثبت مبتنی بر `saveClientInformation` حذف شدن. جایگزینش رو توی بخش OAuth بالا ببین.
+
+### تشخیص سرور‌های 1.x و 2.0 از هم
+
+هر دو از یه `MCPServerBase` ارث می‌برن و یه سرور 2.0 مقدار `mcpVersion` رو روی `2` می‌ذاره. جاهایی که این دو فرق دارن ازش branch کن، مثل اینکه آیا نتیجهٔ `executeTool` می‌تونه suspension باشه یا نه.
+
+```diff
+  const server = mastra.getMCPServer('booking');
++ if (server?.mcpVersion === 2) { ... }
+```

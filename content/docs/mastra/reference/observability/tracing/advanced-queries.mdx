@@ -1,0 +1,1301 @@
+---
+title: کوئری traceها و اسپن‌ها — Query traces and spans
+description: با predicateهای ساخت‌یافته traceها و اسپن‌های تکمیل‌شده رو پیدا، شمارش و اندازه‌گیری کن، گروه‌بندی کن، صفحه‌بندی و polling کن.
+---
+
+با فیلتر‌های ساخت‌یافته traceها یا اسپن‌های تکمیل‌شده رو کوئری بزن، یا تجمیعشون کن به count، نرخ خطا، percentileهای latency، توکن و هزینه. هر عملیات از Client SDK، HTTP API و CLI در دسترسه:
+
+| عملیات | کاربرد | Client SDK | اندپوینت HTTP | کامند CLI |
+| --- | --- | --- | --- | --- |
+| [کوئری traceها](#query-traces) | لیست traceهای مچ‌شده با فیلد‌های اسپن ریشه یا شرط روی اسپن‌های مرتبط | `queryTraces()` | `POST /api/observability/traces/query` | `mastra api trace query` |
+| [کوئری اسپن‌ها](#query-spans) | لیست اسپن‌های منفرد در همهٔ traceها، شامل agent runهای توکار و tool callها | `querySpans()` | `POST /api/observability/spans/query` | `mastra api span query` |
+| [تجمیع traceها](#aggregate-traces) | حساب measureها روی traceهای مچ‌شده، با گروه‌بندی یا باکت زمانی اختیاری | `aggregateTraces()` | `POST /api/observability/traces/aggregate` | `mastra api trace aggregate` |
+| [تجمیع اسپن‌ها](#aggregate-spans) | حساب measureها روی اسپن‌های منفرد مچ‌شده در هر عمقی | `aggregateSpans()` | `POST /api/observability/spans/aggregate` | `mastra api span aggregate` |
+
+عملیات traceها یه [انتخاب trace](#select-traces) مشترک دارن: predicateهای اسپن ریشه و کلاز‌های `spans.some` / `spans.none`. عملیات اسپن‌ها یه predicate مستقیم اسپن دارن، بدون کلاز توکار `spans`. انتخاب رو بین کوئری و aggregate برای یه تایپ رکورد reuse کن.
+
+| آپشن | کوئری traceها | کوئری اسپن‌ها | تجمیع traceها یا اسپن‌ها |
+| --- | --- | --- | --- |
+| حداکثر طول بازهٔ زمانی | بدون سقف | بدون سقف | ۳۶۵ روز |
+| صفحه‌بندی | keyset، صفحه‌های شماره‌دار، یا delta polling | فقط keyset | بدون صفحه‌بندی؛ `limit` گروه انتخاب می‌کنه |
+| شکل `orderBy` | آرایهٔ تک‌آیتمی | آرایهٔ تک‌آیتمی | یه آبجکت |
+
+کامند‌های CLI فیلتر‌ها و آپشن‌های ریکوئست رو با هم به‌عنوان یه آرگومان JSON می‌گیرن و پاسخ رو توی `data` می‌پیچن. برای دیدن نتیجهٔ کوئری، با `traceId`ـش [trace کامل رو بگیر](/mastra/reference/client-js/observability#getting-a-specific-trace)، یا `getSpan(traceId, spanId)` رو صدا بزن تا یه اسپن رو بگیری.
+
+اندپوینت‌ها احراز هویت بقیهٔ روت‌های observability رو دارن و به پرمیشن `observability:read` نیاز دارن. هر ریکوئست به یه بازهٔ زمانی نیاز داره.
+
+این محدودیت‌های زمانی API از retention داده جدا هستن. برای traceهای هاست‌شده، دورهٔ retention پلن Platformت اعمال می‌شه. برای retention، کردنشال‌های پروژه و اندپوینت‌های منطقه‌ای، [کوئری داده‌های observability در Mastra Platform](/mastra/mastra-platform/observability#query-observability-data) رو ببین.
+
+## بررسی قابلیت‌ها
+
+استور observability پیکربندی‌شده باید هر API رو پشتیبانی کنه. قبل از نشون‌دادن یه فیچر، `getObservabilityCapabilities()` یا `GET /api/observability/capabilities` رو صدا بزن و این فلگ‌ها رو چک کن:
+
+| قابلیت | فیچر استور | فعال می‌کنه |
+| --- | --- | --- |
+| `traceQuery` | `trace-query` | `queryTraces()` |
+| `spanQuery` | `span-query` | `querySpans()` |
+| `spanQueryDurationSort` | `span-query-duration-sort` | `orderBy` روی `durationMs` در `querySpans()` |
+| `spanQueryModelProviderSort` | `span-query-model-provider-sort` | `orderBy` روی `model` یا `provider` در `querySpans()` |
+| `spanQueryContextFields` | `span-query-context-fields` | predicateهای اضافهٔ هویت، کانتکست و entity والد/ریشه در کوئری و aggregate اسپن‌ها |
+| `spanQueryModelFields` | `span-query-model-fields` | predicateهای `model` و `provider` در کوئری و aggregate اسپن‌ها |
+| `traceAggregate` | `trace-aggregate` | `aggregateTraces()` |
+| `spanAggregate` | `span-aggregate` | `aggregateSpans()` |
+| `traceQueryRootDuration` | `trace-query-root-duration` | predicateهای `durationMs` در اسکوپ trace |
+| `traceQueryTimeToFirstChunk` | `trace-query-time-to-first-chunk` | predicateها و نتایج `timeToFirstChunkMs` |
+| `traceQueryTimeToFirstChunkSort` | `trace-query-time-to-first-chunk-sort` | `orderBy` روی `timeToFirstChunkMs` |
+| `traceQueryTimeToFirstToken` | `trace-query-time-to-first-token` | predicateها و نتایج `timeToFirstTokenMs` |
+| `traceQueryTimeToFirstTokenSort` | `trace-query-time-to-first-token-sort` | `orderBy` روی `timeToFirstTokenMs` |
+| `aggregateTimeToFirstMeasures` | `aggregate-time-to-first-measures` | measureهای `timeToFirstToken.*` و `timeToFirstChunk.*` در `aggregateTraces()` و `aggregateSpans()` |
+| `traceQueryContextIds` | `trace-query-context-ids` | predicateهای `runId`، `sessionId`، `userId` و `organizationId` |
+| `traceQueryContextFields` | `trace-query-context-fields` | predicateهای `requestId`، `serviceName` و `experimentId` |
+| `traceQueryRootSpanFields` | `trace-query-root-span-fields` | predicateهای `name` و `spanType` در اسکوپ trace، ابعاد و measureهای `countDistinct` |
+| `traceQueryRootEntityId` | `trace-query-root-entity-id` | predicateهای `entityId` در اسکوپ trace، ابعاد و measureهای `countDistinct` |
+| `traceQueryOutcomeFields` | `trace-query-outcome-fields` | `outcome` و `stopReason` در predicateهای trace و `spans.some` / `spans.none`، ابعاد trace و کشف مقدار، به‌علاوهٔ فیلد‌های outcome اسپن ریشه در نتایج trace |
+| `spanQueryOutcomeFields` | `span-query-outcome-fields` | `outcome` و `stopReason` در predicateها، ابعاد و measureهای `countDistinct` ‏`querySpans()` و `aggregateSpans()`، به‌علاوهٔ فیلد‌های outcome در نتایج اسپن |
+| `traceQueryDiscovery` | `trace-query-discovery` | [کشف فیلد و مقدار](#discover-fields-and-values) |
+| `traceQueryTenantScope` | `trace-query-tenant-scope` | [اسکوپ tenant قابل‌اعتماد](#trusted-tenant-scope) |
+
+نبودن مقدار `traceAggregate` یعنی سرور از تجمیع پشتیبانی نمی‌کنه. سرور‌های بدون روت aggregate مقدار `404` می‌دن، و استور‌های بدون فیچر مقدار `501 TRACE_AGGREGATE_UNSUPPORTED` می‌دن. نبودن `spanAggregate` هم همین معنی رو برای تجمیع اسپن داره و استور‌ها `501 SPAN_AGGREGATE_UNSUPPORTED` می‌دن. روی استوری بدون یه زیرفیچر، ریکوئستی که از یه فیلد gate‌شده استفاده کنه قبل از اجرای ذخیره‌سازی `501` می‌ده. ‏`name`، `spanType` و `entityId` پشتیبانی‌نشدهٔ اسپن ریشه و predicateهای اسپنی که به `spanQueryContextFields` نیاز دارن، به‌جاش `422` با ایشوی `field_not_allowed` می‌دن. استوری بدون `spanQuery` مقدار `501 SPAN_QUERY_UNSUPPORTED` می‌ده.
+
+## انتخاب traceها
+
+هر ریکوئست traceها رو با دو فیلد انتخاب می‌کنه:
+
+| فیلد | لازم؟ | توضیح |
+| --- | --- | --- |
+| `timeRange` | بله | مرز زمان شروع trace. ‏`from` شامل و `to` خارجیـه. هر دو باید timestamp نوع ISO باشن و `from` باید قبل از `to` باشه. |
+| `where` | نه | predicate بازگشتی trace. شرط‌های اسکالر و کلاز‌های `spans.some` یا `spans.none` رو پشتیبانی می‌کنه. |
+
+این انتخاب، traceهای هفتهٔ اول آگوست رو که یه tool call خطادار دارن مچ می‌کنه:
+
+```typescript
+const selection = {
+  timeRange: {
+    from: '2026-08-01T00:00:00.000Z',
+    to: '2026-08-08T00:00:00.000Z',
+  },
+  where: {
+    spans: {
+      some: {
+        op: 'and',
+        args: [
+          { op: 'eq', left: { path: 'spanType' }, right: { literal: 'tool_call' } },
+          { op: 'exists', path: 'error' },
+        ],
+      },
+    },
+  },
+}
+```
+
+همین انتخاب از هر دو API همون traceها رو برمی‌گردونه. تجمیع دقیقاً همون traceهایی رو می‌شماره که یه کوئری لیست می‌کنه.
+
+کلاز `spans.some` وقتی مچ می‌شه که یه اسپن همهٔ شرط‌هاش رو داشته باشه. توی این مثال همون اسپن باید tool call باشه و خطا داشته باشه. برای پیدا کردن traceهایی که هیچ اسپنی شرط‌ها رو نداره از `spans.none` استفاده کن.
+
+کلاز‌های اسپن، اسپن ریشهٔ جاری و اسپن‌های فرزند جاری رو بررسی می‌کنن. ‏`timeRange` ریشه فقط روی `startedAt` ریشهٔ جاری انتخاب‌شده اعمال می‌شه. اسپن‌های مرتبط می‌تونن شرکت کنن حتی اگه timestamp خودشون بیرون اون بازه باشه. رکورد‌های مرتبط فقط از طریق یه `traceId` غیر‌null مچ‌شده به هم وصل می‌شن.
+
+### فیلد‌ها و اپراتور‌ها
+
+| کانتکست predicate | فیلد‌ها | اپراتور‌ها |
+| --- | --- | --- |
+| Trace | `traceId`، `threadId`، `resourceId`، `runId`، `sessionId`، `userId`، `organizationId`، `requestId`، `serviceName`، `experimentId`، `entityId`، `entityName`، `entityType`، `name`، `spanType`، `environment`، `status`، `outcome`، `stopReason` | `eq`، `ne`، `in`، `notIn`، `exists`، `notExists` |
+| Metadata trace | `metadata.<key>` | `eq`، `ne`، `in`، `notIn`، `exists`، `notExists` |
+| Trace | `startedAt`، `endedAt`، `durationMs`، `timeToFirstChunkMs`، `timeToFirstTokenMs` | `eq`، `ne`، `in`، `notIn`، `lt`، `lte`، `gt`، `gte`، `exists`، `notExists` |
+| Trace | `tags` | `includes`، `notIncludes`، `exists`، `notExists` |
+| Span | `name` | `eq`، `ne`، `in`، `notIn`، `exists`، `notExists`، `matches`، `notMatches` |
+| Span | `spanType`، `model`، `provider`، `status`، `outcome`، `stopReason`، `entityType`، `entityId`، `entityName`، `entityVersionId`، `parentEntityVersionId`، `rootEntityVersionId`، `runId`، `sessionId`، `userId`، `organizationId`، `requestId`، `serviceName`، `experimentId` | `eq`، `ne`، `in`، `notIn`، `exists`، `notExists` |
+| Span | `startedAt`، `endedAt`، `durationMs`، `timeToFirstChunkMs`، `timeToFirstTokenMs` | `eq`، `ne`، `in`، `notIn`، `lt`، `lte`، `gt`، `gte`، `exists`، `notExists` |
+| Span | `error` | `exists`، `notExists` |
+
+‏`name`، `spanType` و `entityId` در اسکوپ trace اسپن ریشهٔ جاری رو می‌خونن، پس ‏`{ op: 'eq', left: { path: 'spanType' }, right: { literal: 'workflow_run' } }` traceهایی رو انتخاب می‌کنه که یه workflow run شروعشون کرده. داخل `spans.some` یا `spans.none` همون فیلد‌ها هر اسپنی توی trace رو مچ می‌کنن.
+
+predicateها رو با ‏`{ op: 'and', args: [...] }`، ‏`{ op: 'or', args: [...] }` و ‏`{ op: 'not', arg: ... }` ترکیب کن. predicateهای مقایسه یه رفرنس فیلد سمت چپ و یه literal سمت راست می‌ذارن. predicateهای عضویت از یه رفرنس فیلد در `value` و یه آرایهٔ literal هم‌جنس در `set` استفاده می‌کنن. predicateهای تگ، کالکشن تگ ذخیره‌شده رو توی `path` اسم می‌برن. ‏`includes` و `notIncludes` یه تگ هم در `value` می‌گیرن، در حالی که `exists` و `notExists` فقط `op` و `path` می‌گیرن. [فیلتر با تگ](#filter-by-tags) رو ببین. predicateهای متنی از شکل مقایسه با یه literal رشته‌ای استفاده می‌کنن. [فیلتر متنی](#filter-by-text) رو ببین.
+
+مقایسهٔ رشته‌ها case-sensitiveـه و literalها هیچ‌وقت coerce نمی‌شن. استثنا `matches` و `notMatches`ـه: کلمه‌ها رو case-insensitive مقایسه می‌کنن. فیلد‌های رشته‌ای کانونیکال مقدار‌های ذخیره‌شدهٔ دقیق رو مقایسه می‌کنن. مقدار‌های رشته‌ای metadata قبل از مقایسه trim می‌شن، همون‌طور که پایین‌تر اومده. predicateهای duration، time-to-first-chunk و time-to-first-token به عدد نیاز دارن، در حالی که predicateهای timestamp به رشته‌های timestamp نوع ISO نیاز دارن. مقدار گمشده هیچ predicate مثبت یا ترتیبی رو راضی نمی‌کنه، هرچند اپراتور‌های منفی `ne` و `notIn` رو راضی می‌کنه. predicate منفی رو با `exists` ترکیب کن وقتی فیلد باید حتماً حضور داشته باشه.
+
+#### فیلتر بر حسب مدت ریشه
+
+در اسکوپ trace، ‏`durationMs` زمان سپری‌شدهٔ اسپن ریشهٔ تکمیل‌شدهٔ جاری به میلی‌ثانیه‌ست. مقدار موقع اجرای کوئری از `endedAt - startedAt` مشتق می‌شه:
+
+```typescript
+const slowRootTraces = {
+  op: 'gt',
+  left: { path: 'durationMs' },
+  right: { literal: 5000 },
+}
+```
+
+این predicate سطح‌بالا اسپن‌های فرزند رو بررسی نمی‌کنه. در مقابل، `spans.some` با predicate ‏`durationMs` اسپن ریشهٔ جاری و اسپن‌های فرزند جاری رو بررسی می‌کنه، پس یه فرزند طولانی می‌تونه کلاز رو راضی کنه حتی اگه ریشه‌اش کوتاه‌تر باشه.
+
+کوئری‌های trace قبل از ارزیابی predicateها ریشه‌های ناتکمیل رو حذف می‌کنن. در نتیجه، ‏`{ op: 'notExists', path: 'durationMs' }` traceهای در حال اجرا یا ریشه‌های بدشکل بدون `endedAt` قابل‌استفاده رو پیدا نمی‌کنه.
+
+#### فیلتر و مرتب‌سازی با time to first chunk یا token
+
+‏`timeToFirstChunkMs` مقدار [TTFC](#time-to-first-chunk-ttfc) اسپنه و `timeToFirstTokenMs` مقدار [TTFT](#time-to-first-token-ttft)ـش رو نگه می‌داره. در اسکوپ trace این فیلد‌ها مقدار اسپن ریشه رو می‌خونن. داخل `spans.some` یا `spans.none` هر اسپن مرتبط رو می‌خونن. هر دو فیلد توی `orderBy` هم کار می‌کنن.
+
+این predicate traceهایی رو پیدا می‌کنه که ایجنت ریشه‌شون بیشتر از ۲ ثانیه برای اولین توکن مدل صبر کرده:
+
+```typescript
+const slowFirstToken = { op: 'gt', left: { path: 'timeToFirstTokenMs' }, right: { literal: 2000 } }
+```
+
+برای `null`، مقدار `0` و قابلیت‌های لازم هر کاربرد، [مقدار‌های گمشدهٔ first chunk و token](#missing-first-chunk-and-token-values) رو ببین.
+
+#### فیلتر بر حسب outcome
+
+‏`outcome` ثبت می‌کنه یه اسپن چطور تموم شده، مثل `success`، `error`، `abort`، `limit` یا `unknown`. ‏`stopReason` دلیلش رو ثبت می‌کنه، مثل `max_steps`. هر دو رشتهٔ آزادن، پس اسپن‌های کاستوم می‌تونن مقدار خودشون رو ثبت کنن. از `status` جدا هستن؛ `status` هنوز فقط می‌خونه که اسپن خطا ثبت کرده یا نه.
+
+در اسکوپ trace هر دو فیلد اسپن ریشهٔ جاری رو می‌خونن؛ یعنی اسپنی که والد نداره و trace رو شروع کرده. داخل `spans.some` یا `spans.none` هر اسپن مرتبط رو می‌خونن. traceی که ریشه‌اش موفق بوده ولی tool callـش به سقف قدم خورده، با `outcome` برابر `limit` در اسکوپ trace مچ نمی‌شه. از `spans.some` پیداش کن:
+
+```typescript
+const hitALimit = {
+  spans: {
+    some: { op: 'eq', left: { path: 'outcome' }, right: { literal: 'limit' } },
+  },
+}
+```
+
+اسپن‌هایی که SDKهای قدیمی‌تر از این فیلد‌ها نوشته، یا اسپن ریشه‌ای که هنوز در حال اجراست، outcome ندارن. outcome گمشده یعنی «ثبت نشده»، هیچ‌وقت موفقیت نیست. اون اسپن‌ها رو با ‏`{ op: 'notExists', path: 'outcome' }` انتخاب کن. مثل بقیهٔ فیلد‌های رشته‌ای اختیاری، `ne` و `notIn` اسپن‌های بدون مقدار رو مچ می‌کنن.
+
+هر دو فیلد `eq`، `ne`، `in`، `notIn`، `exists` و `notExists` رو پشتیبانی می‌کنن، aggregateهای trace و اسپن رو گروه‌بندی می‌کنن و مقدار‌ها رو از value discovery برمی‌گردونن. نمی‌تونن نتایج کوئری منفرد trace یا اسپن رو مرتب کنن. توی aggregateها هر فیلد وقتی توی `groupBy` باشه می‌تونه توی `orderBy` بیاد. نتایج `stopReasonContext` رو هم برمی‌گردونن، یه آبجکت با جزئیات دلیل توقف مثل `{ maxSteps: 5 }`. ‏`stopReasonContext` فقط برگردونده می‌شه و نمی‌تونه فیلتر، گروه یا مرتب بشه.
+
+استور‌ها پشتیبانی رو از فیچر `trace-query-outcome-fields` برای کوئری و aggregate traceها و فیچر `span-query-outcome-fields` برای کوئری و aggregate اسپن‌ها اعلام می‌کنن. سرور اینا رو به‌عنوان قابلیت‌های `traceQueryOutcomeFields` و `spanQueryOutcomeFields` گزارش می‌کنه. روی استور قدیمی‌تر، نتایج فیلد‌ها رو حذف می‌کنن و ریکوئستی که ازشون استفاده کنه قبل از اجرای ذخیره‌سازی `501` می‌ده.
+
+#### فیلتر با شناسه‌های کانتکست
+
+‏`runId`، ‏`sessionId`، ‏`userId` و `organizationId` در اسکوپ trace و داخل `spans.some` / `spans.none` در دسترسن. predicateهای اسکوپ trace اسپن ریشهٔ جاری رو می‌خونن. predicateهای اسکوپ اسپن به یه اسپن مرتبط جاری وصل می‌شن، پس رانی که فقط روی اسپن فرزند ثبت شده از `spans.some` پیدا می‌شه:
+
+```typescript
+const sessionTracesWithRun = {
+  op: 'and',
+  args: [
+    { op: 'eq', left: { path: 'organizationId' }, right: { literal: 'org-123' } },
+    { op: 'eq', left: { path: 'sessionId' }, right: { literal: 'session-123' } },
+    {
+      spans: {
+        some: { op: 'eq', left: { path: 'runId' }, right: { literal: 'run-42' } },
+      },
+    },
+  ],
+}
+```
+
+این شناسه‌ها `eq`، `ne`، `in`، `notIn`، `exists` و `notExists` رو پشتیبانی می‌کنن. کشف فیلد لیستشون می‌کنه، ولی value discovery مقدار‌های ثبت‌شده‌شون رو برنمی‌گردونه. استور‌ها پشتیبانی رو از فیچر `trace-query-context-ids` اعلام می‌کنن. predicate روی یکی از این فیلد‌ها روی استور قدیمی‌تر قبل از اجرای ذخیره‌سازی `501` می‌ده، و کشف فیلد برای اون استور حذفشون می‌کنه.
+
+‏`requestId`، ‏`serviceName` و `experimentId` هم همین‌طوری کار می‌کنن، در اسکوپ trace و داخل `spans.some` / `spans.none`. این predicate ریکوئست‌های checkout رو پیدا می‌کنه که روی اسپن فرزند به سرویس `payments` رسیدن. اسپن فرزند ‏`metadata: { serviceName: 'payments' }` رو ثبت می‌کنه؛ ریشه `checkout` رو نگه می‌داره:
+
+```typescript
+const checkoutRequestsThroughPayments = {
+  op: 'and',
+  args: [
+    { op: 'eq', left: { path: 'serviceName' }, right: { literal: 'checkout' } },
+    { op: 'exists', path: 'requestId' },
+    {
+      spans: {
+        some: { op: 'eq', left: { path: 'serviceName' }, right: { literal: 'payments' } },
+      },
+    },
+  ],
+}
+```
+
+استور‌ها پشتیبانی از این سه فیلد رو از فیچر `trace-query-context-fields` اعلام می‌کنن که به‌عنوان قابلیت `traceQueryContextFields` گزارش می‌شه. روی استور قدیمی‌تر، predicate روی یکی از اینا قبل از اجرای ذخیره‌سازی `501` می‌ده و کشف فیلد حذفشون می‌کنه.
+
+#### فیلتر با ویژگی‌های اسپن
+
+هر شرط داخل یه کلاز `spans.some` یا `spans.none` روی همون اسپن جاری اعمال می‌شه. مثلاً این predicate یه اسپن tool شکست‌خورده با اسم `medication_lookup` رو پیدا می‌کنه؛ اسم مچ‌شده روی یه اسپن و خطا روی اسپن دیگه راضیش نمی‌کنه:
+
+```typescript
+const failedMedicationLookup = {
+  spans: {
+    some: {
+      op: 'and',
+      args: [
+        { op: 'eq', left: { path: 'name' }, right: { literal: 'medication_lookup' } },
+        { op: 'eq', left: { path: 'spanType' }, right: { literal: 'tool_call' } },
+        { op: 'exists', path: 'error' },
+      ],
+    },
+  },
+}
+```
+
+برای outcome مشتق‌شدهٔ `success` یا `error` از `status` استفاده کن. وقتی فقط می‌خوای حضور جزئیات خطا رو تست کنی از `error` استفاده کن.
+
+‏`durationMs` زمان سپری‌شدهٔ اسپنه به میلی‌ثانیه. شرط‌های `startedAt` و `endedAt` اسپن، اسپن‌های مرتبط رو مستقل از `timeRange` ریشهٔ سطح‌بالا فیلتر می‌کنن:
+
+```typescript
+const slowModelCalls = {
+  spans: {
+    some: {
+      op: 'and',
+      args: [
+        { op: 'eq', left: { path: 'spanType' }, right: { literal: 'model_generation' } },
+        { op: 'gt', left: { path: 'durationMs' }, right: { literal: 5000 } },
+        {
+          op: 'gte',
+          left: { path: 'startedAt' },
+          right: { literal: '2026-07-15T00:00:00.000Z' },
+        },
+      ],
+    },
+  },
+}
+```
+
+‏`model` و `provider` ستون‌های `model` و `provider` اسپن رو می‌خونن. وقتی ستونی خالی باشه، به مقدار‌های رشته‌ای `attributes.model` و `attributes.provider` برمی‌گردن که نسخه‌های قدیمی‌تر `@mastra/observability` export کردن، تا فیلتر‌های موجود به مچ‌کردن اسپن‌های قدیمی ادامه بدن. نتایج trace، ‏`model` و `provider` رو حذف می‌کنن، چون یه trace می‌تونه از طریق یه اسپن مچ بشه در حالی که اسپن‌های دیگه‌ش مدل دیگه‌ای استفاده کردن.
+
+```typescript
+const selectedModel = {
+  spans: {
+    some: {
+      op: 'and',
+      args: [
+        {
+          op: 'eq',
+          left: { path: 'model' },
+          right: { literal: '__AI_SDK_ANTHROPIC_MODEL_SONNET__' },
+        },
+        { op: 'eq', left: { path: 'provider' }, right: { literal: 'anthropic' } },
+      ],
+    },
+  },
+}
+```
+
+برای هویت tool و retrieval از فیلد‌های جنریک entity استفاده کن. فیلد‌های نسخه می‌ذارن یه کلاز همون اسپن رو با lineage entityـش واجد شرایط کنه:
+
+```typescript
+const versionedRetrieval = {
+  spans: {
+    some: {
+      op: 'and',
+      args: [
+        { op: 'eq', left: { path: 'entityType' }, right: { literal: 'rag_ingestion' } },
+        { op: 'eq', left: { path: 'entityId' }, right: { literal: 'medication-index' } },
+        { op: 'eq', left: { path: 'entityVersionId' }, right: { literal: 'index-v3' } },
+        { op: 'eq', left: { path: 'rootEntityVersionId' }, right: { literal: 'agent-v2' } },
+      ],
+    },
+  },
+}
+```
+
+#### فیلتر با metadata
+
+برای ابعاد کاستومی که روی اسپن ریشهٔ جاری ذخیره شدن از مسیر‌های `metadata.<key>` استفاده کن. predicateهای metadata مقدار‌های رشته‌ای trim‌شده و غیرخالی رو دقیق و case-sensitive مقایسه می‌کنن. فضای خالی اول و آخر مقدار رشته‌ای ذخیره‌شده نادیده گرفته می‌شه. مقدارهایی که بعد از trim خالی‌ان گمشده حساب می‌شن. مقدار‌های null، عددی، بولی، آبجکت و آرایه هم گمشده حساب می‌شن.
+
+```typescript
+const messageTrace = {
+  op: 'and',
+  args: [
+    { op: 'eq', left: { path: 'metadata.messageId' }, right: { literal: 'message-123' } },
+    { op: 'in', value: { path: 'metadata.actorRole' }, set: ['assistant', 'tool'] },
+    { op: 'exists', path: 'metadata.protocolVersion' },
+    {
+      op: 'or',
+      args: [
+        { op: 'eq', left: { path: 'metadata.temporalRunId' }, right: { literal: 'run-456' } },
+        { op: 'eq', left: { path: 'metadata.externalTraceId' }, right: { literal: 'trace-789' } },
+      ],
+    },
+    { op: 'not', arg: { op: 'exists', path: 'metadata.parentMessageId' } },
+  ],
+}
+```
+
+کلید باید یه پراپرتی سطح‌بالا رو اسم ببره. کلید خالی و مسیر‌های توکار رد می‌شن. کلید‌های metadata trim نمی‌شن، پس فضای خالی اول و آخر بخشی از هویت دقیق کلید می‌مونه. وقتی metadata یه فیلد کانونیکال trace مثل `resourceId`، `threadId` یا `environment` رو تکرار می‌کنه، فیلد کانونیکال رو ترجیح بده چون از ستون اختصاصی ذخیره‌سازی استفاده می‌کنه. فرم `metadata.<key>` وقتی در دسترسه که مشخصاً مقدار داخل آبجکت metadata رو لازم داشته باشی. مقدار‌های metadata و کانونیکال می‌تونن فرق داشته باشن.
+
+کشف کوئری trace، فیلد‌های رشته‌ای metadata سطح‌بالای اجراپذیر مشاهده‌شده در بازهٔ زمانی انتخاب‌شده رو برمی‌گردونه.
+
+#### فیلتر با تگ
+
+تگ‌ها لیستی از رشته‌هان که روی اسپن ریشهٔ جاری ذخیره شدن، پس از اپراتور‌های کالکشن استفاده می‌کنن به‌جای اپراتور‌های اسکالر `in` و `notIn`. این کوئری traceهای پروداکشن تگ‌خورده برای بازبینی دستی رو پیدا می‌کنه که تگ `archived` ندارن:
+
+```typescript
+const manualReview = {
+  op: 'and',
+  args: [
+    { op: 'eq', left: { path: 'environment' }, right: { literal: 'production' } },
+    { op: 'includes', path: 'tags', value: 'manual-review' },
+    { op: 'notIncludes', path: 'tags', value: 'archived' },
+  ],
+}
+```
+
+| اپراتور | وقتی مچ می‌شه که |
+| --- | --- |
+| `includes` | trace تگ درخواستی رو داره |
+| `notIncludes` | trace دست‌کم یه تگ داره، ولی تگ درخواستی رو نه |
+| `exists` | trace دست‌کم یه تگ داره |
+| `notExists` | trace هیچ تگی نداره |
+
+تگ‌ها دقیق و case-sensitive به‌عنوان رشته‌های کامل مقایسه می‌شن. ‏`value` باید یه رشته باشه با دست‌کم یه کاراکتر غیر فضای‌خالی. چند predicate ‏`includes` رو با `and` یا `or` ترکیب کن تا چند تگ رو لازم یا مجاز کنی. trace بدون تگ ثبت‌شده و trace با لیست تگ خالی همون‌طوری رفتار می‌کنن: هر دو `notExists` رو راضی می‌کنن، هیچ‌کدوم `includes`، `notIncludes` یا `exists` رو نه. وقتی traceهای بدون تگ هم باید مچ بشن از ‏`{ op: 'not', arg: { op: 'includes', ... } }` استفاده کن.
+
+‏`tags` فقط توی predicateهای trace در دسترسه. ‏`in`، ‏`notIn` و اپراتور‌های مقایسه برای `tags` رد می‌شن. value discovery برای `tags` هر تگ مشاهده‌شده رو با تعداد traceهای واجد شرایطی که دارنش برمی‌گردونه.
+
+#### فیلتر متنی
+
+اسم‌های اسپن علاوه بر مقایسهٔ دقیق، مچینگ کلمه‌ای رو هم پشتیبانی می‌کنن. ‏`matches` وقتی موفق می‌شه که کلمه‌های literal به‌ترتیب، به‌عنوان کلمه‌های کامل، توی فیلد بیان. ‏`notMatches` وقتی موفق می‌شه که فیلد هست ولی اون کلمه‌ها رو نداره. این کوئری traceهایی رو پیدا می‌کنه که اسپنشون کلمه‌های «document search» رو داره:
+
+```typescript
+const documentSearch = {
+  spans: {
+    some: {
+      op: 'matches',
+      left: { path: 'name' },
+      right: { literal: 'document search' },
+    },
+  },
+}
+```
+
+هم literal هم مقدار ذخیره‌شده lowercase و به کلمه تقسیم می‌شن. کلمه یه رشته از حرف، رقم و combining markـه، پس هر کاراکتر دیگه‌ای مثل علائم نگارشی، فاصله یا `_` کلمه‌ها رو جدا می‌کنه. ‏`incorrect` با `This answer is incorrect.` مچ می‌شه ولی با `This was incorrectly formatted.` نه، و `gpt 5` با `llm: 'gpt-5'` مچ می‌شه. literal با چند کلمه باید به‌شکل یه عبارت پیوسته با همون ترتیب بیاد. حروف لهجه‌شون رو نگه می‌دارن: `café` با `cafe` مچ نمی‌شه. متن اول به Unicode NFC تبدیل می‌شه، پس `café` چه لهجه بخشی از حرف ذخیره شده باشه چه mark جدا، مچ می‌شه و markها داخل کلمه‌شون می‌مونن، پس `नमस` با `नमस्ते` مچ نمی‌شه. ‏`İ` ترکی به `i` fold می‌شه و `ς` نهایی یونانی با `σ` برابره. PostgreSQL حرف‌ها رو طبق locale دیتابیس lowercase می‌کنه، پس دیتابیسی که با locale ‏`C` ساخته شده case حرف‌های بیرون ASCII رو fold نمی‌کنه. برای نتیجهٔ ثابت از locale نوع UTF-8 مثل `en_US.UTF-8` استفاده کن.
+
+| اپراتور | وقتی مچ می‌شه که |
+| --- | --- |
+| `matches` | فیلد کلمه‌های literal رو به‌عنوان عبارت پیوستهٔ کلمه‌کامل داره |
+| `notMatches` | فیلد حاضر است و اون عبارت رو نداره |
+
+literal باید دست‌کم یه حرف یا رقم داشته باشه؛ وگرنه ریکوئست با `422 TRACE_QUERY_INVALID` فیل می‌شه. فیلد گمشده هیچ اپراتوری رو راضی نمی‌کنه. وقتی رکورد‌های بدون فیلد هم باید مچ بشن از ‏`{ op: 'not', arg: { op: 'matches', ... } }` استفاده کن. اپراتور‌های متنی روی `name` اسپن در دسترسن. بقیهٔ فیلد‌های رشته‌ای، عدد‌ها، timestampها، تگ‌ها و metadata ردشون می‌کنن. مچینگ substring، wildcard، regex و fuzzy پشتیبانی نمی‌شن و جست‌وجو روی چند فیلد وجود نداره.
+
+#### جست‌وجوی محتوای اسپن با توکن
+
+هاست‌هایی با محتوای اسپن توکن‌ایندکس‌شده، مثل Mastra Platform، ‏`hasAllTokens` رو هم قبول می‌کنن. وقتی فیلد همهٔ توکن‌های literal رو به هر ترتیبی داشته باشه، اسپن رو مچ می‌کنه:
+
+```typescript
+const timeoutErrors = {
+  spans: {
+    some: {
+      op: 'hasAllTokens',
+      left: { path: 'error' },
+      right: { literal: 'connection timeout' },
+    },
+  },
+}
+```
+
+‏`left.path` یکی از `input`، `output`، `error`، `inputPreview`، `outputPreview`، `errorPreview` یا `all`ـه. با `all`، یکی از اون فیلد‌ها باید همهٔ توکن‌ها رو داشته باشه. توکن‌هایی که توی فیلد‌های مختلف پیدا می‌شن با هم ترکیب نمی‌شن. literal trim می‌شه و ۱ تا ۲۵۶ کاراکتر قبول می‌کنه. توکن‌سازی و case folding رو استور هاست تعریف می‌کنه. literalای که هیچ توکنی تولید نکنه با هیچی مچ نمی‌شه.
+
+‏`hasAllTokens` داخل `spans.some` در کوئری و aggregate traceها و مستقیماً در predicateهای کوئری و aggregate اسپن در دسترسه. با `and` و `or` ترکیب می‌شه، ولی زیر `not` یا `spans.none` نه، و کوئری‌های thread ردش می‌کنن. سرور‌های self-hosted از جست‌وجوی توکن پشتیبانی نمی‌کنن و اپراتور رو با `422 TRACE_QUERY_INVALID` رد می‌کنن.
+
+قبل از فرستادن `hasAllTokens` این قابلیت‌ها رو چک کن. سرور‌های self-hosted اینا رو `false` گزارش می‌کنن:
+
+| قابلیت | فعال می‌کنه `hasAllTokens` در |
+| --- | --- |
+| `traceQueryTokenSearch` | `queryTraces()` |
+| `traceAggregateTokenSearch` | `aggregateTraces()` |
+| `spanQueryTokenSearch` | `querySpans()` |
+| `spanAggregateTokenSearch` | `aggregateSpans()` |
+
+Mastra Platform قانون‌های کلمه، محدودیت‌ها و خطا‌های خودش رو اضافه می‌کنه. [جست‌وجوی محتوای اسپن](/mastra/mastra-platform/observability#search-span-content) رو ببین.
+
+### محدودیت‌های کوئری
+
+planner قبل از اجرای ذخیره‌سازی کوئری رو رد می‌کنه وقتی از هرکدوم از این محدودیت‌ها رد بشه:
+
+| ورودی | حداکثر |
+| --- | --- |
+| عمق توکار predicate | ۱۲ سطح |
+| نود‌های predicate | ۱۰۰ |
+| کلاز‌های مرتبط `spans` | مجموعاً ۸ |
+| مقدار‌ها در یه ست `in` یا `notIn` | ۱۰۰ |
+| literalهای مقایسه و مقدار‌های عضویت | مجموعاً ۱٬۰۰۰ |
+| literal رشته‌ای | ۴٬۰۹۶ بایت UTF-8 |
+| مسیر خام predicate | ۱۲۸ بایت UTF-8 |
+| `page.limit` | ۱٬۰۰۰ |
+| بادی ریکوئست HTTP | 256 KiB |
+
+هر literal مقایسه یه literal حساب می‌شه. هر عضو یه ست `in` یا `notIn` هم یه literal حساب می‌شه، حتی وقتی ست داخل محدودیت per-set خودش باشه.
+
+Hono و Fastify محدودیت بادی ریکوئست رو قبل از پارس JSON اعمال می‌کنن. Express و Elysia بادی oversize رو قبل از اجرای route handler یا ذخیره‌سازی رد می‌کنن، ولی فریم‌ورک هاست ممکنه ریکوئستی بدون هدر قابل‌اعتماد `Content-Length` رو از قبل پارس کرده باشه. وقتی به سقف حافظهٔ سخت قبل از پارس نیاز داری، JSON parser یا محدودیت بادی اپلیکیشن هاست رو پیکربندی کن.
+
+## کوئری traceها
+
+برای لیست‌کردن traceهای انتخاب‌شده از `queryTraces()`، ‏`mastra api trace query` یا `POST /api/observability/traces/query` استفاده کن. هر سه همون ریکوئست رو قبول می‌کنن که ordering و صفحه‌بندی رو به [انتخاب trace](#select-traces) اضافه می‌کنه.
+
+### کوئری traceها با Client SDK
+
+این کوئری traceهایی رو پیدا می‌کنه که tool call خطادار دارن:
+
+```typescript
+import { MastraClient } from '@mastra/client-js'
+
+const mastraClient = new MastraClient({ baseUrl: 'http://localhost:4111' })
+
+const result = await mastraClient.queryTraces({
+  timeRange: {
+    from: '2026-08-01T00:00:00.000Z',
+    to: '2026-08-08T00:00:00.000Z',
+  },
+  where: {
+    spans: {
+      some: {
+        op: 'and',
+        args: [
+          { op: 'eq', left: { path: 'spanType' }, right: { literal: 'tool_call' } },
+          { op: 'exists', path: 'error' },
+        ],
+      },
+    },
+  },
+  orderBy: [{ field: 'startedAt', direction: 'desc' }],
+  page: { limit: 25 },
+})
+```
+
+### کوئری traceها با CLI
+
+کوئری رو به‌عنوان یه آرگومان JSON به `mastra api trace query` بده. فیلتر‌ها و آپشن‌های صفحه‌بندی توی ورودی JSON هستن. این کامند همون کوئری tool شکست‌خوردهٔ مثال SDK رو اجرا می‌کنه:
+
+```bash
+mastra api --url http://localhost:4111 trace query '{
+  "timeRange": {
+    "from": "2026-08-01T00:00:00.000Z",
+    "to": "2026-08-08T00:00:00.000Z"
+  },
+  "where": {
+    "spans": {
+      "some": {
+        "op": "and",
+        "args": [
+          { "op": "eq", "left": { "path": "spanType" }, "right": { "literal": "tool_call" } },
+          { "op": "exists", "path": "error" }
+        ]
+      }
+    }
+  },
+  "orderBy": [{ "field": "startedAt", "direction": "desc" }],
+  "page": { "limit": 25 }
+}'
+```
+
+‏`--url` صریح یه سرور لوکال مسترا رو هدف می‌گیره. بدون اون، کامند‌های observability به‌صورت پیش‌فرض به `https://observability.mastra.ai` می‌رن، حتی وقتی سرور لوکال در حال اجراست. برای احراز هویت و اندپوینت‌های منطقه‌ای، [حل هدف CLI](/mastra/reference/cli/mastra#target-resolution) رو ببین. سرور هدف و استور پیکربندی‌شده باید از قابلیت‌های کوئری درخواستی پشتیبانی کنن.
+
+با اینا کامند رو بررسی کن:
+
+```bash
+mastra api trace query --help
+```
+
+برای سرور لوکال مسترا، schema ریکوئست و پاسخش رو با این ببین:
+
+```bash
+mastra api --url http://localhost:4111 trace query --schema
+```
+
+Mastra Platform الان اندپوینت schemaای که `--schema` استفاده می‌کنه رو expose نمی‌کنه. برای ساختن کوئری برای هر هدف از [فیلد‌های ریکوئست](#request-fields) و [فیلد‌ها و اپراتور‌ها](#fields-and-operators) استفاده کن. برای پیدا کردن فیلد‌ها و مقدار‌های ثبت‌شده در پروژه‌ت، از [کشف فیلد و مقدار](#discover-fields-and-values) استفاده کن.
+
+### فرستادن ریکوئست HTTP
+
+همین کوئری رو به‌عنوان بادی JSON ریکوئست بفرست:
+
+```bash
+curl --request POST \
+  --url http://localhost:4111/api/observability/traces/query \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "timeRange": {
+      "from": "2026-08-01T00:00:00.000Z",
+      "to": "2026-08-08T00:00:00.000Z"
+    },
+    "where": {
+      "spans": {
+        "some": {
+          "op": "and",
+          "args": [
+            { "op": "eq", "left": { "path": "spanType" }, "right": { "literal": "tool_call" } },
+            { "op": "exists", "path": "error" }
+          ]
+        }
+      }
+    },
+    "orderBy": [{ "field": "startedAt", "direction": "desc" }],
+    "page": { "limit": 25 }
+  }'
+```
+
+### فیلد‌های ریکوئست
+
+| فیلد | لازم؟ | توضیح |
+| --- | --- | --- |
+| `timeRange` | بله | مرز زمان شروع trace. ‏`from` شامل و `to` خارجیـه. هر دو باید timestamp نوع ISO باشن و `from` باید قبل از `to` باشه. |
+| `where` | نه | predicate بازگشتی trace. شرط‌های اسکالر و کلاز‌های `spans.some` یا `spans.none` رو پشتیبانی می‌کنه. |
+| `orderBy` | نه | مرتب‌سازی تک‌آیتمی بر حسب `startedAt`، `endedAt`، `timeToFirstChunkMs` یا `timeToFirstTokenMs` به‌ترتیب `asc` یا `desc`. پیش‌فرض `startedAt desc`ـه. توی حالت delta قبول نیست. |
+| `page` | نه | `{ limit, after }`. ‏`limit` پیش‌فرضش ۱۰۰ و حداکثرش ۱۰۰۰ـه. مقدار opaque ‏`page.next` رو به‌عنوان `after` بده. |
+| `pagination` | نه | صفحه‌های شماره‌دار: `{ page, perPage }`. پیش‌فرض صفحهٔ ۰ و ۱۰ نتیجه‌ست. ‏`perPage` حداکثر ۱۰۰ـه. |
+| `mode` | نه | روی `'delta'` بذار تا با کرسر delta polling کنی به‌جای `page` یا `pagination`. |
+| `after` | نه | فقط حالت delta. ‏`deltaCursor` opaque از صفحهٔ شماره‌دار یا polling قبلی. برای گرفتن watermark جاری حذفش کن. |
+| `limit` | نه | فقط حالت delta. حداکثر نتایج هر بچ. پیش‌فرض ۱۰ و حداکثر ۱۰۰ـه. |
+
+فیلد‌های ناشناخته رد می‌شن. ریکوئست‌ها نمی‌تونن projection انتخاب کنن، join اعلام کنن، count یا measure بخوان، یا authorization رو کنترل کنن. برای count و measure از [`aggregateTraces()`](#aggregate-traces) استفاده کن. بادی ریکوئست‌ها به 256 KiB محدودن.
+
+### پاسخ‌ها
+
+کوئری با صفحه‌بندی keyset، traceهای تکمیل‌شدهٔ سبک و یه کرسر برای صفحهٔ بعد برمی‌گردونه:
+
+```json
+{
+  "traces": [
+    {
+      "traceId": "trace-123",
+      "rootSpanId": "span-123",
+      "name": "agent run: support-agent",
+      "entityId": "support-agent",
+      "parentSpanId": null,
+      "createdAt": "2026-08-03T10:00:00.000Z",
+      "metadata": null,
+      "inputPreview": "Where is my order?",
+      "outputPreview": "Your order arrives tomorrow.",
+      "errorPreview": null,
+      "threadId": "thread-123",
+      "resourceId": "resource-123",
+      "startedAt": "2026-08-03T10:00:00.000Z",
+      "endedAt": "2026-08-03T10:00:01.000Z",
+      "entityName": "support-agent",
+      "entityType": "agent",
+      "environment": "production",
+      "status": "success",
+      "timeToFirstChunkMs": 412,
+      "timeToFirstTokenMs": 380,
+      "outcome": "success",
+      "stopReason": null,
+      "stopReasonContext": null
+    }
+  ],
+  "page": { "next": null }
+}
+```
+
+پاسخ شامل `name`، ‏`createdAt`، فیلد‌های هویت، `metadata` و previewهای input/output/errorـه. فیلد‌های nullable پشتیبانی‌شده وقتی مقداری ثبت نشده با `null` حاضر می‌مونن. فیلدهایی که به فیچر اختیاری استور نیاز دارن وقتی استور اون فیچر رو نداره حذف می‌شن. previewها payloadها رو خلاصه می‌کنن؛ برای جزئیات کامل input، output و error، trace کامل رو بگیر.
+
+‏`timeToFirstChunkMs` و `timeToFirstTokenMs` فقط وقتی استور پیکربندی‌شده پشتیبانی‌شون کنه حاضرن. [فیلتر و مرتب‌سازی با time to first chunk یا token](#filter-and-sort-by-time-to-first-chunk-or-token) رو ببین. ‏`outcome`، ‏`stopReason` و `stopReasonContext` اسپن ریشه رو می‌خونن و فقط وقتی استور از قابلیت `traceQueryOutcomeFields` پشتیبانی کنه حاضرن. وقتی اسپن ریشه ثبتشون نکرده باشه `null`ـن. [فیلتر بر حسب outcome](#filter-by-outcome) رو ببین.
+
+پاسخ اسپن‌های مرتبطی رو که predicate رو مچ کردن شامل نمی‌شه. بعد از انتخاب یه نتیجه، برای لود trace کامل از [`getTrace()`](/mastra/reference/client-js/observability#getting-a-specific-trace) استفاده کن.
+
+#### پاسخ‌های CLI
+
+CLI پاسخ API رو توی `data` می‌پیچه:
+
+```json
+{
+  "data": {
+    "traces": [],
+    "page": { "next": null }
+  }
+}
+```
+
+نتایج رو از `data.traces` بخون. متادیتای صفحه‌بندی برای کوئری‌های keyset در `data.page.next`، برای صفحه‌های شماره‌دار در `data.pagination`، و برای delta polling در `data.deltaCursor` و `data.delta.hasMore` در دسترسه.
+
+هر اجرای CLI یه کوئری می‌کنه. برای گرفتن صفحهٔ keyset بعدی، `data.page.next` رو به‌عنوان `page.after` در ریکوئست بعدی بده. برای delta polling، کامند رو با `data.deltaCursor` به‌عنوان مقدار سطح‌بالای `after` تکرار کن. همون بازهٔ زمانی و predicate رو نگه دار. برای رفتار مختص هر حالت و محدودیت‌های polling، [صفحه‌بندی و خطا‌ها](#pagination-and-errors) رو ببین.
+
+برای بررسی یه trace انتخاب‌شده از ‏`mastra api --url http://localhost:4111 trace get <traceId> --verbose` استفاده کن. همون هدف و احراز هویت کوئری رو استفاده کن.
+
+### صفحه‌بندی و خطا‌ها
+
+#### انتخاب حالت صفحه‌بندی
+
+کوئری‌های trace سه حالت متقابلاً انحصاری رو پشتیبانی می‌کنن:
+
+| حالت | فیلد‌های ریکوئست | متادیتای پاسخ |
+| --- | --- | --- |
+| Keyset، پیش‌فرض | `page: { limit, after }` | `page: { next }` |
+| صفحه‌های شماره‌دار | `pagination: { page, perPage }` | `pagination: { total, page, perPage, hasMore }` و، وقتی delta polling پشتیبانی بشه، `deltaCursor` |
+| Delta polling | `mode: 'delta'`، ‏`after` و `limit` سطح‌بالای اختیاری | `delta: { limit, hasMore }` و `deltaCursor` |
+
+صفحه‌های شماره‌دار صفرمبنا هستن. کل و ردیف‌هاشون داخل هر ریکوئست به‌صورت سازگار خونده می‌شن. ‏`page`، ‏`pagination` یا حالت delta رو با هم ترکیب نکن. ‏`after` و `limit` سطح‌بالا فقط توی حالت delta قبول می‌شن.
+
+#### Polling بعد لود صفحهٔ شماره‌دار
+
+از `deltaCursor` پاسخ شماره‌دار استفاده کن تا جایگزین ورک‌فلوی صفحهٔ شماره‌دار به delta polling در `listTracesLight()` بشه. نتایج به‌جای `spans` از `traces` استفاده می‌کنن و فقط traceهای تکمیل‌شده رو دارن. استور پیکربندی‌شده باید از delta polling پشتیبانی کنه.
+
+```typescript
+const timeRange = {
+  from: '2026-08-01T00:00:00.000Z',
+  to: '2026-08-08T00:00:00.000Z',
+}
+const initial = await mastraClient.queryTraces({
+  timeRange,
+  pagination: { page: 0, perPage: 100 },
+})
+if (!initial.deltaCursor) throw new Error('Delta polling is unavailable')
+
+const traces = new Map(initial.traces.map(trace => [trace.traceId, trace]))
+let after = initial.deltaCursor
+
+async function poll() {
+  let hasMore: boolean
+  do {
+    const result = await mastraClient.queryTraces({
+      timeRange,
+      mode: 'delta',
+      after,
+      limit: 100,
+    })
+    for (const trace of result.traces) traces.set(trace.traceId, trace)
+    after = result.deltaCursor
+    hasMore = result.delta.hasMore
+  } while (hasMore)
+}
+
+await poll()
+```
+
+‏`after` رو نگه دار و `poll()` رو دوباره با فاصلهٔ polling اپت صدا بزن. یه trace می‌تونه هم توی صفحهٔ اول بیاد هم توی بچ بعدی، یا توی چند بچ، پس نتایج رو با `traceId` ادغام کن. برای لود traceهای تاریخی که از صفحهٔ اول جا افتادن، صفحه‌های شماره‌دار باقی‌مونده رو بخواه.
+
+ریکوئست delta بدون `after` آرایهٔ خالی برمی‌گردونه و کرسر جاری رو می‌گیره. مچ‌های تاریخی رو برنمی‌گردونه. همیشه کرسر برگردونده‌شده رو نگه دار، شامل بچ‌های خالی. ‏`hasMore` یعنی یه trace مچ‌شدهٔ دیگه فراتر از محدودیت بچ هست. وقتی `true`ـه فوراً ادامه بده.
+
+مرتب‌سازی delta از watermark ingest ذخیره‌سازی و tie-breakerهای مختص آداپتر استفاده می‌کنه، پس timestampهای برابر کرسر رو مبهم نمی‌کنن. توی حالت delta ‏`orderBy` نده. کرسر‌های keyset و delta قابل‌جابه‌جایی نیستن، و کرسر‌های delta نمی‌تونن بین آداپتر‌های ذخیره‌سازی حرکت کنن.
+
+همون predicate نرمال‌شدهٔ `where` و مرز‌های دقیق `timeRange` رو برای هر poll نگه دار. بازه به انتخاب `startedAt` ریشه ادامه می‌ده، حتی وقتی trace بعداً تکمیل می‌شه. تغییر `timeRange.to` به زمان جاری، کرسر رو بی‌اعتبار می‌کنه. هر وقت انتخاب یا اسکوپ authorization عوض شد، صفحهٔ شماره‌دار رو دوباره لود کن و از کرسرش استفاده کن. می‌تونی محدودیت بچ رو بدون ری‌استارت عوض کنی.
+
+ریشه‌های تکمیل‌شدهٔ جدید و ریشه‌هایی که بعد از کرسر تکمیل می‌شن می‌تونن برگردونده بشن. اسپن‌های مرتبط وقتی ریشه انتخاب می‌شه ارزیابی می‌شن، ولی نوشتن‌های بعدی رکورد‌های مرتبط تضمین نمی‌کنن trace دوباره emit بشه. traceهای حذف‌شده و traceهایی که دیگه مچ نمی‌شن به‌عنوان removal یا tombstone برگردونده نمی‌شن. وقتی لازم داری اون تغییر‌ها رو reconcile کنی صفحه‌های شماره‌دار رو refresh کن.
+
+polling ‏ClickHouse از نوع best effortـه. ایندکس delta و رکورد‌های traceـش از جدول‌های materialized-view جدا استفاده می‌کنن. کوئری‌های هم‌زمان می‌تونن insert رو توی یه جدول ببینن قبل از جدول دیگه، همون‌طور که در [قوانین visibility materialized-view کلک‌هاوس](https://github.com/ClickHouse/clickhouse-docs/blob/main/knowledgebase/are_materialized_views_inserted_asynchronously.mdx) توضیح داده شده. یه poll می‌تونه از یه ورودی ایندکس رد بشه قبل از اینکه trace مچ‌شده visible بشه و اون trace رو توی pollهای بعدی جا بندازه. برای reconcile این شکاف‌ها صفحه‌های شماره‌دار رو دوره‌ای دوباره لود کن.
+
+ایندکس delta کلک‌هاوس دو روز رویداد نگه می‌داره و ردیف‌های تاریخی رو backfill نمی‌کنه. بعد از وقفهٔ polling طولانی‌تر از این پنجرهٔ retention، صفحه‌های شماره‌دار رو دوباره لود کن. delta polling یه change feed پایدار نیست و تحویل تک‌تک traceهای مچ‌شده رو تضمین نمی‌کنه.
+
+#### مرتب‌سازی keyset و خطا‌ها
+
+مرتب‌سازی قطعیه. مرتب‌سازی trace، ‏`traceId` صعودی رو به‌عنوان tie-breaker اضافه می‌کنه.
+
+کرسر‌های keyset به عملیات، کوئری نرمال‌شدهٔ پذیرفته‌شده و ordering وصلن. reuse کرسر keyset بعد از تغییر انتخاب trace، predicateها یا ordering مقدار `409` می‌ده.
+
+کرسر‌های تحویل صفحهٔ شماره‌دار و کرسر‌های delta به وضعیت authorization هم وصلن. تغییر نقش‌ها یا پرمیشن‌های کالر کرسر‌ها رو بی‌اعتبار می‌کنه و `409` می‌ده. اگه delta poll مقدار `409` داد، صفحه‌های شماره‌دار رو دوباره لود کن و polling رو با `deltaCursor` جدید resume کن. کرسر بدشکل مقدار `400` می‌ده.
+
+صفحه‌بندی کرسری قطعیه، ولی snapshot دیتابیس نیست. traceها یا سیگنال‌های جایگزینی که بین ریکوئست‌های صفحه نوشته می‌شن می‌تونن صفحه‌های بعدی رو عوض کنن.
+
+PostgreSQL و ClickHouse به‌صورت پیش‌فرض بعد ۱۵ ثانیه کوئری trace رو متوقف می‌کنن و وقتی تایم‌اوت دیتابیس رد بشه `504` می‌دن. ‏`observability.traceQueryTimeoutMs` روی `PostgresStoreVNext`، یا `observability.traceQuery.timeoutMs` روی `ClickhouseStoreVNext` رو روی عدد صحیحی از ۱ تا ۳۰۰٬۰۰۰ میلی‌ثانیه بذار تا تایم‌اوت عوض بشه. DuckDB الان تایم‌اوت یا cancellation مختص کوئری رو از طریق رپر درایورش نمی‌ده، پس این تضمین `504` روی DuckDB اعمال نمی‌شه.
+
+PostgreSQL تایم‌اوت رو با `statement_timeout` اعمال می‌کنه که نمی‌تونه کوئری رو وقتی PostgreSQL با [JIT](https://www.postgresql.org/docs/current/jit.html) کامپایلش می‌کنه متوقف کنه. روی دیتابیس‌های کوچک یا کم‌منبع، کامپایل JIT یه کوئری trace پیچیده می‌تونه خیلی بعد تایم‌اوت طول بکشه و یه کانکشن pooled رو تا تموم‌شدن نگه داره، پس ریکوئست‌های بعدی موقع منتظر کانکشن می‌تونن فیل بشن. اگه کوئری‌های trace بیشتر از `traceQueryTimeoutMs` طول می‌کشن، JIT رو برای کانکشن‌های observability خاموش کن و مقایسه کن:
+
+```typescript title="src/mastra/storage.ts"
+import { Pool } from 'pg'
+import { PostgresStoreVNext } from '@mastra/pg'
+
+const observabilityPool = new Pool({
+  connectionString: process.env.OBSERVABILITY_DATABASE_URL,
+  options: '-c jit=off',
+})
+
+// The store only handles errors on pools it creates, so handle them here.
+// The pool listener covers idle clients. The client listener covers checked-out ones.
+observabilityPool.on('error', err => {
+  console.error('Observability pool error', err)
+})
+observabilityPool.on('connect', client => {
+  client.on('error', err => {
+    console.error('Observability client error', err)
+  })
+})
+
+const storage = new PostgresStoreVNext({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  observability: { pool: observabilityPool },
+})
+```
+
+می‌تونی JIT رو برای کل دیتابیس هم با ‏`ALTER DATABASE <name> SET jit = off` خاموش کنی، یا ‏`jit_above_cost` رو بالا ببری تا فقط کوئری‌های گرون‌تر ازش استفاده کنن.
+
+| وضعیت | معنی |
+| --- | --- |
+| `400` | JSON بدشکل یا کرسر بدشکل. |
+| `409` | کرسر با کوئری نمی‌خونه. |
+| `413` | بادی ریکوئست از 256 KiB رد می‌شه. |
+| `422` | JSON درسته، ولی ریکوئست از نظر ساختاری یا معنایی نامعتبره. پاسخ کد‌ها و مسیر‌های ایشو پایدار رو شامل می‌شه. ولیدیشن discovery از `TRACE_QUERY_INVALID` استفاده می‌کنه. |
+| `501` | Core نصب‌شده یا استور observability پیکربندی‌شده از عملیات درخواستی پشتیبانی نمی‌کنه. discovery مقدار `TRACE_QUERY_DISCOVERY_UNSUPPORTED` می‌ده مگه اینکه Core کانتکت discovery رو بده و استور هم کشف فیلد هم کشف مقدار رو پیاده کنه. |
+| `503` | discovery از بودجهٔ حافظه یا منابع بک‌اند رد شد و `TRACE_QUERY_RESOURCE_LIMIT` برگردوند. |
+| `504` | کوئری PostgreSQL یا ClickHouse از تایم‌اوت اجرای پیکربندی‌شدهٔ دیتابیسش رد شد. discovery مقدار `TRACE_QUERY_EXECUTION_TIMEOUT` می‌ده. |
+
+## کوئری اسپن‌ها
+
+برای برگردوندن خلاصهٔ اسپن‌های تکمیل‌شده در همهٔ traceها از `querySpans()`، ‏`mastra api span query` یا `POST /api/observability/spans/query` استفاده کن. به یه بازهٔ timestamp نوع ISO مثبت روی زمان شروع اسپن نیاز داره و صفحه‌بندی کرسری رو پشتیبانی می‌کنه. این مثال tool callهایی رو پیدا می‌کنه که دست‌کم یه ثانیه طول کشیدن:
+
+```typescript
+const result = await mastraClient.querySpans({
+  timeRange: {
+    from: '2026-10-01T00:00:00.000Z',
+    to: '2026-10-02T00:00:00.000Z',
+  },
+  where: {
+    op: 'and',
+    args: [
+      { op: 'eq', left: { path: 'spanType' }, right: { literal: 'tool_call' } },
+      { op: 'gte', left: { path: 'durationMs' }, right: { literal: 1000 } },
+    ],
+  },
+  orderBy: [{ field: 'startedAt', direction: 'desc' }],
+  page: { limit: 100 },
+})
+
+// Pass result.page.next as page.after to continue with the same filters and ordering.
+console.log(result.spans)
+```
+
+صفحه‌ها پیش‌فرض ۱۰۰ ردیفن و حداکثر ۱٬۰۰۰ مجازن. پاسخ ‏`{ spans, page: { next } }`ـه، بدون شمارش کل. مرتب‌سازی دقیقاً یکی از `startedAt`، ‏`endedAt`، ‏`durationMs`، ‏`timeToFirstChunkMs`، ‏`timeToFirstTokenMs`، ‏`model` یا `provider` رو قبول می‌کنه، صعودی یا نزولی، و پیش‌فرضش زمان شروع نزولیه. مقدار‌های مرتب‌سازی گمشده توی هر دو جهت آخر میان. مرتب‌سازی مدل و پرووایدر case-sensitiveـه.
+
+| فیلد‌ها | اپراتور‌ها |
+| --- | --- |
+| `traceId`، `spanId`، `parentSpanId`، `threadId` | `eq`، `ne`، `in`، `notIn`، `exists`، `notExists` |
+| `organizationId`، `resourceId`، `runId`، `sessionId`، `userId`، `requestId`، `serviceName`، `experimentId`، `environment`، `executionSource` | همون اپراتور‌های رشته‌ای |
+| فیلد‌های `Type`، ‏`Id`، ‏`Name`، ‏`VersionId` برای entity، entity والد و entity ریشه، مثل `parentEntityId` | همون اپراتور‌های رشته‌ای |
+| `name`، `spanType`، `status` | همون اپراتور‌های رشته‌ای؛ ‏`name` همچنین `matches` / `notMatches` برای کلمه‌ها و عبارت‌های کامل نرمال‌شده قبول می‌کنه |
+| `model`، `provider`، `outcome`، `stopReason` | همون اپراتور‌های رشته‌ای |
+| `startedAt`، `endedAt`، `durationMs`، `timeToFirstChunkMs`، `timeToFirstTokenMs` | مقایسه، عضویت و حضور |
+| `error` | `exists`، `notExists` |
+
+predicateها رو با `and`، ‏`or` و `not` ترکیب کن. عضویت از ‏`{ op: 'in', value: { path: 'spanType' }, set: ['agent_run', 'tool_call'] }` استفاده می‌کنه. وضعیت یه اسپن وقتی خطا داره `error`ـه وگرنه `success`.
+
+هر خلاصه شامل هویت، کانتکست، lineage entity، وضعیت، timestampها، `durationMs`، مدل/پرووایدر و previewهای input/output/errorـه.
+
+قبل از فیلتر روی `traceId`، ‏`spanId`، ‏`parentSpanId`، ‏`threadId`، ‏`resourceId`، ‏`requestId`، ‏`serviceName`، ‏`experimentId`، ‏`environment`، ‏`executionSource` یا فیلد‌های `Type`، ‏`Id` و `Name` والد/ریشه، ‏`capabilities.spanQueryContextFields` رو از `getObservabilityCapabilities()` چک کن. اگه این قابلیت گمشده یا `false` باشه، ریکوئست‌هایی که از این فیلتر‌ها استفاده می‌کنن `422` ساخت‌یافته می‌دن. فیلتر‌های `runId`، ‏`sessionId`، ‏`userId`، ‏`organizationId` یا ‏`VersionId`ـهای entity رو gate نمی‌کنه.
+
+قبل از فیلتر روی `model` یا `provider`، ‏`capabilities.spanQueryModelFields` رو چک کن. این فیلتر‌ها فقط ستون‌های `model` و `provider` اسپن رو می‌خونن. ‏`@mastra/observability` ستون‌ها رو فقط وقتی پر می‌کنه که اسپن هم `model` داشته باشه هم `provider`، و نسخه‌هایی که قبل از پرکردنش بودن خالیشون گذاشتن. فیلتر‌ها ستون‌های خالی رو گمشده حساب می‌کنن، پس `eq`، ‏`in` و `exists` اون اسپن‌ها رو مچ نمی‌کنن، ولی ‏`ne`، ‏`notIn` و `notExists` می‌کنن. نتایج هنوز برای اونا `model` و `provider` رو از attributeهای اسپن برمی‌گردونن. فیلتر‌های `spans.some` در کوئری trace به attributeها برمی‌گردن و اون اسپن‌ها رو مچ می‌کنن. با آداپتر قدیمی‌تر، ریکوئست‌هایی که از این فیلتر‌ها استفاده می‌کنن `501` می‌دن.
+
+قبل از فیلتر یا گروه‌بندی اسپن‌ها با `outcome` و `stopReason`، ‏`capabilities.spanQueryOutcomeFields` رو چک کن. ردیف‌ها اون‌وقت `outcome`، ‏`stopReason` و `stopReasonContext` رو هم شامل می‌شن. اینا جدا از `status` ثبت می‌کنن اسپن چطور تموم شده و وقتی اسپن ثبتشون نکرده باشه `null`ـن. outcome گمشده یعنی «ثبت نشده»، نه موفقیت. ‏`stopReasonContext` نمی‌تونه توی فیلتر‌ها استفاده بشه و وقتی استور `span-query-outcome-fields` رو نداشته باشه حذف می‌شه. برای traceها، ‏`capabilities.traceQueryOutcomeFields` همون فیلد‌ها رو روی `queryTraces()` و `aggregateTraces()` فعال می‌کنه، جایی که اسپن ریشه رو می‌خونن. با آداپتر قدیمی‌تر، ریکوئست‌هایی که از این فیلد‌ها استفاده می‌کنن `501` می‌دن:
+
+```typescript
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.spanQueryOutcomeFields) {
+  const limited = await mastraClient.querySpans({
+    timeRange: { from: '2026-10-01T00:00:00.000Z', to: '2026-10-02T00:00:00.000Z' },
+    where: { op: 'eq', left: { path: 'outcome' }, right: { literal: 'limit' } },
+  })
+  console.log(limited.spans.map(span => [span.stopReason, span.stopReasonContext]))
+}
+```
+
+برای معنای اسکوپ trace و `spans.some`، [فیلتر بر حسب outcome](/mastra/reference/observability/tracing/advanced-queries#filter-by-outcome) رو ببین.
+
+DuckDB برای اسپن‌هایی که قبل از ذخیره‌شدن تایپ، آیدی و اسم entity والد/ریشه توسط `@mastra/duckdb` نوشته شدن، `null` برمی‌گردونه. فیلتر‌های تساوی روی این فیلد‌ها اون اسپن‌ها رو مچ نمی‌کنن.
+
+CLI همون پاسخ رو زیر `data` برمی‌گردونه: ‏`data.spans` رو بخون و `data.page.next` رو به‌عنوان `page.after` بده. کوئری اسپن‌ها فقط صفحه‌بندی keyset رو پشتیبانی می‌کنه، پس وقتی کرسر رو دنبال می‌کنی همون بازهٔ زمانی، predicate و ordering رو reuse کن. کرسر بدشکل `400` می‌ده، در حالی که کرسری که با کوئری یا اسکوپ نمی‌خونه `409` می‌ده.
+
+برای گرفتن جزئیات کامل یه اسپن انتخاب‌شده از ‏`mastra api trace span <traceId> <spanId>` یا `getSpan(traceId, spanId)` استفاده کن.
+
+## تجمیع traceها
+
+برای شمارش traceهای انتخاب‌شده و حساب measureها روشون از `aggregateTraces()` یا `POST /api/observability/traces/aggregate` استفاده کن. ‏`groupBy` رو اضافه کن تا نتیجه بر حسب تا دو بعد تقسیم بشه و `interval` رو اضافه کن تا هر گروه به باکت‌های زمانی تقسیم بشه. پاسخ به‌ازای هر گروه یه ردیف داره، یا به‌ازای هر گروه و باکت یه ردیف.
+
+### تجمیع traceها با Client SDK
+
+این ریکوئست ایجنت‌ها رو بر حسب حجم، نرخ خطا و latency روی یه هفته مقایسه می‌کنه:
+
+```typescript
+import { MastraClient } from '@mastra/client-js'
+
+const mastraClient = new MastraClient({ baseUrl: 'http://localhost:4111' })
+
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.traceAggregate) {
+  const { rows, truncated } = await mastraClient.aggregateTraces({
+    timeRange: {
+      from: '2026-08-01T00:00:00.000Z',
+      to: '2026-08-08T00:00:00.000Z',
+    },
+    where: { op: 'eq', left: { path: 'entityType' }, right: { literal: 'agent' } },
+    groupBy: ['entityName'],
+    measures: ['count', 'errorRate', 'duration.p95'],
+    orderBy: { field: 'errorRate', direction: 'desc' },
+    limit: 10,
+  })
+}
+```
+
+کلاینت مثل `queryTraces()` خطا‌های سرور رو retry می‌کنه، ولی خطا‌های ولیدیشن `422` رو retry نمی‌کنه.
+
+### فرستادن ریکوئست تجمیع HTTP
+
+همین ریکوئست رو به‌عنوان بادی JSON بفرست:
+
+```bash
+curl --request POST \
+  --url http://localhost:4111/api/observability/traces/aggregate \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "timeRange": {
+      "from": "2026-08-01T00:00:00.000Z",
+      "to": "2026-08-08T00:00:00.000Z"
+    },
+    "where": { "op": "eq", "left": { "path": "entityType" }, "right": { "literal": "agent" } },
+    "groupBy": ["entityName"],
+    "measures": ["count", "errorRate", "duration.p95"],
+    "orderBy": { "field": "errorRate", "direction": "desc" },
+    "limit": 10
+  }'
+```
+
+### فیلد‌های ریکوئست تجمیع
+
+| فیلد | لازم؟ | توضیح |
+| --- | --- | --- |
+| `timeRange` | بله | مرز زمان شروع trace، مثل [انتخاب traceها](#select-traces). بازه تا ۳۶۵ روز می‌تونه باشه. |
+| `where` | نه | predicate trace، مثل [انتخاب traceها](#select-traces). |
+| `measures` | بله | یک یا چند [اسم measure](#measures) یکتا. |
+| `groupBy` | نه | تا دو [بعد](#dimensions) یکتا. پیش‌فرض `[]`ـه که همهٔ traceهای انتخاب‌شده رو یه گروه حساب می‌کنه. با `interval` اون گروه به‌ازای هر باکت غیرخالی یه ردیف داره. بدون trace مچ‌شده هیچ ردیفی برنمی‌گرده. |
+| `interval` | نه | عرض باکت: ‏`'1m'`، ‏`'5m'`، ‏`'15m'`، ‏`'1h'` یا `'1d'`. [باکت‌های زمانی](#time-buckets) رو ببین. |
+| `having` | نه | predicate اسکالر روی measureها که گروه‌ها رو بعد گروه‌بندی حذف می‌کنه. [فیلتر و مرتب‌سازی گروه‌ها](#filter-and-order-groups) رو ببین. |
+| `orderBy` | نه | `{ field, direction }`. ‏`field` یه measure درخواستی، `count` یا یه بعد `groupBy`ـه و `direction` ‏`asc` یا `desc`ـه. پیش‌فرض `count desc`ـه. |
+| `limit` | نه | حداکثر تعداد گروه‌ها. پیش‌فرض ۱۰۰ و حداکثر ۱٬۰۰۰ـه. |
+
+فیلد‌های ناشناخته رد می‌شن. تجمیع صفحه‌بندی نمی‌شه. وقتی `truncated` برابر `true`ـه انتخاب رو باریک کن، یا با measure دیگه‌ای رتبه‌بندی کن.
+
+### ابعاد
+
+ابعاد، اسپن ریشهٔ جاری هر trace انتخاب‌شده رو می‌خونن:
+
+| بعد | یادداشت |
+| --- | --- |
+| `entityType`، `entityName`، `environment`، `status`، `serviceName`، `executionSource` | attributeهای اسپن ریشه. |
+| `threadId`، `resourceId`، `userId`، `sessionId`، `organizationId`، `experimentId` | شناسه‌های کانتکستی که روی اسپن ریشه ثبت شدن. |
+| `name`، `spanType` | اسم و تایپ اسپن ریشه. به قابلیت `traceQueryRootSpanFields` نیاز داره. |
+| `entityId` | آیدی entity اسپن ریشه. traceهایی رو گروه‌بندی می‌کنه که `entityName` ندارن، مثل scorer runها. به قابلیت `traceQueryRootEntityId` نیاز داره. |
+| `outcome`، `stopReason` | اسپن ریشه چطور و چرا تموم شده. traceهایی که اسپن ریشه‌شون مقداری ثبت نکرده با `null` گروه‌بندی می‌شن. به قابلیت `traceQueryOutcomeFields` نیاز داره. |
+| `metadata.<key>` | یه کلید metadata سطح‌بالای غیرخالی. مقدار‌ها trim می‌شن. مقدار‌های گمشده، خالی و غیررشته‌ای با `null` گروه‌بندی می‌شن. |
+
+هر بعدی بجز `executionSource` یه فیلد `where` در اسکوپ trace هم هست، پس می‌تونی با اضافه‌کردن مقدار‌های گروه به predicate توی گروه drill کنی. ‏`traceId`، ‏`spanId`، ‏`runId` و `requestId` گروه‌پذیر نیستن. traceهای بدون مقدار برای یه بعد، گروه خودشون رو با مقدار `null` می‌سازن. برای انتخاب اون گروه توی کوئری، به‌جای `eq` با ‏`literal: null` از `notExists` برای اون بعد استفاده کن.
+
+### measureها
+
+| measure | مقدار |
+| --- | --- |
+| `count` | تعداد traceهای انتخاب‌شده. |
+| `countDistinct.<field>` | تعداد مقدار‌های یکتای غیر‌null یه بعد یا `traceId`، مثل `countDistinct.userId`. |
+| `duration.avg`، `duration.min`، `duration.max` | مدت اسپن ریشه به میلی‌ثانیه. |
+| `duration.p50`، `duration.p90`، `duration.p95`، `duration.p99` | percentile مدت اسپن ریشه به میلی‌ثانیه. percentileها بسته به استور می‌تونن تقریبی باشن. |
+| `timeToFirstChunk.avg`، `timeToFirstChunk.min`، `timeToFirstChunk.max` | زمان تا اولین chunk اسپن ریشه به میلی‌ثانیه. به قابلیت `aggregateTimeToFirstMeasures` نیاز داره. |
+| `timeToFirstChunk.p50`، `timeToFirstChunk.p90`، `timeToFirstChunk.p95`، `timeToFirstChunk.p99` | percentile زمان تا اولین chunk اسپن ریشه به میلی‌ثانیه. به قابلیت `aggregateTimeToFirstMeasures` نیاز داره. |
+| `timeToFirstChunk.count` | تعداد traceهایی که اسپن ریشه‌شون زمان تا اولین chunk ثبت کرده. به قابلیت `aggregateTimeToFirstMeasures` نیاز داره. |
+| `timeToFirstToken.avg`، `timeToFirstToken.min`، `timeToFirstToken.max` | زمان تا اولین توکن اسپن ریشه به میلی‌ثانیه. به قابلیت `aggregateTimeToFirstMeasures` نیاز داره. |
+| `timeToFirstToken.p50`، `timeToFirstToken.p90`، `timeToFirstToken.p95`، `timeToFirstToken.p99` | percentile زمان تا اولین توکن اسپن ریشه به میلی‌ثانیه. به قابلیت `aggregateTimeToFirstMeasures` نیاز داره. |
+| `timeToFirstToken.count` | تعداد traceهایی که اسپن ریشه‌شون زمان تا اولین توکن ثبت کرده. به قابلیت `aggregateTimeToFirstMeasures` نیاز داره. |
+| `errorCount` | تعداد traceهایی که اسپن ریشه‌شون خطا ثبت کرده. |
+| `errorRate` | ‏`errorCount` تقسیم بر `count`، از ۰ تا ۱. |
+| `tokens.input.sum`، `tokens.input.avg` | توکن‌های ورودی. |
+| `tokens.output.sum`، `tokens.output.avg` | توکن‌های خروجی. |
+| `tokens.total.sum`، `tokens.total.avg` | توکن‌های ورودی به‌علاوهٔ خروجی. |
+| `tokens.reasoning.sum`، `tokens.reasoning.avg` | توکن‌های خروجی reasoning. |
+| `tokens.cached.sum`، `tokens.cached.avg` | توکن‌های ورودی خونده‌شده از کش پرووایدر. |
+| `cost.sum`، `cost.avg` | هزینهٔ تخمینی مدل. |
+
+measureهای عددی روی metadata پشتیبانی نمی‌شن.
+
+#### measureهای توکن و هزینه
+
+measureهای توکن و هزینه، متریک‌های مصرف مدل ثبت‌شده برای هر trace رو می‌خونن، پس فقط وقتی در دسترسن که استور متریک‌ها رو برای بازهٔ زمانی انتخاب‌شده نگه داره. یه متریک وقتی به یه trace تعلق داره که `traceId`ـش رو share کنه و در یا بعد از `timeRange.from` ثبت شده باشه. هر متریک این‌طوری شمرده می‌شه، شامل مصرف ثبت‌شده بعد از `timeRange.to` و مصرف ثبت‌شده قبل از suspend و resume. exportهای متریک retry‌شده یه بار شمرده می‌شن.
+
+traceی که دست‌کم یه متریک مصرف ثبت کرده باشه usage-bearingـه. ‏`tokens.<kind>.sum` توکن‌های traceهای usage-bearing یه گروه رو جمع می‌کنه و `tokens.<kind>.avg` اون مجموع رو بر تعداد traceهای usage-bearing تقسیم می‌کنه، نه بر `count`. هر دو وقتی گروه هیچ trace ‏usage-bearingـی نداشته باشه `null`ـن.
+
+هزینه از هزینهٔ تخمینی ثبت‌شده روی متریک‌های توکن ورودی کل و خروجی کل میاد. ‏`cost.sum` هزینهٔ traceهایی رو جمع می‌کنه که دست‌کم یه متریک قیمت‌دار دارن و `cost.avg` بر تعداد همون traceها تقسیم می‌کنه. کال نیمه‌قیمت‌دار، جایی که مسترا بعضی تایپ‌های توکن رو قیمت بذاره ولی بقیه رو نه، هزینهٔ تایپ‌های توکن قیمت‌دار رو اضافه می‌کنه. متریکی با هر فیل قیمت‌گذاری دیگه‌ای هیچ هزینه‌ای اضافه نمی‌کنه.
+
+وقتی هر measure ‏`cost.*` رو بخوای، هر ردیف یه آبجکت `cost` هم شامل می‌شه:
+
+| فیلد | توضیح |
+| --- | --- |
+| `coverage` | کسر traceهای usage-bearing که مصرفشون کامل قیمت‌دار شده، از ۰ تا ۱. trace با کال نیمه‌قیمت‌دار کامل قیمت‌دار نیست، پس coverage رو کم می‌کنه هرچند هزینهٔ معلومش توی `cost.sum` هست. وقتی گروه هیچ trace ‏usage-bearingـی نداشته باشه `null`ـه. |
+| `unit` | واحد هزینهٔ متریک‌های قیمت‌دار، مثل `USD`. وقتی بیشتر از یه واحد دارن `'mixed'`ـه و وقتی هیچ‌کدوم قیمت‌دار نیستن `null`ـه. |
+
+‏`cost.sum` و `cost.avg` وقتی گروه هیچ trace قیمت‌داری نداشته باشه یا `unit` برابر `'mixed'` باشه `null`ـن. coverage زیر ۱ یعنی هزینه خرج گروه رو کمتر از واقع نشون می‌ده. آبجکت `cost` یه measure نیست، پس `having` و `orderBy` نمی‌تونن بهش رفرنس بدن.
+
+### زمان تا اولین chunk ‏(TTFC)
+
+زمان تا اولین chunk یعنی کالر چقدر برای اولین chunk استریم‌شده صبر می‌کنه. ‏`timeToFirstChunkMs` زمان از شروع اسپن تا اولین chunk پاسخ مدلشه. اسپن‌های agent run و model وقتی مدل پاسخ رو استریم می‌کنه ثبتش می‌کنن. روی agent run از شروع run اندازه‌گیری می‌شه و کار انجام‌شده قبل اولین کال مدل، مثل input processorها و memory recall رو شامل می‌شه.
+
+measureهای `timeToFirstChunk.*`، ‏`timeToFirstChunkMs` اسپن ریشه رو تجمیع می‌کنن؛ همون مقداری که [`queryTraces()`](#query-traces) برمی‌گردونه. برای فیلتر یا مرتب‌سازی با اون، [فیلتر و مرتب‌سازی با time to first chunk یا token](#filter-and-sort-by-time-to-first-chunk-or-token) رو ببین.
+
+```typescript
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.traceAggregate && capabilities.aggregateTimeToFirstMeasures) {
+  const { rows } = await mastraClient.aggregateTraces({
+    timeRange: {
+      from: '2026-08-01T00:00:00.000Z',
+      to: '2026-08-02T00:00:00.000Z',
+    },
+    where: { op: 'eq', left: { path: 'entityType' }, right: { literal: 'agent' } },
+    groupBy: ['entityName'],
+    measures: ['timeToFirstChunk.p50', 'timeToFirstChunk.p95', 'timeToFirstChunk.count'],
+    orderBy: { field: 'timeToFirstChunk.p95', direction: 'desc' },
+  })
+}
+```
+
+### زمان تا اولین توکن ‏(TTFT)
+
+زمان تا اولین توکن، زمان به میلی‌ثانیه از شروع یه کال مدله؛ یعنی خود ریکوئست پرووایدر؛ تا اولین chunkی که اون کال استریم می‌کنه. برخلاف TTFC، کار مسترا قبل از کال مدل، مثل input processorها رو حذف می‌کنه.
+
+measureهای `timeToFirstToken.*`، ‏`timeToFirstTokenMs` اسپن ریشه رو تجمیع می‌کنن. برای فیلتر یا مرتب‌سازی با اون، [فیلتر و مرتب‌سازی با time to first chunk یا token](#filter-and-sort-by-time-to-first-chunk-or-token) رو ببین. TTFC رو با TTFT مقایسه کن تا ببینی چقدر از صبر ایجنت از کار قبل از کال مدل میاد.
+
+### تایپ‌های اسپن first chunk و token
+
+این تایپ‌های اسپن TTFC و TTFT رو ثبت می‌کنن:
+
+- `model_inference`: هر کال پرووایدر.
+- `model_step`: هر قدم یه generation، با مقدار‌های inferenceای که اولین chunk قدم رو استریم کرده.
+- `model_generation`: کل generation، فقط با مقدار‌های اولین inference استریم‌شده‌ش. generation چند‌قدمه، مثل tool loop، فقط اولین کالش رو گزارش می‌کنه.
+- `agent_run`: agent run، با مقدار‌های اولین model generation حلقهٔ خودش. TTFCـش از شروع run اندازه‌گیری می‌شه.
+
+اسپن‌های دیگه، مثل tool callها و workflow runها، هیچ‌کدوم رو ثبت نمی‌کنن. trace ریشه‌گرفته از workflow در اسکوپ trace TTFC یا TTFT نداره.
+
+TTFT یه بار اندازه‌گیری می‌شه، روی اسپن `model_inference` که chunk رو استریم کرده. قدم با مدل fallback یا retry مقدار اولین inferenceـش رو می‌گیره که chunk استریم کرده باشه. تلاش fallback شکست‌خورده فقط وقتی مقدار داره که قبل از شکست chunk استریم کرده باشه. ایجنت in-process کال مدل شکست‌خورده رو داخل یه اسپن inference منفرد retry می‌کنه. TTFTـش اون‌وقت تلاش شکست‌خورده و صبر retry رو شامل می‌شه. ایجنت‌های durable به‌ازای هر تلاش یه اسپن inference باز می‌کنن.
+
+ذخیره‌سازی مسترا TTFT رو توی ستون خودش نگه می‌داره، نه توی `attributes` ذخیره‌شده. از فیلد `timeToFirstTokenMs` اسپن بخونش.
+
+### مقدار‌های گمشدهٔ first chunk و token
+
+مقدار وقتی `null`ـه که اسپن chunk استریم نکرده باشه. مقدار `0` گمشده نیست. یعنی اولین chunk همون میلی‌ثانیه‌ای رسیده که اسپن شروع شده.
+
+- توی predicateها، `null` گمشده حساب می‌شه. با `notExists` مچ می‌شه و هیچ‌وقت predicateهای ترتیبی رو مچ نمی‌کنه.
+- توی `orderBy`، مقدار‌های گمشده توی هر دو جهت آخر مرتب می‌شن و `0` به‌عنوان مقدار مرتب می‌شه.
+- توی aggregateها، اسپن‌ها و traceهای بدون مقدار skip می‌شن، هیچ‌وقت صفر شمرده نمی‌شن.
+
+فیلتر، مرتب‌سازی و تجمیع هرکدوم به یه فیچر استور نیاز دارن. برای فلگ‌های `traceQueryTimeToFirstChunk`، ‏`traceQueryTimeToFirstChunkSort`، ‏`traceQueryTimeToFirstToken`، ‏`traceQueryTimeToFirstTokenSort` و `aggregateTimeToFirstMeasures`، [بررسی قابلیت‌ها](#check-capabilities) رو ببین. روی استور قدیمی‌تر، نتایج فیلد‌های پشتیبانی‌نشده رو حذف می‌کنن، ریکوئستی که ازشون استفاده کنه قبل از اجرای ذخیره‌سازی `501` می‌ده و [کشف فیلد](#discover-fields-and-values) حذفشون می‌کنه.
+
+برای `timeToFirstChunk.*` و `timeToFirstToken.*`، ‏`avg`، ‏`min`، ‏`max` و percentileها برای گروهی که هیچ traceـی مقدار نداره `null`ـن و `.count` تعداد traceهایی‌ـه که دارن. percentileها بسته به استور می‌تونن تقریبی باشن. measureها به قابلیت `aggregateTimeToFirstMeasures` نیاز دارن.
+
+### فیلتر و مرتب‌سازی گروه‌ها
+
+یه گروه یه ترکیب یکتای مقدار‌های `groupBy`ـه. ‏`having`، ‏`orderBy` و `limit` روی گروه‌ها عمل می‌کنن و از measureهای هر گروه روی کل بازهٔ زمانی استفاده می‌کنن، حتی وقتی `interval` ست شده باشه. سرور اول `having` رو اعمال می‌کنه، بعد گروه‌های باقی‌مونده رو مرتب می‌کنه و اولین `limit` تا رو نگه می‌داره. وقتی گروه‌های بیشتری از `limit` مونده باشن `truncated` برابر `true`ـه.
+
+‏`having` از شکل predicate اسکالر با اسم measure به‌عنوان path استفاده می‌کنه، مثل ‏`{ op: 'gt', left: { path: 'duration.p95' }, right: { literal: 5000 } }`. می‌تونه به measureهای درخواستی و `count` رفرنس بده، حتی وقتی `count` خواسته نشده باشه. اپراتور‌های مقایسه، `in` و `notIn` با literalهای عددی رو پشتیبانی می‌کنه، ترکیب‌شده با `and`، ‏`or` و `not`. اپراتور‌های حضور، تگ و متن پشتیبانی نمی‌شن. measure ‏`null` هیچ‌وقت مقایسهٔ `having` رو راضی نمی‌کنه، پس گروه حذف می‌شه.
+
+این ریکوئست workflowهایی رو نگه می‌داره که مدت percentile نودوپنجمشون بالای پنج ثانیه‌ست:
+
+```typescript
+const slowWorkflows = await mastraClient.aggregateTraces({
+  timeRange: {
+    from: '2026-08-01T00:00:00.000Z',
+    to: '2026-08-08T00:00:00.000Z',
+  },
+  where: { op: 'eq', left: { path: 'entityType' }, right: { literal: 'workflow_run' } },
+  groupBy: ['entityName'],
+  measures: ['count', 'duration.p95', 'duration.p99'],
+  having: { op: 'gt', left: { path: 'duration.p95' }, right: { literal: 5000 } },
+  orderBy: { field: 'duration.p95', direction: 'desc' },
+})
+```
+
+مرتب‌سازی قطعیه. تساوی‌ها با مقدار‌های ابعاد به‌ترتیب صعودی شکسته می‌شن. مقدار‌های measure و بعد ‏`null` توی هر دو جهت آخر مرتب می‌شن.
+
+### باکت‌های زمانی
+
+با `interval`، هر گروهی که از `having` و `limit` رد بشه به‌ازای هر باکت غیرخالی به یه ردیف گسترش پیدا می‌کنه. باکت‌ها با UTC تراز می‌شن، پس باکت‌های `1d` از نیمه‌شب UTC شروع می‌شن و `bucket` هر ردیف زمان شروع ISO باکتشه. یه trace به باکتی تعلق داره که `startedAt` ریشه‌ش توش باشه. ردیف‌ها به‌ترتیب گروه، بعد `bucket` صعودی مرتب می‌شن.
+
+باکت‌های بدون trace حذف می‌شن به‌جای اینکه به‌عنوان ردیف صفر برگردونده بشن. وقتی چارت می‌کشی شکاف‌ها رو روی کلاینت پر کن. چون گروه‌ها اول روی کل بازهٔ زمانی رتبه‌بندی می‌شن، هر گروه برگردونده‌شده سری کامل باکت‌های غیرخالیش رو شامل می‌شه.
+
+این ریکوئست مصرف روزانهٔ توکن و هزینه رو برای هر ایجنت برمی‌گردونه:
+
+```typescript
+const dailyCost = await mastraClient.aggregateTraces({
+  timeRange: {
+    from: '2026-08-01T00:00:00.000Z',
+    to: '2026-08-08T00:00:00.000Z',
+  },
+  where: { op: 'eq', left: { path: 'entityType' }, right: { literal: 'agent' } },
+  groupBy: ['entityName'],
+  interval: '1d',
+  measures: ['count', 'tokens.total.sum', 'cost.sum', 'cost.avg'],
+  orderBy: { field: 'cost.sum', direction: 'desc' },
+  limit: 5,
+})
+```
+
+### پاسخ‌های تجمیع
+
+```json
+{
+  "rows": [
+    {
+      "dimensions": { "entityName": "supportAgent" },
+      "bucket": "2026-08-01T00:00:00.000Z",
+      "measures": {
+        "count": 412,
+        "tokens.total.sum": 1830442,
+        "cost.sum": 4.21,
+        "cost.avg": 0.0103
+      },
+      "cost": { "coverage": 0.99, "unit": "USD" }
+    }
+  ],
+  "truncated": false
+}
+```
+
+‏`dimensions` با فیلد `groupBy` کلید می‌خوره و وقتی `groupBy` خالی نباشه حاضر است. ‏`bucket` وقتی حاضر است که `interval` ست شده باشه. ‏`measures` با اسم measureهای درخواستی کلید می‌خوره. وقتی هیچ traceـی مچ نشه، یا `having` همهٔ گروه‌ها رو حذف کنه، ‏`rows` خالیـه.
+
+### محدودیت‌ها و خطا‌های تجمیع
+
+| محدودیت | حداکثر |
+| --- | --- |
+| بازهٔ زمانی | ۳۶۵ روز |
+| ابعاد `groupBy` | ۲ |
+| `limit` | ۱٬۰۰۰ گروه |
+| باکت‌ها در بازهٔ زمانی | ۱٬۰۰۰ |
+| ‏`limit` × باکت‌ها | ۱۰٬۰۰۰ ردیف |
+
+محدودیت‌های predicate از [محدودیت‌های کوئری](#query-limits) روی هر دو `where` و `having` اعمال می‌شن و بادی ریکوئست به 256 KiB محدوده. بازهٔ زمانی که روی مرز باکت شروع نشه، یه باکت بیشتر از طولش تقسیم بر interval لمس می‌کنه. اگه بازه باکت‌های زیادی داشته باشه، `interval` پهن‌تری انتخاب کن. اگه ‏`limit` × باکت‌ها از ۱۰٬۰۰۰ رد بشه، `limit` رو کم کن یا interval رو پهن‌تر کن.
+
+PostgreSQL و ClickHouse همون [تایم‌اوت اجرا](#keyset-ordering-and-errors) رو برای تجمیع‌ها استفاده می‌کنن که برای کوئری traceها هم هست، با پیش‌فرض ۱۵ ثانیه. تایم‌اوت روی DuckDB اعمال نمی‌شه.
+
+| وضعیت | معنی |
+| --- | --- |
+| `400` | JSON بدشکل. |
+| `413` | بادی ریکوئست از 256 KiB رد می‌شه. |
+| `422` | ریکوئست نامعتبره و `TRACE_QUERY_INVALID` با ایشو‌ها برمی‌گردونه. بازهٔ زمانی بیشتر از ۳۶۵ روز ایشوی `invalid_request` تولید می‌کنه. کد‌های ایشوی دیگه شامل `too_many_buckets`، ‏`too_many_rows`، ‏`field_not_allowed`، ‏`invalid_metadata_key` و `operator_not_allowed`ـه. |
+| `501` | Core نصب‌شده یا استور observability پیکربندی‌شده از تجمیع یا یه فیلد درخواستی پشتیبانی نمی‌کنه. ‏`TRACE_AGGREGATE_UNSUPPORTED` برمی‌گردونه. |
+| `504` | تجمیع PostgreSQL یا ClickHouse از تایم‌اوت اجراش رد شد. ‏`TRACE_QUERY_EXECUTION_TIMEOUT` بدون نتایج جزئی برمی‌گردونه. |
+
+## تجمیع اسپن‌ها
+
+برای حساب measureها روی اسپن‌های منفرد به‌جای traceها از `aggregateSpans()` یا `POST /api/observability/spans/aggregate` استفاده کن. تجمیع trace فقط اسپن ریشهٔ هر trace رو می‌بینه، پس agent run توکار داخل workflow شمرده نمی‌شه. تجمیع اسپن‌ها هر اسپن مچ‌شده‌ای رو در هر عمقی می‌شماره.
+
+ریکوئست همون شکل [`aggregateTraces()`](#aggregate-request-fields) رو داره، با همون measureهای ثابت، ‏`having`، ‏`orderBy`، ‏`interval` و محدودیت‌های مشترک. ‏`where`، ابعاد و فیلد‌های `countDistinct`ـش کانتکت اسپن پایین رو دنبال می‌کنن. تجمیع اسپن پشتیبانی‌نشده `501 SPAN_AGGREGATE_UNSUPPORTED` می‌ده.
+
+### تجمیع اسپن‌ها با Client SDK
+
+این ریکوئست agent runها رو بر حسب وضعیت به‌ازای هر روز می‌شماره، شامل runهای توکار:
+
+```typescript
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.spanAggregate) {
+  const { rows } = await mastraClient.aggregateSpans({
+    timeRange: {
+      from: '2026-08-01T00:00:00.000Z',
+      to: '2026-08-08T00:00:00.000Z',
+    },
+    where: { op: 'eq', left: { path: 'spanType' }, right: { literal: 'agent_run' } },
+    groupBy: ['status'],
+    interval: '1d',
+    measures: ['count', 'duration.p95'],
+  })
+}
+```
+
+همین بادی رو به `POST /api/observability/spans/aggregate` بفرست تا مستقیم از HTTP استفاده کنی.
+
+### انتخاب اسپن
+
+تجمیع از همون predicateهای اسپن [`querySpans()`](#query-spans) استفاده می‌کنه، با تفاوت‌های انتخاب ClickHouse که پایین‌تر توضیح داده شده:
+
+- ‏`timeRange`، ‏`startedAt` هر اسپن رو محدود می‌کنه و تا ۳۶۵ روز می‌تونه باشه.
+- ‏`where` فیلد‌ها و اپراتور‌های `querySpans()` رو قبول می‌کنه، مثل `spanType`، ‏`name`، ‏`status`، ‏`durationMs`، ‏`model`، ‏`provider`، فیلد‌های entity و entity والد/ریشه و شناسه‌های کانتکست. مثل `querySpans()`، فیلتر‌های `model` و `provider` فقط ستون‌های اسپن رو می‌خونن، نه attributeهاش.
+- فقط اسپن‌های تکمیل‌شده شمرده می‌شن. وقتی اسپنی بیشتر از یه بار export شده باشه، فقط آخرین کپیش شمرده می‌شه.
+
+‏`count` اسپن‌های انتخاب‌شده رو توی هر گروه یا باکت زمانی می‌شماره. باکت‌ها از `startedAt` هر اسپن استفاده می‌کنن. measureهای `duration.*` مدت خود اسپن رو می‌خونن و `errorCount` و `errorRate` می‌خونن که خود اسپن خطا ثبت کرده یا نه.
+
+‏`timeToFirstToken.*` و `timeToFirstChunk.*` مقادیر `timeToFirstTokenMs` و `timeToFirstChunkMs` خود اسپن رو می‌خونن. برای اینکه کدوم اسپن‌ها ثبتشون می‌کنن، [تایپ‌های اسپن first chunk و token](#first-chunk-and-token-span-types) رو ببین. برای TTFT به‌ازای کال به `model_inference` فیلتر کن، یا برای latency از دید کالر هر ایجنت به `agent_run` فیلتر کن. بدون فیلتر `spanType`، یه کال ایجنت، agent runـش، model generationـش و هر model step و model inferenceـش رو مشارکت می‌ده.
+
+روی ClickHouse، predicate مستقیم `spanType` با `eq` یا `in`، یا یکی که بلافاصله داخل `and`ـه، می‌تونه جدول branch کوچک‌تر رو انتخاب کنه. همهٔ تایپ‌های انتخاب‌شده باید تایپ‌های branch باشن: ‏`agent_run`، ‏`workflow_run`، ‏`processor_run`، ‏`scorer_run`، ‏`rag_ingestion`، ‏`tool_call` یا `mcp_tool_call`. هر فیلد درخواستی باید توی اون جدول در دسترس باشه. predicate ‏`or` معادلش این بهینه‌سازی رو انتخاب نمی‌کنه. مسیر branch می‌تونه با `querySpans()` فرق داشته باشه:
+
+- اسپن‌هایی که قبل از آپگرید از `@mastra/clickhouse` ‏۱٫۴، ۱٫۵ یا ۱٫۶ نوشته شدن توی جدول branch نیستن، پس پنجره‌های قدیمی‌تر می‌تونن اسپن‌های کمتری بشمرن.
+- بعد از اینکه ClickHouse کپی‌های اسپنی که بیشتر از یه بار export شده رو ادغام می‌کنه، جدول branch کپی‌ای رو نگه می‌داره که آخر نوشته شده، نه اونی که آخر تموم شده. وضعیت و مدت نسخهٔ نگه‌داشته‌شده می‌تونه فرق داشته باشه. این می‌تونه countهای فیلترشده و عضویت گروهی رو عوض کنه هرچند هویت اسپن عوض نشده باشه.
+
+### ابعاد اسپن
+
+| بعد | یادداشت |
+| --- | --- |
+| `name`، `spanType`، `status` | اسم، تایپ و وضعیت خود اسپن. ‏`status` وقتی اسپن خطا ثبت کرده `error`ـه وگرنه `success`. |
+| `outcome`، `stopReason` | اسپن چطور و چرا تموم شده. اسپن‌های بدون مقدار ثبت‌شده با `null` گروه‌بندی می‌شن. به قابلیت `spanQueryOutcomeFields` نیاز داره. |
+| `entityType`، `entityId`، `entityName` | entityای که اسپن رو تولید کرده. |
+| `parentEntityType`، `parentEntityName`، `rootEntityType`، `rootEntityName` | entity کالر و entity ریشهٔ trace، مثل ایجنتی که کال مدل کرده. |
+| `environment`، `serviceName`، `executionSource` | attributeهای deployment ثبت‌شده روی اسپن. |
+| `threadId`، `resourceId`، `userId`، `sessionId`، `organizationId`، `experimentId` | شناسه‌های کانتکستی ثبت‌شده روی اسپن. |
+| `model`، `provider` | مدل و پرووایدر ثبت‌شده روی ستون‌های `model` و `provider` اسپن، مثل `__AI_SDK_ANTHROPIC_MODEL_SONNET__` و `anthropic`. به قابلیت `spanAggregateModelDimensions` نیاز داره. |
+
+‏`countDistinct.<field>` این ابعاد و `traceId` رو قبول می‌کنه، پس `countDistinct.traceId` traceهایی رو می‌شماره که اسپن‌های انتخاب‌شده بهشون تعلق دارن. تجمیع اسپن نمی‌تونه با ‏`metadata.<key>` یا فیلد‌های هویت مثل `traceId`، ‏`spanId` یا `runId` گروه‌بندی کنه.
+
+مثل فیلتر‌های `model` و `provider`، ابعاد `model` و `provider` فقط ستون‌های اسپن رو می‌خونن، نه attributeهاش. اسپن‌های موجود backfill نمی‌شن، پس اسپن‌هایی که قبل از پرکردن ستون‌ها توسط `@mastra/observability` export شدن زیر `null` گروه‌بندی می‌شن و `countDistinct.model` نمی‌شمرتشون.
+
+استور‌ها پشتیبانی رو از فیچر `span-aggregate-model-dimensions` اعلام می‌کنن و سرور به‌عنوان قابلیت `spanAggregateModelDimensions` گزارشش می‌کنه. روی استور قدیمی‌تر، ریکوئستی که با `model` یا `provider` گروه‌بندی کنه یا مقدار‌های یکتاشون رو بشماره قبل از اجرای ذخیره‌سازی `501` می‌ده.
+
+### توکن و هزینهٔ اسپن‌ها
+
+measureهای توکن و هزینه از متریک‌های مصرفی استفاده می‌کنن که هر اسپن ثبت کرده، مچ‌شده با ‏`traceId` و `spanId`. [قانون‌های توکن trace](#token-and-cost-measures) به‌ازای هر اسپن اعمال می‌شن: متریک‌ها از `timeRange.from` به بعد شمرده می‌شن، exportهای retry‌شده یه بار شمرده می‌شن و میانگین‌ها بر اسپن‌های usage-bearing تقسیم می‌شن.
+
+مصرف به اسپن‌های والد جمع نمی‌شه. کال‌های مدل مصرف رو روی اسپن‌های `model_generation` ثبت می‌کنن، پس اسپن `agent_run` توکن خودش رو نداره مگه کال مدلی زیرش export نشده باشه. وقتی اسپن `model_generation` export نشده باشه، مصرفش روی نزدیک‌ترین جد exportشده ثبت می‌شه. برای کل توکن هر ایجنت، اسپن‌های `model_generation` رو انتخاب کن و با ایجنت کالر گروه‌بندی کن:
+
+```typescript
+const tokensByAgent = await mastraClient.aggregateSpans({
+  timeRange: {
+    from: '2026-08-01T00:00:00.000Z',
+    to: '2026-08-08T00:00:00.000Z',
+  },
+  where: { op: 'eq', left: { path: 'spanType' }, right: { literal: 'model_generation' } },
+  groupBy: ['parentEntityName'],
+  measures: ['tokens.total.sum', 'cost.sum'],
+  orderBy: { field: 'cost.sum', direction: 'desc' },
+})
+```
+
+برای مقایسهٔ مدل‌ها به‌جاش، همون اسپن‌ها رو با `model` گروه‌بندی کن:
+
+```typescript
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.spanAggregateModelDimensions) {
+  const { rows } = await mastraClient.aggregateSpans({
+    timeRange: {
+      from: '2026-08-01T00:00:00.000Z',
+      to: '2026-08-08T00:00:00.000Z',
+    },
+    where: { op: 'eq', left: { path: 'spanType' }, right: { literal: 'model_generation' } },
+    groupBy: ['provider', 'model'],
+    measures: ['count', 'tokens.total.sum', 'cost.sum'],
+  })
+  // rows[0]: { dimensions: { provider: 'anthropic', model: '__AI_SDK_ANTHROPIC_MODEL_SONNET__' }, measures: { ... } }
+}
+```
+
+### لیست اسپن‌های پشت یه گروه
+
+تجمیع هیچ‌وقت رکورد اسپن برنمی‌گردونه. برای بررسی یه گروه، همون `timeRange` و `where` رو به `querySpans()` بفرست و مقدار‌های غیر‌null ابعاد رو به‌عنوان شرط `eq` اضافه کن. برای بعد null از `notExists` استفاده کن، مثل ‏`{ op: 'notExists', path: 'entityName' }`. ‏`eq` با ‏`literal: null` رد می‌شه. مثلاً ‏`{ op: 'eq', left: { path: 'status' }, right: { literal: 'error' } }` رو اضافه کن تا agent runهای شکست‌خورده مثال اول رو لیست کنی.
+
+## اسکوپ tenant قابل‌اعتماد
+
+هاست‌هایی که بیشتر از یه tenant سرو می‌دن یه اسکوپ قابل‌اعتماد بیرون سند کوئری می‌دن. سرور کلید رزرو‌شدهٔ request-context یعنی `organizationId` رو می‌خونه که فقط احراز هویت سمت سرور می‌تونه ست کنه و ‏`{ organizationId }` رو به planner می‌ده. اسکوپ روی پلن قابل‌اعتماد حمل می‌شه و با AND به هر اسکن وصل می‌شه: ریشه‌های جاری، اسپن‌های مرتبط، متریک‌های مصرفی که measureهای توکن و هزینه می‌خونن، تجمیع اسپن‌ها و هر دو روت discovery. رکورد مرتبط یه tenant دیگه که `traceId` رو share می‌کنه هیچ‌وقت trace رو واجد شرایط نمی‌کنه.
+
+هاست‌هایی که مستقیم ذخیره‌سازی رو صدا می‌زنن می‌تونن اسکوپ کامل‌تری به ‏`planTraceQuery()`، ‏`planTraceAggregate()`، ‏`planSpanAggregate()`، ‏`planTraceQueryObservedFields()` و `planTraceQueryValues()` بدن:
+
+```typescript
+const plan = planTraceQuery(parseTraceQueryRequest(request), {
+  scope: { organizationId: 'org_123', resourceId: 'project_456' },
+})
+```
+
+‏`resourceId` اختیاریه و داخل سازمان باریک می‌کنه. کرسر‌های keyset و delta به اسکوپ وصلن. کرسری که زیر یه اسکوپ ساخته شده و زیر اسکوپ دیگه reuse بشه قبل از اجرای ذخیره‌سازی `409` می‌ده. ریکوئست اسکوپ‌دار روی استور observability یا ‏`@mastra/core` که قبل از tenant scope باشه به‌جای اجرای بدون اسکوپ `501` می‌ده. استور‌ها پشتیبانی رو از فیچر `trace-query-tenant-scope` اعلام می‌کنن. کالر‌ها نمی‌تونن `projectId` رو توی predicateها اسم ببرن. predicate ‏`organizationId` دادهٔ ثبت‌شده رو مقایسه می‌کنه و با اسکوپ AND می‌شه، پس فقط می‌تونه traceهای خود tenant رو باریک کنه و هیچ‌وقت گشادش نمی‌کنه. بدون اسکوپ روت‌ها مثل قبل رفتار می‌کنن، پس اینستالیشن‌های self-hosted مدل tenant خودشون رو نگه می‌دارن.
+
+## کشف فیلد‌ها و مقدار‌ها
+
+از discovery کوئری trace استفاده کن تا autocomplete فیلد و مقدار بسازی بدون اسکن payloadهای trace یا کپی‌کردن گرامر کوئری توی کلاینتت. استور observability پیکربندی‌شده باید از `trace-query-discovery` پشتیبانی کنه.
+
+CLI کامند discovery اختصاصی expose نمی‌کنه، پس از متد‌های SDK پایین یا اندپوینت‌های HTTP ‏`POST /api/observability/traces/query/fields` و `POST /api/observability/traces/query/values` استفاده کن.
+
+برای یه اسکوپ predicate، ‏`getTraceQueryFields()` رو صدا بزن:
+
+```typescript
+const timeRange = {
+  from: '2026-08-01T00:00:00.000Z',
+  to: '2026-08-08T00:00:00.000Z',
+}
+
+const fields = await mastraClient.getTraceQueryFields({
+  timeRange,
+  predicateScope: 'trace',
+  search: 'region',
+  limit: 25,
+})
+```
+
+پاسخ فیلد‌های کانونیکال رو از فیلد‌های مشاهده‌شدهٔ metadata جدا می‌کنه:
+
+```json
+{
+  "canonicalFields": [],
+  "observedFields": [
+    {
+      "path": "metadata.region",
+      "valueKind": "string",
+      "operators": ["eq", "ne", "in", "notIn", "exists", "notExists"],
+      "valueSuggestions": true,
+      "occurrences": 125
+    }
+  ],
+  "observedFieldsTruncated": false
+}
+```
+
+فیلد‌های کانونیکال از همون رجیستری میان که برای ولیدیت کوئری‌های trace استفاده می‌شه. ‏`limit` رو مصرف نمی‌کنن. ترتیب کانونیکال از همون رجیستری میاد. ‏`observedFields` مسیر‌های سطح‌بالای رشته‌ای `metadata.<key>`ـی رو داره که روی اسپن‌های ریشهٔ جاری واجد شرایط پیدا شدن. این فیلد‌ها بر حسب `occurrences` نزولی، بعد بر حسب مسیر مرتب می‌شن. metadata توکار، کلید‌های دارای `.`، کلید‌های خالی، مقدار‌های غیررشته‌ای و مسیر‌های oversize حذف می‌شن.
+
+‏`predicateScope` گرامر predicate لوکال رو انتخاب می‌کنه. اسکوپ authorization نیست:
+
+| `predicateScope` | مثال مسیر برگردونده‌شده | کاربرد کوئری |
+| --- | --- | --- |
+| `trace` | `environment` یا `metadata.region` | predicate ‏`where` ریشه |
+| `spans` | `model` | داخل `spans.some` یا `spans.none` |
+
+فیلد پیکر می‌تونه اسکوپ‌های `trace` و `spans` رو موازی بخواد و هر فیلد رو با اسکوپش لیبل بزنه. هر مسیر برگردونده‌شده مستقیماً توسط `queryTraces()` توی اسکوپ مچ‌شده‌ش قبول می‌شه. ‏`metadata` به‌تنهایی یه فیلد نیست. یه UI می‌تونه ورودی دستی کلید metadata رو جدا پیشنهاد بده.
+
+برای اسکوپ `trace`، وقتی سرور و استور از تجمیع پشتیبانی می‌کنن، پاسخ فیلد‌ها یه آبجکت `aggregate` هم شامل می‌شه که توصیف می‌کنه `aggregateTraces()` چی قبول می‌کنه:
+
+```json
+{
+  "aggregate": {
+    "dimensions": [{ "path": "entityName", "valueKind": "string" }],
+    "measures": [
+      {
+        "name": "duration.p95",
+        "kind": "duration",
+        "statistic": "p95",
+        "unit": "milliseconds",
+        "approximate": true
+      }
+    ]
+  }
+}
+```
+
+‏`dimensions` ابعاد کانونیکالی رو لیست می‌کنه که استور پشتیبانی می‌کنه. هر فیلد مشاهده‌شدهٔ `metadata.<key>` هم یه بعده و `countDistinct.<field>` هر بعدی یا `traceId` رو قبول می‌کنه. ‏`measures` هر measure ثابت رو با `kind`، ‏`unit` و اینکه `approximate`ـه یا نه لیست می‌کنه.
+
+بعد از اینکه کاربر یه فیلد با ‏`valueSuggestions: true` رو انتخاب کرد، ‏`getTraceQueryValues()` رو صدا بزن:
+
+```typescript
+const abortController = new AbortController()
+const suggestions = await mastraClient.getTraceQueryValues(
+  {
+    timeRange,
+    predicateScope: 'trace',
+    path: 'metadata.region',
+    search: 'west',
+    limit: 25,
+  },
+  { signal: abortController.signal },
+)
+```
+
+```json
+{
+  "values": [
+    { "value": "eu-west-1", "count": 82 },
+    { "value": "us-west-2", "count": 43 }
+  ],
+  "valuesTruncated": false
+}
+```
+
+discovery فقط مقدار‌های رشته‌ای برمی‌گردونه. مقدار‌های گمشده، رشته‌های خالی و رشته‌های بزرگ‌تر از ۴٬۰۹۶ بایت UTF-8 حذف می‌شن. مقدار‌ها بر حسب `count` نزولی، بعد بر حسب مقدار مرتب می‌شن. پیشنهاد‌ها مشاوره‌ای‌ان: ‏`queryTraces()` به قبول literalهای دستی معتبر که discovery برنمی‌گردونه ادامه می‌ده.
+
+پیشنهاد مقدار برای این فیلد‌های کانونیکال در دسترسه:
+
+| اسکوپ | فیلد‌ها |
+| --- | --- |
+| Trace | `entityName`، `entityType`، `name`، `spanType`، `environment`، `status`، `outcome`، `stopReason`، `tags` |
+| Spans | `name`، `spanType`، `model`، `provider`، `status`، `outcome`، `stopReason`، `entityType`، `entityName` |
+
+پیشنهاد‌های `outcome` و `stopReason` به قابلیت `traceQueryOutcomeFields` نیاز دارن. هر فیلد اجراپذیر سطح‌بالای رشته‌ای `metadata.<key>` هم توی اسکوپ `trace` پیشنهاد مقدار پشتیبانی می‌کنه. شناسه‌ها، timestampها، مدت‌ها، time to first chunk، time to first token، خطا‌ها و آیدی‌های نسخه نه. پاسخ فیلد‌ها هنوز فیلد‌های کانونیکال با ‏`valueSuggestions: false` رو شامل می‌شه. اندپوینت مقدار‌ها اون مسیر‌ها رو با ‏`422 TRACE_QUERY_INVALID` رد می‌کنه.
+
+هر دو ریکوئست discovery به یه بازهٔ زمانی نیمه‌باز نیاز دارن. از همون معنای رکورد جاری `queryTraces()` استفاده می‌کنن: ریشه‌های تکمیل‌شدهٔ واجد شرایط ‏`from <= startedAt < to` رو راضی می‌کنن و مقدار‌های مرتبط فقط از رکورد‌های جاری میان که با `traceId` به اون ریشه‌ها join شدن. discovery پیش‌نویس predicate ‏`where` رو قبول یا اعمال نمی‌کنه.
+
+‏`search` پیش‌فرضش رشتهٔ خالیـه، trim می‌شه و substringهای literal case-insensitive رو مچ می‌کنه. کاراکترهایی مثل `%` و `_` معنی wildcard ندارن. جست‌وجوی خالی پرتکرارترین نتایج رو برمی‌گردونه. ‏`limit` پیش‌فرض ۲۵ و حداکثر ۱۰۰ـه. هر دو اندپوینت یه نتیجهٔ اضافه می‌گیرن تا فلگ truncation خودشون رو ست کنن، ولی کرسر نمی‌دن. وقتی فلگی `true`ـه، ‏`search` رو refine کن. این یعنی صفحهٔ بعدی در دسترسه نیست. بدون مچ آرایهٔ خالی و truncation برابر `false` برمی‌گرده.
+
+اگه discovery از تایم‌اوت اجراش رد بشه، روت `504 TRACE_QUERY_EXECUTION_TIMEOUT` می‌ده. اگه بک‌اند از بودجهٔ حافظه یا منابع رد بشه، `503 TRACE_QUERY_RESOURCE_LIMIT` می‌ده. هیچ‌کدوم پیشنهاد جزئی برنمی‌گردونه یا فلگ truncation ست نمی‌کنه. truncation فقط یعنی یه رتبه‌بندی کامل به محدودیت پاسخ درخواستی بریده شده.
+
+ریکوئست‌های discovery ‏ClickHouse پیش‌فرض تایم‌اوت ۵ ثانیه و محدودیت حافظهٔ هر کوئری 256 MiB دارن. اینا رو با ‏`observability.traceQuery.discovery.timeoutMs` و `observability.traceQuery.discovery.memoryLimitBytes` روی `ClickhouseStoreVNext` پیکربندی کن. discovery وقتی تایم‌اوتش پیکربندی نشده باشه به ‏`observability.traceQuery.timeoutMs` برمی‌گرده، بدون تغییر محدودیت‌های اجرای معمولی `queryTraces()`.
+
+هر دو روت به `observability:read` نیاز دارن و از مرز ذخیره‌سازی observability پیکربندی‌شده استفاده می‌کنن. فیلد‌های authorization سازمان یا پروژه رو توی ریکوئست نفرست. مسیر‌ها، مقدار‌ها و countهای کشف‌شده رو دادهٔ observability حساب کن.
+
+## محدودیت‌ها
+
+APIهای کوئری و تجمیع فقط traceها و اسپن‌های تکمیل‌شده رو در نظر می‌گیرن، نه در حال اجرا رو. کوئری‌های trace نمی‌تونن projectionهای کاستوم، evidence توکار یا خلاصه برگردونن و صفحه‌های شماره‌دار trace شامل شمارش کل می‌شن. تجمیع trace نمی‌تونه با فیلد‌های اسپن غیر از `name`، ‏`spanType` و `entityId` اسپن ریشه، یا با ‏`traceId` یا ‏`attributes.*` گروه‌بندی کنه. تجمیع نمی‌تونه measure عددی روی metadata حساب کنه، گروه‌ها رو صفحه‌بندی کنه، یا باکت‌های خالی رو صفرپر کنه. تجمیع اسپن فقط وقتی با `model` یا `provider` گروه‌بندی می‌کنه که استور قابلیت `spanAggregateModelDimensions` رو گزارش کنه، و توکن‌ها رو فقط به اسپنی نسبت می‌ده که ثبتشون کرده. کامند ‏`mastra api trace aggregate` تجمیع trace رو پوشش می‌ده و ‏`mastra api span query` و `mastra api span aggregate` کوئری اسپن و تجمیع اسپن رو پوشش می‌دن.
+
+## مطالب مرتبط
+
+- [مرجع observability در Client SDK](/mastra/reference/client-js/observability)
+- [نمای کلی Tracing](/mastra/observability/tracing)
+- [اینترفیس‌های اسپن](/mastra/reference/observability/tracing/spans)

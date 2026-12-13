@@ -1,0 +1,107 @@
+---
+title: تشخیص اطلاعات شخصی — PIIDetector
+description: با یه مدل، اطلاعات شخصی مثل ایمیل و شماره تلفن رو توی ورودی و خروجی پیدا می‌کنی و redactشون می‌کنی.
+---
+
+`PIIDetector` یه **پردازشگر هیبریدی**ه که می‌تونی هم برای پردازش ورودی هم خروجی ازش استفاده کنی تا اطلاعات شخصی قابل‌شناسایی (PII) رو پیدا و redact کنی و حریم خصوصی رو حفظ کنی. این processor نوع‌های مختلف PII رو شناسایی می‌کنه و چند روش redact داره، تا برای رعایت GDPR، CCPA، HIPAA و بقیه‌ی قانون‌های حریم خصوصی دستت باز باشه.
+
+## مثال استفاده
+
+```typescript
+import { PIIDetector } from '@mastra/core/processors'
+
+const processor = new PIIDetector({
+  model: 'openrouter/openai/gpt-oss-safeguard-20b',
+  threshold: 0.6,
+  strategy: 'redact',
+  detectionTypes: ['email', 'phone', 'credit-card', 'ssn'],
+  lastMessageOnly: true,
+})
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `options` | `Options` | — | آپشن‌های کانفیگ برای تشخیص و redact‌کردن PII. الزامیه. |
+| `model` | `MastraModelConfig` | — | کانفیگ مدل برای ایجنت تشخیص. الزامیه. |
+| `errorStrategy` | `'warn' \| 'strict'` | `'warn'` | رفتار موقع fail کال داخلی مدل. `'warn'` یعنی fail-open: fail رو لاگ می‌کنه و محتوا رو دست‌نخورده رد می‌کنه. `'strict'` یعنی fail-closed: با tripwire پردازش رو متوقف می‌کنه. روی تشخیص استریمینگ فقط-regex اثری نداره. اختیاریه. |
+| `detectionTypes` | `string[]` | `['email', 'phone', 'credit-card', 'ssn', 'api-key', 'ip-address', 'name', 'address', 'date-of-birth', 'url', 'uuid', 'crypto-wallet', 'iban']` | نوع‌های PII که باید پیدا بشن. اگه ندی، از نوع‌های پیش‌فرض استفاده می‌شه. اختیاریه. |
+| `threshold` | `number` | `0.6` | آستانه‌ی اطمینان برای flag‌کردن (۰ تا ۱). اگه اسکور هر دسته از این آستانه رد بشه، PII flag می‌شه. اختیاریه. |
+| `strategy` | `'block' \| 'warn' \| 'filter' \| 'redact'` | `'redact'` | استراتژی وقتی PII پیدا شد: `'block'` با خطا رد می‌کنه، `'warn'` هشدار لاگ می‌کنه ولی ردش می‌کنه، `'filter'` پیام‌های flagشده رو حذف می‌کنه، `'redact'` PII رو با نسخه‌ی redactشده جایگزین می‌کنه. اختیاریه. |
+| `redactionMethod` | `'mask' \| 'hash' \| 'remove' \| 'placeholder'` | `'mask'` | روش redact: `'mask'` با ستاره جایگزین می‌کنه، `'hash'` با هش SHA256، `'remove'` کلاً حذف می‌کنه، `'placeholder'` با جای‌نمای نوع PII جایگزین می‌کنه. اختیاریه. |
+| `instructions` | `string` | `undefined` | دستور‌های سفارشی تشخیص برای ایجنت. اگه ندی، از دستور‌های پیش‌فرض بر اساس نوع‌های تشخیص استفاده می‌شه. اختیاریه. |
+| `includeDetections` | `boolean` | `false` | اینکه جزئیات تشخیص توی لاگ‌ها بیان یا نه. برای حسابرسی رعایت حریم خصوصی و دیباگ به کارت میاد. اختیاریه. |
+| `lastMessageOnly` | `boolean` | `false` | اینکه فقط تازه‌ترین پیام batch چک بشه به‌جای همه‌ی پیام‌ها. توی ترد‌های طولانی جلوی یه کال LLM برای هر پیام قبلی رو می‌گیره. اختیاریه. |
+| `preserveFormat` | `boolean` | `true` | اینکه موقع redact فرمت PII حفظ بشه یا نه. وقتی `true`ـه، ساختار حفظ می‌شه، مثل `***-**-1234` برای شماره تلفن. اختیاریه. |
+| `providerOptions` | `ProviderOptions` | `undefined` | آپشن‌های مختص provider که به ایجنت داخلی تشخیص پاس داده می‌شن. برای کنترل رفتار مدل مثل reasoning effort توی مدل‌های فکرکننده استفاده کن (مثلاً `{ openai: { reasoningEffort: 'low' } }`). اختیاریه. |
+| `onDetection` | `(event: PIIDetectionEvent) => void \| Promise<void>` | `undefined` | هر وقت نتیجه‌ی تشخیص ساخته بشه صدا زده می‌شه: `detectionResult`، `input` تحلیل‌شده، `flagged` بودن، و `strategyApplied` (وقتی flag بشه استراتژی کانفیگ‌شده‌ست، وگرنه `none`). برای هر پیام تحلیل‌شده توی `processInput` و `processOutputResult` و هر flush بافر LLM موقع استریمینگ اجرا می‌شه؛ پاس regex استریمینگ فقط وقتی PII پیدا کنه گزارش می‌ده. خطا‌های callback لاگ می‌شن و نادیده گرفته می‌شن. اختیاریه. |
+
+## خروجی‌ها
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی processor که روی `'pii-detector'` ست شده. |
+| `name` | `string` | اسم نمایشی اختیاری processor. |
+| `processInput` | `(args: { messages: MastraDBMessage[]; abort: (reason?: string) => never; tracingContext?: TracingContext }) => Promise<MastraDBMessage[]>` | پیام‌های ورودی رو پردازش می‌کنه تا قبل از فرستادن به LLM، PII رو پیدا و redact کنه. |
+| `processOutputStream` | `(args: { part: ChunkType; streamParts: ChunkType[]; state: Record<string, any>; abort: (reason?: string) => never; tracingContext?: TracingContext }) => Promise<ChunkType \| null \| undefined>` | پارت‌های خروجی استریمینگ رو پردازش می‌کنه تا موقع استریمینگ PII رو پیدا و redact کنه. |
+
+## مثال استفاده‌ی کامل‌تر
+
+### پردازش ورودی
+
+```typescript title="src/mastra/agents/private-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { PIIDetector } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'private-agent',
+  name: 'private-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  inputProcessors: [
+    new PIIDetector({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      detectionTypes: ['email', 'phone', 'credit-card', 'ssn'],
+      threshold: 0.6,
+      strategy: 'redact',
+      redactionMethod: 'mask',
+      instructions:
+        'Detect and redact personally identifiable information while preserving message intent',
+      includeDetections: true,
+      preserveFormat: true,
+    }),
+  ],
+})
+```
+
+### پردازش خروجی با batching
+
+وقتی `PIIDetector` رو به‌عنوان پردازشگر خروجی استفاده می‌کنی، توصیه می‌شه با `BatchPartsProcessor` ترکیبش کنی تا عملکرد بهینه بشه. `BatchPartsProcessor` chunkهای استریم رو با هم batch می‌کنه و بعد به detector می‌ده، این‌طوری تعداد کال‌های LLM لازم برای تشخیص کمتر می‌شه.
+
+```typescript title="src/mastra/agents/output-pii-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { BatchPartsProcessor, PIIDetector } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'output-pii-agent',
+  name: 'output-pii-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  outputProcessors: [
+    // Batch stream parts first to reduce LLM calls
+    new BatchPartsProcessor({
+      batchSize: 10,
+    }),
+    // Then apply PII detection on batched content
+    new PIIDetector({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      strategy: 'redact',
+    }),
+  ],
+})
+```
+
+## مرتبط‌ها
+
+- [گاردریل‌ها](/mastra/agents/guardrails)

@@ -1,0 +1,126 @@
+---
+title: اسکوپ‌های مموری نالج — knowledgeMemoryScopes()
+description: دکلریشن‌های اسکوپ‌های thread و resource مموری و یه اسکوپ tenant، برای آپشن scopes نالج.
+---
+
+`knowledgeMemoryScopes()` دکلریشن‌های اسکوپ‌های `resource:` و `thread:` رو برمی‌گردونه که هر ران Memory نگه می‌داره، به‌علاوه‌ی یه اسکوپ tenant. این رو توی آپشن `scopes` نالج spread کن تا ایجنت‌هایی که Memory دارن بتونن از Knowledge استفاده کنن. برای این‌که دکلریشن‌ها چطور کار می‌کنن، [Scope declarations](/mastra/reference/knowledge/scope-declarations) رو ببین.
+
+> **نکته:** Knowledge هنوز alpha هست. ممکنه APIش بین نسخه‌ها تغییر کنه.
+
+## مثال استفاده
+
+```typescript title="src/mastra/knowledge.ts"
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+
+export const knowledge = new Knowledge({
+  tools: true,
+  scopes: {
+    ...knowledgeMemoryScopes(),
+    'team:$orgId:$teamId': { access: [{ principal: 'self', role: 'editor' }] },
+  },
+})
+```
+
+## پارامتر‌ها
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `org` | `string \| false` | `'org:$orgId'` | الگوی اسکوپ tenant. اسمش رو عوض کن، مثلاً `workspace:$workspaceId`، یا `false` بده تا tenant حذف بشه. با `false`، اسکوپ `resource:` مقدار `belongsTo` نداره. |
+| `orgRole` | `'editor' \| 'contributor'` | `'editor'` | رولی که یه رانِ دارنده‌ی اسکوپ tenant روش می‌گیره. `contributor` tenant رو append-only می‌کنه: ران‌ها صفحه و نوت اضافه می‌کنن ولی نمی‌تونن ویرایششون کنن. |
+
+هر دو آپشن اختیاری‌ان.
+
+## خروجی
+
+`KnowledgeScopeDeclarations` با سه ورودی، یا دو تا وقتی `org` برابر `false` هست:
+
+| کلید | دسترسی | `belongsTo` | `pinnedContextPriority` |
+| --- | --- | --- | --- |
+| `thread:$threadId` | `self` `owner` | `resource:$resourceId` | `2` |
+| `resource:$resourceId` | `self` `owner` | `org:$orgId` | `1` |
+| `org:$orgId` | `self` `editor` | هیچ‌کدوم | `0` |
+
+`resource:$resourceId` همچنین بر اساس `$resourceId` ‏[exclusive](/mastra/reference/knowledge/scope-declarations#exclusive-scopes) هست: رانی که به دو resource برسه رد می‌شه.
+
+اگه به یه principal دیگه روی همه‌ی اسکوپ‌های `resource:` دسترسی بدی، مثلاً `{ principal: 'org:$orgId', role: 'viewer' }` تا ادمین‌های org بتونن memory همه‌ی کاربر‌ها رو بخونن، استارت‌آپ ردش می‌کنه: این گرنت هم‌زمان به هر `$resourceId` می‌رسه. اون گرنت رو نگه دار و به اورراید `resource:$resourceId`ت `exclusive: undefined` اضافه کن.
+
+ردیف tenant از آپشن‌های `org` و `orgRole` استفاده می‌کنه. پین‌های ذخیره‌شده‌ای که به اسکوپی با `pinnedContextPriority` بالاتر اشاره می‌کنن، اول میان. یه ران اول پین‌های threadش رو می‌گیره، بعد پین‌های resourceش، بعد پین‌های tenant رو.
+
+دکلریشن‌های thread و resource فقط `access`، `belongsTo` و `pinnedContextPriority` رو ست می‌کنن، با `self` به‌عنوان `owner`، پس هر اسکوپ با اولین write توش ساخته می‌شه، نه هر وقت یه ران write شروع بشه. اولین write یه thread resourceش رو اول می‌سازه و thread رو زیرش می‌ذاره. tenant، جایی که `self` برابر `editor` هست، باز هم وقتی یه ران write شروع بشه ساخته می‌شه. resource زیر org رانی قرار می‌گیره که اول لینکش می‌کنه، که می‌تونه زودتر از اولین writeش باشه وقتی یه ران اسکوپی رو نگه می‌داره که بهش تعلق داره. [run scopes](/mastra/reference/knowledge/scope-declarations#run-scopes) رو ببین.
+
+```typescript oxfmt:false
+knowledgeMemoryScopes({ org: 'workspace:$workspaceId', orgRole: 'contributor' })
+// {
+//   'thread:$threadId': { access: [{ principal: 'self', role: 'owner' }], belongsTo: 'resource:$resourceId', pinnedContextPriority: 2 },
+//   'resource:$resourceId': { access: [{ principal: 'self', role: 'owner' }], belongsTo: 'workspace:$workspaceId', pinnedContextPriority: 1 },
+//   'workspace:$workspaceId': { access: [{ principal: 'self', role: 'contributor' }], pinnedContextPriority: 0 },
+// }
+```
+
+## `knowledgeScopeAddress()`
+
+```typescript oxfmt:false
+knowledgeScopeAddress(pattern: string, params: Record<string, string>): string
+```
+
+یه آدرس اسکوپ canonical از یه الگو و مقدار‌های خام پارامتر‌ها می‌سازه. توی کد host برای اسکوپ‌های ایجنت، APIهای Knowledge، ورودی‌های `pinnedContext` و رفرنس‌های صفحه ازش استفاده کن.
+
+توی هر مقدار، کاراکتر‌های `%`، `/`، `#` و `:` به‌ترتیب به `%25`، `%2F`، `%23` و `%3A` انکود می‌شن. هر مقدار دقیقاً یه سگمنت رو پر می‌کنه. وقتی پارامتری گم شده یا خالی باشه، throw می‌کنه.
+
+```typescript
+import { knowledgeScopeAddress } from '@mastra/core/knowledge'
+
+knowledgeScopeAddress('resource:$resourceId', { resourceId: 'acme/dana' })
+// 'resource:acme%2Fdana'
+
+knowledgeScopeAddress('team:$orgId:$teamId', { orgId: 'a:b', teamId: 'c:d' })
+// 'team:a%3Ab:c%3Ad'
+```
+
+## `encodeKnowledgeScopeId()`
+
+```typescript oxfmt:false
+encodeKnowledgeScopeId(id: string): string
+```
+
+یه ID رو، مثل tenant یا user ID، برای یه سگمنت از آدرس اسکوپ انکود می‌کنه. همون انکودینگ `knowledgeScopeAddress()` رو اعمال می‌کنه. وقتی آدرس رو با template string می‌سازی، ازش استفاده کن:
+
+```typescript
+import { encodeKnowledgeScopeId } from '@mastra/core/knowledge'
+
+const scope = `org:${encodeKnowledgeScopeId('auth0|a:b')}`
+// 'org:auth0|a%3Ab'
+```
+
+## `decodeKnowledgeScopeId()`
+
+```typescript oxfmt:false
+decodeKnowledgeScopeId(segment: string): string | null
+```
+
+ID رو توی یه سگمنت از آدرس اسکوپ برمی‌گردونه. وقتی سگمنت به‌شکل canonical انکود نشده باشه، `null` برمی‌گردونه؛ مثلاً وقتی یه `:` خام داره یا اسکیپ lowercase مثل `%3a`.
+
+```typescript
+import { decodeKnowledgeScopeId } from '@mastra/core/knowledge'
+
+decodeKnowledgeScopeId('slack%3AU123') // 'slack:U123'
+decodeKnowledgeScopeId('a:b') // null
+```
+
+## اسکوپ‌های ایجنت
+
+اسکوپ‌های ایجنت آدرس‌های canonicalن. هر IDای که `:`, `/`, `#` یا `%` داره رو با `encodeKnowledgeScopeId()` یا `knowledgeScopeAddress()` انکود کن. یه ID خام، مثل `org:a:b` برای org برابر `a:b`، موقع شروع ران fail می‌شه:
+
+```text
+Knowledge run scope "org:a:b" does not match a declared scope type. Declare it in Knowledge `scopes` (for Memory's resource:/thread: scopes, spread `...knowledgeMemoryScopes()`), and encode ids containing ":", "/", "#" or "%" with encodeKnowledgeScopeId.
+```
+
+اسکوپ‌های ایجنت `resource:` و `thread:` استثنا هستن. این‌ها resource و thread مموری ران رو ست می‌کنن، پس IDهای خام Memory رو می‌گیرن، و Knowledge انکودشون می‌کنه. رانی با Memory resource برابر `slack:U123`، مقدار `resource:slack%3AU123` رو نگه می‌داره. [set a run's scopes](/mastra/knowledge/scopes-and-access#set-a-runs-scopes) رو ببین.
+
+اسکوپ‌هایی که نسخه‌های alpha قبلی با یه `:` خام توی آخرین سگمنتشون ذخیره کردن، به آدرس انکودشده منتقل نمی‌شن. [Patterns and params](/mastra/reference/knowledge/scope-declarations#patterns-and-params) رو ببین.
+
+## مرتبط
+
+- [کلاس Knowledge](/mastra/reference/knowledge/knowledge-class)
+- [Scope declarations](/mastra/reference/knowledge/scope-declarations)
+- [Pinned context](/mastra/knowledge/pinned-context)

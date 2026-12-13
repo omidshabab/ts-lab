@@ -1,0 +1,413 @@
+---
+title: وکتور استور Chroma — Chroma Vector Store
+description: امبدینگ‌ها رو توی Chroma ذخیره کن و از Mastra با فیلتر متادیتا و سرچ هیبرید روش سرچ کن، روی سرور لوکال یا Chroma Cloud.
+---
+
+`ChromaVector` امبدینگ‌ها رو توی [Chroma](https://docs.trychroma.com/docs/overview/getting-started) ذخیره می‌کنه؛ یه دیتابیس امبدینگ اپن‌سورس که می‌تونی خودت اجراش کنی یا از Chroma Cloud بگیری. رجیسترش کن با Mastra تا داکیومنت‌های خودت رو سرچ کنی، یا به `Memory` بده تا به ایجنت ریکال معنایی بدی. بخشی از پکیج `@mastra/chroma`ـه و فیلتر متادیتا و سرچ هیبرید رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/chroma@latest
+```
+
+## استفاده
+
+### تنظیم اتصال
+
+`ChromaVector` به یه سرور تک‌نود Chroma یا به Chroma Cloud وصل می‌شه. تنظیمات اتصال رو به‌صورت آپشن کانستراکتور می‌گیره و خودش متغیر محیطی نمی‌خونه.
+
+**سرور تک‌نود:** یکیش رو با [Chroma CLI](https://docs.trychroma.com/docs/cli/run) استارت بزن. داخل پکیج `chromadb` میاد، که `@mastra/chroma` بهش وابسته‌ست. توی پروژه‌ت هم نصبش کن تا پکیج‌منیجرهایی که باینری وابستگی‌ها رو لینک نمی‌کنن، مثل pnpm، بتونن اجراش کنن:
+
+```bash npm2yarn
+npm install chromadb
+```
+
+```bash
+npx chroma run
+```
+
+سرور روی `http://localhost:8000` گوش می‌ده، که پیش‌فرض استوره. برای وصل‌شدن به سروری که جای دیگه‌ست، `host` و `port` و `ssl` رو بده. Chroma رو می‌تونی روی [Docker](https://docs.trychroma.com/guides/deploy/docker) هم اجرا کنی یا روی [AWS](https://docs.trychroma.com/guides/deploy/aws) یا [Azure](https://docs.trychroma.com/guides/deploy/azure) یا [GCP](https://docs.trychroma.com/guides/deploy/gcp) دیپلوی کنی.
+
+**Chroma Cloud:** توی [Chroma Cloud](https://trychroma.com/) یه دیتابیس بساز، بعد API key و تننت و اسم دیتابیس رو به `.env` اضافه کن. [Chroma CLI](https://docs.trychroma.com/docs/cli/db) می‌تونه با `npx chroma db connect <db-name> --env-file` خودش برات بنویسه‌شون:
+
+```bash title=".env"
+CHROMA_API_KEY=your-api-key
+CHROMA_TENANT=your-tenant-id
+CHROMA_DATABASE=your-database-name
+```
+
+### رجیسترکردن وکتور استور
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { ChromaVector } from '@mastra/chroma'
+
+export const mastra = new Mastra({
+  vectors: {
+    chromaVector: new ChromaVector({
+      id: 'chroma-vector',
+      // With an API key the store connects to Chroma Cloud, otherwise to http://localhost:8000
+      apiKey: process.env.CHROMA_API_KEY,
+      tenant: process.env.CHROMA_TENANT,
+      database: process.env.CHROMA_DATABASE,
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، با `mastra.getVector('chromaVector')` استور رو بگیر.
+
+### ذخیره و کوئری‌کردن وکتور‌ها
+
+یه ایندکس بساز که بعدش با مدل امبدینگت مچ باشه، وکتور‌ها رو با متادیتا آپسرت کن و با شباهت کوئری بگیر:
+
+```typescript
+const store = mastra.getVector('chromaVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+### استفاده برای ریکال معنایی
+
+تا ایجنت بتونه پیام‌های قبلی رو بر اساس معنا یادش بیاره، استور رو همراه یه امبدِر به `Memory` بده. Memory یه آداپتر استوریج هم لازم داره. بدون آپشن `storage`، از استوریج اینستنس `Mastra` استفاده می‌کنه، به شرطی که ایجنت رو زیر `agents` روی همون اینستنس رجیستر کنی. اگه اینستنس `storage` نداشت، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) رجیستر کن، یا `storage` رو به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/chroma-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { ChromaVector } from '@mastra/chroma'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new ChromaVector({
+      id: 'chroma-vector',
+      // With an API key the store connects to Chroma Cloud, otherwise to http://localhost:8000
+      apiKey: process.env.CHROMA_API_KEY,
+      tenant: process.env.CHROMA_TENANT,
+      database: process.env.CHROMA_DATABASE,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## بررسی راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه وکتور آپسرت می‌کنه، برش می‌گردونه و ایندکس رو حذف می‌کنه. از یه وکتور سه‌بعدی استفاده می‌کنه، پس به مدل امبدینگ نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('chromaVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مچ‌شده چاپ می‌کنه. اگه خطا داد، چک کن سرور Chroma در حال اجراس؛ برای Chroma Cloud هم `CHROMA_API_KEY` و `CHROMA_TENANT` و `CHROMA_DATABASE` رو چک کن.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | — | شناسهٔ یکتای این اینستنس وکتور استور |
+| `host` | `string` | `'localhost'` | آدرس هاست سرور Chroma (اختیاری) |
+| `port` | `number` | `8000` | شمارهٔ پورت سرور Chroma (اختیاری) |
+| `ssl` | `boolean` | `false` | استفاده از SSL/HTTPS برای اتصال (اختیاری) |
+| `apiKey` | `string` | — | API key برای Chroma Cloud (اختیاری) |
+| `tenant` | `string` | `'default_tenant'` | اسم تننت توی سرور Chroma که بهش وصل می‌شی؛ برای Chroma تک‌نود اینه و برای Chroma Cloud بر اساس API key به‌صورت خودکار حل می‌شه (اختیاری) |
+| `database` | `string` | `'default_database'` | اسم دیتابیس برای وصل‌شدن؛ برای Chroma تک‌نود اینه و برای Chroma Cloud بر اساس API key به‌صورت خودکار حل می‌شه (اختیاری) |
+| `headers` | `Record<string, any>` | — | هدر‌های HTTP اضافه برای فرستادن همراه درخواست‌ها (اختیاری) |
+| `fetchOptions` | `RequestInit` | — | آپشن‌های اضافهٔ fetch برای درخواست‌ها (اختیاری) |
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که می‌سازی |
+| `dimension` | `number` | — | بعد وکتور (باید با مدل امبدینگت مچ بشه) |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | `'cosine'` | متریک فاصله برای سرچ شباهت (اختیاری) |
+
+### `forkIndex()`
+
+> **نکته:** فورک‌کردن فقط روی Chroma Cloud پشتیبانی می‌شه، یا اگه Chroma اپن‌سورس **distributed** خودت رو دیپلوی کرده باشی.
+
+`forkIndex` یه ایندکس موجود Chroma رو فوری فورک می‌کنه، بدون این‌که ایندکس اصلی رو تحت‌تأثیر قرار بده. بیشترش رو توی [داکیومنت‌های Chroma](https://docs.trychroma.com/cloud/features/collection-forking) ببین.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که فورک می‌کنی |
+| `newIndexName` | `string` | — | اسم ایندکس فورک‌شده |
+
+### `upsert()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توش آپسرت می‌کنی |
+| `vectors` | `number[][]` | — | آرایهٔ وکتور‌های امبدینگ |
+| `metadata` | `Record<string, any>[]` | — | متادیتای هر وکتور (اختیاری) |
+| `ids` | `string[]` | — | آیدی‌های اختیاری وکتور (اگه ندی خودکار ساخته می‌شه) |
+| `documents` | `string[]` | — | مخصوص Chroma: متن اصلی داکیومنت‌های مرتبط با وکتور‌ها (اختیاری) |
+
+### `query()`
+
+ایندکس رو با یه `queryVector` کوئری بگیر. آرایه‌ای از رکورد‌های معنایی مشابه رو برمی‌گردونه، به‌ترتیب فاصله از `queryVector`. شکل هر رکورد اینه:
+
+```typescript oxfmt:false
+{
+  id: string;
+  score: number;
+  document?: string;
+  metadata?: Record<string, string | number | boolean>;
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+می‌تونی شکل متادیتات رو هم به فراخوانی `query` بدی تا تایپ‌ها inferred بشن: `query<T>()`.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که کوئری می‌گیری |
+| `queryVector` | `number[]` | — | وکتور کوئری برای پیدا‌کردن وکتور‌های مشابه |
+| `topK` | `number` | `10` | تعداد نتیجه‌ای که برمی‌گرده (اختیاری) |
+| `filter` | `Record<string, any>` | — | فیلتر‌های متادیتا برای کوئری (اختیاری) |
+| `includeVector` | `boolean` | `false` | این‌که وکتور‌ها توی نتیجه‌ها بیان یا نه (اختیاری) |
+| `documentFilter` | `Record<string, any>` | — | مخصوص Chroma: فیلتری که روی محتوای داکیومنت اعمال می‌شه (اختیاری) |
+
+### `get()`
+
+رکورد‌ها رو از ایندکس Chroma با آیدی و فیلتر متادیتا و فیلتر داکیومنت بگیر. آرایه‌ای از رکورد‌ها با این شکل برمی‌گردونه:
+
+```typescript oxfmt:false
+{
+  id: string;
+  document?: string;
+  metadata?: Record<string, string | number | boolean>;
+  embedding?: number[]
+}
+```
+
+می‌تونی شکل متادیتات رو هم به فراخوانی `get` بدی تا تایپ‌ها inferred بشن: `get<T>()`.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که کوئری می‌گیری |
+| `ids` | `string[]` | — | لیست آیدی رکورد‌هایی که برمی‌گردن؛ اگه ندی همهٔ رکورد‌ها برمی‌گردن (اختیاری) |
+| `filter` | `Record<string, any>` | — | فیلتر‌های متادیتا (اختیاری) |
+| `includeVector` | `boolean` | `false` | این‌که وکتور‌ها توی نتیجه‌ها بیان یا نه (اختیاری) |
+| `documentFilter` | `Record<string, any>` | — | مخصوص Chroma: فیلتری که روی محتوای داکیومنت اعمال می‌شه (اختیاری) |
+| `limit` | `number` | `100` | حداکثر تعداد رکوردی که برمی‌گرده (اختیاری) |
+| `offset` | `number` | `0` | آفست برای برگردوندن رکورد‌ها؛ با `limit` برای صفحه‌بندی نتیجه‌ها استفاده‌ش کن (اختیاری) |
+
+### `hybridSearch()`
+
+> **نکته:** Search API فقط روی Chroma Cloud پشتیبانی می‌شه، یا اگه Chroma اپن‌سورس **distributed** خودت رو دیپلوی کرده باشی. سرور لوکال تک‌نود پشتیبانی‌ش نمی‌کنه.
+
+یه درخواست [Chroma Search API](https://docs.trychroma.com/cloud/search-api/overview) روی یه ایندکس اجرا می‌کنه. سرچ نیتیو Chroma رو در دسترس می‌ذاره، از جمله رتبه‌بندی هیبرید بین کلید‌های dense و sparse، که متد‌های استاندارد وکتوری پوشش نمی‌دن.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که سرچ می‌کنی |
+| `search` | `Search` | — | یه درخواست سرچ Chroma، شامل رتبه‌بندی و فیلتر‌ها و فیلدهایی که برمی‌گردن |
+
+### `listIndexes()`
+
+آرایه‌ای از اسم ایندکس‌ها رو به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توصیف می‌کنی |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که حذف می‌کنی |
+
+### `updateVector()`
+
+یه وکتور رو با آیدی یا با فیلتر متادیتا آپدیت کن. باید یکی از `id` یا `filter` رو بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور آپدیت‌شونده توشه |
+| `id` | `string` | — | آیدی وکتوری که آپدیت می‌کنی (با filter ناسازگاره، اختیاری) |
+| `filter` | `Record<string, any>` | — | فیلتر متادیتا برای مشخص‌کردن وکتور(های) آپدیت‌شونده (با id ناسازگاره، اختیاری) |
+| `update` | `object` | — | پارامتر‌های آپدیت |
+
+شیء `update` می‌تونه این‌ها رو داشته باشه:
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `vector` | `number[]` | — | وکتور جدیدی که جای قبلی رو می‌گیره (اختیاری) |
+| `metadata` | `Record<string, any>` | — | متادیتای جدیدی که جای قبلی رو می‌گیره (اختیاری) |
+
+مثال:
+
+```typescript
+// Update by ID
+await vectorStore.updateVector({
+  indexName: 'docs',
+  id: 'vec_123',
+  update: { metadata: { status: 'reviewed' } },
+})
+
+// Update by filter
+await vectorStore.updateVector({
+  indexName: 'docs',
+  filter: { source_id: 'manual.pdf' },
+  update: { metadata: { version: 2 } },
+})
+```
+
+### `deleteVector()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور حذف‌شونده توشه |
+| `id` | `string` | — | آیدی وکتوری که حذف می‌کنی |
+
+### `deleteVectors()`
+
+چند وکتور رو با آیدی یا با فیلتر متادیتا حذف کن. از حذف گروهی و مدیریت وکتور بر اساس منبع پشتیبانی می‌کنه. باید یکی از `ids` یا `filter` رو بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور‌های حذف‌شونده توشن |
+| `ids` | `string[]` | — | آرایهٔ آیدی‌های وکتوری که حذف می‌شن (با filter ناسازگاره، اختیاری) |
+| `filter` | `Record<string, any>` | — | فیلتر متادیتا برای مشخص‌کردن وکتور‌های حذف‌شونده (با ids ناسازگاره، اختیاری) |
+
+مثال:
+
+```typescript
+// Delete all chunks from a document
+await vectorStore.deleteVectors({
+  indexName: 'docs',
+  filter: { source_id: 'manual.pdf' },
+})
+
+// Delete multiple vectors by ID
+await vectorStore.deleteVectors({
+  indexName: 'docs',
+  ids: ['vec_1', 'vec_2', 'vec_3'],
+})
+
+// Delete old temporary documents
+await vectorStore.deleteVectors({
+  indexName: 'docs',
+  filter: {
+    $and: [{ bucket: 'temp' }, { indexed_at: { $lt: '2025-01-01' } }],
+  },
+})
+```
+
+## تایپ‌های پاسخ
+
+نتیجه‌های کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata: Record<string, any>
+  document?: string // Chroma-specific: Original document if it was stored
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## مدیریت خطا
+
+استور از `@mastra/core/error` اینستنس‌های `MastraError` پرتاب می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_CHROMA_QUERY_FAILED'
+    console.log(error.domain) // 'MASTRA_VECTOR'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

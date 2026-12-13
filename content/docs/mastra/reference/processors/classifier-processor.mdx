@@ -1,0 +1,274 @@
+---
+title: پردازشگر کلاسیفایر — ClassifierProcessor
+description: یه Classifier تایپ‌دار رو روی ورودی، خروجی یا chunkهای استریم ایجنت اجرا کن و بر اساس جواب‌هاش محتوا رو abort یا فیلتر کن.
+---
+
+`ClassifierProcessor` یه پردازشگر هیبریدیه که یه [`Classifier`](/mastra/reference/classifier/classifier) رو روی متن پیام اجرا می‌کنه و جواب‌های تایپ‌دار رو به `onResult` می‌ده. توی `onResult` می‌تونی `abort(reason)` بزنی تا درخواست با tripwire متوقف بشه، `filter()` بزنی تا محتوا drop بشه و ادامه پیدا کنه، یا هیچ کاری نکنی تا رد بشه. کلاسیفایر شواهدی مثل احتمال‌ها، choiceها و اسکور‌ها می‌ده. `onResult` مالک سیاست اپلیکیشنه.
+
+دلیل‌های abort همیشه همون رشته‌ای‌ان که caller می‌ده. متن تولیدشده‌ی provider هیچ‌وقت توی پیام abort نمیاد.
+
+## مثال استفاده
+
+```typescript
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { ClassifierProcessor } from '@mastra/core/processors'
+
+const safety = new Classifier({
+  id: 'safety',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    unsafe: {
+      type: 'boolean',
+      criteria: { true: 'The message is unsafe', false: 'The message is safe' },
+    },
+  },
+})
+
+const processor = new ClassifierProcessor({
+  classifier: safety,
+  onResult: (answers, { abort }) => {
+    if ((answers.unsafe.probability ?? 1) > 0.8) abort('Message rejected by safety policy')
+  },
+  lastMessageOnly: true,
+})
+```
+
+یه مدل تصمیم می‌تونه به یه سؤال جواب نده (refuse کنه). جواب refuse شده `{ type: 'refusal' }`ـه و نه `choice` داره، نه `score`، نه `probability`. مثال بالا refusal رو ناامن حساب می‌کنه.
+
+چند شرط می‌تونن یه `onResult` مشترک داشته باشن، یا وقتی کلاسیفایر متفاوت می‌خوای از processorهای جدا استفاده کن. به هر processor یه `id` یکتا بده. نمونه‌های processor با `id` یکسان، state per-run رو share می‌کنن؛ از جمله chunkهای استریم انباشته‌شده.
+
+```typescript
+inputProcessors: [
+  new ClassifierProcessor({
+    id: 'safety-check',
+    classifier: safety,
+    onResult: (a, { abort }) => {
+      if ((a.unsafe.probability ?? 1) > 0.8) abort('Rejected by safety policy')
+    },
+  }),
+  new ClassifierProcessor({
+    id: 'topic-check',
+    classifier: topic,
+    onResult: (a, { abort }) => {
+      if (a.topic.type === 'refusal' || a.topic.choice === 'other') abort('Support questions only')
+    },
+  }),
+]
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `classifier` | `Classifier \| string` | — | نمونه‌ی `Classifier` با سؤال‌های کانفیگ‌شده، یا کلید یا ID یه کلاسیفایر ثبت‌شده روی نمونه‌ی Mastra. کلاسیفایر‌های ثبت‌شده موقع اولین استفاده به‌صورت lazy از طریق `mastra.getClassifierById()` resolve می‌شن. الزامیه. |
+| `onResult` | `(answers, context) => void \| Promise<void>` | — | بعد از هر طبقه‌بندی صدا زده می‌شه. `answers` از سؤال‌های کلاسیفایر تایپ می‌گیره. `context` این‌ها رو می‌ده: `abort(reason, { metadata }?)` برای توقف درخواست با tripwire، `filter()` برای drop‌کردن پیام یا chunk، `phase`، و `ClassifierResult` کامل شامل usage و metadata مربوط به provider. metadata روی tripwireای ست می‌شه که caller می‌گیره. الزامیه. |
+| `onDecision` | `(decision: ClassifierProcessorDecision) => void \| Promise<void>` | — | بعد از هر طبقه‌بندی صدا زده می‌شه، از جمله کال‌های ناموفق کلاسیفایر. برای نوشتن رکورد audit ازش استفاده کن. [تصمیم‌های audit](#audit-decisions) رو ببین. اختیاریه. |
+| `id` | `string` | `'classifier'` | شناسه‌ی processor. برای هر `ClassifierProcessor` توی یه فاز مشخص یه ID یکتا بذار، چون نمونه‌هایی با ID یکسان state per-run رو share می‌کنن. اختیاریه. |
+| `errorStrategy` | `'warn' \| 'strict'` | `'strict'` | هندل‌کردن failهای مدل تصمیم. `'strict'` یعنی fail-closed: درخواست رو abort می‌کنه، از جمله موقع استریمینگ، با metadata tripwire به‌شکل `{ processorId, classifierId, code: 'CLASSIFIER_FAILED' }`. `'warn'` یعنی fail-open: fail رو لاگ می‌کنه و محتوا رو رد می‌کنه. خطا‌های کانفیگ کلاسیفایر همیشه throw می‌شن. اختیاریه. |
+| `lastMessageOnly` | `boolean` | `false` | وقتی `true` باشه، توی فاز‌های ورودی و خروجی فقط آخرین پیام طبقه‌بندی می‌شه. اختیاریه. |
+| `chunkWindow` | `number` | `0` | عدد صحیح غیرمنفی برای تعداد chunkهای انت‌هایی استریم که با هم طبقه‌بندی می‌شن، از جمله chunk فعلی text-delta. مقدار `0` فقط chunk فعلی رو طبقه‌بندی می‌کنه. مگر اینکه متن پنجره‌ای فقط whitespace باشه، هر chunk متنی یه کال کلاسیفایر trigger می‌کنه، پس پنجره‌های بزرگ‌تر هزینه رو بیشتر می‌کنن. اختیاریه. |
+| `maxInputLength` | `number` | — | حداکثر تعداد کاراکتر غیرمنفی که به کلاسیفایر فرستاده می‌شه. متن طولانی‌تر truncate می‌شه. اختیاریه. |
+| `providerOptions` | `SharedV4ProviderOptions` | — | آپشن‌های مختص provider که به مدل تصمیم forward می‌شن. اختیاریه. |
+
+## رفتار بر اساس فاز
+
+| فاز | بدون کال | `abort(reason)` | `filter()` |
+| --- | --- | --- | --- |
+| ورودی (`inputProcessors`) | پیام رد می‌شه | قبل از LLM abort می‌کنه | پیام از کانتکست حذف می‌شه |
+| نتیجه‌ی خروجی (`outputProcessors`) | پیام رد می‌شه | پاسخ رو abort می‌کنه | پیام از پاسخ حذف می‌شه |
+| استریم (`outputProcessors`) | chunk emit می‌شه | استریم رو abort می‌کنه | chunk emit نمی‌شه |
+
+پیام‌هایی که محتوای متنی ندارن بدون صدا زدن کلاسیفایر رد می‌شن.
+
+## تصمیم‌های Audit
+
+`onDecision` بعد از هر کال کلاسیفایر یه `ClassifierProcessorDecision` می‌گیره، وقتی `onResult` اجرا شد. کال ناموفق کلاسیفایر هم decision تولید می‌کنه.
+
+```typescript
+const processor = new ClassifierProcessor({
+  classifier: safety,
+  onResult: (answers, { abort }) => {
+    if ((answers.unsafe.probability ?? 1) > 0.8) {
+      abort('Message rejected by safety policy', { metadata: { policy: 'unsafe' } })
+    }
+  },
+  onDecision: async decision => {
+    await auditLog.insert({
+      threadId: decision.ids.threadId,
+      messageId: decision.ids.messageId,
+      tenantId: decision.requestContext?.get('tenantId'),
+      outcome: decision.outcome,
+      answers: decision.result ? decision.result.answers : null,
+      error: decision.result ? null : String(decision.error),
+      durationMs: decision.durationMs,
+    })
+  },
+})
+```
+
+`ClassifierProcessorDecision` این فیلد‌ها رو داره:
+
+```typescript
+type ClassifierProcessorDecision = {
+  processorId: string
+  classifierId: string
+  phase: 'input' | 'output' | 'stream'
+  // 'aborted' when onResult called abort(), or when the call failed under errorStrategy 'strict'
+  outcome: 'allowed' | 'filtered' | 'aborted'
+  // Text sent to the classifier, after maxInputLength truncation
+  state: ClassifierState
+  // Set when the classifier answered
+  result?: ClassifierResult
+  // Set when the classifier call failed
+  error?: unknown
+  // Set when outcome is 'aborted', with the same reason and metadata as the tripwire the caller receives
+  tripwire?: { reason: string; metadata?: unknown }
+  // Duration of the classifier call, including retries
+  durationMs: number
+  ids: {
+    runId?: string
+    threadId?: string
+    resourceId?: string
+    messageId?: string
+    traceId?: string
+    spanId?: string
+  }
+  requestContext?: RequestContext
+}
+```
+
+اینکه کدوم شناسه‌ها ست بشن به فاز بستگی داره:
+
+| فاز | شناسه‌ها |
+| --- | --- |
+| ورودی و نتیجه‌ی خروجی | `messageId`، و `threadId` و `resourceId` وقتی ایجنت memory داره |
+| استریم | `runId`، و `threadId` و `resourceId` وقتی ایجنت memory داره |
+
+`threadId` و `resourceId` از آپشن‌های memory ایجنت میان. بدون memory، processor اول از پیام می‌خونه‌شون، بعد از کلید‌های `MASTRA_THREAD_ID_KEY` و `MASTRA_RESOURCE_ID_KEY` توی request context. `traceId` و `spanId` وقتی ران trace بشه ست می‌شن، و `spanId` همون اسپن processorـه.
+
+processor قبل از ردکردن محتوا منتظر `onDecision` می‌مونه. توی فاز استریم، برای هر chunk متنی یه بار اجرا می‌شه. نوشتن کند، هر chunk رو عقب می‌ندازه. به‌جای awaitکردن، writeهایی که طول می‌کشن رو queue کن. خطا‌هایی که `onDecision` throw می‌کنه لاگ می‌شن و outcome رو عوض نمی‌کنن.
+
+`onDecision` صدا زده نمی‌شه وقتی `onResult` خطایی throw کنه که tripwire نیست، یا وقتی کاربر موقع کال کلاسیفایر پاسخ استریمینگ رو متوقف کنه. متوقف‌کردن پاسخ، کال کلاسیفایر رو هم cancel می‌کنه، به‌جز روی ایجنت‌های durable.
+
+## مثال‌های استفاده‌ی کامل‌تر
+
+### محدودکردن موضوع
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { ClassifierProcessor } from '@mastra/core/processors'
+
+const topic = new Classifier({
+  id: 'topic',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    topic: {
+      type: 'choice',
+      criteria: {
+        billing: 'Questions about invoices or payments',
+        account: 'Questions about account settings',
+        other: 'Anything else',
+      },
+    },
+  },
+})
+
+export const agent = new Agent({
+  id: 'support-agent',
+  name: 'support-agent',
+  instructions: 'You help customers with billing and account questions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  inputProcessors: [
+    new ClassifierProcessor({
+      classifier: topic,
+      lastMessageOnly: true,
+      onResult: (answers, { abort }) => {
+        if (answers.topic.type === 'refusal' || answers.topic.choice === 'other') {
+          abort('This assistant only handles billing and account questions')
+        }
+      },
+    }),
+  ],
+})
+```
+
+### دروازه‌ی کیفیت خروجی
+
+```typescript title="src/mastra/agents/quality-gated-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { ClassifierProcessor } from '@mastra/core/processors'
+
+const quality = new Classifier({
+  id: 'quality',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    quality: {
+      type: 'score',
+      instructions: 'Rate how well the response answers the user',
+      criteria: ['Off-topic', 'Partial', 'Complete'],
+    },
+  },
+})
+
+export const agent = new Agent({
+  id: 'quality-gated-agent',
+  name: 'quality-gated-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  outputProcessors: [
+    new ClassifierProcessor({
+      classifier: quality,
+      onResult: (answers, { filter }) => {
+        if ((answers.quality.score ?? 0) < 1) filter()
+      },
+    }),
+  ],
+})
+```
+
+### کلاسیفایر ثبت‌شده
+
+کلاسیفایر رو روی نمونه‌ی `Mastra` ثبت کن و با کلید یا ID بهش رفرنس بده. processor موقع اولین استفاده resolveش می‌کنه.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+
+export const mastra = new Mastra({
+  classifiers: {
+    safety: new Classifier({
+      id: 'safety',
+      model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+      questions: {/* ... */},
+    }),
+  },
+})
+```
+
+```typescript title="src/mastra/processors/safety-processor.ts"
+import { ClassifierProcessor } from '@mastra/core/processors'
+
+type SafetyQuestions = {
+  unsafe: { type: 'boolean' }
+}
+
+const processor = new ClassifierProcessor<SafetyQuestions>({
+  classifier: 'safety',
+  onResult: (answers, { abort }) => {
+    if ((answers.unsafe.probability ?? 1) > 0.8) abort('Message rejected by safety policy')
+  },
+})
+```
+
+وقتی کلاسیفایر ثبت‌شده رو با رشته استفاده می‌کنی، تایپ جواب‌ها از نمونه‌ی ثبت‌شده infer نمی‌شن. مپ سؤال‌هاش رو به‌عنوان آرگومان تایپ `ClassifierProcessor` بده تا پارامتر `answers` تایپ بگیره.
+
+## مرتبط‌ها
+
+- [کلاسیفایر](/mastra/reference/classifier/classifier)
+- [گاردریل‌ها](/mastra/agents/guardrails)

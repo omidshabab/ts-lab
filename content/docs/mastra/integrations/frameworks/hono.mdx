@@ -1,0 +1,119 @@
+---
+title: اتصال Mastra به Hono — Hono
+description: با اداپتور سرور Hono، ایجنت‌ها و ورک‌فلو‌های Mastra رو به‌صورت روت‌های HTTP توی اپ Hono‌ت اکسپوز کن و یه ایجنت ابزار‌صدا‌زن رو تست کن.
+---
+
+توی این راهنما یه ایجنت هوش مصنوعی ابزار‌صدا‌زن با Mastra و Hono می‌سازی. با [اداپتور سرور Hono](/mastra/reference/server/hono-adapter) می‌تونی ایجنت‌هات رو بدون اینکه خودت روتینگ بنویسی یا یه سرور Mastra جدا اجرا کنی، به‌صورت endpoint‌های HTTP اکسپوز کنی.
+
+## قبل از شروع
+
+- به یه کلید API از یه [پروایدر مدل](https://mastra.ai/models) پشتیبانی‌شده نیاز داری. برای دسترسی به جدیدترین مدل‌ها، [Mastra Gateway](/mastra/mastra-platform/gateway/quickstart) توصیه می‌شه. با یه کلید Mastra Gateway به OpenAI، Anthropic، Google و پروایدر‌های دیگه دسترسی داری.
+- Node.js نسخهٔ `v22.13.0` یا بالاتر رو نصب کن.
+
+## ساخت یه اپ جدید Hono (اختیاری)
+
+اگه از قبل یه اپ Hono داری، برو مرحلهٔ بعدی.
+
+این دستور رو اجرا کن تا [یه اپ جدید Hono بسازی](https://hono.dev/docs/getting-started/basic):
+
+```bash npm2yarn
+npm create hono@latest mastra-hono -- --template nodejs --install --pm npm
+```
+
+این یه پروژه به نام `mastra-hono` می‌سازه، ولی می‌تونی با هر اسمی که خواستی جاش بذاری.
+
+## مقداردهی اولیهٔ Mastra
+
+برو به دایرکتوری پروژهٔ Hono‌ت:
+
+```bash
+cd mastra-hono
+```
+
+[`mastra init`](/mastra/reference/cli/mastra#mastra-init) رو اجرا کن. وقتی ازت خواست، یه پروایدر انتخاب کن (مثل OpenAI) و کلیدت رو وارد کن:
+
+```bash npm2yarn
+npx mastra@latest init
+```
+
+این دستور تعاملی همچنین می‌پرسه آیا Mastra Observability رو فعال کنی یا نه، که اگه آره بگی یه ورود به مرورگر باز می‌کنه. برای ردکردن پرامپت‌ها، مثلاً وقتی یه ایجنت کدنویسی ستاپ رو اجرا می‌کنه، آپشن‌ها رو به‌صورت فلگ بده که ورود رو هم رد می‌کنه. `<provider>` رو با پروایدر مدل‌ات جایگزین کن (مثل `openai`). این دستور یه کلید placeholder توی `.env.example` می‌نویسه. اون متغیر رو با کلید API خودت به `.env` اضافه کن:
+
+```bash npm2yarn
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
+```
+
+برای استفاده از Mastra Gateway، این دستور رو با `--llm openai` اجرا کن. بعد `MASTRA_GATEWAY_API_KEY` رو به `.env` اضافه کن و `model` رو توی `src/mastra/agents/weather-agent.ts` به `'mastra/__GATEWAY_OPENAI_MODEL__'` عوض کن.
+
+این یه پوشهٔ `src/mastra` می‌سازه با یه ایجنت نمونهٔ آب‌وهوا و فایل‌های زیر:
+
+- `index.ts`: پیکربندی Mastra، شامل ذخیره‌سازی و observability
+- `tools/weather-tool.ts`: ابزاری برای گرفتن آب‌وهوای یه موقعیت
+- `agents/weather-agent.ts`: یه ایجنت آب‌وهوا با مموری و یه پرامپت که از ابزار استفاده می‌کنه
+
+بعداً فایل `src/mastra/index.ts` رو به اداپتور سرور Hono پاس می‌دی.
+
+## اضافه‌کردن اداپتور سرور
+
+پکیج اداپتور سرور Hono رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/hono@latest
+```
+
+فایل ورودی Hono، یعنی `src/index.ts`، رو باز کن و import و کد مقداردهی لازم رو اضافه کن:
+
+```typescript title="src/index.ts" {3-8,10-11,13}
+import { serve } from '@hono/node-server'
+import { Hono } from 'hono'
+import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hono'
+import { mastra } from './mastra/index.js'
+
+const app = new Hono<{ Bindings: HonoBindings; Variables: HonoVariables }>()
+const server = new MastraServer({ app, mastra })
+
+await server.init()
+
+app.get('/', c => {
+  return c.text('Hello Hono!')
+})
+
+serve(
+  {
+    fetch: app.fetch,
+    port: 3000,
+  },
+  info => {
+    console.log(`Server is running on http://localhost:${info.port}`)
+  },
+)
+```
+
+`MastraServer` رو با اپ Hono موجود و نمونهٔ ریشهٔ `mastra` مقداردهی می‌کنی. صدا‌زدن `init()` میدلویر Mastra رو ثبت می‌کنه و همهٔ endpoint‌های Mastra در دسترس رو اکسپوز می‌کنه.
+
+## تست ایجنت
+
+به‌صورت پیش‌فرض، endpoint‌های Mastra زیر ساب‌پث `/api` اضافه می‌شن و از آیدی ایجنت/ورک‌فلو استفاده می‌کنن. ایجنت پیش‌فرض `weather-agent` که `mastra init` می‌سازه، توی `/api/agents/weather-agent` در دسترسه.
+
+سرور Hono‌ت رو استارت کن:
+
+```bash npm2yarn
+npm run dev
+```
+
+توی یه ترمینال جدا، با `curl` از ایجنت آب‌وهوا بپرس:
+
+```bash
+curl -X POST http://localhost:3000/api/agents/weather-agent/generate -H "Content-Type: application/json" -d "{\"messages\":[{\"role\":\"user\",\"content\":\"What is the weather like in Seoul?\"}]}"
+```
+
+## قدم‌های بعدی
+
+از اینجا می‌تونی پروژه رو با ابزار‌ها و منطق خودت گسترش بدی:
+
+- بیشتر دربارهٔ [ایجنت‌ها](/mastra/agents) یاد بگیر
+- به ایجنت‌ت [ابزار‌های](/mastra/agents/tools) خودش رو بده
+- [مموری](/mastra/memory) شبیه انسان به ایجنت‌ت اضافه کن
+
+وقتی آماده بودی، بیشتر بخون که چطور Mastra با Hono یکپارچه می‌شه:
+
+- [اداپتور‌های سرور](/mastra/server/server-adapters)

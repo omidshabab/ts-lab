@@ -1,0 +1,371 @@
+---
+title: Qdrant — Qdrant Vector Store
+description: جست‌وجوی شباهت وکتوری رو توی Qdrant از Mastra اجرا کن، با فیلتر متادیتای payload-محور و مدیریت ایندکس.
+---
+
+`QdrantVector` امبدینگ‌ها رو توی [Qdrant](https://qdrant.tech/)، یه موتور جست‌وجوی شباهت وکتوری که می‌تونی خودت اجراش کنی یا از طریق Qdrant Cloud استفاده کنی، ذخیره می‌کنه. ثبتش کن با Mastra تا داکیومنت‌های خودت رو سرچ کنی، یا بده به `Memory` تا به‌ایجنتت semantic recall بدی. جزئی از پکیج `@mastra/qdrant` است و فیلتر payload (متادیتا) رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/qdrant@latest
+```
+
+## استفاده
+
+### کانفیگ اتصال
+
+Qdrant رو لوکال اجرا کن، مثلاً با `docker run -p 6333:6333 qdrant/qdrant`، یا توی [Qdrant Cloud](https://cloud.qdrant.io/) یه کلاستر بساز و URL و یه API keyش رو کپی کن. `QdrantVector` اون‌ها رو به‌عنوان آپشن سازنده می‌گیره و خودش متغیر محیطی نمی‌خونه. این راهنما از `.env` می‌خونتشون:
+
+```bash title=".env"
+QDRANT_URL=https://your-cluster.cloud.qdrant.io:6333
+# Only needed for Qdrant Cloud or a secured instance
+QDRANT_API_KEY=your-api-key
+```
+
+برای نمونهٔ محلی، `QDRANT_URL=http://localhost:6333` بذار.
+
+### ثبت وکتور استور
+
+استور رو بساز و زیر `vectors` روی نمونهٔ `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { QdrantVector } from '@mastra/qdrant'
+
+export const mastra = new Mastra({
+  vectors: {
+    qdrantVector: new QdrantVector({
+      id: 'qdrant-vector',
+      url: process.env.QDRANT_URL!,
+      apiKey: process.env.QDRANT_API_KEY,
+    }),
+  },
+})
+```
+
+استور رو هرجا نمونهٔ `Mastra` رو داری با `mastra.getVector('qdrantVector')` بگیر.
+
+### ذخیره و کوئری وکتور‌ها
+
+یه ایندکس بساز که بعدش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا آپسرت کن و بر حسب شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('qdrantVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+وقتی آیدی‌های خودت رو به `upsert()` می‌دی، هر کدوم باید یه عدد صحیح بدون علامت یا یه UUID باشن، چون Qdrant بقیهٔ آیدی‌های point رو رد می‌کنه. بدون `ids`، استور UUID می‌سازه.
+
+### استفاده برای semantic recall
+
+برای این‌که یه ایجنت پیام‌های قبلی رو بر حسب معنا ریکال کنه، استور رو همراه یه embedder به `Memory` بده. Memory همچنین به یه آداپتور استوریج نیاز داره. بدون آپشن `storage`، از استوریج نمونهٔ `Mastra` استفاده می‌کنه وقتی ایجنت رو زیر `agents` روی اون نمونه ثبت کردی. اگه نمونه `storage` نداره، اونجا یه دونه مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن، یا `storage` رو به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/qdrant-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { QdrantVector } from '@mastra/qdrant'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new QdrantVector({
+      id: 'qdrant-vector',
+      url: process.env.QDRANT_URL!,
+      apiKey: process.env.QDRANT_API_KEY,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## تست تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه وکتور آپسرت می‌کنه، برمی‌گردونتش و ایندکس رو حذف می‌کنه. از یه وکتور سه‌بعدی استفاده می‌کنه، پس به مدل امبدینگ نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('qdrantVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` و نتیجهٔ مچ‌شده رو چاپ می‌کنه. اگه ارور داد، `QDRANT_URL` رو چک کن و برای Qdrant Cloud ‏`QDRANT_API_KEY` رو.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | شناسهٔ یکتای این نمونهٔ وکتور استور |
+| `url` | `string` | URL ‏REST نمونهٔ Qdrant. مثلاً https://xyz-example.eu-central.aws.cloud.qdrant.io:6333 |
+| `apiKey` | `string` | API key اختیاری Qdrant. اختیاری |
+| `https` | `boolean` | این‌که موقع راه‌اندازی اتصال از TLS استفاده بشه یا نه. توصیه می‌شه. اختیاری |
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید بسازی |
+| `dimension` | `number` | بعد وکتور (باید با مدل امبدینگت مچ بشه). برای کالکشن‌های تک‌وکتوری الزامیه |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | متریک فاصله برای جست‌وجوی شباهت. اختیاری، پیش‌فرض: `cosine` |
+| `namedVectors` | `Record<string, { size: number; distance: 'cosine' \| 'euclidean' \| 'dotproduct' }>` | کانفیگ فضا‌های وکتوری نام‌دار. وقتی داده بشه، یه کالکشن با چندتا فیلد وکتوری نام‌دار می‌سازه. اختیاری |
+
+#### ساخت یه کالکشن `named vectors`
+
+```typescript
+// Create a collection with multiple named vector spaces
+await store.createIndex({
+  indexName: 'multi_modal',
+  dimension: 768, // fallback
+  namedVectors: {
+    text: { size: 768, distance: 'cosine' },
+    image: { size: 512, distance: 'euclidean' },
+  },
+})
+```
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که توش آپسرت می‌کنی |
+| `vectors` | `number[][]` | آرایه‌ای از وکتور‌های امبدینگ |
+| `metadata` | `Record<string, any>[]` | متادیتا برای هر وکتور. اختیاری |
+| `ids` | `string[]` | آیدی‌های اختیاری وکتور (اگه داده نشن خودکار ساخته می‌شن) |
+| `vectorName` | `string` | اسم فضای وکتوری‌ای که موقع استفاده از وکتور‌های نام‌دار توش آپسرت می‌کنی. اختیاری |
+
+#### آپسرت توی فضا‌های وکتوری نام‌دار
+
+```typescript
+// Upsert into the "text" vector space
+await store.upsert({
+  indexName: 'multi_modal',
+  vectors: textEmbeddings,
+  metadata: textMetadata,
+  vectorName: 'text',
+})
+
+// Upsert into the "image" vector space
+await store.upsert({
+  indexName: 'multi_modal',
+  vectors: imageEmbeddings,
+  metadata: imageMetadata,
+  vectorName: 'image',
+})
+```
+
+### `query()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید کوئری بزنی |
+| `queryVector` | `number[]` | وکتور کوئری برای پیدا‌کردن وکتور‌های مشابه |
+| `topK` | `number` | تعداد نتایجی که برمی‌گردن. اختیاری، پیش‌فرض: `10` |
+| `filter` | `Record<string, any>` | فیلتر‌های متادیتا برای کوئری. اختیاری |
+| `includeVector` | `boolean` | این‌که وکتور‌ها توی نتایج بیان یا نه. اختیاری، پیش‌فرض: `false` |
+| `using` | `string` | اسم فیلد وکتوری‌ای که موقع استفاده از وکتور‌های نام‌دار کوئری می‌زنی. وقتی کالکشنت چندتا فیلد وکتوری نام‌دار داره ازش استفاده کن. اختیاری |
+
+#### `named vectors`
+
+Qdrant از [چند وکتور برای هر کالکشن](https://qdrant.tech/documentation/concepts/vectors/#named-vectors) پشتیبانی می‌کنه، با یه اسم برای هر فیلد وکتوری. از پارامتر `using` برای انتخاب فیلد وکتوری کوئری استفاده کن:
+
+```typescript
+const results = await store.query({
+  indexName: 'my_index',
+  queryVector: embedding,
+  topK: 10,
+  using: 'title_embedding', // Query against a specific named vector
+})
+```
+
+### `listIndexes()`
+
+یه آرایه از اسم ایندکس‌ها به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید توصیفش کنی |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید حذفش کنی |
+
+### `updateVector()`
+
+یه وکتور تکی رو با آیدی، یا هر وکتوری که با یه فیلتر متادیتا مچ بشه آپدیت کن. یا `id` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید آپدیتش کنی |
+| `id` | `string` | آیدی وکتوری که باید آپدیت بشه (با `filter` ناسازگار). اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای شناسایی وکتور(های) آپدیت‌شدنی (با `id` ناسازگار). اختیاری |
+| `update` | `{ vector?: number[]; metadata?: Record<string, any>; }` | آبجکتی که وکتور و/یا متادیتای آپدیت‌شدنی رو داره |
+
+یه وکتور و/یا متادیتاش رو توی ایندکس مشخص آپدیت می‌کنه. اگه هم وکتور هم متادیتا داده بشن، هر دو آپدیت می‌شن. دادن هر کدوم به‌تنهایی فقط همون مقدار رو آپدیت می‌کنه.
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که وکتور باید ازش حذف بشه |
+| `id` | `string` | آیدی وکتوری که باید حذف بشه |
+
+یه وکتور رو با آیدیش از ایندکس مشخص حذف می‌کنه.
+
+### `deleteVectors()`
+
+چندتا وکتور رو با آیدی یا با فیلتر متادیتا حذف کن. یا `ids` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که وکتور‌های حذفی توشن |
+| `ids` | `string[]` | آرایه‌ای از آیدی‌های وکتوری که باید حذف بشن (با `filter` ناسازگار). اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای شناسایی وکتور‌های حذفی (با `ids` ناسازگار). اختیاری |
+
+### `createPayloadIndex()`
+
+یه ایندکس payload (متادیتا) روی یه فیلد کالکشن می‌سازه تا فیلترکردن کارآمد بشه. این کار برای Qdrant Cloud و هر نمونهٔ Qdrant با `strict_mode_config = true` **الزامیه**.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم کالکشنی که باید ایندکس payload روش ساخته بشه |
+| `fieldName` | `string` | اسم فیلد payloadی که ایندکس می‌شه |
+| `fieldSchema` | `'keyword' \| 'integer' \| 'float' \| 'geo' \| 'text' \| 'bool' \| 'datetime' \| 'uuid'` | تایپ schema فیلد payload |
+| `wait` | `boolean` | این‌که برای کامل‌شدن عملیات صبر کنی یا نه. اختیاری، پیش‌فرض: `true` |
+
+```typescript
+// Create a keyword index for filtering by source
+await store.createPayloadIndex({
+  indexName: 'my_index',
+  fieldName: 'source',
+  fieldSchema: 'keyword',
+})
+
+const results = await store.query({
+  indexName: 'my_index',
+  queryVector: queryVector,
+  filter: { source: 'document-a' },
+})
+```
+
+### `deletePayloadIndex()`
+
+یه ایندکس payload رو از یه فیلد کالکشن حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم کالکشنی که ایندکس payload باید ازش حذف بشه |
+| `fieldName` | `string` | اسم فیلد payloadی که ایندکسش حذف می‌شه |
+| `wait` | `boolean` | این‌که برای کامل‌شدن عملیات صبر کنی یا نه. اختیاری، پیش‌فرض: `true` |
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## هندلینگ ارور
+
+استور نمونه‌های `MastraError` از `@mastra/core/error` پرتاب می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_QDRANT_QUERY_FAILED'
+    console.log(error.domain) // 'STORAGE'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

@@ -1,0 +1,312 @@
+---
+title: لنگ‌فیوز — Langfuse
+description: تریس‌های Mastra رو به Langfuse اکسپورت کن برای observability متن‌باز LLM؛ کریدنشیال و اندپوینت کانفیگ کن و پرامپت‌ها، تول‌ها و جنریشن‌ها رو ببین.
+---
+
+[Langfuse](https://langfuse.com/) یه پلتفرم observability متن‌بازه که مخصوص اپلیکیشن‌های LLM ساخته شده. اکسپورتر Langfuse تریس‌هات رو به Langfuse می‌فرسته و بینش مفصلی از عملکرد مدل، مصرف توکن و فلو‌های مکالمه می‌ده.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/langfuse@latest @mastra/observability@latest
+```
+
+## کانفیگ
+
+### پیش‌نیاز‌ها
+
+1. **اکانت Langfuse**: توی [cloud.langfuse.com](https://cloud.langfuse.com) ساین‌آپ کن یا سلف-هاست دیپلوی کن.
+2. **کلید‌های API**: یه جفت کلید public/secret توی Langfuse Settings → API Keys بساز.
+3. **متغیر‌های محیطی**: کریدنشیال‌هات رو ست کن:
+
+```bash title=".env"
+LANGFUSE_PUBLIC_KEY=pk-lf-xxxxxxxxxxxx
+LANGFUSE_SECRET_KEY=sk-lf-xxxxxxxxxxxx
+LANGFUSE_BASE_URL=https://cloud.langfuse.com  # Or your self-hosted URL
+```
+
+### ستاپ بدون-کانفیگ
+
+وقتی متغیر‌های محیطی ست شدن، بدون هیچ کانفیگی از اکسپورتر استفاده کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { LangfuseExporter } from '@mastra/langfuse'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      langfuse: {
+        serviceName: 'my-service',
+        exporters: [new LangfuseExporter()],
+      },
+    },
+  }),
+})
+```
+
+### کانفیگ صریح
+
+می‌تونی کریدنشیال‌ها رو مستقیم هم بفرستی؛ این روش اولویت داره روی متغیر‌های محیطی:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { LangfuseExporter } from '@mastra/langfuse'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      langfuse: {
+        serviceName: 'my-service',
+        exporters: [
+          new LangfuseExporter({
+            publicKey: process.env.LANGFUSE_PUBLIC_KEY!,
+            secretKey: process.env.LANGFUSE_SECRET_KEY!,
+            baseUrl: process.env.LANGFUSE_BASE_URL,
+            environment: process.env.NODE_ENV,
+            release: process.env.GIT_COMMIT,
+          }),
+        ],
+      },
+    },
+  }),
+})
+```
+
+## چک‌کردن راه‌اندازی
+
+1. سرور دولوپمنت Mastra رو استارت بزن:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+2. [Studio](http://localhost:4111) رو باز کن، یه ایجنت انتخاب کن و بهش یه پیام بفرست.
+3. پروژهٔ Langfuse-ت رو باز کن و مطمئن شو یه تریس برای اجرای ایجنت می‌بینی، با جنریشن‌ها و فراخوانی‌های تول که زیر اسپن ایجنت تو در تو شدن.
+
+اکسپورتر‌ها اسپن‌ها رو بچ فرستن، پس ممکنه رسیدن یه تریس چند ثانیه طول بکشه. توی یه اسکریپت کوتاه‌عمر یا فانکشن سرورلس، قبل از خروج پروسس `await mastra.observability.flush()` رو صدا بزن تا اسپن‌های بافرشده فرستاده بشن.
+
+## آپشن‌های کانفیگ
+
+### حالت realtime در برابر batch
+
+اکسپورتر Langfuse برای فرستادن تریس‌ها دو حالت داره:
+
+#### حالت realtime (دولوپمنت)
+
+تریس‌ها فوری توی داشبورد Langfuse ظاهر می‌شن؛ برای دیباگ ایده‌آله:
+
+```typescript
+new LangfuseExporter({
+  publicKey: process.env.LANGFUSE_PUBLIC_KEY!,
+  secretKey: process.env.LANGFUSE_SECRET_KEY!,
+  realtime: true, // Flush after each event
+})
+```
+
+#### حالت batch (پروداکشن)
+
+پرفورمنس بهتر با بچینگ خودکار:
+
+```typescript
+new LangfuseExporter({
+  publicKey: process.env.LANGFUSE_PUBLIC_KEY!,
+  secretKey: process.env.LANGFUSE_SECRET_KEY!,
+  realtime: false, // Default - batch traces
+})
+```
+
+#### تیونینگ بچ برای تریس‌های پرحجم
+
+برای دیپلویمنت‌های سلف-هاست Langfuse یا اجرا‌های استریم‌شده‌ای که اسپن‌های زیادی توی هر ثانیه تولید می‌کنن، می‌تونی سایز بچ OTEL و اینتروال فلش رو تیون کنی تا فشار روی اندپوینت اینجشن Langfuse کم بشه:
+
+```typescript
+new LangfuseExporter({
+  publicKey: process.env.LANGFUSE_PUBLIC_KEY!,
+  secretKey: process.env.LANGFUSE_SECRET_KEY!,
+  flushAt: 500, // Maximum spans per OTEL export batch
+  flushInterval: 20, // Maximum seconds between flushes
+})
+```
+
+برای سرکوب کامل تایپ‌های اسپن پرحجم، مثلاً اسپن‌های `MODEL_CHUNK` از جواب‌های استریم‌شده، به‌جای کانفیگ اکسپورتر از آپشن [`excludeSpanTypes`](/mastra/reference/observability/tracing/span-filtering) در سطح observability استفاده کن:
+
+```typescript
+import { SpanType } from '@mastra/core/observability'
+
+new Observability({
+  configs: {
+    langfuse: {
+      serviceName: 'my-service',
+      exporters: [new LangfuseExporter()],
+      excludeSpanTypes: [SpanType.MODEL_CHUNK],
+    },
+  },
+})
+```
+
+### کانفیگ کامل
+
+```typescript
+new LangfuseExporter({
+  // Required credentials
+  publicKey: process.env.LANGFUSE_PUBLIC_KEY!,
+  secretKey: process.env.LANGFUSE_SECRET_KEY!,
+
+  // Optional settings
+  baseUrl: process.env.LANGFUSE_BASE_URL, // Default: https://cloud.langfuse.com
+  realtime: process.env.NODE_ENV === 'development', // Dynamic mode selection
+  flushAt: 500, // Maximum spans per OTEL export batch
+  flushInterval: 20, // Maximum seconds between flushes
+  logLevel: 'info', // Diagnostic logging: debug | info | warn | error
+
+  // Langfuse-specific settings
+  environment: process.env.NODE_ENV, // Shows in Langfuse UI for filtering
+  release: process.env.GIT_COMMIT, // Git commit hash for version tracking
+})
+```
+
+## اسکوپ‌کردن ایوال‌یوئیتر‌ها برای هر ایجنت
+
+می‌تونی ایوال‌یوئیتر‌های Langfuse (مثل LLM-as-a-Judge) رو فیلتر کنی تا فقط روی تریس‌های خاص اجرا بشن. اکسپورتر Langfuse در Mastra هر تریس رو خودکار به ایجنت یا ورک‌فلویی که شروعش کرده اسکوپ می‌کنه، پس فیلتر‌های سطح تریس به اجرا‌های درست می‌رسن.
+
+برای هر تریسی که روت اسپنش `AGENT_RUN` باشه، اکسپورتر این‌ها رو ست می‌کنه:
+
+- `langfuse.trace.name`: اسم ایجنت (یا آیدی، وقتی اسمی ست نشده)
+- `langfuse.trace.metadata.agentId`: آیدی ایجنت
+- `langfuse.trace.metadata.agentName`: اسم ایجنت
+
+همین قاعده برای اسپن‌های روت `WORKFLOW_RUN` هم هست که `langfuse.trace.metadata.workflowId` و `langfuse.trace.metadata.workflowName` رو ست می‌کنن.
+
+برای اسکوپ‌کردن یه ایوال‌یوئیتر به یه ایجنت خاص، یکی از این فیلتر‌ها رو توی Langfuse کانفیگ کن:
+
+- **Trace name**: برابر اسم ایجنت (مثلاً `weather-agent`).
+- **Metadata**: `agentId` برابر آیدی ایجنت.
+
+دراپ‌داون اسم تریس توی فیلتر‌های ایوال‌یوئیتر Langfuse هر مقدار متمایزی رو که دیده لیست می‌کنه، پس هر ایجنت به‌محض اینکه حداقل یه تریس تولید کنه، به‌عنوان یه ورودی جدا نشون داده می‌شه.
+
+اگه با `mastra.metadata.traceName` یه `traceName` سفارشی ست کنی، مقدار تو اولویت داره روی اسم پیش‌فرض ایجنت.
+
+یه اجرایی که با `tracingOptions.nestUnderParent` شروع بشه مالک تریس نیست و اکسپورتر اسم تریس، ورودی، خروجی، متادیتا، کاربر یا سشن رو ازش نمی‌نویسه. [تو در تو کردن یه اجرا زیر اجرای قبلی](/mastra/observability/tracing#nesting-a-run-under-an-earlier-mastra-run) رو ببین.
+
+## فیلتر کردن آبزرویشن‌ها با اتربیوت‌های اسپن
+
+ایوال‌یوئیتر‌های سطح آبزرویشن توی Langfuse روی متادیتای سطح بالای آبزرویشن فیلتر می‌کنن. اکسپورتر هر اتربیوت اسکالر اسپن (string یا number یا boolean) رو که اکسپورتر OpenTelemetry به‌صورت `mastra.<span_type>.<key>` می‌نویسه، به `langfuse.observation.metadata.<key>` پروموت می‌کنه و کلید رو به camelCase تبدیل می‌کنه. اکسپورتر همین‌طور `agentId` و `agentName` و `spanType` و `operationName` رو روی هر آبزرویشن ست می‌کنه.
+
+برای یه اسپن `MODEL_STEP` این می‌شه `stepIndex` و `isContinued`. برای قضاوت هر اجرای ایجنت فقط یه بار، در برابر قدمی که جواب نهایی رو تولید کرده، ایوال‌یوئیتر سطح آبزرویشن رو روی `spanType` برابر `model_step` و `isContinued` برابر `"false"` فیلتر کن.
+
+مقدار‌ها به‌صورت string فرستاده می‌شن، پس در برابر مقدار‌های رشته‌ای مثل `"false"` یا `"1"` مقایسه کن. ورودی و خروجی اسپن نگاشت خودشون رو دارن و اتربیوت‌هایی که آبجکت یا آرایه نگه می‌دارن فقط توی متادیتای تو در توی `attributes` می‌مونن.
+
+## متادیتای سفارشی تریس
+
+Langfuse تریس‌ها رو فقط با متادیتای سطح بالا فیلتر و گروه‌بندی می‌کنه. کلید‌های متادیتای تو در تو برای فیلتر یا گروه‌بندی قابل استفاده نیستن.
+
+برای اضافه‌کردن متادیتای سطح بالای خودت، کلید‌ها رو زیر `langfuse` توی متادیتای اسپنت ست کن. اکسپورتر هر کلید رو به `langfuse.trace.metadata.<key>` فوروارد می‌کنه، جایی که توی Langfuse قابل فیلتر می‌شه:
+
+```typescript
+const tracingOptions = {
+  metadata: {
+    langfuse: {
+      customerId: 'cust_123',
+      tier: 'enterprise',
+    },
+  },
+}
+```
+
+این مثال `langfuse.trace.metadata.customerId` و `langfuse.trace.metadata.tier` رو تولید می‌کنه.
+
+متادیتای روی اسپن روت هم فوروارد می‌شه. Mastra روی هر اسپن روت ایجنت و ورک‌فلو `runId` و `resourceId` ست می‌کنه و خودت هم می‌تونی با `tracingOptions.metadata` کلید‌های خودت رو اضافه کنی. اکسپورتر هر کدوم از این کلید‌های روت اسپن رو به `langfuse.trace.metadata.<key>` فوروارد می‌کنه. کلید‌هایی که به یه فیلد اختصاصی Langfuse نگاشت می‌شن (`userId` و `sessionId` و `threadId` و `traceName` و `version`) به‌عنوان متادیتای تریس تکرار نمی‌شن. متادیتای دیگه روی اسپن‌های فرزند روی آبزرویشن می‌مونه. فیلد‌های اختصاصی مثل آیدی سشن قواعد نگاشت خودشون رو فالو می‌کنن.
+
+نکته‌ها:
+
+- کلید رزرو `prompt` برای [لینک‌کردن پرامپت](#prompt-linking) استفاده می‌شه و به‌عنوان متادیتای تریس فوروارد نمی‌شه.
+- کلید‌های هویت رزرو `agentId` و `agentName` و `workflowId` و `workflowName` از اسپن روت ست می‌شن و روی مقدار‌های سفارشی هم‌نام اولویت دارن.
+- کلید‌های زیر `langfuse` روی متادیتای روت اسپن با همون اسم اولویت دارن.
+- مقدار‌ها به‌صورت string فرستاده می‌شن، چون Langfuse اتربیوت‌های متادیتای تریس رو به‌صورت string نگاشت می‌کنه. عدد‌ها، بولین‌ها و آبجکت‌ها با JSON سریالایز می‌شن. Langfuse Cloud هنگام اینجشن برشون می‌گردونه به تایپ‌های اصلی.
+
+## سشن‌های مکالمه
+
+اکسپورتر متادیتای اسپن رو با `sessionId` به سشن‌های Langfuse نگاشت می‌کنه، یا وقتی `sessionId` نباشه یا `null` باشه با `threadId`. یه `sessionId` خالی صریح این فالبک رو سرکوب می‌کنه و هیچ آیدی سشنی نمی‌فرسته.
+
+برای [Observational Memory](/mastra/memory/observational-memory)، اکسپورتر Langfuse اسپن‌های observer و reflector رو توی سشن کالر نگه می‌داره، حتی وقتی اسپن‌های فرزند قبل از پدر‌ها برسن. یه `sessionId` صریح، شامل رشتهٔ خالی، اولویت داره. غیر از این، اکسپورتر از ترد کالر اصلی که Observational Memory حمل می‌کنه استفاده می‌کنه، قبل از اینکه برگرده به `threadId` خود اسپن. Observational Memory اون هویت کالر رو از `threadId` غیرخالی اسپن کالر می‌گیره، یا آیدی ترد ریکوئست اصلی. آبزرویشن تو در تو هویت کالر بیرونی رو حفظ می‌کنه.
+
+این فالبک ترد-به-سشن مخصوص Langfuse-ه و Observational Memory برای اکسپورتر‌های دیگه از یه آیدی ترد، متادیتای جنریک `sessionId` نمی‌سازه.
+
+ترد‌های اجرایی داخلی observer و reflector جدا می‌مونن. آبزرویشن چند‌ترده از سشن کالر فراخواننده استفاده می‌کنه، نه اولین ترد بچ. این رفتار سشن مستقل از تنظیم `bufferOnIdle` عمل می‌کنه و بافرینگ یا والدبودن اسپن‌ها رو عوض نمی‌کنه.
+
+## ترکینگ هزینه
+
+اکسپورتر هزینهٔ گزارش‌شده توسط پرووایدر رو به فیلد `cost_details` در Langfuse فوروارد می‌کنه، ولی فقط وقتی متادیتای هزینهٔ جنریشن همهٔ این شرط‌ها رو داشته باشه:
+
+- اسپن، یه اسپن جنریشن مدل باشه.
+- `costContext.costMetadata.source` برابر `'provider_reported'` باشه.
+- `costContext.costUnit` برابر `'USD'` باشه.
+- `costContext.estimatedCost` یه عدد فاینایت و نامنفی باشه.
+
+هزینه‌های تخمینی عمداً اکسپورت نمی‌شن، تا Langfuse بتونه مدل قیمت‌گذاری خودش رو اعمال کنه. اگه جنریشن‌هات توی Langfuse هزینه‌شون گم شده نشون داده شد، چک کن پرووایدرت هزینه رو گزارش می‌ده یا نه؛ غیر از این، قیمت مدل‌ها رو توی Langfuse کانفیگ کن.
+
+برای قوانین دقیق، رفرنس [`LangfuseExporter`](/mastra/reference/observability/tracing/exporters/langfuse#cost-tracking) رو ببین.
+
+## لینک‌کردن پرامپت
+
+می‌تونی جنریشن‌های LLM رو به پرامپت‌های ذخیره‌شده توی [Langfuse Prompt Management](https://langfuse.com/docs/prompt-management) لینک کنی. این کار ورژن‌ترکینگ و متریک برای پرامپت‌هات می‌ده.
+
+### استفاده از هلپر (توصیه‌شده)
+
+برای تمیزترین API، از `withLangfusePrompt` همراه `buildTracingOptions` استفاده کن:
+
+```typescript title="src/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { buildTracingOptions } from '@mastra/observability'
+import { LangfuseExporter, withLangfusePrompt } from '@mastra/langfuse'
+
+const exporter = new LangfuseExporter()
+
+// Fetch the prompt from Langfuse Prompt Management via the client
+const prompt = await exporter.client.prompt.get('customer-support', { type: 'text' })
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'support-agent',
+  instructions: prompt.compile(), // Use the prompt text from Langfuse
+  model: '__GATEWAY_OPENAI_MODEL__',
+  defaultGenerateOptions: {
+    tracingOptions: buildTracingOptions(
+      withLangfusePrompt({ name: prompt.name, version: prompt.version }),
+    ),
+  },
+})
+```
+
+هلپر `withLangfusePrompt` فیلد‌های `name` و `version` رو برای لینک‌کردن پرامپت قبول می‌کنه. Langfuse v5 هر دو فیلد رو لازم داره.
+
+### فیلد‌های دستی
+
+اگه از Langfuse SDK استفاده نمی‌کنی، می‌تونی فیلد‌های دستی هم بفرستی:
+
+```typescript
+const tracingOptions = buildTracingOptions(withLangfusePrompt({ name: 'my-prompt', version: 1 }))
+```
+
+### فیلد‌های آبجکت پرامپت
+
+آبجکت پرامپت هر دو `name` و `version` رو لازم داره:
+
+| فیلد | تایپ | توضیح |
+| - | - | - |
+| `name` | string | اسم پرامپت توی Langfuse |
+| `version` | number | شمارهٔ نسخهٔ پرامپت |
+
+وقتی روی یه اسپن `MODEL_GENERATION` ست بشه، اکسپورتر Langfuse جنریشن رو خودکار به پرامپت متناظر لینک می‌کنه.
+
+## ایمپورت تریس‌های موجود به Mastra Platform
+
+Mastra CLI می‌تونه آبزرویشن‌های تریس تاریخی رو از Langfuse Cloud یا یه اینستنس سلف-هاست Langfuse نسخهٔ v4 یا جدیدتر ایمپورت کنه. این جدا از کانفیگ اکسپورتر توی این صفحه‌ست. برای کریدنشیال‌ها، درای-ران، رزیوم، وریفیکیشن و محدودیت‌های فعلی، [ایمپورت تریس‌های موجود](/mastra/mastra-platform/observability/import-traces) رو ببین.
+
+## مرتبط
+
+- [مرور Tracing](/mastra/observability/tracing)
+- [مستندات Langfuse](https://langfuse.com/docs)
+- [Langfuse Prompt Management](https://langfuse.com/docs/prompt-management)

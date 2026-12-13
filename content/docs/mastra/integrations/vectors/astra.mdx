@@ -1,0 +1,270 @@
+---
+title: استور وکتور Astra — Astra Vector Store
+description: امبدینگ‌ها رو توی DataStax Astra DB ذخیره می‌کنی و از Mastra روش جست‌وجوی شباهت می‌زنی؛ روی دیتابیس سرورلس مبتنی بر Cassandra با فیلتر متادیتا.
+---
+
+`AstraVector` امبدینگ‌ها رو توی [DataStax Astra DB](https://www.datastax.com/products/datastax-astra) ذخیره می‌کنه؛ یه دیتابیس وکتور سرورلس ساخته‌شده روی Apache Cassandra. روش با Mastra ثبت کن تا اسناد خودت رو سرچ کنی، یا به `Memory` بده تا به ایجنت یادآوری معنایی (semantic recall) بدی. جزئی از پکیج `@mastra/astra` هست و از فیلتر متادیتا پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/astra@latest
+```
+
+## استفاده
+
+### کانفیگ کردن اتصال
+
+توی [پرتال Astra](https://astra.datastax.com/) یه دیتابیس وکتور-فعال بساز، بعد اندپوینت APIش رو کپی کن و یه توکن اپلیکیشن بساز. `AstraVector` این‌ها رو به‌عنوان آپشن کانستراکتور می‌گیره و خودش متغیر محیطی نمی‌خونه. این راهنما از `.env` می‌خونه:
+
+```bash title=".env"
+ASTRA_DB_TOKEN=AstraCS:your-token
+ASTRA_DB_ENDPOINT=https://your-database-id-your-region.apps.astra.datastax.com
+```
+
+`keyspace` رو بده تا از یه keyspace دیگه به‌جای پیش‌فرض دیتابیس استفاده کنی.
+
+### ثبت استور وکتور
+
+استور رو بساز و زیر `vectors` روی نمونه‌ی `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { AstraVector } from '@mastra/astra'
+
+export const mastra = new Mastra({
+  vectors: {
+    astraVector: new AstraVector({
+      id: 'astra-vector',
+      token: process.env.ASTRA_DB_TOKEN!,
+      endpoint: process.env.ASTRA_DB_ENDPOINT!,
+    }),
+  },
+})
+```
+
+هرجا نمونه‌ی `Mastra` رو داری، با `mastra.getVector('astraVector')` استور رو بگیر.
+
+### ذخیره و کوئری وکتور‌ها
+
+یه ایندکس بساز که بعدش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا upsert کن و با شباهت کوئری بگیر:
+
+```typescript
+const store = mastra.getVector('astraVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+### استفاده برای یادآوری معنایی
+
+برای اینکه یه ایجنت پیام‌های قبلی رو بر اساس معنا یادآوری کنه، استور رو همراه یه embedder به `Memory` بده. Memory یه اداپتر استوریج هم می‌خواد. بدون آپشن `storage`، از استوریج نمونه‌ی `Mastra` استفاده می‌کنه، به‌شرط اینکه ایجنت رو زیر `agents` روی همون نمونه ثبت کرده باشی. اگه نمونه `storage` نداره، اونجا یه استوریج مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن، یا `storage` رو به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/astra-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { AstraVector } from '@mastra/astra'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new AstraVector({
+      id: 'astra-vector',
+      token: process.env.ASTRA_DB_TOKEN!,
+      endpoint: process.env.ASTRA_DB_ENDPOINT!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## چک کردن راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه وکتور upsert می‌کنه، برش می‌گردونه و ایندکس رو حذف می‌کنه. از وکتور سه‌بعدی استفاده می‌کنه، پس به مدل امبدینگ نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('astraVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجه‌ی مچ‌شده چاپ می‌کنه. اگه استثنا پرت کرد، `ASTRA_DB_TOKEN` و `ASTRA_DB_ENDPOINT` رو چک کن.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | — | شناسه‌ی یکتای این نمونه‌ی استور وکتور. |
+| `token` | `string` | — | توکن API‌ی Astra DB. |
+| `endpoint` | `string` | — | اندپوینت API‌ی Astra DB. |
+| `keyspace` | `string` | — | اسم اختیاری keyspace. |
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که می‌سازی. |
+| `dimension` | `number` | — | بعد وکتور (باید با مدل امبدینگت مچ بشه). |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | `cosine` | متریک فاصله برای جست‌وجوی شباهت (برای `dotproduct` به `dot_product` مپ می‌شه). |
+
+### `upsert()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توش upsert می‌کنی. |
+| `vectors` | `number[][]` | — | آرایه‌ای از وکتور‌های امبدینگ. |
+| `metadata` | `Record<string, any>[]` | — | متادیتای هر وکتور. |
+| `ids` | `string[]` | — | آیدی‌های اختیاری وکتور (اگه ندی خودکار تولید می‌شن). |
+
+### `query()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که کوئری می‌گیری. |
+| `queryVector` | `number[]` | — | وکتور کوئری برای پیدا کردن وکتور‌های مشابه. |
+| `topK` | `number` | `10` | تعداد نتایجی که برمی‌گرده. |
+| `filter` | `Record<string, any>` | — | فیلتر‌های متادیتا برای کوئری. |
+| `includeVector` | `boolean` | `false` | اینکه وکتور‌ها توی نتایج باشن یا نه. |
+
+### `listIndexes()`
+
+یه آرایه از اسم‌های ایندکس به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که توصیف می‌کنی. |
+
+برگشتی:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که حذف می‌کنی. |
+
+### `updateVector()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکس حاوی وکتور. |
+| `id` | `string` | آیدی وکتوری که آپدیت می‌کنی. |
+| `update` | `object` | آبجکت آپدیتی که تغییر‌های وکتور و/یا متادیتا رو داره. زیرش: `vector` از تایپ `number[]` (اختیاری، مقادیر جدید وکتور) و `metadata` از تایپ `Record<string, any>` (اختیاری، مقادیر جدید متادیتا). |
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکس حاوی وکتور. |
+| `id` | `string` | آیدی وکتوری که حذف می‌کنی. |
+
+### `deleteVectors()`
+
+برای Astra پیاده‌سازی نشده. صدا زدنش یه `MastraError` با آیدی `MASTRA_VECTOR_ASTRA_DELETE_VECTORS_NOT_SUPPORTED` پرت می‌کنه. به‌جاش وکتور‌ها رو با `deleteVector()` یکی‌یکی حذف کن.
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+  document?: string // Only returned by stores that keep document content
+}
+```
+
+## مدیریت خطا
+
+استور نمونه‌های `MastraError` از `@mastra/core/error` پرت می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_ASTRA_QUERY_DB_ERROR'
+    console.log(error.domain) // 'MASTRA_VECTOR'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

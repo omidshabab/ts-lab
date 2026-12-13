@@ -1,0 +1,105 @@
+---
+title: اسکورر وفاداری — Faithfulness scorer
+description: با createFaithfulnessScorer() می‌تونی دقت واقعی خروجی LLM رو نسبت به کانتکست داده‌شده بسنجی.
+---
+
+تابع `createFaithfulnessScorer()` دقت واقعی خروجی یه LLM رو نسبت به کانتکست داده‌شده ارزیابی می‌کنه. ادعا‌ها (`claims`) رو از خروجی بیرون می‌کشه و با کانتکست بررسی‌شون می‌کنه. برای چک کردن اینه که جواب RAG واقعاً با اطلاعات بازیابی‌شده پشتیبانی می‌شه یا نه ازش استفاده کن.
+
+## پارامتر‌ها
+
+`createFaithfulnessScorer()` یه آبجکت آپشن واحد می‌گیره:
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | پیکربندی مدل استفاده‌شده برای ارزیابی وفاداری |
+| `options` | `{ context?: string[]; scale?: number }` | نه | تنظیمات اسکورر |
+| `options.context` | `string[]` | نه | آرایه‌ای از تکه‌های کانتکست که ادعا‌های خروجی باهاشون بررسی می‌شن. وقتی داده نشه، اسکورر از نتیجه فراخوانی‌های ابزار توی خروجی اجرا استفاده می‌کنه |
+| `options.scale` | `number` | نه | بیشترین مقدار امتیاز. امتیاز نهایی به این مقیاس نرمال می‌شه. مقدار `0` به `1` برمی‌گرده (پیاده‌سازی از `scale \|\| 1` استفاده می‌کنه). پیش‌فرض: `1` |
+
+این تابع یه نمونه از کلاس `MastraScorer` برمی‌گردونه. متد `.run()` همون ورودی بقیه اسکورر‌ها رو قبول می‌کنه (مرجع [MastraScorer](/mastra/reference/evals/mastra-scorer) رو ببین)، ولی مقدار برگشتیش فیلد‌های مخصوص LLM داره که پایین اومده.
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | آیدی اجرا (اختیاری) |
+| `preprocessStepResult` | `object` | آبجکتی با ادعا‌های استخراج‌شده از خروجی: `{ claims: string[] }` |
+| `preprocessPrompt` | `string` | پرامپت فرستاده‌شده به LLM برای گام preprocess (اختیاری) |
+| `analyzeStepResult` | `object` | آبجکتی با حکم‌ها: `{ verdicts: Array<{ verdict: 'yes' \| 'no' \| 'unsure', reason: string }> }` |
+| `analyzePrompt` | `string` | پرامپت فرستاده‌شده به LLM برای گام analyze (اختیاری) |
+| `score` | `number` | امتیاز بین `0` و مقیاس مؤثر؛ نسبت ادعا‌های پشتیبانی‌شده توسط کانتکست. مقیاس مؤثر `scale \|\| 1`ـه، پس `scale` ست‌نشده یا `0` یعنی `1` |
+| `reason` | `string` | توضیح مفصل امتیاز، شامل اینکه کدوم ادعا‌ها پشتیبانی، رد یا نامشخص علامت خوردن |
+| `generateReasonPrompt` | `string` | پرامپت فرستاده‌شده به LLM برای گام generateReason (اختیاری) |
+
+## جزئیات امتیازدهی
+
+### روند امتیازدهی
+
+1. تحلیل ادعا‌ها و کانتکست:
+   - همه ادعا‌ها (واقعی و حدسی) رو استخراج می‌کنه
+   - هر ادعا رو با کانتکست بررسی می‌کنه
+   - یکی از سه حکم رو می‌ده:
+     - `"yes"` — ادعا توسط کانتکست پشتیبانی می‌شه
+     - `"no"` — ادعا با کانتکست تناقض داره
+     - `"unsure"` — ادعا قابل تأیید نیست
+2. محاسبه امتیاز وفاداری:
+   - ادعا‌های پشتیبانی‌شده رو می‌شمره
+   - بر کل ادعا‌ها تقسیم می‌کنه
+   - به بازه مؤثر مقیاس می‌ده
+
+امتیاز نهایی: `(supported_claims / total_claims) * effective_scale`، که `effective_scale` همون `scale || 1`ـه.
+
+### تفسیر امتیاز
+
+امتیاز وفاداری بین `0` و مقیاس مؤثره (پیش‌فرض `1`). با مقیاس پیش‌فرض:
+
+- **1.0:** همه ادعا‌ها دقیق‌ان و مستقیم توسط کانتکست پشتیبانی می‌شن.
+- **0.7 تا 0.9:** بیشتر ادعا‌ها درست‌ان، فقط چند اضافه یا حذف کوچیک داره.
+- **0.4 تا 0.6:** بعضی ادعا‌ها پشتیبانی می‌شن، بقیه قابل تأیید نیستن.
+- **0.1 تا 0.3:** بیشتر محتوا نادقیق یا بدون پشتیبانی‌ـه.
+- **0.0:** همه ادعا‌ها غلطن یا با کانتکست تناقض دارن.
+
+## مثال
+
+وفاداری جواب‌های ایجنت نسبت به کانتکست داده‌شده رو ارزیابی کن:
+
+```typescript title="src/example-faithfulness.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createFaithfulnessScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agent'
+
+// Context is typically populated from agent tool calls or RAG retrieval
+const scorer = createFaithfulnessScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+const result = await runEvals({
+  data: [
+    {
+      input: 'Tell me about the Tesla Model 3.',
+    },
+    {
+      input: 'What are the key features of this electric vehicle?',
+    },
+  ],
+  scorers: [scorer],
+  target: myAgent,
+  onItemComplete: ({ scorerResults }) => {
+    console.log({
+      score: scorerResults[scorer.id].score,
+      reason: scorerResults[scorer.id].reason,
+    })
+  },
+})
+
+console.log(result.scores)
+```
+
+برای جزئیات بیشتر درباره `runEvals`، مرجع [runEvals](/mastra/reference/evals/run-evals) رو ببین.
+
+برای اضافه کردن این اسکورر به یه ایجنت، راهنمای [مروری بر اسکورر‌ها](/mastra/evals#adding-scorers-to-agents) رو ببین.
+
+## مرتبط
+
+- [اسکورر Answer Relevancy](/mastra/reference/evals/answer-relevancy)
+- [اسکورر Hallucination](/mastra/reference/evals/hallucination)

@@ -1,0 +1,96 @@
+---
+title: گشتن بین شاخه‌ها — Branch navigation
+description: API برای پیدا‌کردن پدر شاخه، لیست‌کردن فرزند‌های مستقیم و خوندن lineage از ریشه تا ترد جاری.
+---
+
+با `getParentThread()` و `listBranches()` و `getBranchHistory()` می‌تونی lineage ترد‌های با تاریخچه‌ی مشترک رو بازرسی کنی. این متد‌ها شیء‌های ترد عمومی و پاک‌سازی‌شده برمی‌گردونن و متادیتای ذخیره‌ی رزرو lineage یا Observational Memory رو نشون نمی‌دن.
+
+## `getParentThread()`
+
+پدر مستقیم یه ترد رو برمی‌گردونه. ترد ریشه `null` برمی‌گردونه.
+
+```typescript
+const parent = await memory.getParentThread({ threadId: 'branch-1' })
+```
+
+### امضا
+
+```typescript oxfmt:false
+getParentThread(input: { threadId: string }): Promise<StorageThreadType | null>
+```
+
+## `listBranches()`
+
+فرزند‌های مستقیم و آماده‌ی یه ترد رو برمی‌گردونه. نوادگان تو‌در‌تو رو برنمی‌گردونه.
+
+```typescript
+const result = await memory.listBranches({
+  threadId: 'conversation-1',
+  page: 0,
+  perPage: 20,
+})
+```
+
+### امضا
+
+```typescript oxfmt:false
+listBranches(input: {
+  threadId: string
+  page?: number
+  perPage?: number | false
+}): Promise<{
+  branches: BranchThreadOutput[]
+  total: number
+  page: number
+  perPage: number | false
+  hasMore: boolean
+}>
+```
+
+`page` پیش‌فرضش `0`ـه و `perPage` پیش‌فرضش `100`. با `perPage: false` و `page: 0` می‌تونی همه‌ی فرزند‌های مستقیم رو بگیری. نتیجه‌ها بر اساس `createdAt` فرزند مرتب می‌شن، قدیمی‌ترین اول. با `perPage: false`، فرزندهایی با `createdAt` یکسان بر اساس `id` مرتب می‌شن. با صفحه‌بندی، فقط PostgreSQL و MySQL و LibSQL و MongoDB و Spanner و استوریج این‌مموری این تساوی‌ها رو با `id` می‌شکنن؛ توی بقیه‌ی استوریج‌ها، فرزند‌های ساخته‌شده توی یه میلی‌ثانیه ممکنه بین صفحه‌ها جا بمونن یا تکرار بشن.
+
+هر ورودی `branches` همون شکل `{ thread, branch }` رو داره که [`branchThread()`](/mastra/reference/memory/branchThread) برمی‌گردونه. فرزند‌های `pending` شامل نمی‌شن.
+
+## `getBranchHistory()`
+
+مسیر انتخاب‌شده از ریشه‌اش تا ترد جاری رو برمی‌گردونه. مسیر‌های خواهرخوانده رو شامل نمی‌شه.
+
+```typescript
+const { history } = await memory.getBranchHistory({
+  threadId: 'nested-branch',
+})
+```
+
+### امضا
+
+```typescript oxfmt:false
+getBranchHistory(input: { threadId: string }): Promise<{
+  history: Array<{
+    thread: StorageThreadType
+    branch: PublicThreadBranchMetadata | null
+  }>
+}>
+```
+
+اولین ورودی ریشه‌ست و `branch: null` داره. بقیه‌ی ورودی‌ها توضیح می‌دن هر ترد چطوری از ورودی قبلی شاخه شده:
+
+```typescript
+interface PublicThreadBranchMetadata {
+  parentThreadId: string
+  branchPointMessageId: string
+  branchPointCreatedAt: Date
+  branchCreatedAt: Date
+}
+```
+
+## مجوز و مقیاس
+
+روت‌های احراز‌شده‌ی سرور، قبل از برگردوندن lineage، ترد درخواستی و همه‌ی اجدادش رو مجاز می‌کنن. لیست فرزند‌های مستقیم، قبل از صفحه‌بندی همه‌ی کاندید‌ها رو مجاز و فیلتر می‌کنه تا فرزند‌های غیرقابل‌دسترسی روی ردیف‌ها یا جمع‌ها اثر نذارن.
+
+کشف lineage، فیلتر مجوز و هندل دقیق گروه‌های بزرگ پیام‌های هم‌تایم‌استمپ ممکنه نیاز به خوندن‌های بدون‌سقف `perPage: false` از آداپتور استوریج داشته باشه. این نسخه‌ی اول، نتیجه دقیق رو به کار کشف محدود ترجیح می‌ده.
+
+عملیات‌هایی که چند مسیر ترد می‌گیرن، شاخه‌ها رو ترکیب نمی‌کنن. آرایه‌ی thread-ID که یه شرکت‌کننده شاخه داشته باشه، `listMessagesByResourceId()` روی یه ریسورس با شاخه‌های قابل‌مشاهده، یا جستجوی معنایی فقط‌ریسورسی روی یه ریسورس شاخه‌دارِ قابل‌مشاهده با `BRANCH_INVALID_REQUEST` فیل می‌شه. یه `threadId` انتخاب کن تا Mastra بتونه یه مسیر canonical حل کنه.
+
+## خطا‌ها
+
+این متد‌ها از خطا‌های شاخه‌ای مستندشده توی [`branchThread()`](/mastra/reference/memory/branchThread#errors) استفاده می‌کنن. `listBranches()` همچنین وقتی `page` منفیه، `perPage` عدد صحیح مثبت نیست، یا `perPage: false` با صفحه‌ی غیرصفر ترکیب شده، `BRANCH_INVALID_REQUEST` برمی‌گردونه.

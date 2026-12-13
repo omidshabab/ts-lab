@@ -1,0 +1,372 @@
+---
+title: استقرار روی Cloudflare — Cloudflare
+description: سرور Mastra رو روی Cloudflare Workers با ورکر ورودی دستی @mastra/hono، استوریج D1 و CLI cf برای توسعهٔ لوکال و دیپلو اجرا کن.
+---
+
+سرور Mastra رو روی Cloudflare Workers اجرا کن؛ خودت ورکر ورودی رو با [آداپتر سرور Hono](/mastra/reference/server/hono-adapter) می‌نویسی. کنترل کامل ورکر دستته: کانفیگش، بایندینگ‌هاش و اینکه هر درخواست چطور به Mastra می‌رسه. این راهنما از [`cf` CLI](https://www.npmjs.com/package/cf) کلادفلر استفاده می‌کنه تا ورکر رو لوکال توی workerd اجرا کنی و دیپلو کنی، و از [Cloudflare D1](/mastra/integrations/databases/cloudflare-d1) برای استوریج استفاده می‌کنه.
+
+## قبل از شروع
+
+این‌ها رو لازم داری:
+
+- یه اکانت [Cloudflare](https://cloudflare.com/) که فقط موقع دیپلو لازمش داری
+- Node.js 22.23+، 24.22+ یا 26.12+ که `cf` لازمش داره
+
+> **هشدار:** ورکر‌های Cloudflare فایل‌سیستم ephemeral دارن، پس هر استوریجی که تنظیم می‌کنی (از جمله observability storage) باید بیرونی میزبانی بشه. اگه با فایل URL از [LibSQLStore](/mastra/integrations/databases/libsql) استفاده می‌کنی، به یه دیتابیس ریموت میزبانی‌شده سوییچ کن.
+
+## نصب
+
+یه پروژهٔ ورکر با `cf` بساز:
+
+```bash npm2yarn
+npx cf@latest init mastra-worker
+cd mastra-worker
+```
+
+Mastra، آداپتر Hono و استوریج D1 رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/core@latest @mastra/hono@latest @mastra/memory@latest @mastra/cloudflare-d1@latest hono@4 zod@latest
+```
+
+Hono 4 رو نصب کن، چون `@mastra/hono` هنوز Hono 5 رو پشتیبانی نمی‌کنه.
+
+فقط اگه [tracing](#send-traces) رو تنظیم می‌کنی به `@mastra/observability` نیاز داری. Zod رو به‌روز نگه دار: ریلیز‌های قدیمی‌تر دیرتر لود می‌شن و می‌تونن ورکر رو از لیمیت زمانی استارت‌آپ کلادفلر رد کنن.
+
+## تنظیم پروژه
+
+`cloudflare.config.ts` رو با یه کانفیگ جایگزین کن که فلگ `nodejs_compat` رو فعال می‌کنه، یه دیتابیس D1 بایند می‌کنه و کلید API پروایدر مدل‌ت رو به‌صورت سیکرت اعلام می‌کنه:
+
+```typescript title="cloudflare.config.ts"
+import { bindings, defineConfig } from 'cf/config'
+import * as entrypoint from './src/index.ts' with { type: 'cf-worker' }
+
+export default defineConfig({
+  worker: {
+    name: 'mastra-worker',
+    compatibilityDate: '2026-11-27',
+    compatibilityFlags: ['nodejs_compat'],
+    entrypoint,
+    env: {
+      DB: bindings.d1({ name: 'mastra-db' }),
+      OPENAI_API_KEY: bindings.secret(),
+    },
+  },
+})
+```
+
+Mastra برای اجرا روی Workers به `nodejs_compat` نیاز داره.
+
+تایپ‌های بایندینگ رو بساز تا تایپ `Env` شامل `DB` و `OPENAI_API_KEY` بشه. هر وقت بایندینگ‌های `cloudflare.config.ts` رو عوض کردی دوباره اجراش کن:
+
+```bash npm2yarn
+npx cf workers types
+```
+
+بعد توی `vite.config.ts` که `cf init` ساخته مینیفای رو روشن کن. نه `cf` نه Vite به‌صورت پیش‌فرض ورکر رو مینیفای نمی‌کنن و یه ورکر Mastra مینیفای‌نشده حدود دو برابر بزرگ‌تره:
+
+```typescript title="vite.config.ts"
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
+  // highlight-next-line
+  build: { minify: true },
+})
+```
+
+مینیفای کردن آپلود رو خیلی کوچک‌تر می‌کنه. کلادفلر سایز فشرده رو با [لیمیت سایز ورکر](https://developers.cloudflare.com/workers/platform/limits/#worker-size) پلنت چک می‌کنه.
+
+### TypeScript رو بیرون از باندل نگه دار
+
+`@mastra/server` پکیج `typescript` رو در صورت نیاز لود می‌کنه. TypeScript 7 باندل نمی‌شه، ولی اگه پروژه‌ت TypeScript 6 یا قدیمی‌تر نصب کنه، کامپایلر داخل ورکر باندل می‌شه و ورکر رو به‌طرز محسوسی بزرگ‌تر می‌کنه. یا از TypeScript 7 استفاده کن یا `typescript` رو به یه ماژول خالی alias کن:
+
+```typescript title="src/stubs/typescript.ts"
+export default {}
+```
+
+```typescript title="vite.config.ts"
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
+  // highlight-start
+  resolve: {
+    alias: { typescript: new URL('./src/stubs/typescript.ts', import.meta.url).pathname },
+  },
+  // highlight-end
+  build: { minify: true },
+})
+```
+
+## ساخت اینستنس Mastra
+
+Mastra رو توی یه فانکشن بساز که فایل ورودی موقع اولین درخواست صداش می‌کنه. `env` رو از `cloudflare:workers` ایمپورت کن و بایندینگ D1 رو wrap کن تا هر کوئری خونده بشه:
+
+```typescript title="src/mastra/index.ts"
+import { env } from 'cloudflare:workers'
+import { Mastra } from '@mastra/core/mastra'
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { D1Store } from '@mastra/cloudflare-d1'
+
+// Read env.DB on each query instead of once.
+const db = new Proxy({} as D1Database, {
+  get(_, key) {
+    const value = Reflect.get(env.DB, key)
+    return typeof value === 'function' ? value.bind(env.DB) : value
+  },
+})
+
+export function createMastra() {
+  const assistant = new Agent({
+    id: 'assistant',
+    name: 'Assistant',
+    instructions: 'You are a helpful assistant.',
+    model: '__GATEWAY_OPENAI_MODEL__',
+    memory: new Memory({
+      options: { generateTitle: true },
+    }),
+  })
+
+  return new Mastra({
+    agents: { assistant },
+    storage: new D1Store({ id: 'd1-storage', binding: db }),
+  })
+}
+```
+
+فایل ورودی این اینستنس Mastra رو برای طول عمر isolate دوباره استفاده می‌کنه. وقتی فقط بایندینگ‌ها رو تغییر می‌دی و دیپلو می‌کنی، کلادفلر می‌تونه isolateهای در حال اجرا رو نگه داره، پس اینستنسی که اولین `env.DB` رو نگه داشته باشه به استفاده از دیتابیس قدیمی ادامه می‌ده. خوندن بایندینگ توی هر کوئری این مشکل رو حل می‌کنه.
+
+Mastra جدول‌هاش رو یک بار برای هر isolate، موقع اولین استفاده، می‌سازه. اگه `DB` رو به یه دیتابیس دیگه اشاره بدی، isolateهایی که قبلاً در حال اجرن اونجا جدول نمی‌سازن. قبل از سوییچ بایندینگ، اسکیما و داده رو به دیتابیس جدید کپی کن. اول نوشتن روی ورکر رو متوقف کن و فقط بعد از اینکه بایندینگ به دیتابیس جدید اشاره کرد دوباره شروعش کن تا بین export و سوییچ پیامی گم نشه:
+
+```bash npm2yarn
+npx wrangler d1 export <old-database> --remote --output=mastra.sql
+npx wrangler d1 execute <new-database> --remote --file=mastra.sql
+```
+
+برای لیمیت سایز فایل و دیتابیس‌های بزرگ، [راهنمای ایمپورت و اکسپورت کلادفلر](https://developers.cloudflare.com/d1/best-practices/import-export-data/) رو ببین.
+
+D1 ترد‌ها، پیام‌ها و state ورک‌فلو رو ذخیره می‌کنه ولی نمی‌تونه تریس ذخیره کنه. برای نگه‌داشتن تریس‌ها، دادهٔ observability رو به [یه پروایدر پشتیبانی‌کننده](/mastra/observability/integrations/exporters/mastra-storage#storage-provider-support) با [استوریج کامپوزیت](/mastra/reference/storage/composite#specialized-storage-for-observability) بفرست.
+
+## نوشتن فایل ورودی
+
+اپ Hono و Mastra رو موقع اولین درخواست بساز، بعد برای بقیهٔ طول عمر isolate دوباره استفاده‌شون کن:
+
+```typescript title="src/index.ts"
+import { Hono } from 'hono'
+import { MastraServer } from '@mastra/hono'
+import { createMastra } from './mastra'
+import { flushAfterResponse } from './flush'
+
+async function createApp() {
+  const mastra = createMastra()
+  const hono = new Hono()
+  await new MastraServer({ app: hono, mastra }).init()
+  return { hono, mastra }
+}
+
+let app: ReturnType<typeof createApp> | undefined
+
+export default {
+  async fetch(request, env, ctx) {
+    app ??= createApp().catch(error => {
+      app = undefined
+      throw error
+    })
+    const { hono, mastra } = await app
+    const response = await hono.fetch(request, env, ctx)
+    return flushAfterResponse(response, mastra, ctx)
+  },
+} satisfies ExportedHandler<Env>
+```
+
+درخواست‌هایی که موقع راه‌اندازی می‌رسن منتظر همون راه‌اندازی می‌مونن. اگه راه‌اندازی fail بشه، ورودی `app` رو پاک می‌کنه تا درخواست بعدی دوباره تلاش کنه.
+
+`ctx` رو به `hono.fetch()` پاس بده. Mastra ازش استفاده می‌کنه تا کار رو بعد از فرستاده شدن پاسخ ادامه بده، مثل ساخت عنوان ترد. بدون `ctx` ورکر اون کار رو وقتی پاسخ تموم می‌شه متوقف می‌کنه و ترد بدون عنوان می‌مونه.
+
+### فرستادن تریس‌ها
+
+آداپتر Hono موقع تموم شدن درخواست تریس‌ها رو flush نمی‌کنه. `flushAfterResponse()` اسپن‌های بافرشده رو با `ctx.waitUntil(mastra.observability.flush())` بعد از فرستاده شدن بادی پاسخ می‌فرسته. صبر کردن برای بادی برای روت‌های استریمینگ مهمه: پاسخ وقتی برمی‌گرده که ایجنت هنوز در حال اجراست، پس flush توی اون نقطه اسپن‌هایی که بعداً تموم می‌شن رو جا می‌ندازه.
+
+```typescript title="src/flush.ts"
+import type { Mastra } from '@mastra/core/mastra'
+
+export function flushAfterResponse(response: Response, mastra: Mastra, ctx: ExecutionContext) {
+  if (!response.body) {
+    ctx.waitUntil(mastra.observability.flush())
+    return response
+  }
+  const { readable, writable } = new TransformStream()
+  ctx.waitUntil(response.body.pipeTo(writable).finally(() => mastra.observability.flush()))
+  return new Response(readable, response)
+}
+```
+
+اگه [observability](/mastra/observability) رو تنظیم می‌کنی نگهش دار؛ بدون observability، `flush()` هیچ کاری نمی‌کنه.
+
+## اجرای لوکال
+
+کلید API پروایدر مدل‌ت رو به یه فایل `.env` توی ریشهٔ پروژه اضافه کن:
+
+```bash title=".env"
+OPENAI_API_KEY=sk-...
+```
+
+ورکر رو توی workerd استارت کن:
+
+```bash npm2yarn
+npx cf dev
+```
+
+`cf dev` ورکر رو روی `http://localhost:8787` سرو می‌کنه و D1 رو لوکال شبیه‌سازی می‌کنه. ایجنت‌هات رو لیست کن:
+
+```bash
+curl http://localhost:8787/api/agents
+```
+
+از اونجا که [سرور Mastra](/mastra/server) به هر اندپوینت API پیشوند `/api` می‌ده، موقع درخواست اون رو به URLهات اضافه کن.
+
+یه پیام با یه ترد به ایجنت بفرست تا مموری استفاده بشه:
+
+```bash
+curl -X POST http://localhost:8787/api/agents/assistant/generate \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"My name is Ada."}],"memory":{"thread":"thread-1","resource":"user-1"}}'
+```
+
+## دیپلو
+
+1. به کلادفلر لاگین کن:
+
+   ```bash npm2yarn
+   npx cf auth login
+   ```
+
+2. ورکر رو دیپلو کن و سیکرت‌هاش رو از `.env` آپلود کن:
+
+   ```bash npm2yarn
+   npx cf deploy --secrets-file .env
+   ```
+
+   `cf deploy` اگه دیتابیس D1 هنوز وجود نداشته باشه می‌سازتش. فقط کلیدهایی آپلود می‌شن که توی `cloudflare.config.ts` اعلام شدن. اگه از کلید پروایدر مدل دیگه‌ای استفاده می‌کنی، اول زیر `env` با `bindings.secret()` اعلامش کن. برای تغییر سیکرت بعداً، `npx cf workers secrets update OPENAI_API_KEY` رو اجرا کن.
+
+## چک کردن استقرار
+
+اندپوینت ایجنت‌های ورکر دیپلوشده‌ت رو صدا بزن:
+
+```bash
+curl https://mastra-worker.<your-subdomain>.workers.dev/api/agents
+```
+
+پاسخ یه آبجکت JSONـه که کلیدش ID ایجنته، با یه ورودی `assistant` برای ایجنت بخش [ساخت اینستنس Mastra](#create-the-mastra-instance). اگه احراز هویت رو تنظیم کردی، کردنشال‌ت رو به درخواست اضافه کن، مثلاً هدر `Authorization: Bearer <token>`.
+
+> **نکته:** قبل از پابلیک کردن اندپوینت‌ها [احراز هویت](/mastra/auth) رو راه بنداز.
+
+## کم کردن زمان استارت‌آپ
+
+کلادفلر کد top-level ورکر رو وقتی آپلودش می‌کنی اجرا می‌کنه و ورکرهایی که استارت‌آپ‌شون طول بکشه رو رد می‌کنه. می‌تونی اونجا کار کمتری بکنی: Mastra رو توی اسکوپ ماژول بسازی و آداپتر Hono رو موقع اولین درخواست لود کنی.
+
+بایندینگ‌ها وقتی کلادفلر آپلود رو ولیدیت می‌کنه در دسترس نیستن. wrapper مربوط به D1 از بخش [ساخت اینستنس Mastra](#create-the-mastra-instance) فقط وقتی D1 کوئری می‌شه `env.DB` رو می‌خونه، پس می‌تونی Mastra رو توی اسکوپ ماژول بسازی:
+
+```typescript title="src/mastra/index.ts"
+import { env } from 'cloudflare:workers'
+import { Mastra } from '@mastra/core/mastra'
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { D1Store } from '@mastra/cloudflare-d1'
+
+// Read env.DB on each query instead of at startup.
+const db = new Proxy({} as D1Database, {
+  get(_, key) {
+    const value = Reflect.get(env.DB, key)
+    return typeof value === 'function' ? value.bind(env.DB) : value
+  },
+})
+
+const assistant = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    options: { generateTitle: true },
+  }),
+})
+
+export const mastra = new Mastra({
+  agents: { assistant },
+  storage: new D1Store({ id: 'd1-storage', binding: db }),
+})
+```
+
+بعد `hono` و `@mastra/hono` رو داینامیک ایمپورت کن تا به‌جای استارت‌آپ موقع اولین درخواست لود بشن:
+
+```typescript title="src/index.ts"
+import type { Hono } from 'hono'
+import { mastra } from './mastra'
+import { flushAfterResponse } from './flush'
+
+let app: Promise<Hono> | undefined
+
+async function createApp() {
+  const [{ Hono }, { MastraServer }] = await Promise.all([import('hono'), import('@mastra/hono')])
+  const hono = new Hono()
+  await new MastraServer({ app: hono, mastra }).init()
+  return hono
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    app ??= createApp().catch(error => {
+      app = undefined
+      throw error
+    })
+    const response = await (await app).fetch(request, env, ctx)
+    return flushAfterResponse(response, mastra, ctx)
+  },
+} satisfies ExportedHandler<Env>
+```
+
+تأثیرش رو روی ورکر خودت با `npx cf workers check` اندازه بگیر. ورکر رو بیلد می‌کنه، استارت‌آپ‌ش رو لوکال اجرا می‌کنه و یه پروفایل CPU توی `worker-startup.cpuprofile` می‌نویسه.
+
+## چنل‌ها
+
+اگه ورکرت از [`channels()`](/mastra/reference/connect/channels) توی `@mastra/connect` استفاده می‌کنه، `npx cf dev` کار می‌کنه ولی `npx cf build` با این خطا fail می‌شه:
+
+```text
+Rolldown failed to resolve import "zlib-sync" from ".../node_modules/@discordjs/ws/dist/index.js".
+```
+
+`@discordjs/ws`، ‏`zlib-sync` رو به‌عنوان وابستگی اختیاری ایمپورت می‌کنه و وقتی نباشه فال‌بک می‌کنه. توی `vite.config.ts` اکسترنالش کن تا بیلد ایمپورت رو سر جاش بذاره:
+
+```typescript title="vite.config.ts"
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
+  build: {
+    minify: true,
+    // highlight-next-line
+    rolldownOptions: { external: ['zlib-sync'] },
+  },
+})
+```
+
+## مرتبط
+
+- [مرجع آداپتر Hono](/mastra/reference/server/hono-adapter)
+- [استوریج Cloudflare D1](/mastra/integrations/databases/cloudflare-d1)
+- [آداپتر‌های سرور](/mastra/server/server-adapters)

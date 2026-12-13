@@ -1,0 +1,333 @@
+---
+title: صدای ریل‌تایم xAI — xAI Realtime voice
+description: با Mastra و API ایجنت صوتی Grok از xAI تعامل‌های صوتی ریل‌تایم بساز؛ استریمینگ صوت، ابزار‌ها، مدیریت نوبت و احراز هویت.
+---
+
+کلاس `XAIRealtimeVoice` قابلیت تعامل صوتی ریل‌تایم رو با API ایجنت صوتی Grok از xAI می‌ده. قرارداد ریل‌تایم `MastraVoice` مسترا رو پیاده می‌کنه و استریمینگ دوطرفه‌ی صوت، نوبت‌های متنی، VAD سمت سرور، صدا‌های xAI، ابزار‌های فانکشن و ابزار‌های سمت سرور xAI رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/voice-xai-realtime@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` توی Node.js صوت پخش می‌کنه و میکروفون رو می‌خونه. مثال‌های این صفحه ازش استفاده می‌کنن.
+
+## استفاده
+
+### کلید API رو تنظیم کن
+
+`XAIRealtimeVoice` وقتی `apiKey` یا `ephemeralToken` ندی، `XAI_API_KEY` رو می‌خونه و وقتی هیچ‌کدوم در دسترس نباشه، `connect()` خطا می‌ده. برای توکن‌های موقت، [احراز هویت](#authentication) رو ببین.
+
+```bash title=".env"
+XAI_API_KEY=your-xai-api-key
+```
+
+### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { XAIRealtimeVoice } from '@mastra/voice-xai-realtime'
+
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new XAIRealtimeVoice({
+    speaker: 'eve',
+    turnDetection: { type: 'server_vad' },
+  }),
+})
+```
+
+مدل پیش‌فرض `grok-voice-think-fast-1.0` و صدای پیش‌فرض `eve`ـه.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
+})
+```
+
+### مکالمه کن
+
+صدای ایجنت رو با `getVoice()` بگیر که دستور‌ها و ابزار‌های ایجنت رو هم به نشست می‌ده. قبل از هر کار دیگه‌ای `connect()` رو صدا بزن، به رویداد‌ها گوش بده و صوت میکروفون رو با `send()` استریم کن:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
+await voice.connect()
+
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
+})
+
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
+  console.log(`${role}: ${text}`)
+})
+
+await voice.speak('Hello, how can I help you today?')
+
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
+await voice.send(microphoneStream)
+
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
+```
+
+## راه‌اندازی رو تست کن
+
+اسکریپت کوتاهی اجرا کن که وصل بشه، از ایجنت بخواد حرف بزنه و چانک‌های صوتی‌ای که توی ۱۰ ثانیه‌ی بعدی می‌رسن رو بشماره:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+اسکریپت `Realtime voice works: received <n> audio chunks` رو چاپ می‌کنه. اگه خطا داد یا `No audio received` چاپ شد، `XAI_API_KEY` رو چک کن.
+
+## احراز هویت
+
+برای اپ‌های سمت سرور از `apiKey` یا `XAI_API_KEY` استفاده کن. این پرووایدر برای ران‌تایم‌های سمت سرور Node.js ساخته شده. اگه همین الان روی سرورت توکن‌های موقت xAI می‌سازی، می‌تونی یکیش رو به‌عنوان `ephemeralToken` بدی؛ پرووایدر به‌جای هدر authorization از پروتکل WebSocketـی `xai-client-secret.<token>` استفاده می‌کنه. اگه هم `apiKey` و هم `ephemeralToken` کانفیگ شده باشن، پرووایدر از توکن موقت استفاده می‌کنه.
+
+## کانفیگ
+
+### پارامتر‌های سازنده
+
+- `apiKey` (`string`، اختیاری): کلید API xAI. اگه نباشه، از متغیر محیطی `XAI_API_KEY` می‌خونه.
+- `ephemeralToken` (`string`، اختیاری): توکن کوتاه‌مدت xAI که به‌جای هدر authorization با پروتکل WebSocket فرستاده می‌شه.
+- `model` (`XAIRealtimeModel`، اختیاری، پیش‌فرض `'grok-voice-think-fast-1.0'`): مدل صوتی Grok که استفاده می‌شه.
+- `speaker` (`XAIVoice`، اختیاری، پیش‌فرض `'eve'`): آی‌دی صدا برای خروجی گفتار. مقدار‌های داخلی eve، ara، rex، sal و leo هستن؛ آی‌دی‌های صدای سفارشی xAI هم پشتیبانی می‌شن.
+- `instructions` (`string`، اختیاری): دستور‌های سیستمی که توی `session.update` فرستاده می‌شن.
+- `turnDetection` (`XAITurnDetection`، اختیاری، پیش‌فرض `{ type: 'server_vad' }`): کانفیگ تشخیص فعالیت صوتی.
+- `audio` (`XAIAudioConfig`، اختیاری، پیش‌فرض ورودی و خروجی صوتی ۲۴ کیلوهرتز `audio/pcm`): کانفیگ فرمت صوت ورودی و خروجی.
+- `serverTools` (`XAIServerTool[]`، اختیاری): ابزار‌های سمت سرور xAI برای فرستادن توی `session.update`؛ از `file_search`، `web_search`، `x_search` و `mcp` پشتیبانی می‌کنه. این‌ها با `session.tools` ادغام می‌شن.
+- `session` (`Partial<XAISessionConfig>`، اختیاری): فیلد‌های اضافه‌ی نشست xAI که توی رویداد اولیه‌ی `session.update` ادغام می‌شن.
+- `url` (`string`، اختیاری، پیش‌فرض `'wss://api.x.ai/v1/realtime'`): آدرس WebSocket ریل‌تایم xAI رو اورراید می‌کنه.
+- `debug` (`boolean`، اختیاری، پیش‌فرض `false`): لاگ‌گیری دیباگ برای رویداد‌های دریافتی xAI رو فعال می‌کنه. لاگ‌های دیباگ می‌تونن رونویسی‌ها و آرگومان‌های کال ابزار رو شامل بشن.
+
+### الگوی VoiceConfig
+
+می‌تونی از شکل مشترک کانفیگ صدای Mastra هم استفاده کنی:
+
+```typescript
+const voice = new XAIRealtimeVoice({
+  speaker: 'ara',
+  realtimeConfig: {
+    model: 'grok-voice-think-fast-1.0',
+    apiKey: process.env.XAI_API_KEY,
+    options: {
+      instructions: 'Answer briefly.',
+      turnDetection: { type: 'server_vad', threshold: 0.85 },
+    },
+  },
+})
+```
+
+## متد‌ها
+
+### `connect()`
+
+اتصال WebSocket رو برقرار می‌کنه و `session.update` اولیه رو می‌فرسته.
+
+- `requestContext` (`RequestContext`، اختیاری): کانتکست درخواست اختیاری Mastra که به اجرای ابزار‌های فانکشن پاس داده می‌شه.
+
+برمی‌گردونه: `Promise<void>`
+
+### `close()`
+
+اتصال WebSocket رو می‌بنده، استریم‌های فعال گوینده رو تموم می‌کنه و رویداد‌های توی صف، وضعیت در حال انتظار کال فانکشن و کانتکست درخواست رو پاک می‌کنه. `disconnect()` یه اسم مستعار برای `close()`ـه.
+
+برمی‌گردونه: `void`
+
+### `addInstructions()`
+
+دستور‌های نشست رو ست می‌کنه. اگه WebSocket باز باشه، پرووایدر یه `session.update` می‌فرسته. دادن `undefined` یه رشته‌ی خالی ذخیره می‌کنه و دستور‌های فعال نشست فعلی یا اتصال بعدی رو پاک می‌کنه.
+
+- `instructions` (`string`، اختیاری): دستور‌های سیستمی برای فرستادن به xAI.
+
+برمی‌گردونه: `void`
+
+### `addTools()`
+
+ابزار‌های فانکشن Mastra رو ثبت می‌کنه و وقتی وصله، ابزار‌های نشست رو با `session.update` تازه می‌کنه.
+
+- `tools` (`ToolsInput`، اختیاری): ابزار‌های Mastra که به‌عنوان ابزار‌های فانکشن xAI در دسترس قرار می‌گیرن.
+
+برمی‌گردونه: `void`
+
+### `updateConfig()`
+
+یه رویداد `session.update` با فیلد‌های اضافه‌ی نشست xAI می‌فرسته.
+
+- `sessionConfig` (`Partial<XAISessionConfig>`، اجباری): فیلد‌های نشست برای آپدیت.
+
+برمی‌گردونه: `void`
+
+### `speak()`
+
+با `conversation.item.create` یه نوبت متنی می‌فرسته و بعد درخواست جواب می‌ده.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی خواندنی که به‌عنوان ورودی کاربر فرستاده می‌شه.
+- `options.speaker` (`XAIVoice`، اختیاری): اورراید صدا؛ صدای نشست فعال xAI رو آپدیت می‌کنه و برای نوبت‌های بعدی استفاده می‌شه.
+- `options.response` (`Record<string, unknown>`، اختیاری): فیلد‌های اضافه‌ی `response.create` از xAI.
+
+برمی‌گردونه: `Promise<void>`
+
+### `send()`
+
+چانک‌های صوتی ریل‌تایم رو با `input_audio_buffer.append` استریم می‌کنه.
+
+`send()` به اتصال باز نیاز داره. برای صوت زنده‌ی میکروفون بعد از resolve شدن `connect()` ازش استفاده کن. چانک‌های استریم خواندنی باید چانک‌های صوتی باینری باشن (`Buffer`، `ArrayBuffer` یا آرایه‌ی تایپ‌دار).
+
+- `audioData` (`NodeJS.ReadableStream | Int16Array`، اجباری): استریم صوتی PCM یا داده‌ی صوتی `Int16Array`.
+- `eventId` (`string`، اختیاری): آی‌دی رویداد xAI اختیاری.
+
+برمی‌گردونه: `Promise<void>`
+
+### `listen()`
+
+یه استریم صوتی محدود رو با `input_audio_buffer.append` می‌فرسته. به‌صورت پیش‌فرض بافر ورودی رو کامیت می‌کنه و درخواست جواب می‌ده.
+
+- `audioData` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای فرستادن.
+- `options.commit` (`boolean`، اختیاری، پیش‌فرض `true`): این‌که بعد از آیتم صوتی `input_audio_buffer.commit` فرستاده بشه یا نه.
+- `options.createResponse` (`boolean`، اختیاری، پیش‌فرض `true`): این‌که بعد از آیتم صوتی `response.create` فرستاده بشه یا نه.
+
+برمی‌گردونه: `Promise<void>`
+
+### `answer()`
+
+با فرستادن `response.create` از xAI می‌خواد مکالمه رو ادامه بده.
+
+برمی‌گردونه: `Promise<void>`
+
+### `commitAudioBuffer()` و `clearAudioBuffer()`
+
+رویداد‌های کلاینت ریل‌تایم متناظر xAI رو برای کنترل دستی نوبت می‌فرستن.
+
+برمی‌گردونه: `Promise<void>`
+
+### `cancelResponse()`
+
+با فرستادن `response.cancel` یه جواب در دست اجرا رو قطع می‌کنه.
+
+- `responseId` (`string`، اختیاری): آی‌دی جواب xAI که باید لغو بشه.
+- `eventId` (`string`، اختیاری): آی‌دی رویداد xAI اختیاری.
+
+برمی‌گردونه: `Promise<void>`
+
+## رویداد‌ها
+
+`XAIRealtimeVoice` رویداد‌های سروری ریل‌تایم xAI رو روی رویداد‌های صدای Mastra نگاشت می‌کنه:
+
+- `speaker`: یه استریم خواندنی برای صوت دستیار منتشر می‌کنه.
+- `speaking`: دلتا‌های صوتی دستیار رو منتشر می‌کنه.
+- `speaking.done`: وقتی جواب صوتی دستیار کامل شد منتشر می‌شه.
+- `writing`: دلتا‌های متنی دستیار و رونویسی‌های ورودی کاربر رو منتشر می‌کنه.
+- `error`: خطا‌های xAI و اجرای پرووایدر رو منتشر می‌کنه. خطا‌های اجرای ابزار و آرگومان‌های نادرست کال فانکشن رو هم منتشر می‌کنه. خطا‌های ابزار `details.call_id` و `details.name` رو دارن.
+- `close`: وقتی WebSocket بسته بشه منتشر می‌شه.
+- `tool-call-start`: قبل از اجرای یه ابزار فانکشن Mastra منتشر می‌شه.
+- `tool-call-result`: بعد از برگشتن یه ابزار فانکشن Mastra منتشر می‌شه.
+
+اسم‌های خام رویداد xAI هم منتشر می‌شن، پس می‌تونی روی رویداد‌هایی مثل `response.output_audio.delta`، `response.text.delta`، `response.function_call_arguments.done` و `response.done` سابسکرایب کنی.
+
+## ابزار‌ها
+
+### ابزار‌های فانکشن Mastra
+
+ابزار‌هایی که با `addTools()` اضافه می‌شن به ابزار‌های فانکشن xAI تبدیل می‌شن و توی `session.update` قرار می‌گیرن.
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const weatherTool = createTool({
+  id: 'getWeather',
+  description: 'Get current weather for a location.',
+  inputSchema: z.object({
+    location: z.string(),
+  }),
+  execute: async ({ location }) => {
+    return { location, temperature: 22 }
+  },
+})
+
+voice.addTools({ getWeather: weatherTool })
+```
+
+وقتی xAI رویداد `response.function_call_arguments.done` رو منتشر می‌کنه، پرووایدر ابزار متناظر Mastra رو اجرا می‌کنه و یه آیتم `function_call_output` می‌فرسته. اگه xAI برای یه جواب چند کال فانکشن منتشر کنه، پرووایدر برای همه‌ی نتایج ابزار و رویداد `response.done` جواب صبر می‌کنه، بعد یه `response.create` ادامه‌دهنده می‌فرسته.
+
+### ابزار‌های سمت سرور xAI
+
+ابزار‌های سمت سرور xAI توی کانفیگ نشست پاس داده می‌شن و توسط xAI اجرا می‌شن. ابزار‌های پاس‌شده توی `session.tools` و `serverTools` ادغام می‌شن:
+
+```typescript
+const voice = new XAIRealtimeVoice({
+  apiKey: process.env.XAI_API_KEY,
+  serverTools: [
+    { type: 'web_search' },
+    { type: 'x_search', allowed_x_handles: ['xai'] },
+    { type: 'file_search', vector_store_ids: ['collection_123'], max_num_results: 10 },
+    {
+      type: 'mcp',
+      server_url: 'https://mcp.example.com/mcp',
+      server_label: 'business-tools',
+      allowed_tools: ['lookup_order'],
+    },
+  ],
+})
+```
+
+## فرمت‌های صوتی
+
+فرمت پیش‌فرض ورودی و خروجی PCM16 با نرخ ۲۴ کیلوهرتزه. نرخ‌های نمونه‌برداری PCM پشتیبانی‌شده یا کدک‌های تلفنی رو هم می‌تونی کانفیگ کنی:
+
+```typescript
+const voice = new XAIRealtimeVoice({
+  audio: {
+    input: { format: { type: 'audio/pcm', rate: 16000 } },
+    output: { format: { type: 'audio/pcm', rate: 16000 } },
+  },
+})
+```
+
+انواع فرمت پشتیبانی‌شده `audio/pcm`، `audio/pcmu` و `audio/pcma` هستن. PCM نرخ‌های نمونه‌برداری مستندشده از ۸ کیلوهرتز تا ۴۸ کیلوهرتز رو پشتیبانی می‌کنه. `audio/pcmu` و `audio/pcma` کدک‌های تلفنی G.711 هستن و نرخ ۸ کیلوهرتز دارن.

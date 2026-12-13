@@ -1,0 +1,262 @@
+---
+title: احراز هویت با Auth0 — Auth0
+description: سرور Mastra رو با توکن‌های JWT خود Auth0 احراز هویت کن، مجوز کاربر‌ها رو تنظیم کن و از کلاینت درخواست‌های امن بفرست.
+---
+
+پکیج `@mastra/auth-auth0` احراز هویت Mastra رو با Auth0 فراهم می‌کنه. درخواست‌های ورودی رو با توکن‌های JWT صادرشده از Auth0 بررسی می‌کنه و با گزینه‌ی `auth` به سرور Mastra وصل می‌شه.
+
+## پیش‌نیاز‌ها
+
+این مثال از احراز هویت Auth0 استفاده می‌کنه. این‌ها رو آماده کن:
+
+1. یه حساب Auth0 توی [auth0.com](https://auth0.com/) بساز.
+2. توی داشبورد Auth0 یه Application راه بنداز.
+3. توی داشبورد Auth0 یه API با یه شناسه (audience) تنظیم کن.
+4. URL‌های callback مجاز، مبدا‌های وب (web origins) و URL‌های خروج اپت رو تنظیم کن.
+
+```bash title=".env"
+AUTH0_DOMAIN=your-tenant.auth0.com
+AUTH0_AUDIENCE=your-api-identifier
+```
+
+> **نکته:** دامینت رو توی داشبورد Auth0 زیر Applications > Settings پیدا می‌کنی. audience هم شناسه‌ی API ـیه که توی Auth0 Dashboard > APIs تنظیم کردی.
+>
+> برای راه‌اندازی دقیق، [کوئیک‌استارت‌های Auth0](https://auth0.com/docs/quickstarts) رو برای پلتفرم خودت ببین.
+
+## نصب
+
+قبل از اینکه بتونی از کلاس `MastraAuthAuth0` استفاده کنی، باید پکیج `@mastra/auth-auth0` رو نصب کنی:
+
+```bash npm2yarn
+npm install @mastra/auth-auth0@latest
+```
+
+## مثال‌های استفاده
+
+### استفاده‌ی ساده با متغیر‌های محیطی
+
+```typescript {2,6} title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraAuthAuth0 } from '@mastra/auth-auth0'
+
+export const mastra = new Mastra({
+  server: {
+    auth: new MastraAuthAuth0(),
+  },
+})
+```
+
+### تنظیم سفارشی
+
+```typescript {2,6-9} title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraAuthAuth0 } from '@mastra/auth-auth0'
+
+export const mastra = new Mastra({
+  server: {
+    auth: new MastraAuthAuth0({
+      domain: process.env.AUTH0_DOMAIN,
+      audience: process.env.AUTH0_AUDIENCE,
+    }),
+  },
+})
+```
+
+## تنظیمات
+
+### مجوز کاربر
+
+به‌طور پیش‌فرض، `MastraAuthAuth0` به همه‌ی کاربر‌های احراز‌هویت‌شده‌ای که توکن معتبر Auth0 برای audience مشخص‌شده دارن، اجازه می‌ده. بررسی توکن مطمئن می‌شه که:
+
+1. توکن رو Auth0 امضا کرده.
+2. توکن منقضی نشده.
+3. audience توکن با audience تنظیم‌شده‌ی تو یکیه.
+4. صادرکننده‌ی توکن (issuer) با دامین Auth0 تو یکیه.
+
+برای سفارشی‌کردن مجوز کاربر، یه تابع `authorizeUser` سفارشی بده:
+
+```typescript title="src/mastra/auth.ts"
+import { MastraAuthAuth0 } from '@mastra/auth-auth0'
+
+const auth0Provider = new MastraAuthAuth0({
+  authorizeUser: async user => {
+    // Custom authorization logic
+    return user.email?.endsWith('@yourcompany.com') || false
+  },
+})
+```
+
+همه‌ی گزینه‌های تنظیمات رو توی [MastraAuthAuth0](/mastra/reference/auth/auth0) می‌بینی.
+
+### ورود به Studio
+
+برای اینکه با Auth0 وارد Studio بشی، اعتبارنامه‌های OAuth اپ Auth0 ـت رو اضافه کن. Mastra جریان ورود رو وقتی فعال می‌کنه که هر دو متغیر `AUTH0_CLIENT_ID` و `AUTH0_CLIENT_SECRET` ست شده باشن:
+
+```bash title=".env"
+AUTH0_CLIENT_ID=your-client-id
+AUTH0_CLIENT_SECRET=your-client-secret
+AUTH0_COOKIE_PASSWORD=a-random-string-at-least-32-characters-long
+```
+
+`http://localhost:4111/api/auth/sso/callback` رو به **Allowed Callback URLs** اپ توی Auth0 اضافه کن. توی پروداکشن از مبدا‌ی عمومی HTTPS سرورت استفاده کن. `AUTH0_COOKIE_PASSWORD` کوکی سشن رو رمزنگاری می‌کنه. بدونش، سشن‌ها بعد از ری‌استارت سرور نمی‌مونن.
+
+## راه‌اندازی سمت کلاینت
+
+وقتی از احراز هویت Auth0 استفاده می‌کنی، باید SDK ری‌اکت Auth0 رو راه بندازی، کاربر‌ها رو احراز هویت کنی و توکن‌های دسترسی‌شون رو بگیری تا به درخواست‌های Mastra بدی.
+
+### راه‌اندازی SDK ری‌اکت Auth0
+
+اول SDK ری‌اکت Auth0 رو توی اپت نصب و تنظیم کن:
+
+```bash npm2yarn
+npm install @auth0/auth0-react
+```
+
+```typescript title="src/auth0-provider.tsx" oxfmt:false
+import React from 'react'
+import { Auth0Provider } from '@auth0/auth0-react'
+
+const Auth0ProviderWithHistory = ({ children }) => {
+  return (
+    <Auth0Provider
+      domain={process.env.REACT_APP_AUTH0_DOMAIN}
+      clientId={process.env.REACT_APP_AUTH0_CLIENT_ID}
+      authorizationParams={{
+        redirect_uri: window.location.origin,
+        audience: process.env.REACT_APP_AUTH0_AUDIENCE,
+        scope: 'read:current_user update:current_user_metadata',
+      }}
+    >
+      {children}
+    </Auth0Provider>
+  )
+}
+
+export default Auth0ProviderWithHistory
+```
+
+### گرفتن توکن‌های دسترسی
+
+با SDK ری‌اکت Auth0 کاربر‌ها رو احراز هویت کن و توکن‌های دسترسی‌شون رو بگیر:
+
+```typescript title="lib/auth.ts"
+import { useAuth0 } from '@auth0/auth0-react'
+
+export const useAuth0Token = () => {
+  const { getAccessTokenSilently } = useAuth0()
+
+  const getAccessToken = async () => {
+    const token = await getAccessTokenSilently()
+    return token
+  }
+
+  return { getAccessToken }
+}
+```
+
+> **نکته:** برای روش‌های احراز هویت و گزینه‌های تنظیمات بیشتر، [مستندات SDK ری‌اکت Auth0](https://auth0.com/docs/libraries/auth0-react) رو ببین.
+
+## تنظیم `MastraClient`
+
+وقتی `auth` فعاله، همه‌ی درخواست‌هایی که با `MastraClient` می‌فرستی باید یه توکن دسترسی معتبر Auth0 توی هدر `Authorization` داشته باشن:
+
+```typescript title="lib/mastra/mastra-client.ts"
+import { MastraClient } from '@mastra/client-js'
+
+export const createMastraClient = (accessToken: string) => {
+  return new MastraClient({
+    baseUrl: 'https://<mastra-api-url>',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  })
+}
+```
+
+> **نکته:** توکن دسترسی باید توی هدر Authorization با پیشوند `Bearer` بیاد.
+>
+> برای گزینه‌های تنظیمات بیشتر، [SDK کلاینت Mastra](/mastra/server/mastra-client) رو ببین.
+
+### فرستادن درخواست‌های احراز‌هویت‌شده
+
+وقتی `MastraClient` رو با توکن دسترسی Auth0 تنظیم کردی، می‌تونی درخواست‌های امن بفرستی:
+
+### React
+
+```tsx title="src/components/mastra-api-test.tsx"
+import React, { useState } from 'react'
+import { useAuth0 } from '@auth0/auth0-react'
+import { MastraClient } from '@mastra/client-js'
+
+export const MastraApiTest = () => {
+  const { getAccessTokenSilently } = useAuth0()
+  const [result, setResult] = useState(null)
+
+  const callMastraApi = async () => {
+    const token = await getAccessTokenSilently()
+
+    const mastra = new MastraClient({
+      baseUrl: 'http://localhost:4111',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    })
+
+    const weatherAgent = mastra.getAgent('weatherAgent')
+    const response = await weatherAgent.generate("What's the weather like in New York")
+
+    setResult(response.text)
+  }
+
+  return (
+    <div>
+      <button onClick={callMastraApi}>Test Mastra API</button>
+
+      {result && (
+        <div className="result">
+          <h6>Result:</h6>
+          <pre>{result}</pre>
+        </div>
+      )}
+    </div>
+  )
+}
+```
+
+### cURL
+
+```bash
+curl -X POST http://localhost:4111/api/agents/weatherAgent/generate \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <your-auth0-access-token>" \
+  -d '{
+    "messages": "Weather in London"
+  }'
+```
+
+## بررسی راه‌اندازی
+
+1. سرور توسعه‌ی Mastra رو شروع کن:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+2. یه روت محافظت‌شده رو بدون اعتبارنامه صدا بزن:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   جواب `401 Unauthorized` ـه.
+
+3. درخواست رو با یه توکن دسترسی Auth0 که برای audience API تو صادر شده تکرار کن (بخش [گرفتن توکن‌های دسترسی](#retrieving-access-tokens) رو ببین):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   جواب `200 OK` ـه، همراه با یه آبجکت JSON از ایجنت‌هات.
+
+4. اگه [ورود به Studio](#studio-sign-in) رو تنظیم کردی، [Studio](http://localhost:4111) رو توی یه سشن مرورگر بدون ورود باز کن، گزینه‌ی ورود با Auth0 رو انتخاب کن و مطمئن شو بعد از برگشت از Auth0، Studio لود می‌شه.

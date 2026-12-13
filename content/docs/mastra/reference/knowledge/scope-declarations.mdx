@@ -1,0 +1,414 @@
+---
+title: تعریف scopeها — Scope declarations
+description: "آپشن scopes روی Knowledge: پترن‌ها و پارام‌ها، قواعد دسترسی، belongsTo، اسکوپ‌های فرزند، صفحه‌های تمپلیت، لیبل‌ها، rename و خطا‌های هرکدوم."
+---
+
+> **نکته:** Knowledge هنوز توی حالت alpha هست و APIش ممکنه بین نسخه‌ها عوض بشه.
+
+آپشن `scopes` روی [`Knowledge`](/mastra/reference/knowledge/knowledge-class) هر تایپ scopeی که یه run می‌تونه نگه داره و اینکه کی روی scopeهای اون تایپ چه نقشی می‌گیره رو اعلام می‌کنه. هر کلید یه پترن یا آدرس مشخصه و هر مقدار یه declaration‌ـه. Knowledge کل شیء رو وقتی می‌سازیش چک می‌کنه. تایپو موقع استارتاپ فیل می‌شه به‌جای اینکه ساکت هیچی اعطا نکنه. برای آموزش قدم‌به‌قدم ببین [scopeها و دسترسی](/mastra/knowledge/scopes-and-access).
+
+## مثال استفاده
+
+```typescript title="src/mastra/knowledge.ts"
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+
+export const knowledge = new Knowledge({
+  id: 'company',
+  tools: true,
+  scopes: {
+    ...knowledgeMemoryScopes(),
+    'team:$orgId:$teamId': {
+      description: 'A team',
+      displayLabel: '$teamId team',
+      belongsTo: 'org:$orgId',
+      access: [
+        { principal: 'self', role: 'editor' },
+        { principal: 'org:$orgId', role: 'viewer' },
+      ],
+      pages: [{ key: 'handbook', name: 'Team Handbook' }],
+    },
+  },
+})
+```
+
+`scopes` الزامیه. اگه نمونه به هیچ تایپ scopeی نیاز نداره، `{}` پاس بده. [`knowledgeMemoryScopes()`](/mastra/reference/knowledge/knowledge-memory-scopes) declarationهای scopeهای `resource:` و `thread:` و یه scope تننت Memory رو برمی‌گردونه.
+
+## فیلد‌های declaration
+
+| فیلد | تایپ | توضیح |
+| --- | --- | --- |
+| `access` | `Array<{ principal: string; role: KnowledgeRole \| 'none' }>` (اختیاری) | قواعد. هرکدوم به runهایی که `principal` رو دارن، روی scopeهای این تایپ نقش `viewer` یا `contributor` یا `editor` یا `owner` می‌ده، یا با `none` scope رو ازشون پنهان می‌کنه. `principal` یعنی `self` یا پترن اعلام‌شده. ببین [ردکردن principal با `none`](#deny-a-principal-with-none). |
+| `exclusive` | `true \| { by: string \| string[] } \| Array<{ by: string \| string[] }>` (اختیاری) | runی که به بیش از یه scope از یه گروه برسه رو رد می‌کنه. `true` هر scope از این تایپ رو گروه می‌کنه؛ `{ by: '$param' }` بر اساس اون پارام گروه می‌کنه. ببین [scopeهای انحصاری](#exclusive-scopes). |
+| `description` | `string` (اختیاری) | scope چی نگه می‌داره. مدل می‌خونتش. |
+| `displayLabel` | `string` (اختیاری) | اسم کوتاه برای UIهایی مثل Studio. `$params` از آدرس پر می‌شن. مدل هیچ‌وقت نمی‌بینتش. |
+| `belongsTo` | `string` (اختیاری) | پترن scopeای که این زیرش قرار می‌گیره. خودش چیزی اعطا نمی‌کنه؛ قواعد می‌تونن پارام‌ها رو از طریقش bind کنن. فقط پترن‌ها. |
+| `children` | `Array<{ name: string; description?: string; displayLabel?: string; access?: Rule[] }>` (اختیاری) | scopeهایی که با هر scope از این تایپ ساخته می‌شن، در `<address>/<name>`. فقط پترن‌ها. |
+| `pages` | `KnowledgePageTemplate[]` (اختیاری) | صفحه‌های تمپلیتی که هر scope از این تایپ داره: `{ key, name, description?, pages? }`، تو‌در‌تو از طریق `pages`. فقط پترن‌ها. |
+| `itemTypeAccess` | `Record<string, { access: KnowledgeAccessRule[]; inheritAccess?: boolean }>` (اختیاری) | دسترسی به آیتم‌های sequence بر اساس تایپ آیتم: هر کلید یه تایپ آیتم‌ـه، هر مقدار قواعد `access` خودش، با همون شکل `access` scope. ببین [دسترسی تایپ آیتم](#item-type-access-with-itemtypeaccess). |
+| `pinnedContext` | `Array<string \| { list: string; depth?: number }>` (اختیاری) | هر runی که scope از این تایپ رو داره چی پین‌شده می‌گیره. رشته مسیر صفحه‌ـه، مثل `policy:$orgId#refund-policy`. `{ list, depth }` لیست صفحه‌های زیر یه scope یا مسیر صفحه رو پین می‌کنه، `depth` یک تا سه (پیش‌فرض ۱)، مثل `{ list: 'site:$siteId', depth: 1 }`. هر مسیر [مسیر صفحه](/mastra/reference/knowledge/knowledge-tools#page-references)ـه که `$params`ـهاش از scope نگه‌دارنده bind می‌شن. مسیر خراب، تایپ scope اعلام‌نشده، یا `$param`ای که scope نگه‌دارنده نداره، موقع استارتاپ فیل می‌شه. پین‌ها فقط وقتی تحویل داده می‌شن که نمونه‌ی `Knowledge`، `pinnedContext` ست کرده باشه و ایجنت Memory داشته باشه. ببین [کانتکست پین‌شده](/mastra/knowledge/pinned-context). |
+| `pinnedContextPriority` | `number` (اختیاری، پیش‌فرض `0`) | ترتیب پین‌های ذخیره‌شده‌ای که به این تایپ scope هدفن، بالاترین اول. |
+
+## پترن‌ها و پارام‌ها
+
+کلیدی مثل `team:$orgId:$teamId` یه پترن‌ـه. متن قبل از اولین `:` تایپ‌ـه و هر سگمنت `$name` یه پارام‌ـه. آدرس `team:acme:support` باهاش مچ می‌شه با `$orgId = acme` و `$teamId = support`.
+
+هر پارام دقیقاً یه سگمنت مچ می‌کنه، پس آدرس به اندازه‌ی پترنش سگمنت داره. `resource:user:123` با `resource:$resourceId` مچ نمی‌شه. IDای که `:`, `/`, `#` یا `%` داره، توی یه سگمنت انکود می‌شه، پس userـِ `user:123` می‌شه `resource:user%3A123`. آدرس‌ها رو با [`encodeKnowledgeScopeId()` یا `knowledgeScopeAddress()`](/mastra/reference/knowledge/knowledge-memory-scopes#encodeknowledgescopeid) بساز. IDهای Memory برات انکود می‌شن.
+
+> **هشدار:** نسخه‌های قبلی می‌ذاشتن آخرین پارام بقیه‌ی آدرس رو خام بگیره، با دونقطه‌های خام. scopeی که اون‌طوری ذخیره شده، مثل `resource:slack:U123` برای ریسورس Memoryـِ `slack:U123`، حالا آدرس جدید داره، `resource:slack%3AU123`. runها به scope جدید و خالی می‌رسن. صفحه‌ها، پین‌ها و نوت‌های زیر آدرس قدیمی توی استوریج می‌مونن، ولی runها با اون ریسورس Memory دیگه بهشون نمی‌رسن، و Knowledge جابه‌جاشون نمی‌کنه.
+>
+> scope ذخیره‌شده‌ای که آدرسش حالا با پترن دیگه‌ای مچ می‌شه، مثل `org:acme:viewer` که قبل از اعلام `org:$orgId:viewer` به‌عنوان scope `org:$orgId` ذخیره شده، از پترن جدید هیچ قاعده‌ای نمی‌گیره. استفاده ازش به‌عنوان scope پترن جدید پرت می‌کنه.
+
+تایپ می‌تونه چند پترن داشته باشه فقط وقتی هیچ آدرسی نتونه دو تاشونو مچ کنه. پترن‌هایی با تعداد سگمنت متفاوت هیچ‌وقت هم‌پوشانی ندارن. پترن‌های با تعداد سگمنت یکسان باید توی همون موقعیت متن لفظی متفاوت داشته باشن:
+
+```typescript oxfmt:false
+scopes: {
+  'role:$orgId:admin': { description: 'Org administrators' },
+  'role:$orgId:support': { description: 'Support agents' },
+}
+```
+
+پترن‌های هم‌پوشان موقع استارتاپ فیل می‌شن. بینشون هیچ اولویتی نیست:
+
+```text
+Knowledge scope patterns "role:$orgId:$role" and "role:$orgId:admin" overlap; patterns of a type must be pairwise disjoint.
+```
+
+`kb:$orgId` و `kb:$orgId:public` می‌تونن با هم اعلام بشن، چون `kb:acme` و `kb:acme:public` سگمنت‌هاشون متفاوته. هرکدوم scope خودش با قواعد خودشه. نگه‌داشتن `kb:acme` روی `kb:acme:public` نقشی نمی‌ده مگر قاعده‌ای روی `kb:$orgId:public`، `kb:$orgId` رو نام ببره.
+
+## قواعد
+
+`access` قواعد رو لیست می‌کنه. هر قاعده principal رو نام می‌بره، scope runی که run باید داشته باشه تا قاعده اعمال بشه، و نقشی که اون run می‌گیره. principal یه پترن scope اعلام‌شده‌ـه یا `self`، scopeای که بهش دسترسی پیدا می‌شه:
+
+```typescript oxfmt:false
+scopes: {
+  ...knowledgeMemoryScopes(),
+  'team:$orgId:$teamId': {
+    description: 'A team',
+    access: [
+      { principal: 'self', role: 'editor' },
+      { principal: 'org:$orgId', role: 'viewer' },
+    ],
+  },
+}
+```
+
+- `self` scopeای‌ـه که قاعده روش اعلام شده. runی که `team:acme:support` رو داره، اونجا editorـه.
+- `org:$orgId`، `$orgId` رو از آدرس تیم bind می‌کنه. runی که `org:acme` رو داره می‌تونه `team:acme:support` رو بخونه، و runی که `org:globex` رو داره اصلاً نمی‌تونه ببینتش.
+
+نقش‌ها `viewer` و `contributor` و `editor` و `owner`‌ان، هرکدوم قبلی‌ها رو شامل می‌شه. هر نقش چی می‌تونه بکنه:
+
+| نقش | می‌تونه |
+| --- | --- |
+| `viewer` | صفحه‌ها و نوت‌ها رو بگرده و بخونه |
+| `contributor` | صفحه بسازه و نوت اضافه کنه |
+| `editor` | اسم، توضیح و بدنه‌ی صفحه رو ویرایش کنه، صفحه‌ها رو توی scope جابه‌جا کنه، نوت‌ها رو restamp و حذف کنه، و صفحه‌ها رو پین کنه |
+| `owner` | صفحه‌ها رو به scope دیگه move کنه، صفحه‌ها رو ادغام کنه و صفحه‌ها رو حذف کنه |
+
+ببین [هر عملیات چی لازم داره](/mastra/reference/knowledge/knowledge-tools#what-each-operation-needs) برای نقشی که هر عملیات ابزار چک می‌کنه.
+
+پارام‌های principal باید به یکی از دو راه bind بشن:
+
+- **از پیشوند آدرس.** پارام‌های principal اولین پارام‌های پترن هدف‌ان، مثل `org:$orgId` روی `team:$orgId:$teamId`.
+- **از طریق `belongsTo`.** پترن `belongsTo` هدف پارام‌ها رو حمل می‌کنه، همون‌طورکه بخش بعدی نشون می‌ده.
+
+هر bind دیگه موقع استارتاپ فیل می‌شه:
+
+```text
+Knowledge rule principal "y:$b" on "x:$a:$b" would reach scopes that aren't an address prefix; reorder "x:$a:$b"'s params so the bound ones come first, or bind them through belongsTo.
+```
+
+هر principal همچنین باید تایپ اعلام‌شده باشه:
+
+```text
+Knowledge rule principal "org:$orgId" on "policy:$orgId" is not a declared scope type; declare it or fix the typo.
+```
+
+نقش‌ها منتقل نمی‌شن. runی که `org:acme` رو داره از طریق قاعده‌ی `org:$orgId`ـِ viewerـش، `team:acme:support` رو می‌خونه، ولی نقش‌هایی که `team:acme:support` به scopeهای دیگه می‌ده رو نمی‌گیره. ارث‌بری هم نیست. نقش روی `org:acme` روی scopeهای زیرش هیچی نمی‌ده مگر قاعده‌ای بگه.
+
+### principal رو با `none` رد کن
+
+قاعده با `role: 'none'` scope رو از هر runی که principalش رو داره پنهان می‌کنه. روی هر قاعده‌ی دیگه می‌بره، `self` شاملش، و روی اعطا‌های principalهای دیگه‌ای که همون run داره:
+
+```typescript oxfmt:false
+'team:$orgId:$teamId': {
+  access: [
+    { principal: 'self', role: 'owner' },
+    { principal: 'org:$orgId', role: 'editor' },
+    { principal: 'audience:$orgId:public', role: 'none' },
+  ],
+}
+```
+
+- runی که `org:acme` رو داره، `team:acme:eng` رو ویرایش می‌کنه. runی که `org:acme` و `audience:acme:public` رو داره، اصلاً نمی‌تونه برسه بهش.
+- scope پنهان از خوندن‌ها، جستجو، snippetها، لینک‌ها، شمارش‌ها و پین‌ها می‌افته بیرون. رایت توش مثل رایت توی scope گمشده فیل می‌شه، و run نویسنده نمی‌سازتش.
+- principal `none`ای که پارام‌هاش با هدف bind نشده باشن، هر مقداری رو مچ می‌کنه. scopeهای اعلام‌شده با `children` قواعد `none` پدرشون رو نگه می‌دارن. اعطا‌ها به ارث نمی‌رسن.
+- قواعد تایپ آیتم توی `itemTypeAccess` نمی‌تونن از `none` استفاده کنن. روی `access` scope بذارش، که آیتم‌های scope رو هم پنهان می‌کنه.
+
+ردِ پدر-bound باید از پارام‌هایی استفاده کنه که هر اعطا bind می‌کنه. اعطای `self` یا اعطای آدرس دقیق فقط پارام‌های خود scope هدف رو bind می‌کنه، نه پارام‌های پدرش رو. declarationهایی که این اعطا‌ها رو با ردِ فقط‌پدری ترکیب می‌کنن موقع استارتاپ فیل می‌شن.
+
+روی MongoDB، قرار دادن scope وقتی قاعده‌ی `none` پدر-bound با principal نگه‌داشته‌شده‌ی run مچ بشه، تراکنش لازم داره. از replica set یا دیپلویمنت دیگه‌ی دارای تراکنش استفاده کن. بقیه‌ی قراردهی‌های scope الزامات دیپلویمنت موجودشون رو نگه می‌دارن.
+
+این‌ها موقع استارتاپ فیل می‌شن:
+
+```text
+Knowledge rule … on "team:$orgId:$teamId" would hide the scope from itself …
+Knowledge rule … on "…" can never apply: a "none" rule for the same principal on "…" denies it. Remove one of them.
+Knowledge rule … on "…" would hide only part of what … grants. Bind no more of "…"'s params in the "none" principal than its grants bind.
+```
+
+## scopeهای انحصاری
+
+`exclusive` scopeهایی رو گروه می‌کنه که یه run نباید با هم بهشون برسه. runی که به دو تا scope از یه گروه برسه، با نگه‌داشتنشون یا از طریق قواعد، `KnowledgeExclusiveScopeError` پرت می‌کنه قبل از خوندن هرچیزی. سرور `403` جواب می‌ده.
+
+```typescript oxfmt:false
+'client:$orgId:$clientId': {
+  access: [{ principal: 'self', role: 'editor' }],
+  exclusive: true,
+}
+```
+
+- `true` بر اساس هر پارام تایپ گروه می‌کنه، پس `client:acme:a` و `client:acme:b` تضاد دارن.
+- `{ by: '$agentId' }` فقط بر اساس پارام‌های نام‌برده گروه می‌کنه، با لیبل `$agentId` توی خطا. scopeهای تایپ‌های متفاوت با همون `by` یه گروه رو به اشتراک می‌ذارن، پس `agent:$agentId` و `agent:$agentId:org:$orgId` فقط وقتی تضاد دارن که agent IDهاشون فرق کنه.
+- لیست گروه‌ها هرکدوم رو چک می‌کنه.
+- فرزند‌ها به گروه‌های پدرشون می‌پیوندن. declarationهای آدرس‌مشخص نمی‌تونن `exclusive` ست کنن. روی پترن ست کن.
+
+scopeهای داخلی از قبل انحصاری‌ان:
+
+| scope | گروه |
+| --- | --- |
+| `resource:$resourceId` | `$resourceId` |
+| `agent:$agentId`، `agent:$agentId:org:$orgId` | `$agentId` |
+| `agent:$agentId:user:$resourceId` | `$agentId` و `$resourceId` |
+| `agent:persona:role:$role:user:$resourceId` | `$resourceId` |
+
+`thread:` و scopeهای نقش persona و team انحصاری نیستن. برای خارج‌کردن scope داخلی، declarationش رو با `exclusive: undefined` override کن.
+
+خطا این‌طوری می‌خونه:
+
+```text
+Knowledge run reaches more than one "client:$orgId:$clientId" (client:acme:a, client:acme:b); scopes in an exclusive group must stay apart. Run with one of them.
+```
+
+## قرار دادن scopeها با `belongsTo`
+
+`belongsTo` scope رو زیر scope دیگه توی درخت می‌ذاره. خودش چیزی اعطا نمی‌کنه، ولی قاعده می‌تونه پارام‌ها رو از طریقش bind کنه:
+
+```typescript oxfmt:false
+'project:$projectId': {
+  belongsTo: 'org:$orgId',
+  access: [
+    { principal: 'self', role: 'editor' },
+    { principal: 'org:$orgId', role: 'viewer' },
+  ],
+},
+```
+
+آدرس `project:p1`، `$orgId` نداره، پس قاعده‌ی `org:$orgId` از جای پروژه توی درخت bindش می‌کنه. اولین runی که موقع نگه‌داشتن `project:p1` و دقیقاً یه scope `org:`، Knowledge بنویسه، زیر اون scope قرارش می‌ده، و قراردهی می‌مونه. بعدش، runی که `org:acme` داره می‌تونه `project:p1` رو بخونه، و runی که `org:globex` داره نمی‌تونه.
+
+runهایی که فقط می‌خونن هیچی نمی‌سازن و قرار نمی‌دن. تا وقتی run نویسنده `project:p1` رو قرار نده، قاعده‌ی `org:$orgId` روش هیچی نمی‌ده. runی که چند scope `org:` داره هشدار لاگ می‌کنه و قراردهی رو بدون تغییر جا می‌ذاره. runی که scope `org:` متفاوتی از قراردهی ذخیره‌شده داره هم هشدار لاگ می‌کنه، و قراردهی می‌مونه.
+
+## scopeهای فرزند و صفحه‌های کلیددار
+
+`children` scopeهایی اعلام می‌کنه که با هر scope از تایپ ساخته می‌شن، در `<address>/<name>`. `pages` صفحه‌های تمپلیتی اعلام می‌کنه، صفحه‌های کلیدداری که هر scope از تایپ داره. تمپلیت می‌تونه `pages` خودش رو لیست کنه تا تو‌در‌تو شوند:
+
+```typescript oxfmt:false
+'team:$orgId:$teamId': {
+  access: [
+    { principal: 'self', role: 'editor' },
+    { principal: 'org:$orgId', role: 'viewer' },
+  ],
+  children: [
+    {
+      name: 'private',
+      description: 'Only the team can read this',
+      access: [{ principal: 'team:$orgId:$teamId', role: 'editor' }],
+    },
+  ],
+  pages: [
+    {
+      key: 'handbook',
+      name: 'Team Handbook',
+      pages: [{ key: 'on-call', name: 'On-call rota' }],
+    },
+  ],
+},
+```
+
+هر تیم حالا `team:acme:support/private` داره، صفحه‌ای که ابزار‌ها می‌تونن `team:acme:support#handbook` نام ببرنش، و صفحه‌ای زیرش در `team:acme:support#handbook/on-call`.
+
+کلید‌ها بین خواهر‌ها یکتان و نمی‌تونن `/` یا `#` یا `%` داشته باشن. کلید تکراری یا نامعتبر موقع استارتاپ فیل می‌شه.
+
+صفحه‌های تمپلیت به کانفیگ تعلق دارن:
+
+- run نویسنده هر صفحه‌ی تمپلیتی که scopeهاش کم دارن رو می‌سازه، شامل اون‌هایی که بعداً به کانفیگ اضافه می‌کنی. runهای فقط‌خواننده هیچی نمی‌سازن. صفحه‌ای که از قبل در اون مسیره، به‌جاش adopt می‌شه و صفحه‌ی تمپلیت می‌شه.
+- ابزار‌ها می‌تونن اسم، توضیح و بدنه‌ی صفحه‌ی تمپلیت رو زیر حکم‌های معمول ویرایش کنن، روش نوت اضافه کنن، و صفحه‌های دیگه رو توش ادغام کنن.
+- ابزار‌ها نمی‌تونن صفحه‌ی تمپلیت رو جابه‌جا کنن یا ادغامش کنن. می‌گیرن `"team:acme:support#handbook" is declared in config; change the scope's pages to move it.`
+- صفحه‌ای که از `pages` برداری، صفحه‌ی عادی می‌شه و کلیدش رو نگه می‌داره. برگردوندن تمپلیت، صفحه اون مسیر رو با بدنه و نوت‌هاش adopt می‌کنه. اگه صفحه جابه‌جا شده باشه، run نویسنده‌ی بعدی اونجا یه دونه‌ی جدید می‌سازه.
+- اگه کد هاست صفحه‌ی تمپلیت رو از طریق store حذف کنه، run نویسنده‌ی بعدی یه دونه‌ی جدید و خالی اونجا می‌سازه.
+
+فرزند از پدرش هیچ قاعده‌ای نمی‌گیره. هر قاعده‌ای که نیاز داره رو لیست کن، با پارام‌های bindشده از آدرس پدر. توی قواعد فرزند، `self` فرزندِـه، که هیچ runی نگهش نمی‌داره، پس پترن پدر رو به‌عنوان principal نام ببر، همون‌طورکه بالاست. runی که `org:acme` داره صفحه‌های تیم رو می‌خونه ولی فرزند private رو نه.
+
+## لیبل‌کردن scopeها برای UIها
+
+`displayLabel` به تایپ scope اسم کوتاهی برای صفحه‌هایی مثل Studio می‌ده. مدل هیچ‌وقت نمی‌بینتش. `description` چیزی‌ـه که مدل می‌خونه. `$params` از آدرس پر می‌شن، و لیبل خود آدرس مشخص برنده‌ـه:
+
+```typescript oxfmt:false
+scopes: {
+  'org:$orgId': {
+    displayLabel: '$orgId organization',
+    access: [{ principal: 'self', role: 'editor' }],
+    children: [{ name: 'private', displayLabel: 'Private', access: [{ principal: 'org:$orgId', role: 'owner' }] }],
+  },
+  'org:acme': { displayLabel: 'Acme HQ' },
+}
+```
+
+`knowledge.scopeLabel('org:globex')` برمی‌گردونه `globex organization`، و `knowledge.scopeLabel('org:acme')` برمی‌گردونه `Acme HQ`. ببین [`scopeLabel()`](/mastra/reference/knowledge/knowledge-class#scopelabel).
+
+## به اشتراک گذاشتن یه scope
+
+کلید بدون پارام، آدرس مشخصه. به همون یه پترنی که مچ می‌کنه، برای یه scope تکی، قواعد اضافه می‌کنه:
+
+```typescript oxfmt:false
+'feature:$orgId:$featureId': { description: 'Product features' },
+'feature:acme:a': {
+  access: [
+    { principal: 'team:acme:eng', role: 'editor' },
+    { principal: 'team:acme:support', role: 'contributor' },
+  ],
+},
+```
+
+انجینیرینگ feature A رو ویرایش می‌کنه، و ساپورت می‌تونه اونجا نوت و صفحه اضافه کنه بدون ویرایش صفحه‌های انجینیرینگ. بقیه‌ی featureها فقط قواعد پترن رو می‌گیرن.
+
+اول پترن رو اعلام کن. آدرس مشخص بدون پترن مچ‌دار موقع استارتاپ فیل می‌شه:
+
+```text
+Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
+```
+
+آدرس مشخص می‌تونه `description` و `displayLabel` و `access` و `itemTypeAccess` و `pinnedContext` و `pinnedContextPriority` اضافه کنه. `belongsTo` و `children` و `pages` رو روی پترن اعلام کن.
+
+## دسترسی تایپ آیتم با `itemTypeAccess`
+
+آیتم‌های روی [صفحه‌ی sequence](/mastra/reference/knowledge/knowledge-tools#knowledge_sequence) قواعد scope صفحه رو دنبال می‌کنن. `itemTypeAccess` برای تایپ‌های نام‌برده قواعد دیگه ست می‌کنه. هر ورودی لیست `access` خودش رو داره، با همون شکل `access` scope، با `$params` bindشده‌ی همون‌طور. صفحه‌ها هنوز تایپ ندارن، پس `itemTypeAccess` فقط روی آیتم‌های sequence اعمال می‌شه.
+
+```typescript oxfmt:false
+scopes: {
+  'org:$orgId': {
+    access: [
+      { principal: 'self', role: 'contributor' },
+      { principal: 'admin:$orgId', role: 'owner' },
+    ],
+    itemTypeAccess: {
+      // Everyone in the org reads refunds. Only finance writes them.
+      refund: {
+        access: [
+          { principal: 'self', role: 'viewer' },
+          { principal: 'team:$orgId:finance', role: 'contributor' },
+        ],
+      },
+      // Only admins see or write admin notes.
+      admin_note: {
+        inheritAccess: false,
+        access: [{ principal: 'team:$orgId:admins', role: 'contributor' }],
+      },
+    },
+  },
+  'admin:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+  'team:$orgId:$teamId': { access: [{ principal: 'self', role: 'contributor' }] },
+},
+```
+
+runی که `org:acme` داره آیتم‌های `refund` رو می‌خونه ولی نمی‌تونه بنویسه. runی که `org:acme` و `team:acme:finance` داره، اون‌ها رو هم می‌نویسه. `admin:acme` روی refundها `owner` می‌مونه، چون ورودی `refund` نامش نمی‌بره.
+
+قواعد تایپ چطوری با قواعد scope ترکیب می‌شن:
+
+- با `inheritAccess` (پیش‌فرض)، تایپ از قواعد scope شروع می‌کنه. قاعده‌ی تایپ، قاعده‌ی scope برای همون principal رو جایگزین می‌کنه. principalهایی که تایپ نام نمی‌بره، نقش scopeشون رو نگه می‌دارن.
+- با `inheritAccess: false`، تایپ خالی شروع می‌کنه. فقط principalهایی که ورودیش نام برده به آیتم‌هاش می‌رسن، پس ownerهای scope هم نه.
+- قاعده‌ی تایپ می‌تونه نقشی بالاتر از نقش scope principal بده، فقط برای آیتم‌های اون تایپ. scope `viewer` با قاعده‌ی تایپ `contributor` می‌تونه آیتم‌های اون تایپ رو append کنه.
+- هر خوندن یا نوشتن آیتم هنوز روی scope صفحه‌ی sequence، read لازم داره. قاعده‌ی تایپ هیچ‌وقت صفحه‌ای که run نمی‌تونه بخونه رو باز نمی‌کنه. [stamp scopeها](/mastra/reference/knowledge/knowledge-tools#knowledge_sequence) فقط می‌تونن باریک‌تر کنن.
+- تایپ‌هایی که `itemTypeAccess` لیست نکرده، قواعد scope رو نگه می‌دارن.
+
+run بدون نقش روی تایپ، آیتم‌هاش رو نمی‌بینه. لیست‌ها، جستجو، خوندن‌های تکی، جمع‌های صفحه و لینک‌های آیتم قبل از اعمال محدودیت‌ها جا‌شون می‌ذارن، و خوندن مستقیم یکی، پیدا‌نشده برمی‌گردونه.
+
+| برای اینکه | آیتم تایپ لیست‌شده لازم داره |
+| --- | --- |
+| خوندن، جستجو، شمارش و لینک بهش | read روی scope صفحه، و نقشی از قواعد تایپ |
+| append، ویرایش یا حذف مال خودت | read روی scope صفحه، و `contributor` از قواعد تایپ |
+| حذف آیتم نویسنده‌ی دیگه | read روی scope صفحه، و `owner` از قواعد تایپ |
+
+رایت ردشده تایپ رو نام می‌بره:
+
+```text
+Appending a "refund" item needs contributor on "refund" items in "org:acme"; this run has viewer there.
+Appending a "admin_note" item isn't allowed in "org:acme" for this run.
+```
+
+سیگنال scopeهای نگه‌داشته‌شده، روی scopeای که run می‌نویسه ولی فقط اون تایپ رو می‌خونه، `read only for "refund" items` نشون می‌ده، و جایی که فقط scope رو می‌خونه ولی اون تایپ رو می‌نویسه، `can write "question" items`. تایپ‌هایی که نمی‌تونه بخونه لیست نمی‌شن.
+
+declaration حداکثر ۵۰ تایپ لیست می‌کنه. آدرس مشخص می‌تونه برای یه scope تایپ اضافه کنه، ولی نمی‌تونه تایپی که پترنش لیست کرده رو دوباره تعریف کنه. هرکدوم از این‌ها موقع استارتاپ فیل می‌شن:
+
+```text
+Knowledge itemTypeAccess key "Bad Type" on "org:$orgId" must be an item type key: lowercase letters, digits, "_" or "-", at most 64.
+Knowledge itemTypeAccess "refund" on "org:$orgId" has a non-boolean inheritAccess.
+Knowledge itemTypeAccess "refund" on "org:acme" redefines a type "org:$orgId" already lists; a concrete address may only add types.
+```
+
+قاعده با نقش ناشناخته، principal اعلام‌نشده، یا `$param`ای که scope نمی‌تونه bind کنه، همون‌طور که توی `access` scope فیل می‌شه موقع استارتاپ فیل می‌شه.
+
+### تایپ‌های حساس آیتم
+
+تایپ توی [اسکیمای پراپرتی](/mastra/reference/knowledge/knowledge-class#constructor-options) می‌تونه `sensitive: true` ست کنه، مثلاً از ایمپورتی که می‌دونه داده خصوصیه. تایپ حساس که هیچ scopeی توی `itemTypeAccess` لیستش نکرده باشه، فقط ownerهای scope صفحه براشون دیده می‌شه، و فقط ownerها می‌تونن بنویسنش. توی `itemTypeAccess` لیستش کن تا به بقیه دسترسی بدی. `sensitive` فقط پنهان می‌کنه: هیچ‌وقت دسترسی اعطا نمی‌کنه.
+
+## scopeهای run
+
+scopeهای run از کد هاست میان: کلید request contextـِ `MASTRA_SCOPES_KEY`، آپشن `scopes` روی کال، و آپشن `scopes` ایجنت. لیست روی ایجنت به بقیه اضافه می‌کنه. تابع روی ایجنت اون‌ها رو می‌گیره و مجموعه‌ی نهایی رو برمی‌گردونه. با Memory، run همچنین `resource:<resourceId>` و `thread:<threadId>` رو داره. ببین [ست‌کردن scopeهای run](/mastra/knowledge/scopes-and-access#set-a-runs-scopes).
+
+با وصل‌بودن Knowledge، هر scopeی که run نگه می‌داره باید با تایپ اعلام‌شده مچ بشه. تایپی که فقط نام می‌بره run کیه، هنوز declaration لازم داره، حتی declaration خالی مثل `'role:$orgId:support': {}`.
+
+run نویسنده scopeهایی که نگه می‌داره رو وقتی شروع می‌شه می‌سازه، به‌جز scopeای که هنوز نیست و declarationـش، و هر declaration آدرس‌مشخصِـش، چیزی به‌جز `access` و `belongsTo` و `exclusive` و `pinnedContextPriority` ست نکرده باشن، با `access`ای که به `self` نقش `owner` می‌ده. چنین scopeی به‌جاش با اولین رایت توش ساخته می‌شه، با `belongsTo` قرار داده‌شده همون‌طور که موقع شروع می‌بود. scope با `children` یا `pages` یا `mint` یا `pinnedContext` یا `description` یا `displayLabel`، یا نقش `self` پایین‌تر از `owner`، هنوز وقتی run شروع می‌شه ساخته می‌شه. تا وقتی scope به‌تعویق‌افتاده وجود نداره، runی که نگهش می‌داره هنوز لیستش می‌کنه، به آدرسش و اسم‌هایی که بهش normalize می‌شن به‌عنوان scope رفتار می‌کنه: رایت‌ها می‌سازنش، جستجو‌های اسکوپ‌شده بهش هیچی پیدا نمی‌کنن، و خوندنش با آدرس هیچی پیدا می‌کنه به‌جای صفحه‌ای با اون اسم. لینک بدنه به آدرس، به صفحه‌ای با اون اسم اشاره می‌کنه، اگه یکی باشه، تا وقتی scope ساخته بشه. runهای فقط‌خواننده هیچی نمی‌سازن.
+
+run دقیقاً یه ریسورس Memory و یه ترد داره. `knowledgeMemoryScopes()`، scope `resource:` کاربر رو زیر orgای قرار می‌ده که runی که اولین بار لینکش می‌کنه نگهش داره، و اون قراردهی عوض نمی‌شه. معمولاً اون، اولین runیه که توی ریسورس یا تردش می‌نویسه. runی که scope اعلام‌شده به تعلق به ریسورس رو داره و اون scope رو موقع شروع می‌سازه، ریسورس رو اون موقع می‌سازه و قرار می‌ده. اگه run سازنده‌ی ریسورس هیچ orgای نداشته باشه، اولین run نویسنده‌ی بعدی که ریسورس و org داره لینکش می‌کنه. به کاربری که توی چند org کار می‌کنه، برای هر org یه resource ID بده، مثل `acme-dana` و `globex-dana`.
+
+`MASTRA_SCOPES_KEY` رزروِـه: سرور توی بدنه‌های ریکوئست نادیده‌اش می‌گیره. نیاز به ریلیز `@mastra/server` داره که رزرو کنه.
+
+### خطا‌ها
+
+| خطا | علت |
+| --- | --- |
+| `Knowledge run scope "project:x" does not match a declared scope type. …` | Knowledge برای scope نگه‌داشته‌شده‌ی run declaration نداره. |
+| ``Knowledge tools need run scopes: give the agent or the call `scopes`, or run it with Memory.`` | run scope نداره و Memory هم نداره. |
+| `Agent request context "mastra__scopes" must be an array of "<type>:<value>" strings.` | ورودی scope رشته نیست. |
+| `Invalid agent scope "Org:acme" in request context "mastra__scopes". …` | `scope، <type>:<value> با تایپ lowercase نیست.` |
+| `The agent's scopes function dropped "resource:dana". …` | تابع `scopes` ایجنت scope `resource:` یا `thread:` رو جا گذاشته. |
+| `Agent scopes contain more than one resource: …` | run دو تا scope `resource:` (یا `thread:`) داره. |
+| `Agent scope "resource:cust-7" conflicts with option "memory.resource" "spec-1". …` | scope `resource:` با `memory.resource` اختلاف داره. |
+| `Knowledge run reaches more than one "…" …` | run به دو تا scope از یه [گروه انحصاری](#exclusive-scopes) می‌رسه. `KnowledgeExclusiveScopeError` پرت می‌کنه. |
+| `AGENT_SCOPES_SERVER_OUTDATED` | scopeها از request context یا کال پشت `@mastra/server` قدیمی اومدن. |
+
+## rename یا بازنشسته‌کردن تایپ scope
+
+هر scope ذخیره‌شده کلید declarationی که ازش ساخته شده رو یادش می‌مونه، و قواعد پیشوند و `belongsTo` روی اون کلید مچ می‌شن. rename کلید توی `scopes`، مثلاً `'team:$org:$team'` به `'team:$orgId:$teamId'`، هر scope تیم موجود رو از اون قواعد می‌بُره. برای جلوگیری، Knowledge روی اولین استفاده کلید‌های ذخیره‌شده رو بر اساس `scopes` چک می‌کنه و وقتی هرکدوم گمشده باشه، از اجرا رد می‌کنه:
+
+```text
+Knowledge storage has scopes created from declarations this config doesn't declare: "team:$org:$team" (12 scopes). Restore each key in scopes, rename it with knowledge.renameScopeDeclaration(from, to), or keep the key with no access rules to retire it.
+```
+
+بعد از rename کلید توی `scopes`، scopeهای ذخیره‌شده رو به کلید جدید ببر. کلید‌های فرزند مثل `team:$org:$team/internal` باهاش می‌رن:
+
+```typescript
+await knowledge.renameScopeDeclaration('team:$org:$team', 'team:$orgId:$teamId')
+```
+
+rename توی یه گام اتفاق می‌فته و وقتی رد بشه هیچی عوض نمی‌کنه: وقتی کلید قدیمی هنوز توی `scopes`‌ـه، جدید توش نیست، یا آدرس ذخیره‌شده با پترن جدید مچ نمی‌شه.
+
+حین دیپلویمنت rolling، نمونه‌های با کانفیگ جدید تا rename نشه از اجرا رد می‌شن. بعد از rename، نمونه‌های روی کانفیگ قدیمی قواعد پیشوند و `belongsTo` رو روی اون scopeها از دست می‌دن. کانفیگ جدید رو دیپلو کن، بعد rename رو مستقیم اجرا کن.
+
+برای بازنشسته‌کردن تایپ بدون جابه‌جایی scopeهاش، کلیدش رو توی `scopes` بدون قاعده‌ی `access` نگه دار. scopeهاش ذخیره‌شده می‌مونن، و هیچ قاعده‌ای بهشون نمی‌رسه.
+
+## مرتبط
+
+- [scopeها و دسترسی](/mastra/knowledge/scopes-and-access)
+- [`knowledgeMemoryScopes()`](/mastra/reference/knowledge/knowledge-memory-scopes)
+- [کلاس Knowledge](/mastra/reference/knowledge/knowledge-class)

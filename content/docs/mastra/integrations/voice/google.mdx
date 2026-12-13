@@ -1,0 +1,738 @@
+---
+title: صدا با Google — Google
+description: متن‌به‌گفتار و گفتاربه‌متن Google Cloud رو با صدا‌ها، زبان‌ها و فرمت‌های صوتی قابل‌تنظیم، استریمینگ و احراز هویت به Mastra اضافه کن.
+---
+
+پیاده‌سازی صدای Google توی Mastra هر دو قابلیت متن‌به‌گفتار (TTS) و گفتاربه‌متن (STT) رو با سرویس‌های Google Cloud می‌ده. چند صدا و زبان، آپشن‌های پیشرفته‌ی کانفیگ صوت، احراز هویت با کلید API استاندارد و حالت Vertex AI برای دیپلوی‌های سازمانی رو پشتیبانی می‌کنه.
+
+## گفتار
+
+### نصب
+
+```bash npm2yarn
+npm install @mastra/voice-google@latest
+```
+
+### استفاده
+
+#### کلید API رو تنظیم کن
+
+API‌های Cloud Text-to-Speech و Cloud Speech-to-Text رو توی پروژه‌ی Google Cloud خودت فعال کن و یه کلید API بساز. `GoogleVoice` وقتی `speechModel.apiKey` یا `listeningModel.apiKey` ست نشده باشن، `GOOGLE_API_KEY` رو می‌خونه. برای احراز هویت با سرویس‌اکانت یا Vertex AI، بخش [احراز هویت](#authentication) رو ببین.
+
+```bash title=".env"
+GOOGLE_API_KEY=your-google-cloud-api-key
+```
+
+#### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { GoogleVoice } from '@mastra/voice-google'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new GoogleVoice(),
+})
+```
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+#### جواب‌های ایجنت رو بگو
+
+صدای ایجنت رو با `getVoice()` بگیر، یه جواب بساز و با `speak()` به صوت تبدیلش کن؛ `speak()` یه استریم صوتی خواندنی برمی‌گردونه. Google به‌صورت پیش‌فرض صوت LINEAR16 برمی‌گردونه که هدر WAV داره. این مثال صوت رو توی یه فایل ذخیره می‌کنه:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.wav'))
+```
+
+#### صوت رو رونویسی کن
+
+با `listen()` و یه استریم صوتی، رونویسی رو بگیر. `getVoice()` تایپ کلی صدا رو برمی‌گردونه، پس قبل از این‌که نتیجه رو به ایجنت بدی چک کن که رشته باشه: `listen()` صوت LINEAR16 رو انتظار داره، مگه این‌که `config.encoding` رو ست کنی.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.wav'), {
+  config: { encoding: 'LINEAR16', languageCode: 'en-US' },
+})
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+### راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه جمله رو از طریق صدای ایجنت به گفتار تبدیل کنه و بایت‌های صوتی برگشتی رو بشماره:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+اسکریپت `Voice works: received <n> bytes of audio` رو چاپ می‌کنه. اگه خطا داد، `GOOGLE_API_KEY` رو چک کن و مطمئن شو Text-to-Speech API فعاله.
+
+### احراز هویت
+
+پرووایدر صدای Google دو روش احراز هویت رو پشتیبانی می‌کنه:
+
+#### حالت استاندارد (کلید API)
+
+با یه کلید API گوگل‌کلاد احراز هویت می‌کنه. برای توسعه و استفاده‌های پایه مناسبه.
+
+```typescript
+// Using environment variable (GOOGLE_API_KEY)
+const voice = new GoogleVoice()
+
+// Using explicit API key
+const voice = new GoogleVoice({
+  speechModel: { apiKey: 'your-api-key' },
+  listeningModel: { apiKey: 'your-api-key' },
+  speaker: 'en-US-Casual-K',
+})
+```
+
+#### حالت Vertex AI (سرویس‌اکانت)
+
+با احراز هویت مبتنی‌بر پروژه‌ی Google Cloud و سرویس‌اکانت‌ها کار می‌کنه. برای پروداکشن و دیپلوی‌های سازمانی پیشنهاد می‌شه.
+
+مزایا:
+
+- امنیت بهتر (کلید API توی کد نیست)
+- کنترل دسترسی مبتنی‌بر IAM
+- صورت‌حساب و سهمیه در سطح پروژه
+- لاگ ممیزی (audit logging)
+- قابلیت‌های سازمانی
+
+```typescript
+// Using Application Default Credentials (ADC)
+// Set GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT env vars
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1', // Optional, defaults to 'us-central1'
+})
+
+// Using service account key file
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  speechModel: {
+    keyFilename: '/path/to/service-account.json',
+  },
+  listeningModel: {
+    keyFilename: '/path/to/service-account.json',
+  },
+})
+
+// Using in-memory credentials
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  speechModel: {
+    credentials: {
+      client_email: 'service-account@project.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----',
+    },
+  },
+})
+```
+
+##### مجوز‌های لازم
+
+##### نقش‌های IAM
+
+برای Text-to-Speech:
+
+- `roles/texttospeech.admin` — ادمین Text-to-Speech (دسترسی کامل)
+- `roles/texttospeech.editor` — ویرایشگر Text-to-Speech (ساخت و مدیریت)
+- `roles/texttospeech.viewer` — مشاهده‌گر Text-to-Speech (فقط خواندن)
+
+برای Speech-to-Text:
+
+- `roles/speech.client` — کلاینت Speech-to-Text
+
+##### اسکوپ‌های OAuth
+
+برای ساخت هم‌زمان Text-to-Speech:
+
+- `https://www.googleapis.com/auth/cloud-platform` — دسترسی کامل به سرویس‌های Google Cloud Platform
+
+برای عملیات بلندمدت Text-to-Speech:
+
+- `locations.longAudioSynthesize` — ساخت عملیات ساخت صوت بلند
+- `operations.get` — گرفتن وضعیت عملیات
+- `operations.list` — لیست‌کردن عملیات‌ها
+
+### پارامتر‌های سازنده
+
+- `speechModel` (`GoogleModelConfig`، اختیاری، پیش‌فرض `{ apiKey: process.env.GOOGLE_API_KEY }`): کانفیگ متن‌به‌گفتار.
+  - `apiKey` (`string`، اختیاری): کلید API گوگل‌کلاد. اگه نباشه، از متغیر محیطی `GOOGLE_API_KEY` می‌خونه. وقتی `vertexAI` مقدار `true` داره استفاده نمی‌شه.
+  - `keyFilename` (`string`، اختیاری): مسیر فایل کلید JSON سرویس‌اکانت. اگه نباشه، از متغیر محیطی `GOOGLE_APPLICATION_CREDENTIALS` می‌خونه.
+  - `credentials` (`object`، اختیاری): آبجکت کردنشال سرویس‌اکانت توی حافظه، با پراپرتی‌های `client_email` و `private_key`.
+- `listeningModel` (`GoogleModelConfig`، اختیاری، پیش‌فرض `{ apiKey: process.env.GOOGLE_API_KEY }`): کانفیگ گفتاربه‌متن؛ آپشن‌هایش همون `speechModel` هستن.
+- `speaker` (`string`، اختیاری، پیش‌فرض `'en-US-Casual-K'`): آی‌دی صدای پیش‌فرض برای متن‌به‌گفتار.
+- `vertexAI` (`boolean`، اختیاری، پیش‌فرض `false`): حالت Vertex AI رو برای دیپلوی‌های سازمانی فعال می‌کنه. احراز هویت مبتنی‌بر پروژه رو به‌جای کلید API استفاده می‌کنه و نیاز داره `project` ست شده باشه.
+- `project` (`string`، اختیاری): آی‌دی پروژه‌ی Google Cloud (وقتی `vertexAI` مقدار `true` داره لازمه). اگه نباشه، از متغیر محیطی `GOOGLE_CLOUD_PROJECT` می‌خونه.
+- `location` (`string`، اختیاری، پیش‌فرض `'us-central1'`): ریجن Google Cloud برای Vertex AI. اگه نباشه، از متغیر محیطی `GOOGLE_CLOUD_LOCATION` می‌خونه.
+
+### متد‌ها
+
+#### `speak()`
+
+متن رو با سرویس Cloud Text-to-Speech گوگل به گفتار تبدیل می‌کنه.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی که باید به گفتار تبدیل بشه. اگه استریم باشه، اول به متن تبدیل می‌شه.
+- `options` (`object`، اختیاری): آپشن‌های ساخت گفتار (`GoogleSpeakOptions`):
+  - `speaker` (`string`، اختیاری): آی‌دی صدا برای همین درخواست.
+  - `languageCode` (`string`، اختیاری): کد زبان صدا (مثل `'en-US'`). پیش‌فرضش کد زبانی استخراج‌شده از آی‌دی صداست، یا `'en-US'`.
+  - `input` (`ISynthesizeSpeechRequest['input']`، اختیاری): آبجکت ورودی غنی که مستقیم به API متن‌به‌گفتار گوگل پاس داده می‌شه. `ssml`، `markup`، `prompt` (هدایت به سبک Gemini TTS)، `customPronunciations` و `multiSpeakerMarkup` رو پشتیبانی می‌کنه. اگه بدون `text`، `ssml`، `markup` یا `multiSpeakerMarkup` بدی، آرگومان موقعیتی `input` به‌صورت خودکار به‌عنوان فیلد `text` استفاده می‌شه.
+  - `voice` (`ISynthesizeSpeechRequest['voice']`، اختیاری): کانفیگ صدا که روی پیش‌فرض‌ها (`name` و `languageCode`) ادغام می‌شه. `modelName` (مثل `'gemini-2.5-flash-preview-tts'`) و `multiSpeakerVoiceConfig` رو پشتیبانی می‌کنه.
+  - `audioConfig` (`ISynthesizeSpeechRequest['audioConfig']`، اختیاری، پیش‌فرض `{ audioEncoding: 'LINEAR16' }`): آپشن‌های کانفیگ صوت از API گوگل.
+
+برمی‌گردونه: `Promise<NodeJS.ReadableStream>`
+
+#### `listen()`
+
+گفتار رو با سرویس Cloud Speech-to-Text گوگل به متن تبدیل می‌کنه. API‌های v1 (پیش‌فرض) و v2 رو پشتیبانی می‌کنه. v2 پشتیبانی از صوت AAC-in-MP4 (سافاری iOS) رو با دیکود خودکار اضافه می‌کنه.
+
+##### v1 (پیش‌فرض)
+
+- `audioStream` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+- `options` (`GoogleListenOptionsV1`، اختیاری):
+  - `config` (`IRecognitionConfig`، اختیاری، پیش‌فرض `{ encoding: 'LINEAR16', languageCode: 'en-US' }`): کانفیگ تشخیص v1 از API گوگل.
+
+##### v2
+
+`v2: true` رو بده تا از API نسخه‌ی ۲ Speech-to-Text استفاده کنی که فرمت‌های صوتی بیشتری مثل AAC-in-MP4 (سافاری iOS) رو پشتیبانی می‌کنه.
+
+```typescript
+const transcript = await voice.listen(iosSafariAacStream, {
+  v2: true,
+  config: {
+    autoDecodingConfig: {},
+  },
+})
+```
+
+- `audioStream` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+- `options` (`GoogleListenOptionsV2`، اجباری):
+  - `v2` (`true`، اجباری): مسیر API نسخه‌ی ۲ رو فعال می‌کنه.
+  - `config` (`v2.IRecognitionConfig`، اختیاری): کانفیگ تشخیص v2. پیش‌فرضش دیکود خودکار با `languageCodes: ['en-US']` و `model: 'long'`ـه. `autoDecodingConfig: {}` فرمت صوت رو خودکار تشخیص می‌ده، یا با `explicitDecodingConfig` می‌تونی یه انکودینگ مثل `MP4_AAC`، `M4A_AAC` یا `MOV_AAC` مشخص کنی.
+  - `recognizer` (`string`، اختیاری): مسیر ریسورس recognizer نسخه‌ی ۲. پیش‌فرضش `projects/{project}/locations/global/recognizers/_`ـه که `{project}` از آپشن `project` سازنده، `GOOGLE_CLOUD_PROJECT` یا پروژه‌ی پیش‌فرض کلاینت حل می‌شه.
+
+برمی‌گردونه: `Promise<string>`
+
+#### `getSpeakers()`
+
+یه آرایه از گزینه‌های صدای موجود برمی‌گردونه که هر نودش این‌ها رو داره:
+
+- `voiceId` (`string`، اجباری): شناسه‌ی یکتای صدا.
+- `languageCodes` (`string[]`، اجباری): لیست کد زبان‌های پشتیبانی‌شده‌ی این صدا.
+
+#### `isUsingVertexAI()`
+
+چک می‌کنه حالت Vertex AI فعاله یا نه.
+
+برمی‌گردونه: `boolean` — اگه از Vertex AI استفاده کنی `true` وگرنه `false`.
+
+#### `getProject()`
+
+آی‌دی پروژه‌ی کانفیگ‌شده‌ی Google Cloud رو برمی‌گردونه.
+
+برمی‌گردونه: `string | undefined` — آی‌دی پروژه، یا `undefined` اگه ست نشده باشه.
+
+#### `getLocation()`
+
+لوکیشن/ریجن کانفیگ‌شده‌ی Google Cloud رو برمی‌گردونه.
+
+برمی‌گردونه: `string` — لوکیشن (پیش‌فرض: `'us-central1'`).
+
+### نکته‌های مهم
+
+1. **احراز هویت**: یا کلید API گوگل‌کلاد (حالت استاندارد) یا کردنشال سرویس‌اکانت (حالت Vertex AI) لازمه.
+2. **متغیر‌های محیطی**:
+   - `GOOGLE_API_KEY` — کلید API برای حالت استاندارد
+   - `GOOGLE_CLOUD_PROJECT` — آی‌دی پروژه برای حالت Vertex AI
+   - `GOOGLE_CLOUD_LOCATION` — لوکیشن برای حالت Vertex AI (پیش‌فرض `'us-central1'`)
+   - `GOOGLE_APPLICATION_CREDENTIALS` — مسیر فایل کلید سرویس‌اکانت
+3. صدای پیش‌فرض `'en-US-Casual-K'`ـه.
+4. هر دو سرویس متن‌به‌گفتار و گفتاربه‌متن، LINEAR16 رو به‌عنوان انکودینگ پیش‌فرض صوت استفاده می‌کنن.
+5. متد `speak()` کانفیگ پیشرفته‌ی صوت رو از طریق API گوگل پشتیبانی می‌کنه.
+6. متد `listen()` کانفیگ‌های تشخیص رو از طریق API گوگل پشتیبانی می‌کنه.
+7. صدا‌های موجود رو می‌تونی با متد `getSpeakers()` بر اساس کد زبان فیلتر کنی.
+8. حالت Vertex AI قابلیت‌های سازمانی مثل کنترل IAM، لاگ‌های ممیزی و صورت‌حساب در سطح پروژه رو می‌ده.
+
+## Gemini Live
+
+کلاس `GeminiLiveVoice` قابلیت تعامل صوتی بلادرنگ رو با API Gemini Live گوگل می‌ده. استریمینگ دوطرفه‌ی صوت، صدازدن تول‌ها، مدیریت سشن و هر دو روش احراز هویت استاندارد گوگل و Vertex AI رو پشتیبانی می‌کنه.
+
+### نصب
+
+```bash npm2yarn
+npm install @mastra/voice-google-gemini-live@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` صوت پخش می‌کنه و میکروفون رو توی Node.js می‌خونه. مثال‌های این صفحه ازش استفاده می‌کنن.
+
+### استفاده
+
+#### کلید API رو تنظیم کن
+
+یه کلید API جمینی بساز. `GeminiLiveVoice` کلید رو از محیط نمی‌خونه، پس به‌عنوان `apiKey` بده. اگه نه `apiKey` و نه `vertexAI` ست شده باشن، سازنده خطا می‌ده.
+
+```bash title=".env"
+GOOGLE_API_KEY=your-gemini-api-key
+```
+
+#### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { GeminiLiveVoice } from '@mastra/voice-google-gemini-live'
+
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new GeminiLiveVoice({
+    apiKey: process.env.GOOGLE_API_KEY,
+    speaker: 'Puck',
+  }),
+})
+```
+
+`gemini-3.1-flash-live-preview` مدل پیش‌فرضه و `Puck` صدای پیش‌فرض. برای استفاده از Vertex AI به‌جای کلید API، [روش‌های احراز هویت](#authentication-methods) رو ببین.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
+})
+```
+
+#### مکالمه کن
+
+صدای ایجنت رو با `getVoice()` بگیر که دستورالعمل‌ها و تول‌های ایجنت رو هم به سشن می‌ده. قبل از هر چیز دیگه `connect()` رو صدا بزن، به رویداد‌ها گوش کن و صوت میکروفون رو با `send()` استریم کن:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
+await voice.connect()
+
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
+})
+
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
+  console.log(`${role}: ${text}`)
+})
+
+await voice.speak('Hello, how can I help you today?')
+
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
+await voice.send(microphoneStream)
+
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
+```
+
+### راه‌اندازی بلادرنگ رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که وصل بشه، از ایجنت بخواد صحبت کنه و چانک‌های صوتی‌ای رو که توی ۱۰ ثانیه‌ی بعد می‌رسن بشماره:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+اسکریپت `Realtime voice works: received <n> audio chunks` رو چاپ می‌کنه. اگه خطا داد یا `No audio received` چاپ کرد، `GOOGLE_API_KEY` رو چک کن.
+
+### روش‌های احراز هویت
+
+#### Gemini API (توسعه)
+
+ساده‌ترین روش، با یه کلید API از [Google AI Studio](https://makersuite.google.com/app/apikey):
+
+```typescript
+const voice = new GeminiLiveVoice({
+  apiKey: 'your-api-key', // Required for Gemini API
+  model: 'gemini-3.1-flash-live-preview',
+})
+```
+
+#### Vertex AI (پروداکشن)
+
+برای پروداکشن با احراز هویت OAuth و Google Cloud Platform:
+
+```typescript
+// Using service account key file
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
+  serviceAccountKeyFile: '/path/to/service-account.json',
+})
+
+// Using Application Default Credentials
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
+})
+
+// Using service account impersonation
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
+  serviceAccountEmail: 'service-account@project.iam.gserviceaccount.com',
+})
+```
+
+### کانفیگ
+
+#### پارامتر‌های سازنده
+
+- `apiKey` (`string`، اختیاری): کلید API گوگل برای احراز هویت Gemini API. مگه این‌که از Vertex AI استفاده کنی، لازمه.
+- `model` (`GeminiVoiceModel`، اختیاری، پیش‌فرض `'gemini-3.1-flash-live-preview'`): آی‌دی مدل برای تعاملات صوتی بلادرنگ.
+- `speaker` (`GeminiVoiceName`، اختیاری، پیش‌فرض `'Puck'`): آی‌دی صدای پیش‌فرض برای ساخت گفتار.
+- `vertexAI` (`boolean`، اختیاری، پیش‌فرض `false`): به‌جای Gemini API، از Vertex AI برای احراز هویت استفاده کن.
+- `project` (`string`، اختیاری): آی‌دی پروژه‌ی Google Cloud (برای Vertex AI لازمه).
+- `location` (`string`، اختیاری، پیش‌فرض `'us-central1'`): ریجن Google Cloud برای Vertex AI.
+- `serviceAccountKeyFile` (`string`، اختیاری): مسیر فایل کلید JSON سرویس‌اکانت برای احراز هویت Vertex AI.
+- `serviceAccountEmail` (`string`، اختیاری): ایمیل سرویس‌اکانت برای جعل هویت (ایمپرسونیشن؛ جایگزین فایل کلید).
+- `instructions` (`string`، اختیاری): دستورالعمل‌های سیستمی مدل.
+- `sessionConfig` (`GeminiSessionConfig`، اختیاری): کانفیگ سشن، شامل تنظیمات وقفه و کانتکست:
+  - `interrupts` (`object`، اختیاری): کانفیگ مدیریت وقفه.
+  - `interrupts.enabled` (`boolean`، اختیاری، پیش‌فرض `true`): مدیریت وقفه رو فعال می‌کنه.
+  - `interrupts.allowUserInterruption` (`boolean`، اختیاری، پیش‌فرض `true`): اجازه می‌ده کاربر پاسخ‌های مدل رو قطع کنه.
+  - `contextCompression` (`boolean`، اختیاری، پیش‌فرض `false`): فشرده‌سازی خودکار کانتکست رو فعال می‌کنه.
+- `inputAudioTranscription` (`GeminiAudioTranscriptionConfig`، اختیاری): تنظیمات رونویسی گفتار کاربر. `languageCodes` رو به‌عنوان هینت BCP-47 ست کن (مثلاً `['es-ES']`) تا گفته‌های کوتاه یا لهجه‌دار به زبان اشتباه رونویسی نشن. بدون هینت، سرور زبان رو خودکار تشخیص می‌ده. وقتی سشن وصل می‌شه اعمال می‌شه.
+  - `languageCodes` (`string[]`، اختیاری): کد زبان‌های BCP-47 حاضر توی صوت.
+- `outputAudioTranscription` (`GeminiAudioTranscriptionConfig`، اختیاری): تنظیمات رونویسی گفتار مدل. همون هینت‌های `languageCodes`ـه که `inputAudioTranscription` می‌گیره. وقتی سشن وصل می‌شه اعمال می‌شه.
+- `debug` (`boolean`، اختیاری، پیش‌فرض `false`): لاگ دیباگ رو برای عیب‌یابی فعال می‌کنه.
+
+### متد‌ها
+
+#### `connect()`
+
+یه اتصال به API Gemini Live برقرار می‌کنه. قبل از استفاده از متد‌های speak، listen یا send باید صدا زده بشه.
+
+- `requestContext` (`object`، اختیاری): کانتکست درخواست اختیاری برای اتصال.
+- `returns` (`Promise<void>`): Promise‌ای که وقتی اتصال برقرار شد resolve می‌شه.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `speak()`
+
+متن رو به گفتار تبدیل می‌کنه و می‌فرسته به مدل. می‌تونه رشته یا استریم خواندنی بگیره.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی برای تبدیل به گفتار.
+- `options` (`GeminiLiveVoiceOptions`، اختیاری): کانفیگ اختیاری گفتار:
+  - `speaker` (`GeminiVoiceName`، اختیاری، پیش‌فرض مقدار `speaker` سازنده): آی‌دی صدا برای همین درخواست گفتار.
+  - `languageCode` (`string`، اختیاری): کد زبان پاسخ.
+  - `responseModalities` (`('AUDIO' | 'TEXT')[]`، اختیاری، پیش‌فرض `['AUDIO', 'TEXT']`): مودالیته‌های پاسخی که از مدل می‌گیری.
+
+برمی‌گردونه: `Promise<void>` (پاسخ‌ها از طریق رویداد‌های `speaker` و `writing` منتشر می‌شن)
+
+#### `sendContext()`
+
+تاریخچه‌ی مکالمه رو بدون این‌که پاسخ مدل رو تریگر کنی، توی سشن زنده می‌فرسته. ازش استفاده کن تا نوبت‌های قبلی (مثلاً از حافظه‌ی Mastra) رو روی یه اتصال سرد سید کنی، پس مدل قبل از این‌که کاربر صحبت کنه کانتکست داره.
+
+```typescript
+await voice.sendContext([
+  { role: 'user', content: 'What is the weather?' },
+  { role: 'assistant', content: 'It is 72°F in San Francisco.' },
+])
+
+// Model stays silent until the user actually speaks.
+await voice.send(micStream)
+```
+
+- `turns` (`IncrementalTurn[]`، اجباری): نوبت‌های قبلی مکالمه برای سیدکردن توی سشن. هر نوبت یه `role` (`"user"` یا `"assistant"`) و یه رشته‌ی `content` داره. مدل‌های جدیدتر هر دو نقش رو پشتیبانی می‌کنن (مثل `gemini-2.5-flash-native-audio-preview-12-2025`). بعضی مدل‌های قدیمی‌تر فقط نوبت‌های نقش کاربر رو قبول می‌کنن.
+- `options` (`object`، اختیاری):
+  - `turnComplete` (`boolean`، اختیاری، پیش‌فرض `false`): نوبت رو کامل علامت می‌زنه و پاسخ مدل رو تریگر می‌کنه یا نه.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `listen()`
+
+ورودی صوتی رو برای تشخیص گفتار پردازش می‌کنه. یه استریم خواندنی از داده‌های صوتی می‌گیره و متن رونویسی‌شده رو برمی‌گردونه.
+
+- `audioStream` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+- `options` (`GeminiLiveVoiceOptions`، اختیاری): کانفیگ اختیاری شنیدن.
+
+برمی‌گردونه: `Promise<string>` — متن رونویسی‌شده.
+
+#### `send()`
+
+داده‌های صوتی رو در لحظه به سرویس جمینی استریم می‌کنه؛ برای سناریو‌های استریمینگ پیوسته‌ی صوت مثل ورودی زنده‌ی میکروفون.
+
+- `audioData` (`NodeJS.ReadableStream | Int16Array`، اجباری): استریم صوتی یا بافری که به سرویس فرستاده می‌شه.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `updateSessionConfig()`
+
+کانفیگ سشن رو در زمان اجرا آپدیت می‌کنه. می‌تونه تنظیمات صدا و انتخاب گوینده رو عوض کنه و کانفیگ‌های runtime دیگه‌ای رو هم تغییر بده.
+
+- `config` (`Partial<GeminiLiveVoiceConfig>`، اجباری): آپدیت‌های کانفیگ برای اعمال.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `addTools()`
+
+یه سری تول به نمونه‌ی صدا اضافه می‌کنه. تول‌ها اجازه می‌دن مدل توی مکالمه‌ها کار‌های اضافی انجام بده. وقتی `GeminiLiveVoice` رو به یه ایجنت اضافه کنی، هر تولی که برای ایجنت کانفیگ شده باشه به‌صورت خودکار برای اینترفیس صدا در دسترسه.
+
+- `tools` (`ToolsInput`، اجباری): کانفیگ تول‌هایی که اضافه می‌شن.
+
+برمی‌گردونه: `void`
+
+#### `addInstructions()`
+
+دستورالعمل‌های سیستمی مدل رو اضافه یا آپدیت می‌کنه.
+
+- `instructions` (`string`، اختیاری): دستورالعمل‌های سیستمی برای ست‌کردن.
+
+برمی‌گردونه: `void`
+
+#### `answer()`
+
+پاسخ مدل رو تریگر می‌کنه. این متد عمدتاً داخلی استفاده می‌شه، وقتی با یه ایجنت یکپارچه شده باشه.
+
+- `options` (`Record<string, unknown>`، اختیاری): پارامتر‌های اختیاری درخواست پاسخ.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `getSpeakers()`
+
+یه لیست از گوینده‌های صدای موجود برای Gemini Live API برمی‌گردونه.
+
+برمی‌گردونه: `Promise<Array<{ voiceId: string; description?: string }>>`
+
+#### `disconnect()`
+
+از سشن Gemini Live قطع می‌شه و ریسورس‌ها رو تمیز می‌کنه. متد asyncـه که تمیزکاری رو انجام می‌ده.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `close()`
+
+رپر هم‌زمان `disconnect()`ـه. `disconnect()` رو داخلی صدا می‌زنه بدون این‌که منتظرش بمونه.
+
+برمی‌گردونه: `void`
+
+#### `on()`
+
+یه لیسنر رویداد برای رویداد‌های صدا ثبت می‌کنه.
+
+- `event` (`string`، اختیاری): اسم رویدادی که روش گوش می‌دی.
+- `callback` (`Function`، اختیاری): تابعی که وقتی رویداد اتفاق افتاد صدا زده می‌شه.
+
+برمی‌گردونه: `void`
+
+#### `off()`
+
+یه لیسنر رویداد ثبت‌شده‌ی قبلی رو حذف می‌کنه.
+
+- `event` (`string`، اختیاری): اسم رویدادی که گوش‌دادن بهش متوقف می‌شه.
+- `callback` (`Function`، اختیاری): تابع مشخصی که حذف می‌شه.
+
+برمی‌گردونه: `void`
+
+### رویداد‌ها
+
+کلاس `GeminiLiveVoice` این رویداد‌ها رو منتشر می‌کنه:
+
+- `speaker` (`event`): وقتی داده‌ی صوتی از مدل رسید منتشر می‌شه. کال‌بک یه `NodeJS.ReadableStream` می‌گیره.
+- `speaking` (`event`): با متادیتای صوت منتشر می‌شه. کال‌بک `{ audioData?: Int16Array, sampleRate?: number }` می‌گیره.
+- `writing` (`event`): وقتی متن رونویسی‌شده موجوده منتشر می‌شه. کال‌بک `{ text: string, role: 'assistant' | 'user' }` می‌گیره. روی مدل‌های نیتیو-صوتی، رونویسی اسیستنت از کانال `output_audio_transcription` سرور میاد، نه از `modelTurn.parts.text`.
+- `thinking` (`event`): روی مدل‌های نیتیو-صوتی با متن چین‌فکر/استدلال مدل از `modelTurn.parts.text` منتشر می‌شه. کال‌بک `{ text: string }` می‌گیره. روی مدل‌های غیر نیتیو-صوتی فایر نمی‌شه؛ اونجا `modelTurn.parts.text` پاسخ گفته‌شده‌ست و به‌جاش به‌عنوان `writing` منتشر می‌شه.
+- `session` (`event`): روی تغییر وضعیت سشن منتشر می‌شه. کال‌بک `{ state: 'connecting' | 'connected' | 'disconnected' | 'disconnecting' | 'updated', config?: object }` می‌گیره.
+- `turnComplete` (`event`): وقتی یه نوبت مکالمه کامل شد منتشر می‌شه. کال‌بک `{ timestamp: number }` می‌گیره.
+- `toolCall` (`event`): وقتی مدل یه فراخوانی تول درخواست کرد منتشر می‌شه. کال‌بک `{ name: string, args: object, id: string }` می‌گیره.
+- `usage` (`event`): با اطلاعات مصرف توکن منتشر می‌شه. کال‌بک `{ inputTokens: number, outputTokens: number, totalTokens: number, modality: string }` می‌گیره.
+- `error` (`event`): وقتی خطایی رخ داد منتشر می‌شه. کال‌بک `{ message: string, code?: string, details?: unknown }` می‌گیره.
+- `interrupt` (`event`): روی بارج-این منتشر می‌شه؛ وقتی کاربر شروع می‌کنه روی یه پاسخ در حال پرواز مدل صحبت کنه. سرور هر صوت بیشتری برای نوبت جاری رو لغو می‌کنه. کال‌بک `{ type: 'user', timestamp: number }` می‌گیره.
+
+### رفتار نیتیو-صوتی
+
+مدل‌های نیتیو-صوتی Gemini Live (هر مدلی که آی‌دی‌ش `native-audio` رو داشته باشه، مثل `gemini-2.5-flash-native-audio-preview-12-2025`) خروجی متنی رو بین دو کانال تقسیم می‌کنن:
+
+- پاسخ گفته‌شده‌ی مدل به‌صورت صوت به‌علاوه‌ی یه رونویسی `output_audio_transcription` تحویل داده می‌شه و به‌عنوان `writing` با `role: 'assistant'` نشون داده می‌شه.
+- استدلال داخلی مدل به‌صورت `modelTurn.parts.text` تحویل داده می‌شه و به‌عنوان `thinking` نشون داده می‌شه.
+
+روی مدل‌های غیر نیتیو-صوتی کانال `output_audio_transcription` وجود نداره، پس `modelTurn.parts.text` خود پاسخ گفته‌شده‌ست و به‌عنوان `writing` منتشر می‌شه. رویداد `thinking` فایر نمی‌شه.
+
+رونویسی ورودی، رونویسی خروجی و تشخیص بارج-این (`realtime_input_config.activity_handling = 'START_OF_ACTIVITY_INTERRUPTS'`) به‌صورت خودکار توی پیلود ستاپ فعال می‌شن. نیازی به کانفیگ اضافی نداری.
+
+### مدل‌های موجود
+
+این مدل‌های Gemini Live موجودن:
+
+- `gemini-3.1-flash-live-preview` (پیش‌فرض)
+- `gemini-live-2.5-flash-preview-native-audio-09-2025`
+- `gemini-live-2.5-flash-native-audio`
+- `gemini-2.5-flash-native-audio-preview-12-2025`
+- `gemini-2.5-flash-native-audio-preview-09-2025`
+- `gemini-2.6.flash-preview-tts`
+
+این مدل منسوخه ولی هنوز قابل استفاده‌ست. به‌جاش از `gemini-live-2.5-flash-preview-native-audio-09-2025` استفاده کن:
+
+- `gemini-live-2.5-flash-preview-native-audio`
+
+این مدل‌ها برای سازگاری به عقب هنوز توسط تایپ قبول می‌شن، ولی گوگل خاموش‌شون کرده. سشن‌های جدید با اون‌ها فیل می‌شن:
+
+- `gemini-2.0-flash-exp`
+- `gemini-2.0-flash-exp-image-generation`
+- `gemini-2.0-flash-live-001`
+- `gemini-2.5-flash-exp-native-audio-thinking-dialog`
+- `gemini-live-2.5-flash-preview`
+
+### صدا‌های موجود
+
+این گزینه‌های صدا موجودن:
+
+- `Puck` (پیش‌فرض): محاوره‌ای، دوستانه
+- `Charon`: عمیق، مقتدر
+- `Kore`: خنثی، حرفه‌ای
+- `Fenrir`: گرم، صمیمی
+
+### قابلیت‌های پیشرفته
+
+#### مدیریت سشن
+
+Gemini Live API از سرگیری سشن (resumption) رو برای مدیریت قطع شبکه پشتیبانی می‌کنه:
+
+```typescript
+voice.on('sessionHandle', ({ handle, expiresAt }) => {
+  // Store session handle for resumption
+  saveSessionHandle(handle, expiresAt)
+})
+
+// Resume a previous session
+const voice = new GeminiLiveVoice({
+  sessionConfig: {
+    enableResumption: true,
+    maxDuration: '2h',
+  },
+})
+```
+
+#### صدازدن تول‌ها
+
+مدل رو فعال کن تا توی مکالمه‌ها تابع صدا بزنه:
+
+```typescript
+import { z } from 'zod'
+
+voice.addTools({
+  weather: {
+    description: 'Get weather information',
+    parameters: z.object({
+      location: z.string(),
+    }),
+    execute: async ({ location }) => {
+      const weather = await getWeather(location)
+      return weather
+    },
+  },
+})
+
+voice.on('toolCall', ({ name, args, id }) => {
+  console.log(`Tool called: ${name} with args:`, args)
+})
+```
+
+### نکته‌ها
+
+- Gemini Live API برای ارتباط بلادرنگ از WebSocket استفاده می‌کنه.
+- صوت برای ورودی به‌صورت PCM16 با نرخ ۱۶ کیلوهرتز و برای خروجی PCM16 با نرخ ۲۴ کیلوهرتز پردازش می‌شه.
+- نمونه‌ی صدا باید قبل از استفاده از متد‌های دیگه با `connect()` وصل شده باشه.
+- همیشه وقتی کارت تموم شد `close()` رو صدا بزن تا ریسورس‌ها تمیز بشن.
+- احراز هویت Vertex AI به مجوز‌های مناسب IAM نیاز داره (نقش `aiplatform.user`).
+- سرگیری سشن اجازه‌ی بازیابی از قطع شبکه رو می‌ده.
+- API تعاملات بلادرنگ با متن و صوت رو پشتیبانی می‌کنه.

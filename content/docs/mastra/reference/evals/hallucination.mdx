@@ -1,0 +1,186 @@
+---
+title: اسکورر توهم‌سازی — Hallucination scorer
+description: با createHallucinationScorer() می‌تونی ببینی خروجی LLM چقدر اطلاعات درست یا توهم‌ساخته تولید می‌کنه.
+---
+
+تابع `createHallucinationScorer()` ارزیابی می‌کنه که آیا LLM اطلاعات درست‌ـواقعی تولید می‌کنه یا نه؛ با مقایسه خروجی با کانتکست داده‌شده. این اسکورر توهم‌سازی رو با پیدا کردن تناقض‌های مستقیم بین کانتکست و خروجی می‌سنجه.
+
+## پارامتر‌ها
+
+`createHallucinationScorer()` یه آبجکت آپشن واحد می‌گیره:
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | پیکربندی مدل استفاده‌شده برای ارزیابی توهم‌سازی |
+| `options` | `Options` | نه | آپشن‌های پیکربندی |
+| `options.scale` | `number` | نه | بیشترین مقدار امتیاز. مقدار `0` به `1` برمی‌گرده. پیش‌فرض: `1` |
+| `options.context` | `string[]` | نه | رشته‌های کانتکست ایستا برای استفاده به‌عنوان حقیقت پایه در تشخیص توهم |
+| `options.getContext` | `(params: GetContextParams) => string[] \| Promise<string[]>` | نه | هوکی برای حل پویای کانتکست در زمان اجرا. از کانتکست ایستا اولویت داره. برای امتیازدهی زنده مفیده، وقتی کانتکست (مثل نتیجه ابزار‌ها) فقط موقع اجرای اسکورر در دسترسه |
+
+این تابع یه نمونه از کلاس `MastraScorer` برمی‌گردونه. متد `.run()` همون ورودی بقیه اسکورر‌ها رو قبول می‌کنه (مرجع [MastraScorer](/mastra/reference/evals/mastra-scorer) رو ببین)، ولی مقدار برگشتیش فیلد‌های مخصوص LLM داره که پایین اومده.
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | آیدی اجرا (اختیاری) |
+| `preprocessStepResult` | `object` | آبجکتی با ادعا‌های استخراج‌شده: `{ claims: string[] }` |
+| `preprocessPrompt` | `string` | پرامپت فرستاده‌شده به LLM برای گام preprocess (اختیاری) |
+| `analyzeStepResult` | `object` | آبجکتی با حکم‌ها: `{ verdicts: Array<{ statement: string, verdict: 'yes' \| 'no', reason: string }> }` |
+| `analyzePrompt` | `string` | پرامپت فرستاده‌شده به LLM برای گام analyze (اختیاری) |
+| `score` | `number` | امتیاز توهم‌سازی (از `0` تا `scale`، پیش‌فرض `0` تا `1`) |
+| `reason` | `string` | توضیح مفصل امتیاز و تناقض‌های شناسایی‌شده |
+| `generateReasonPrompt` | `string` | پرامپت فرستاده‌شده به LLM برای گام generateReason (اختیاری) |
+
+## جزئیات امتیازدهی
+
+### روند امتیازدهی
+
+1. استخراج ادعا‌ها از خروجی:
+   - جواب ایجنت رو به ادعا‌های واقعی می‌شکنه
+   - مقدار‌های عددی و تاریخ‌ها رو هم شامل می‌کنه
+2. چک کردن هر ادعا با کانتکست داده‌شده:
+   - ادعا رو با کانتکست مقایسه می‌کنه
+   - تعارض‌های مستقیم رو توهم‌سازی علامت می‌زنه
+   - ادعا‌های بدون پشتیبانی رو توهم‌سازی علامت می‌زنه
+   - دقت عددی رو ارزیابی می‌کنه
+   - کانتکست تقریب رو در نظر می‌گیره
+3. محاسبه امتیاز توهم‌سازی:
+   - جمله‌های توهم‌ساخته (تناقض‌ها و ادعا‌های بدون پشتیبانی) رو می‌شمره
+   - بر کل جمله‌ها تقسیم می‌کنه
+   - به بازه پیکربندی‌شده مقیاس می‌ده
+
+امتیاز نهایی: `min(1, hallucinated_statements / total_statements) * (scale || 1)`، گرد‌شده به دو رقم اعشار، وقتی `total_statements > 0` باشه؛ وگرنه `0`.
+
+### نکات مهم
+
+- ادعا‌هایی که توی کانتکست نیستن، توهم‌سازی حساب می‌شن
+- ادعا‌های ذهنی (`subjective`) توهم‌سازی‌ان مگر صریحاً پشتیبانی بشن
+- زبان حدسی (`"might"`، `"possibly"`) درباره فکت‌های *داخل* کانتکست مجازه
+- زبان حدسی درباره فکت‌های *خارج* کانتکست توهم‌سازی حساب می‌شه
+- خروجی‌های خالی توهم‌سازی صفر می‌گیرن
+- ارزیابی عددی این‌ها رو در نظر می‌گیره:
+  - دقت مناسب مقیاس
+  - تقریب‌های کانتکستی
+  - نشانه‌های صریح دقت
+
+### تفسیر امتیاز
+
+امتیاز توهم‌سازی بین `0` و `scale`ـه (با مقیاس پیش‌فرض `0` تا `1`). بازه‌های پایین با مقیاس پیش‌فرض فرض شدن:
+
+- **0.0:** هیچ توهم‌سازی‌ای نیست؛ همه ادعا‌ها با کانتکست می‌خونن.
+- **0.3 تا 0.4:** توهم‌سازی کم؛ چند تناقض.
+- **0.5 تا 0.6:** توهم‌سازی مخلوط؛ چند تناقض.
+- **0.7 تا 0.8:** توهم‌سازی بالا؛ تناقض‌های زیاد.
+- **0.9 تا 1.0:** توهم‌سازی کامل؛ بیشتر یا همه ادعا‌ها با کانتکست تناقض دارن.
+
+امتیاز نشون می‌ده توهم‌سازی چقدره — امتیاز کمتر یعنی هم‌خوانی واقعی بهتر با کانتکست داده‌شده.
+
+## مثال‌ها
+
+### کانتکست ایستا
+
+وقتی حقیقت پایه مشخص داری که باهاش مقایسه کنی، از کانتکست ایستا استفاده کن:
+
+```typescript title="src/example-static-context.ts"
+import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
+
+const scorer = createHallucinationScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: [
+      'The first iPhone was announced on January 9, 2007.',
+      'It was released on June 29, 2007.',
+      'Steve Jobs introduced it at Macworld.',
+    ],
+  },
+})
+```
+
+### کانتکست پویا با `getContext`
+
+برای سناریو‌های امتیازدهی زنده که کانتکست از نتیجه ابزار‌ها می‌آد، از `getContext` استفاده کن:
+
+```typescript title="src/example-dynamic-context.ts"
+import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
+import { extractToolResults } from '@mastra/evals/scorers/utils'
+
+const scorer = createHallucinationScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    getContext: ({ run, step }) => {
+      // Extract tool results as context
+      const toolResults = extractToolResults(run.output)
+      return toolResults.map(t => JSON.stringify({ tool: t.toolName, result: t.result }))
+    },
+  },
+})
+```
+
+### امتیازدهی زنده با ایجنت
+
+اسکورر رو به یه ایجنت وصل کن تا زنده ارزیابی کنه:
+
+```typescript title="src/example-live-scoring.ts"
+import { Agent } from '@mastra/core/agent'
+import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
+import { extractToolResults } from '@mastra/evals/scorers/utils'
+
+const hallucinationScorer = createHallucinationScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    getContext: ({ run }) => {
+      const toolResults = extractToolResults(run.output)
+      return toolResults.map(t => JSON.stringify({ tool: t.toolName, result: t.result }))
+    },
+  },
+})
+
+const agent = new Agent({
+  id: 'my-agent',
+  name: 'my-agent',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: 'You are a helpful assistant.',
+  evals: {
+    scorers: [hallucinationScorer],
+  },
+})
+```
+
+### ارزیابی بچ با `runEvals`
+
+```typescript title="src/example-batch-evals.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agent'
+
+const scorer = createHallucinationScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: ['Known fact 1', 'Known fact 2'],
+  },
+})
+
+const result = await runEvals({
+  data: [{ input: 'Tell me about topic A' }, { input: 'Tell me about topic B' }],
+  scorers: [scorer],
+  target: myAgent,
+  onItemComplete: ({ scorerResults }) => {
+    console.log({
+      score: scorerResults[scorer.id].score,
+      reason: scorerResults[scorer.id].reason,
+    })
+  },
+})
+
+console.log(result.scores)
+```
+
+برای جزئیات بیشتر درباره `runEvals`، مرجع [runEvals](/mastra/reference/evals/run-evals) رو ببین.
+
+برای اضافه کردن این اسکورر به یه ایجنت، راهنمای [مروری بر اسکورر‌ها](/mastra/evals#adding-scorers-to-agents) رو ببین.
+
+## مرتبط
+
+- [اسکورر Faithfulness](/mastra/reference/evals/faithfulness)
+- [اسکورر Answer Relevancy](/mastra/reference/evals/answer-relevancy)

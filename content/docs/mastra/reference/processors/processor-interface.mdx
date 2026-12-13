@@ -1,0 +1,1139 @@
+---
+title: اینترفیس پروسسور — Processor interface
+description: قرارداد همهٔ پروسسور‌های Mastra را یاد بگیر و ببین هر متد کجای پایپلاین اجرای ایجنت صدا زده می‌شه.
+---
+
+اینترفیس `Processor` قرارداد همهٔ پروسسور‌های Mastra هست. تو می‌تونی یک یا چند متد ازش رو پیاده کنی تا مرحله‌های مختلف پایپلاین اجرای ایجنت رو هندل کنی.
+
+## متد‌های پروسسور کِی اجرا می‌شن
+
+برای مرور مفهومی آماده‌سازی، حلقهٔ ایجنت، اجرای تول و نهایی‌سازی، [راهنمای چرخهٔ حیات ایجنت](/mastra/guides/agent-lifecycle) رو ببین.
+
+### زمان‌بندی کال‌بک‌ها
+
+| کال‌بک یا عملیات | تناوب | جایگاه و دیده‌شدن |
+| --- | --- | --- |
+| `processInput` | یک بار برای هر درخواست اولیه | موقع آماده‌سازی ورودی، قبل از حلقه. اگه از اسنپ‌شات پایدار resume کنی، ممکنه رد بشه. |
+| `processInputStep` | یک بار برای هر استپ مدل | قبل از درخواست پرووایدر. پیام‌ها و نتایج تول جمع‌شده تا اون لحظه رو می‌بینه. |
+| `processLLMRequest` | یک بار برای هر کال پرووایدر | آخرین مرحلهٔ پروسسور برای بازنویسی پرامپت روبه‌روی پرووایدر. تغییراش به لیست پیام‌ها برگردونده نمی‌شه. |
+| `processOutputStream` | برای هر چانک استریم | وقتی خروجی مدل داره می‌رسه اجرا می‌شه. چانک‌های دیتا وقتی میان که پروسسور opt-in کرده باشه. وقتی `processLLMRequest` پاسخ کش‌شده برگردونه، رد می‌شه. |
+| `processLLMResponse` | یک بار برای هر استریم کامل پرووایدر | پاسخ کامل استپ فعلی مدل رو می‌گیره. وقتی `processLLMRequest` پاسخ کش‌شده برگردونه، رد می‌شه. |
+| `processOutputStep` | یک بار برای هر استپ مدل | بعد از پاسخ مدل و قبل از تول‌های لوکال اجرا می‌شه. |
+| تول [`onInputStart`](/mastra/reference/tools/create-tool#oninputstart) | وقتی ورودی استریم‌شدهٔ تول شروع می‌شه | قبل از کامل‌شدن آرگومان‌های تول اجرا می‌شه. |
+| تول [`onInputDelta`](/mastra/reference/tools/create-tool#oninputdelta) | برای هر چانک ورودی استریم‌شدهٔ تول | آرگومان‌های افزایشی تول رو مشاهده می‌کنه. |
+| تول [`onInputAvailable`](/mastra/reference/tools/create-tool#oninputavailable) | یک بار وقتی ورودی تول کامل می‌شه | بعد از پارس و ولیدیشن آرگومان‌ها، قبل از اجرا اجرا می‌شه. |
+| اجرای تول | یک بار برای هر کال تول لوکال | [`RequestContext`](/mastra/server/request-context) زنده رو می‌گیره. تأیید یا تعلیق می‌تونه اجرا رو عقب بندازه. |
+| تول [`onOutput`](/mastra/reference/tools/create-tool#onoutput) | یک بار بعد از اجرای موفق لوکال | خروجی تول رو می‌گیره. |
+| `processToolResult` | برای هر نتیجهٔ لوکال/کلاینت، یا وقتی نتیجهٔ پرووایدرِ عقب‌افتاده می‌رسه | می‌تونه قبل از ورود نتیجهٔ خام تول به لیست پیام‌ها، بازرسی، ردکت یا abort کنه. |
+| `processAPIError` | روی خطا‌های واجدشرایط API پرووایدر | می‌تونه وضعیت درخواست رو آپدیت کنه و تلاش پرووایدر دیگری بخواد. |
+| [`onIterationComplete`](/mastra/reference/agents/generate#parameters) | یک بار بعد از هر دور کامل حلقه | نتیجهٔ دور رو مشاهده می‌کنه و می‌تونه روی ادامه‌دادن اجرا اثر بذاره. |
+| `processOutputResult` | یک بار موقع فاینالایز | نتیجهٔ کامل ایجنت رو قبل از برگردونده‌شدن پس‌پردازش می‌کنه. |
+
+## تعریف اینترفیس
+
+```typescript
+interface Processor<TId extends string = string, TTripwireMetadata = unknown> {
+  readonly id: TId
+  readonly name?: string
+  readonly description?: string
+  /** Index of this processor in the workflow (set at runtime when combining processors). */
+  processorIndex?: number
+  /** When true, processOutputStream also receives `data-*` chunks. Default: false. */
+  processDataParts?: boolean
+
+  /** Span type to trace this processor as. Defaults to `PROCESSOR_RUN`. */
+  readonly spanType?: ProcessorSpanType
+  /** Span name, or a function returning one per pipeline phase. */
+  readonly spanName?: string | ((phase: ProcessorSpanPhase) => string)
+  /** Attributes set when the span is created, or a function returning them per phase. */
+  readonly spanAttributes?:
+    | Partial<SpanTypeMap[ProcessorSpanType]>
+    | ((phase: ProcessorSpanPhase) => Partial<SpanTypeMap[ProcessorSpanType]>)
+
+  /** Callback invoked when this processor detects a violation, regardless of strategy. */
+  onViolation?: (violation: ProcessorViolation) => void | Promise<void>
+
+  processInput?(
+    args: ProcessInputArgs<TTripwireMetadata>,
+  ): Promise<ProcessInputResult> | ProcessInputResult
+
+  processInputStep?(
+    args: ProcessInputStepArgs<TTripwireMetadata>,
+  ):
+    | Promise<ProcessInputStepResult | MessageList | MastraDBMessage[] | undefined | void>
+    | ProcessInputStepResult
+    | MessageList
+    | MastraDBMessage[]
+    | void
+    | undefined
+
+  /** State lane id for `computeStateSignal`. Defaults to the processor id. */
+  stateId?: string
+
+  computeStateSignal?(
+    args: ComputeStateSignalArgs<TTripwireMetadata>,
+  ): Promise<ComputeStateSignalResult> | ComputeStateSignalResult
+
+  processLLMRequest?(
+    args: ProcessLLMRequestArgs<TTripwireMetadata>,
+  ): Promise<ProcessLLMRequestResult> | ProcessLLMRequestResult
+
+  processLLMResponse?(
+    args: ProcessLLMResponseArgs<TTripwireMetadata>,
+  ): Promise<ProcessLLMResponseResult> | ProcessLLMResponseResult
+
+  processAPIError?(
+    args: ProcessAPIErrorArgs<TTripwireMetadata>,
+  ): Promise<ProcessAPIErrorResult | void> | ProcessAPIErrorResult | void
+
+  processOutputStream?(
+    args: ProcessOutputStreamArgs<TTripwireMetadata>,
+  ): Promise<ChunkType | null | undefined>
+
+  processOutputStep?(args: ProcessOutputStepArgs<TTripwireMetadata>): ProcessorMessageResult
+
+  processToolResult?(
+    args: ProcessToolResultArgs<TTripwireMetadata>,
+  ):
+    | Promise<MessageList | MastraDBMessage[] | undefined | void>
+    | MessageList
+    | MastraDBMessage[]
+    | undefined
+    | void
+
+  processOutputResult?(args: ProcessOutputResultArgs<TTripwireMetadata>): ProcessorMessageResult
+}
+```
+
+## پراپرتی‌ها
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتای پروسسور. برای تریسینگ و دیباگ استفاده می‌شه. | الزامی |
+| `name` | `string` | اسم نمایشی اختیاری. اگه نباشه، به `id` برمی‌گرده. | اختیاری |
+| `description` | `string` | توضیح خوانا برای انسان که تو تریسینگ و Studio دیده می‌شه. | اختیاری |
+| `processorIndex` | `number` | جایگاه پروسسور تو لیست ترکیب‌شده. موقعی که پروسسور‌ها با مموری، ورک‌اسپیس و override‌های هرکال مرج می‌شن، ران‌تایم ست می‌کنه. خودت ست نکن. | اختیاری |
+| `processDataParts` | `boolean` | وقتی `true` باشه، `processOutputStream` چانک‌های `data-*` ابزار‌ها از طریق `writer.custom()` رو هم می‌گیره. پیش‌فرض: `false`. | اختیاری |
+| `spanType` | `ProcessorSpanType` | تایپ اسپن برای تریس پروسسور، به‌جای پیش‌فرض `PROCESSOR_RUN`. وقتی پروسسور مال ساب‌سیستمی هست که کاربر مستقیم کانفیگ کرده، استفاده کن تا تریس اسم اون ساب‌سیستم رو بذاره، نه یه فاز پایپلاین رو. به تایپ‌هایی محدوده که اتریبیوت‌هاشون `ProcessorPipelineAttributes` رو extend می‌کنن، تا ران‌تایم همیشه بتونه جایگاه پروسسور و جهش‌های لیست پیام رو روی اسپن ثبت کنه. | اختیاری |
+| `spanName` | `string \| ((phase: ProcessorSpanPhase) => string)` | اسم اسپن، به‌جای پیش‌فرض `<phase> processor: <id>`. تابع بده تا هر فاز رو جدا نام‌گذاری کنی؛ پروسسوری که تو چند فاز اجرا می‌شه معمولاً به این نیاز داره. | اختیاری |
+| `spanAttributes` | `Partial<SpanTypeMap[ProcessorSpanType]> \| ((phase: ProcessorSpanPhase) => Partial<SpanTypeMap[ProcessorSpanType]>)` | اتریبیوت‌هایی که موقع ساخت اسپن ست می‌شن. وقتی تایپ اسپن اعلام‌شده اتریبیوت‌های اجباری خودش رو داره لازم می‌شه، مثل `WORKSPACE_ACTION.category`. جفت‌شدن با `spanType` با تایپ‌سیستم enforce نمی‌شه. | اختیاری |
+| `onViolation` | `(violation: ProcessorViolation) => void \| Promise<void>` | کال‌بک اختیاری وقتی violation پیدا می‌شه، بدون توجه به استراتژی (block یا warn). برای ساید‌افکت‌هایی مثل هشدار، لاگ به سیستم خارجی یا ایمیل به کاربر استفاده کن. خطا‌های این کال‌بک بی‌صدا گرفته می‌شن تا منطق پروسسور رو مختل نکنن. آبجکت violation شامل `processorId`، `message` و یه فیلد جزئیات مخصوص پروسسور هست. | اختیاری |
+
+## تریسینگ
+
+هر پروسسور یه اسپن می‌گیره با اسمی بر اساس فاز پایپلاینی که توش اجرا شده، مثل `input step processor: my-processor`. این اسم نشون می‌ده Mastra پروسسور رو چطور اجرا کرده، نه این‌که چی کار می‌کنه؛ برای پروسسوری که کاربر به‌عنوان پروسسور کانفیگ نکرده، کمک‌کننده نیست. بیلت‌این‌های خود Mastra به‌جاش ساب‌سیستمشون رو اعلام می‌کنن: اسکیل‌های ورک‌اسپیس به‌صورت `skill:inject` تریس می‌شن، هیستوری پیام به‌صورت `memory: recall` و `memory: save`.
+
+`spanType` رو تو پروسسور خودت اعلام کن تا همین کار رو بکنی. پروسسوری که تو چند فاز اجرا می‌شه معمولاً تو هر فاز کار متفاوتی می‌کنه، پس `spanName` و `spanAttributes` هم یه تابع از فاز قبول می‌کنن:
+
+```typescript title="src/mastra/processors/session-cache.ts"
+import { SpanType } from '@mastra/core/observability'
+import type { Processor, ProcessorSpanPhase } from '@mastra/core/processors'
+
+const OPERATION: Partial<Record<ProcessorSpanPhase, 'recall' | 'save'>> = {
+  inputStep: 'recall',
+  output: 'save',
+}
+
+export class SessionCacheProcessor implements Processor<'session-cache'> {
+  readonly id = 'session-cache' as const
+
+  readonly spanType = SpanType.MEMORY_OPERATION
+  readonly spanName = (phase: ProcessorSpanPhase) => `memory: ${OPERATION[phase] ?? 'recall'}`
+  readonly spanAttributes = (phase: ProcessorSpanPhase) => ({
+    operationType: OPERATION[phase] ?? 'recall',
+  })
+}
+```
+
+تایپ اسپن اعلام‌شده، `PROCESSOR_RUN` رو جایگزین می‌کنه، ولی اسپن entity type و اتریبیوت‌های خود ران‌تایم رو نگه می‌داره؛ پس هنوز ثبت می‌کنه پروسسور تو کدوم فاز اجرا شده، جایگاهش تو زنجیره چی بوده و چه تغییراتی تو لیست پیام داده. پروسسور‌هایی که چیزی اعلام نمی‌کنن، دست‌نخورده می‌مونن.
+
+برای ثبت مقدار‌هایی که فقط موقع ران‌تایم معلومن، اسپن خود پروسسور رو از داخل یه متد آپدیت کن:
+
+```typescript oxfmt:false
+async processInputStep({ messageList, tracingContext }: ProcessInputStepArgs) {
+  tracingContext?.currentSpan?.update({ attributes: { messageCount: messageList.get.all.db().length } });
+  return { messageList };
+}
+```
+
+## آرگومان‌های پیام
+
+بیشتر متد‌های پروسسور هم `messages` می‌گیرن هم `messageList`. هر دو به یه مکالمهٔ زیربنایی اشاره می‌کنن، ولی جور دیگه‌ای نشونش می‌دن.
+
+### `messages` در برابر `messageList`
+
+- `messages`: آرایه‌ای scope‌شده بر اساس مرحله از آبجکت‌های `MastraDBMessage`. برای پردازش ورودی، `processInput` و `processInputStep` پیام‌های سیستمی رو حذف می‌کنن. برای پردازش خروجی، `processOutputResult` و `processOutputStep` آخرین پاسخ LLM رو شامل می‌شن. آرایه پشتش به `messageList` وصله، پس ویرایش‌های in-place روی `content.parts` یه پیام، برای پروسسور‌های بعدی و ذخیره‌سازی دیده می‌مونه.
+- `messageList`: اینستنس زندهٔ `MessageList` که ران رو پشتیبانی می‌کنه. ویو‌های فیلترشده (ورودی، پاسخ، به‌یادمونده، همه)، فرمت‌های خروجی چندگانه (db، ui، core) و متد‌های جهش مکالمه رو expose می‌کنه.
+
+وقتی فقط می‌خوای پیام‌های مرحلهٔ فعلی رو بخونی، روشون map بزنی یا ویرایش‌های کوچیک روی فیلد‌هاشون بدی، `messages` رو استفاده کن. وقتی نیاز داری از این‌ها استفاده کن که `messageList` رو بگیری:
+
+- پیام‌ها رو از یه مرحلهٔ دیگه بخونی، مثلاً پیام‌های ورودی رو موقع پردازش خروجی.
+- پیام‌های کامل اضافه، حذف یا جایگزین کنی.
+- به فرمت دیگه‌ای مثل پیام‌های UI یا core برای API شخص ثالث تبدیل کنی.
+
+`messages` همیشه از `messageList` مشتق می‌شه، پس جهش `messageList` راه استاندارد اضافه، حذف یا جابه‌جا کردن پیامه. برای ویرایش in-place محتوای یه پیام (مثلاً بازنویسی `content.parts`)، جهش مستقیم `messages` معادله. اگه آرایهٔ جدیدی از `messages` برگردونی، Mastra اون رو در برابر `messageList` برای مرحلهٔ فعلی ریکونسیل می‌کنه.
+
+### ماندگاری (Persistence)
+
+وقتی مموری فعاله، فقط چیزی که بعد از تموم‌شدن همهٔ پروسسور‌ها تو `messageList` می‌مونه، تو استوریج ذخیره می‌شه. هر دو سبک برگردوندن برای ماندگاری معادلن:
+
+- وقتی `messageList` رو مستقیم جهش می‌دی (یا همون اینستنس `MessageList` رو برمی‌گردونی)، جهش‌های ثبت‌شده in-place اعمال می‌شن. مکالمهٔ ذخیره‌شده تغییرتو نشون می‌ده.
+- وقتی `MastraDBMessage[]` یا `{ messages, systemMessages }` برمی‌گردونی، Mastra آرایهٔ برگشتی رو در برابر `messageList` برای مرحلهٔ فعلی ریکونسیل می‌کنه؛ پیام‌های گم‌شده رو حذف و پیام‌های سیستمی رو جایگزین می‌کنه.
+
+برگردوندن یه اینستنس متفاوت `MessageList` خطاست. همیشه اینستنسی رو جهش بده که به پروسسور تو داده شده.
+
+### خواندن متن از یه پیام
+
+`MastraDBMessage.content` یه آبجکت ساخت‌یافته‌ست. استرینگ پشتیبانی نمی‌شه. راه استاندارد خواندن متن کاربر یا اسیستنت، `content.parts` هست:
+
+```typescript
+import type { MastraDBMessage } from '@mastra/core/memory'
+
+function getText(message: MastraDBMessage): string {
+  let text = ''
+
+  if (message.content.parts) {
+    for (const part of message.content.parts) {
+      if (part.type === 'text' && typeof part.text === 'string') {
+        text += part.text
+      }
+    }
+  }
+
+  // Fallback for legacy messages that only have the flattened `content` string
+  if (!text && typeof message.content.content === 'string') {
+    text = message.content.content
+  }
+
+  return text
+}
+```
+
+نکته‌های کلیدی:
+
+- `message.content.parts` منبع اصلیه. یه پیام می‌تونه چند part داشته باشه. part‌های غیرمتنی شامل کال‌های تول و نتایج تول، به‌علاوهٔ part‌های فایل‌ان. قبل از خواندن `part.text` بر اساس `part.type === 'text'` فیلتر کن.
+- `message.content.content` یه استرینگ تخت‌شده‌ست که برای سازگاری عقب‌رو نگه داشته شده. فقط وقتی `parts` خالی یا غایبه، به‌عنوان فال‌بک استفاده کن.
+- خود `message.content` روی `MastraDBMessage` هیچ‌وقت استرینگ ساده نیست. شکل‌های لگسی `CoreMessage` ممکنه استرینگ باشن، ولی پروسسور‌ها همیشه `MastraDBMessage` می‌گیرن.
+
+## متد‌ها
+
+### `processInput`
+
+پیام‌های ورودی رو قبل از فرستاده‌شدن به LLM پردازش می‌کنه. یک بار، اول اجرای ایجنت اجرا می‌شه.
+
+```typescript oxfmt:false
+processInput?(args: ProcessInputArgs): Promise<ProcessInputResult> | ProcessInputResult;
+```
+
+#### `ProcessInputArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `messages` | `MastraDBMessage[]` | پیام‌های کاربر و اسیستنت برای پردازش (پیام‌های سیستمی رو حذف می‌کنه). | الزامی |
+| `systemMessages` | `CoreMessage[]` | همهٔ پیام‌های سیستمی (دستور‌های ایجنت، کانتکست مموری، داده‌شده توسط کاربر). می‌تونی تغییرشون بدی و برگردونی. | الزامی |
+| `messageList` | `MessageList` | اینستنس کامل `MessageList` برای مدیریت پیشرفتهٔ پیام‌ها. | الزامی |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort پردازش. خطای TripWire پرت می‌کنه که اجرا رو متوقف می‌کنه. `retry: true` بده تا LLM استپ رو با فیدبک دوباره تلاش کنه. | الزامی |
+| `retryCount` | `number` | تعداد دفعاتی که پروسسور‌ها برای این جنریشن retry تریگر کردن. برای محدود کردن تلاش‌های retry استفاده کن. همیشه توسط Mastra داده می‌شه؛ از ۰ شروع می‌شه. | الزامی |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا مثل `threadId` و `resourceId`. | اختیاری |
+
+#### `ProcessInputResult`
+
+متد می‌تونه یکی از سه تایپ رو برگردونه:
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `MastraDBMessage[]` | `array` | آرایهٔ پیام‌های تبدیل‌شده. پیام‌های سیستمی بدون تغییر می‌مونن. | — |
+| `MessageList` | `MessageList` | همون اینستنس `messageList` داده‌شده. نشون می‌ده مستقیم جهشش دادی. | — |
+| `{ messages, systemMessages }` | `object` | آبجکت با پیام‌های تبدیل‌شده و پیام‌های سیستمی تغییرکرده. | — |
+
+### `processInputStep`
+
+پیام‌های ورودی رو تو هر استپ حلقهٔ ایجنتیک، قبل از فرستاده‌شدن به LLM پردازش می‌کنه. برخلاف `processInput` که یک بار اول اجرا می‌شه، این تو هر استپ اجرا می‌شه، شامل ادامه‌های کال تول.
+
+```typescript oxfmt:false
+processInputStep?<TTripwireMetadata = unknown>(
+  args: ProcessInputStepArgs<TTripwireMetadata>,
+):
+  | Promise<ProcessInputStepResult | MessageList | MastraDBMessage[] | void | undefined>
+  | ProcessInputStepResult
+  | MessageList
+  | MastraDBMessage[]
+  | void
+  | undefined;
+```
+
+#### ترتیب اجرا تو حلقهٔ ایجنتیک
+
+1. `processInput` (یک بار اول کار)
+2. `processInputStep` از `inputProcessors` (تو هر استپ، قبل از کال LLM)
+3. کال‌بک `prepareStep` (به‌عنوان بخشی از پایپلاین `processInputStep`، بعد از `inputProcessors` اجرا می‌شه)
+4. `computeStateSignal` از `inputProcessors` (بعد از `processInputStep`، قبل از درخواست LLM)
+5. `processLLMRequest` از `inputProcessors` (بعد از تبدیل پرامپت، قبل از کال پرووایدر)
+6. اجرای LLM
+7. `processOutputStream` از `outputProcessors` (روی هر چانک استریم)
+8. `processLLMResponse` از `inputProcessors` (بعد از کامل‌شدن استریم؛ جفت `processLLMRequest` هست)
+9. `processOutputStep` از `outputProcessors` (بعد از پاسخ LLM، قبل از اجرای تول)
+10. اجرای تول (اگه لازم باشه)
+11. اگه تول صدا زده شده، از استپ ۲ تکرار کن.
+
+#### `ProcessInputStepArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `messages` | `MastraDBMessage[]` | همهٔ پیام‌ها شامل کال‌ها و نتایج تول استپ‌های قبلی (اسنپ‌شات فقط‌خواندنی). | الزامی |
+| `messageList` | `MessageList` | اینستنس `MessageList` برای مدیریت پیام‌ها. می‌تونی مستقیم جهشش بدی یا تو نتیجه برگردونی. | الزامی |
+| `runId` | `string` | شناسهٔ ران فعال ایجنت. | اختیاری |
+| `stepNumber` | `number` | شمارهٔ استپ فعلی (۰-ایندکس). استپ ۰، کال اولیهٔ LLM هست. | الزامی |
+| `steps` | `StepResult[]` | نتایج استپ‌های قبلی، شامل text، toolCalls و toolResults. | الزامی |
+| `systemMessages` | `CoreMessage[]` | همهٔ پیام‌های سیستمی (اسنپ‌شات فقط‌خواندنی). برای جایگزینی تو نتیجه برگردون. | الزامی |
+| `model` | `MastraLanguageModel` | مدل فعلی در حال استفاده (V2، V3 یا V4). برای سوییچ، مدل متفاوتی تو نتیجه برگردون. | الزامی |
+| `toolChoice` | `ToolChoice` | تنظیم فعلی انتخاب تول (`'auto'`، `'none'`، `'required'` یا تول مشخص). | اختیاری |
+| `activeTools` | `string[]` | اسم تول‌های فعال فعلی. آرایهٔ فیلترشده برگردون تا تول‌ها رو محدود کنی. | اختیاری |
+| `tools` | `ToolSet` | تول‌های فعلی در دسترس برای این استپ. برای اضافه/جایگزینی تول‌ها تو نتیجه برگردون. | اختیاری |
+| `providerOptions` | `SharedProviderOptions` | آپشن‌های مخصوص پرووایدر (مثلاً Anthropic `cacheControl`، OpenAI `reasoningEffort`). | اختیاری |
+| `modelSettings` | `CallSettings` | تنظیمات مدل مثل temperature، maxTokens، topP. | اختیاری |
+| `structuredOutput` | `StructuredOutputOptions` | کانفیگ خروجی ساخت‌یافته (schema، حالت خروجی). برای تغییر تو نتیجه برگردون. | اختیاری |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort پردازش. خطای TripWire پرت می‌کنه که اجرا رو متوقف می‌کنه. `retry: true` بده تا LLM استپ رو با فیدبک دوباره تلاش کنه. | الزامی |
+| `retryCount` | `number` | شمارش فعلی تلاش retry از `ProcessorContext`. از `0` شروع می‌شه؛ برای محدودکردن retry‌های تریگرشده توسط پروسسور استفاده کن. | الزامی |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا. | اختیاری |
+
+#### `ProcessInputStepResult`
+
+`processInputStep` می‌تونه چند شکل برگردونه:
+
+- **آبجکت `ProcessInputStepResult`**: هر ترکیب از پراپرتی‌های زیر رو برای این استپ override کن (بعد توضیح داده می‌شن).
+- **`MessageList`**: همون اینستنس `messageList` رو برگردون تا نشون بدی پیام‌ها رو in-place جهش دادی.
+- **`MastraDBMessage[]`**: آرایهٔ پیام‌های تبدیل‌شده برگردون. پیام‌های استپ رو جایگزین می‌کنه.
+- **`void` یا `undefined`**: چیزی برنگردون تا استپ بدون تغییر بمونه.
+
+فرم آبجکتی می‌تونه هر ترکیبی از این پراپرتی‌ها رو برگردونه:
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `model` | `LanguageModelV2 \| ModelRouterModelId \| OpenAICompatibleConfig \| MastraLanguageModel` | مدل این استپ رو عوض کن. می‌تونه اینستنس مدل، آی‌دی روتر مثل `'openai/gpt-5.5'` یا کانفیگ OpenAI-compatible باشه. | اختیاری |
+| `toolChoice` | `ToolChoice` | رفتار انتخاب تول برای این استپ رو عوض کن. | اختیاری |
+| `activeTools` | `string[]` | این‌که کدوم تول‌ها برای این استپ در دسترسن رو فیلتر کن. | اختیاری |
+| `tools` | `ToolSet` | تول‌های این استپ رو جایگزین یا تغییر بده. برای مرج از spread استفاده کن: `{ tools: { ...tools, newTool } }`. | اختیاری |
+| `messages` | `MastraDBMessage[]` | همهٔ پیام‌ها رو جایگزین کن. با `messageList` نمی‌تونه استفاده بشه. | اختیاری |
+| `messageList` | `MessageList` | همون اینستنس `messageList` رو برگردون (نشون می‌ده جهشش دادی). با `messages` نمی‌تونه استفاده بشه. | اختیاری |
+| `systemMessages` | `CoreMessage[]` | همهٔ پیام‌های سیستمی رو فقط برای این استپ جایگزین کن. | اختیاری |
+| `providerOptions` | `SharedProviderOptions` | آپشن‌های مخصوص پرووایدر رو برای این استپ عوض کن. | اختیاری |
+| `modelSettings` | `CallSettings` | تنظیمات مدل رو برای این استپ عوض کن. | اختیاری |
+| `structuredOutput` | `StructuredOutputOptions` | کانفیگ خروجی ساخت‌یافته رو برای این استپ عوض کن. | اختیاری |
+
+#### زنجیره‌کردن پروسسور‌ها
+
+وقتی چند پروسسور `processInputStep` رو پیاده می‌کنن، به ترتیب اجرا می‌شن و تغییرات به هم زنجیره می‌شن:
+
+```text
+Processor 1: receives { model: 'gpt-5.4' } → returns { model: 'gpt-5.4-mini' }
+Processor 2: receives { model: 'gpt-5.4-mini' } → returns { toolChoice: 'none' }
+Final: model = 'gpt-5.4-mini', toolChoice = 'none'
+```
+
+#### جداسازی پیام‌های سیستمی
+
+پیام‌های سیستمی اول هر استپ **به مقدار‌های اصلی‌شون ریست** می‌شن. تغییراتی که تو `processInputStep` دادی فقط روی استپ فعلی اثر می‌ذاره، نه استپ‌های بعدی.
+
+#### موارد استفاده
+
+- سوییچ داینامیک مدل بر اساس شمارهٔ استپ یا کانتکست
+- غیرفعال‌کردن تول‌ها بعد از تعداد کانفیگ‌شده‌ای استپ
+- اضافه یا جایگزینی داینامیک تول‌ها بر اساس کانتکست مکالمه
+- تبدیل تایپ‌های part پیام بین پرووایدر‌ها (مثلاً `reasoning` ← `thinking` برای Anthropic)
+- تغییر پیام‌ها بر اساس شمارهٔ استپ یا کانتکست انباشته
+- اضافه‌کردن دستور‌های سیستمی مخصوص استپ
+- تنظیم آپشن‌های پرووایدر برای هر استپ (مثلاً cache control)
+- تغییر schema خروجی ساخت‌یافته بر اساس کانتکست استپ
+
+### `computeStateSignal`
+
+یه سیگنال وضعیت اسکوپ‌شده بر اساس ترد رو یک بار برای هر استپ ورودی مدل محاسبه می‌کنه؛ بعد از `processInputStep()` و قبل از نهایی‌شدن درخواست LLM. این متد به ایجنتی با مموری و `resourceId` و `threadId` فعال نیاز داره.
+
+```typescript oxfmt:false
+computeStateSignal?(
+  args: ComputeStateSignalArgs,
+): Promise<ProcessorStateSignal | undefined | void> | ProcessorStateSignal | undefined | void;
+```
+
+سیگنال وضعیت برگردون تا ذخیره بشه، یا وقتی چیزی عوض نشده `undefined` یا `void`. `id` برگشتی به‌صورت پیش‌فرض `stateId` پروسسور هست که خودش به‌صورت پیش‌فرض `id` پروسسوره. `mode` به‌صورت پیش‌فرض `snapshot` هست.
+
+#### `ComputeStateSignalArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `stepNumber` | `number` | شمارهٔ استپ فعلی (۰-ایندکس). | الزامی |
+| `steps` | `StepResult[]` | نتایج استپ‌های قبلی. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت مخصوص پروسسور که بین کال‌های متد داخل درخواست می‌مونه. | الزامی |
+| `resourceId` | `string` | آی‌دی ریسورس مموری برای ترد فعال. | الزامی |
+| `threadId` | `string` | آی‌دی ترد مموری که لین وضعیت رو اسکوپ می‌کنه. | الزامی |
+| `activeStateSignals` | `ProcessorActiveStateSignal[]` | سیگنال‌های وضعیت فعال برای این پروسسور و ترد که ران‌تایم فعلاً می‌شناسه. | الزامی |
+| `contextWindow` | `{ hasSnapshot: boolean }` | آیا پنجرهٔ پیام فعال، اسنپ‌شات برای این لین داره یا نه. | الزامی |
+| `lastSnapshot` | `ProcessorActiveStateSignal \| undefined` | آخرین اسنپ‌شات برای این لین که از هیستوری پیام رزالو شده وقتی لیست پیام فعلی نداره. | اختیاری |
+| `deltasSinceSnapshot` | `ProcessorActiveStateSignal[]` | سیگنال‌های دلتایی که بعد از آخرین اسنپ‌شات قبول شدن. | الزامی |
+| `tracking` | `ProcessorStateSignalTracking \| undefined` | آخرین متادیتای ترکینگ ذخیره‌شده برای این لین، شامل کلید کش فعلی، mode، نسخه و کپی‌های فعال. | اختیاری |
+| `sendStateSignal` | `(signal: AgentStateSignalInput) => Promise<CreatedAgentSignal \| ApplyStateSignalResult>` | سیگنال وضعیت دیگه‌ای از داخل متد اضافه می‌کنه. وقتی همون `cacheKey` و mode از قبل جاری باشن، نتیجهٔ skip برمی‌گردونه. | اختیاری |
+
+#### حذف تکراری (Deduplication)
+
+Mastra متادیتای ترکینگ رو زیر `metadata.mastra.stateSignals[stateId]` روی ترد ذخیره می‌کنه. وقتی یه سیگنال وضعیت برگشتی، همون `cacheKey` و mode وضعیت فعلی رو داشته باشه و یه کپی هنوز تو پنجرهٔ پیام فعال باشه، Mastra به‌جای ذخیرهٔ تکراری، ردش می‌کنه. اگه کپی منطبق، پنجرهٔ فعال رو ترک کرده باشه، Mastra دوباره ذخیرهش می‌کنه تا مدل همچنان وضعیت رو ببینه. سیگنال‌های وضعیت نمی‌تونن گذرا باشن، چون این ترکینگ از هیستوری ذخیره‌شده بازسازی می‌شه.
+
+#### موارد استفاده
+
+- همگام‌سازی وضعیت مرورگر، ادیتور یا واچر پس‌زمینه به یه لین که مدل می‌تونه ببینه
+- صدور یه اسنپ‌شات تازه بعد از این‌که پیام‌های وضعیت قدیمی‌تر کانتکست ویندو رو ترک کردن
+- نگه‌داشتن ورکینگ مموری یا وضعیت هدف بیرون از پرامپت سیستمی
+
+### `processLLMRequest`
+
+درخواست نهایی LLM رو بعد از این‌که Mastra، `MessageList` رو به `LanguageModelV2Prompt` تبدیل کرد و قبل از کال پرووایدر پردازش می‌کنه. از این متد برای بازنویسی‌های گذرا و مدل‌آگاه استفاده کن که فقط باید روی درخواست خروجی فعلی اثر بذارن.
+
+تغییرات پرامپت برگشتی فقط برای کال فعلی به مدل فوروارد می‌شن. به `MessageList`، مموری، هیستوری UI یا کال‌های بعدی پرووایدر برنمی‌گردن.
+
+```typescript oxfmt:false
+processLLMRequest?(
+  args: ProcessLLMRequestArgs,
+): Promise<ProcessLLMRequestResult> | ProcessLLMRequestResult;
+```
+
+#### `ProcessLLMRequestArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `prompt` | `LanguageModelV2Prompt` | پرامپت درخواستی LLM که برای این کال به پرووایدر فرستاده می‌شه. | الزامی |
+| `model` | `MastraLanguageModel` | مدل رزالوشده‌ای که پرامپت رو می‌گیره. برای اسکوپ‌کردن بازنویسی‌های مخصوص پرووایدر ازش استفاده کن. | الزامی |
+| `messageList` | `MessageList` | لیست پیامی که پرامپت ازش تبدیل شده، وقتی مسیر کال داشته باشه. برای منشأیی استفاده کن که پرامپت تبدیل‌شده دیگه نداره، مثل استمپ‌های پرووایدر هر ترن. | اختیاری |
+| `workspace` | `Workspace` | ورک‌اسپیس این استپ، همونی که تول‌های ایجنت استفاده می‌کنن. وقتی ایجنت ورک‌اسپیس نداره، undefined هست. | اختیاری |
+| `tools` | `Record<string, unknown>` | تول‌های این کال، بعد از هر تغییر `processInputStep` و `prepareStep`. وقتی خروجی ساخت‌یافتهٔ نیتیو زیر `toolChoice: 'none'` تول‌ها رو حذف می‌کنه، خالیه. | اختیاری |
+| `activeTools` | `string[]` | اسم تول‌هایی که این کال می‌فرسته، بعد از هر تغییر `processInputStep` و `prepareStep`. undefined یعنی کال همهٔ `tools` رو می‌فرسته. | اختیاری |
+| `providerOptions` | `SharedProviderOptions` | آپشن‌های پرووایدر این کال، بعد از هر تغییر `processInputStep` و `prepareStep`. | اختیاری |
+| `stepNumber` | `number` | شمارهٔ استپ فعلی (۰-ایندکس). استپ ۰، کال اولیهٔ LLM هست. | الزامی |
+| `steps` | `StepResult[]` | نتایج استپ‌های قبلی، شامل text، toolCalls و toolResults. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت مخصوص پروسسور که بین همهٔ کال‌های متد داخل این درخواست می‌مونه. | الزامی |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort پردازش. خطای TripWire پرت می‌کنه که اجرا رو متوقف می‌کنه و چانک `tripwire` صادر می‌کنه. | الزامی |
+| `retryCount` | `number` | شمارش فعلی تلاش retry از `ProcessorContext`. از `0` شروع می‌شه؛ برای محدودکردن retry‌های تریگرشده توسط پروسسور استفاده کن. | الزامی |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا. | اختیاری |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `writer` | `ProcessorStreamWriter` | استریم‌رایتر برای صدور چانک‌های دیتای سفارشی موقع استریم. `writer.custom()` رو صدا بزن تا چانک `data-*` صادر کنی. | اختیاری |
+| `abortSignal` | `AbortSignal` | سیگنال کنسل‌کردن عملیات. | اختیاری |
+
+#### مقدار برگشتی
+
+`processLLMRequest`، مقدار `ProcessLLMRequestResult` برمی‌گردونه که `{ prompt?: LanguageModelV2Prompt; response?: CachedLLMStepResponse } | undefined | void` هست.
+
+- `{ prompt }` برگردون تا پرامپت خروجی برای کال فعلی پرووایدر جایگزین بشه.
+- `{ response }` با چانک‌های کش‌شده برگردون تا کال مدل رد بشه و اون چانک‌ها صادر بشن.
+- `undefined` یا `void` برگردون تا پرامپت اصلی بدون تغییر فوروارد بشه.
+
+#### موارد استفاده
+
+- حذف یا تغییر شکل part‌های مخصوص پرووایدر قبل از کال مدل
+- نرمال‌کردن رول‌ها یا محتوا برای تطابق با نیازمندی‌های ورودی یه پرووایدر
+- تطبیق فرمت‌های نتیجهٔ تول موقع سوییچ پرووایدر وسط حلقه
+
+### `processLLMResponse`
+
+پاسخ LLM رو بعد از کامل‌شدن استپ (یا بعد از ری‌پلی پاسخ کش‌شده) و بعد از این‌که پروسسور‌های خروجی چانک‌های پاسخ رو جمع کردن، پردازش می‌کنه. این هوک جفت `processLLMRequest` هست: از `processLLMRequest` برای ذخیره‌کردن وضعیت (مثل کلید کش) قبل از کال پرووایدر استفاده کن و از `processLLMResponse` برای عمل روی پاسخ کامل (مثل نوشتنش تو کش).
+
+آبجکت `state` همون اینستنسی هست که برای همون استپ به `processLLMRequest` داده شده، پس پروسسور‌ها می‌تونن کار قبل و بعد کال رو همبسته کنن.
+
+```typescript oxfmt:false
+processLLMResponse?(
+  args: ProcessLLMResponseArgs,
+): Promise<ProcessLLMResponseResult> | ProcessLLMResponseResult;
+```
+
+#### `ProcessLLMResponseArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `chunks` | `CachedLLMStepChunk[]` | چانک‌هایی که کال LLM تولید کرده (یا از کش ری‌پلی شده) برای این استپ، تو فرم استریپ‌شده (`{ type, payload }`). | الزامی |
+| `model` | `MastraLanguageModel` | مدلی که پاسخ رو تولید کرده (یا می‌کرد). | الزامی |
+| `stepNumber` | `number` | شمارهٔ استپ فعلی (۰-ایندکس). | الزامی |
+| `steps` | `StepResult[]` | همهٔ استپ‌های کامل‌شده تا اینجا، شامل این استپ. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت مخصوص پروسسور که با `processLLMRequest` برای همون استپ اشتراکیه. برای ردکردن دیتا بین دو هوک ازش استفاده کن (مثل کلید کش). | الزامی |
+| `fromCache` | `boolean` | وقتی `true` باشه، پاسخ از کش از طریق برگردوندن `{ response }` توسط `processLLMRequest` ری‌پلی شده. پروسسور‌هایی که تو کش می‌نویسن، وقتی این `true` هست باید نوشتن رو رد کنن. | الزامی |
+| `warnings` | `LanguageModelV2CallWarning[]` | هشدار‌های گزارش‌شده توسط کال مدل زبانی (مثل تنظیمات پشتیبانی‌نشده). | اختیاری |
+| `request` | `unknown` | بدنهٔ درخواست پرووایدر، وقتی در دسترسه. برای تریسینگ مفیده. | اختیاری |
+| `rawResponse` | `unknown` | پاسخ خام پرووایدر، وقتی در دسترسه. برای تریسینگ مفیده. | اختیاری |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort پردازش. خطای TripWire پرت می‌کنه که اجرا رو متوقف می‌کنه. | الزامی |
+| `retryCount` | `number` | شمارش فعلی تلاش retry. از `0` شروع می‌شه؛ برای محدودکردن retry‌های تریگرشده توسط پروسسور استفاده کن. | الزامی |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا. | اختیاری |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `writer` | `ProcessorStreamWriter` | استریم‌رایتر برای صدور چانک‌های دیتای سفارشی. | اختیاری |
+| `abortSignal` | `AbortSignal` | سیگنال کنسل‌کردن عملیات. | اختیاری |
+
+#### مقدار برگشتی
+
+`processLLMResponse`، مقدار `ProcessLLMResponseResult` برمی‌گردونه که `undefined | void` هست. مقدار برگشتی برای توسعهٔ آینده رزرو شده.
+
+#### موارد استفاده
+
+- نوشتن پاسخ‌های LLM تو کش بعد از کال زنده (جفت‌شده با مشتق‌کردن کلید کش تو `processLLMRequest`)
+- لاگ یا ثبت پاسخ کامل برای آنالیتیکس
+- تریگر ساید‌افکت‌ها بر اساس پاسخ کامل
+
+### `processAPIError`
+
+خطا‌های ردشدن API مربوط به LLM رو قبل از این‌که به‌عنوان خطای نهایی سطح بشن، هندل می‌کنه. این وقتی اجرا می‌شه که کال API با خطای غیرقابل‌retry فیل بشه (مثل کد وضعیت ۴۰۰ یا ۴۲۲). برخلاف `processOutputStep` که بعد از پاسخ‌های موفق اجرا می‌شه، این وقتی اجرا می‌شه که API درخواست رو رد کنه.
+
+پروسسور‌هایی که `processAPIError` رو پیاده می‌کنن رو به آرایهٔ `errorProcessors` ایجنت اضافه کن.
+
+پروسسور‌ها می‌تونن خطا رو بازرسی کنن و درخواست رو تغییر بدن، مثلاً با اضافه‌کردن پیام به `messageList`. `{ retry: true }` برگردون تا با وضعیت تغییرکرده دوباره تلاش کنه.
+
+```typescript oxfmt:false
+processAPIError?(args: ProcessAPIErrorArgs): Promise<ProcessAPIErrorResult | void> | ProcessAPIErrorResult | void;
+```
+
+#### `ProcessAPIErrorArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `error` | `unknown` | خطایی که موقع کال API مربوط به LLM رخ داده. | الزامی |
+| `messages` | `MastraDBMessage[]` | همهٔ پیام‌ها موقع خطا. | الزامی |
+| `messageList` | `MessageList` | اینستنس `MessageList` برای مدیریت پیام‌ها. برای تغییر درخواست قبل از retry جهشش بده. | الزامی |
+| `stepNumber` | `number` | شمارهٔ استپ فعلی (۰-ایندکس). | الزامی |
+| `steps` | `StepResult[]` | همهٔ استپ‌های کامل‌شده تا اینجا. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت مخصوص پروسسور که بین همهٔ کال‌های متد داخل این درخواست می‌مونه. | الزامی |
+| `retryCount` | `number` | شمارش retry فعلی برای هندلر‌های خطا. برای محدودکردن تلاش‌های retry استفاده کن. | الزامی |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort پردازش. | الزامی |
+| `writer` | `ProcessorStreamWriter` | استریم‌رایتر برای صدور چانک‌های دیتای سفارشی موقع استریم. `writer.custom()` رو صدا بزن تا چانک `data-*` صادر کنی. | اختیاری |
+| `requestContext` | `RequestContext` | کانتکست درخواست که از کال ایجنت رد شده. | اختیاری |
+| `abortSignal` | `AbortSignal` | سیگنال کنسل‌کردن عملیات. | اختیاری |
+
+#### `ProcessAPIErrorResult`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `retry` | `boolean` | آیا بعد از اعمال تغییرات، کال LLM retry بشه یا نه. | الزامی |
+
+#### موارد استفاده
+
+- هندل ردشدن‌های مخصوص API با تغییر درخواست و retry
+- تبدیل خطا‌های غیرقابل‌retry به قابل‌retry با تغییرات درخواست
+- پیاده‌سازی استراتژی‌های ریکاوری خطای مخصوص مدل
+
+#### مثال: ریکاوری سفارشی خطا
+
+```typescript title="src/mastra/processors/error-recovery.ts"
+import { APICallError } from '@ai-sdk/provider'
+import type { Processor, ProcessAPIErrorArgs, ProcessAPIErrorResult } from '@mastra/core/processors'
+
+export class ErrorRecoveryProcessor implements Processor {
+  id = 'error-recovery'
+
+  processAPIError({
+    error,
+    messageList,
+    retryCount,
+  }: ProcessAPIErrorArgs): ProcessAPIErrorResult | void {
+    // Only retry once
+    if (retryCount > 0) return
+
+    // Check for a specific API error
+    if (APICallError.isInstance(error) && error.message.includes('context length exceeded')) {
+      // Trim older messages to fit within context
+      const messages = messageList.get.all.db()
+      if (messages.length > 4) {
+        messageList.removeByIds([messages[1]!.id, messages[2]!.id])
+        return { retry: true }
+      }
+    }
+  }
+}
+```
+
+### `processOutputStream`
+
+چانک‌های خروجی استریم‌شده رو با مدیریت وضعیت داخلی پردازش می‌کنه. به پروسسور‌ها اجازه می‌ده چانک‌ها رو انباشته کنن و بر اساس کانتکست بزرگ‌تر تصمیم بگیرن.
+
+```typescript oxfmt:false
+processOutputStream?(args: ProcessOutputStreamArgs): Promise<ChunkType | null | undefined>;
+```
+
+#### `ProcessOutputStreamArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `part` | `ChunkType` | چانک استریم فعلی در حال پردازش. | الزامی |
+| `streamParts` | `ChunkType[]` | همهٔ چانک‌هایی که تا اینجا تو استریم دیده شده. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت قابل‌جهش مخصوص پروسسور که بین هر چانک و هر کال متد داخل یه درخواست می‌مونه. برای هر کال جدید `generate` یا `stream` یه آبجکت وضعیت تازه ساخته می‌شه. | الزامی |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort استریم. خطای TripWire پرت می‌کنه که استریم رو تموم می‌کنه و چانک `tripwire` صادر می‌کنه. `retry: true` بده تا به‌جای تموم‌کردن، تلاش LLM دیگه‌ای بخوای. | الزامی |
+| `retryCount` | `number` | شمارش فعلی تلاش retry از `ProcessorContext`. از `0` شروع می‌شه؛ برای محدودکردن retry‌های تریگرشده توسط پروسسور استفاده کن. | الزامی |
+| `messageList` | `MessageList` | اینستنس `MessageList` برای دسترسی به هیستوری مکالمه. | اختیاری |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا. | اختیاری |
+| `writer` | `ProcessorStreamWriter` | استریم‌رایتر برای صدور چانک‌های دیتای سفارشی به کلاینت. `writer.custom()` رو صدا بزن تا چانک‌های تایپ `data-*` صادر کنی. موقع استریم در دسترسه. | اختیاری |
+
+#### مقدار برگشتی
+
+`processOutputStream` مقدار `Promise<ChunkType | null | undefined>` برمی‌گردونه.
+
+- `ChunkType` برگردون تا چانک صادر بشه. `part` اصلی رو برگردون تا بدون تغییر صادر بشه، یا `ChunkType` جدیدی برگردون تا چانک تغییرکرده صادر بشه.
+- `null` برگردون تا چانک حذف بشه. چیزی به پروسسور بعدی یا کلاینت فرستاده نمی‌شه.
+- `undefined` برگردون (شامل `undefined` ضمنی از `return;` یا متدی که از انتها میفته) تا چانک حذف بشه. `null` و `undefined` مثل هم رفتار می‌کنن.
+
+حذف یه چانک فقط روی همون یه چانک اثر می‌ذاره. استریم ادامه پیدا می‌کنه و چانک بعدی هنوز پردازش می‌شه. برای توقف کامل استریم، `abort()` رو صدا بزن.
+
+#### صدور چانک دوم
+
+`processOutputStream` یه چانک برمی‌گردونه، ولی پروسسور گاهی باید برای یه ورودی دو تا صادر کنه، مثل متنی که نگه داشته بود و بعد چانکی که آزادش کرده. چانک اول رو برگردون و دومی رو زیر `REPROCESS_PART_KEY` روی `state` بذار. Mastra چانک ذخیره‌شده رو درست بعد از چانک برگشتی صادر می‌کنه.
+
+چانک ذخیره‌شده دوباره از پروسسور‌های خروجی رد می‌شه، شامل همونی که ذخیرش کرده؛ پس اون پروسسور باید تو پاس دوم بدون تغییر ردش کنه:
+
+```typescript title="src/mastra/processors/sign-off.ts"
+import { REPROCESS_PART_KEY } from '@mastra/core/processors'
+import type { ChunkType } from '@mastra/core/stream'
+import type { ProcessOutputStreamArgs, Processor } from '@mastra/core/processors'
+
+export class SignOff implements Processor<'sign-off'> {
+  readonly id = 'sign-off'
+
+  async processOutputStream({ part, state }: ProcessOutputStreamArgs): Promise<ChunkType> {
+    if (part.type !== 'text-end' || state.signed) return part
+    state.signed = true
+    state[REPROCESS_PART_KEY] = part
+    return { ...part, type: 'text-delta', payload: { id: part.payload.id, text: '\n\nCheers!' } }
+  }
+}
+```
+
+### `processOutputResult`
+
+نتیجهٔ کامل خروجی رو بعد از تموم‌شدن استریم یا جنریشن پردازش می‌کنه.
+
+```typescript oxfmt:false
+processOutputResult?(args: ProcessOutputResultArgs): ProcessorMessageResult;
+```
+
+#### `ProcessOutputResultArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `messages` | `MastraDBMessage[]` | پیام‌های پاسخ تولیدشده. | الزامی |
+| `messageList` | `MessageList` | اینستنس `MessageList` برای مدیریت پیام‌ها. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت مخصوص پروسسور که بین همهٔ کال‌های متد داخل این درخواست می‌مونه. با `processOutputStream` و متد‌های دیگه اشتراکیه. | الزامی |
+| `result` | `OutputResult` | نتیجهٔ جنریشن رزالوشده شامل `text` (متن انباشته)، `usage` (مصرف توکن با inputTokens، outputTokens، totalTokens)، `finishReason` (علت تموم‌شدن جنریشن)، `steps` (همهٔ نتایج استپ LLM، هر کدوم با toolCalls، toolResults، reasoning، sources، files و …). `inputAccepted` دیپریکیته و دیگه ست نمی‌شه؛ برای تشخیص ران‌های فیل‌شده `finishReason === 'error'` رو چک کن. | الزامی |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort پردازش. خطای TripWire پرت می‌کنه که اجرا رو متوقف می‌کنه و چانک `tripwire` صادر می‌کنه. | الزامی |
+| `retryCount` | `number` | شمارش فعلی تلاش retry از `ProcessorContext`. از `0` شروع می‌شه؛ برای محدودکردن retry‌های تریگرشده توسط پروسسور استفاده کن. | الزامی |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا. | اختیاری |
+| `writer` | `ProcessorStreamWriter` | استریم‌رایتر برای صدور چانک‌های دیتای سفارشی به کلاینت. `writer.custom()` رو صدا بزن تا چانک‌های تایپ `data-*` صادر کنی. موقع استریم در دسترسه. | اختیاری |
+
+### `processOutputStep`
+
+خروجی رو بعد از هر پاسخ LLM تو حلقهٔ ایجنتیک، قبل از اجرای تول پردازش می‌کنه. برخلاف `processOutputResult` که یک بار آخر اجرا می‌شه، این تو هر استپ اجرا می‌شه. برای پیاده‌سازی گاردریل‌هایی که می‌تونن retry تریگر کنن، متد ایده‌آلی هست.
+
+```typescript oxfmt:false
+processOutputStep?(args: ProcessOutputStepArgs): ProcessorMessageResult;
+```
+
+#### `ProcessOutputStepArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `messages` | `MastraDBMessage[]` | همهٔ پیام‌ها شامل آخرین پاسخ LLM. | الزامی |
+| `messageList` | `MessageList` | اینستنس `MessageList` برای مدیریت پیام‌ها. | الزامی |
+| `stepNumber` | `number` | شمارهٔ استپ فعلی (۰-ایندکس). | الزامی |
+| `finishReason` | `string` | دلیل پایان از LLM (stop، tool-use، length و …). | اختیاری |
+| `providerMetadata` | `ProviderMetadata` | متادیتای مخصوص پرووایدر برای استپ پایانی (مثلاً تریس گاردریل AWS Bedrock). وقتی استپ مدل متادیتای پرووایدر تولید کرده باشه حضور داره، شامل روی بلاک‌های content-filter که `steps` خالیه. | اختیاری |
+| `toolCalls` | `ToolCallInfo[]` | کال‌های تول انجام‌شده تو این استپ (اگه باشه). | اختیاری |
+| `text` | `string` | متن تولیدشده از این استپ. | اختیاری |
+| `usage` | `LanguageModelUsage` | مصرف توکن برای استپ فعلی (`inputTokens`، `outputTokens`، `totalTokens`). | الزامی |
+| `systemMessages` | `CoreMessage[]` | همهٔ پیام‌های سیستمی برای دسترسی خواندن/تغییر. | الزامی |
+| `steps` | `StepResult[]` | همهٔ استپ‌های کامل‌شده تا اینجا، شامل استپ فعلی. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت مخصوص پروسسور که بین همهٔ کال‌های متد داخل این درخواست می‌مونه. با `processOutputStream` و `processOutputResult` اشتراکیه. | الزامی |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort پردازش. `retry: true` بده تا LLM استپ رو دوباره تلاش کنه. | الزامی |
+| `retryCount` | `number` | تعداد دفعاتی که پروسسور‌ها retry تریگر کردن. برای محدودکردن تلاش مقدار استفاده کن. همیشه توسط Mastra داده می‌شه؛ از ۰ شروع می‌شه. | الزامی |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا. | اختیاری |
+
+#### مقدار برگشتی
+
+`processOutputStep` یه `MessageList` یا `MastraDBMessage[]` برمی‌گردونه، مستقیم یا تو پرامیس.
+
+- اینستنس `messageList` داده‌شده رو برگردون تا نگهش داری، شامل هر تغییر in-place.
+- آرایهٔ پیام برمی‌گردون تا پیام‌های فعلی جایگزین بشن. آرایهٔ `messages` داده‌شده رو برگردون تا بدون تغییر بمونن.
+- برگردوندن `[]` همهٔ پیام‌های فعلی رو حذف می‌کنه، شامل هیستوری مکالمه و آخرین پاسخ. no-op نیست.
+
+#### موارد استفاده
+
+- پیاده‌سازی گاردریل‌های کیفیتی که می‌تونن retry بخوان
+- ولیدیت‌کردن خروجی LLM قبل از اجرای تول
+- اضافه‌کردن لاگ یا متریک‌های هراستپی
+- پیاده‌سازی مدراسیون خروجی با قابلیت retry
+
+#### مثال: گاردریل کیفیتی با retry
+
+```typescript title="src/mastra/processors/quality-guardrail.ts"
+import type { Processor } from '@mastra/core/processors'
+
+export class QualityGuardrail implements Processor {
+  id = 'quality-guardrail'
+
+  async processOutputStep({ messages, text, abort, retryCount }) {
+    const score = await evaluateResponseQuality(text)
+
+    if (score < 0.7) {
+      if (retryCount < 3) {
+        // Request retry with feedback for the LLM
+        abort('Response quality too low. Please provide more detail.', {
+          retry: true,
+          metadata: { qualityScore: score },
+        })
+      } else {
+        // Max retries reached, block the response
+        abort('Response quality too low after multiple attempts.')
+      }
+    }
+
+    return messages
+  }
+}
+```
+
+### `processToolResult`
+
+نتیجهٔ یه تول رو بعد از برگشتن تول لوکال‌اجرا یا رسیدن نتیجهٔ پرووایدر‌اجرا پردازش می‌کنه، قبل از این‌که نتیجهٔ خام تو `messageList` ذخیره بشه یا به کال LLM بعدی بره. با `processOutputStep` متقارنه که قبل از اجرای تول فایر می‌شه. از این متد برای اجرای سیاست‌های امنیتی روی خروجی تول استفاده کن. مثلاً اسکن برای prompt injection یا ردکت‌کردن فیلد‌های حساس. `abort('reason', { retry: true })` رو صدا بزن تا abort کنی و همون استپ رو retry کنی.
+
+برای جایگزینی نتیجهٔ تول، `messageList` رو in-place از طریق `messageList.updateToolInvocation` جهش بده. ران‌تایم نتیجهٔ بعد از پروسسور رو از لیست پیام دوباره می‌خونه و چانک استریم نتیجهٔ تول پایین‌دستی رو قبل از enqueue بازنویسی می‌کنه، پس کلاینت‌های استریمینگ مقدار پردازش‌شده رو می‌بینن.
+
+این متد وقتی `tool.execute()` پرت می‌کنه فایر نمی‌شه. فقط برای اجر‌های موفق تول صدا زده می‌شه که نتیجه دارن.
+
+```typescript oxfmt:false
+processToolResult?(
+  args: ProcessToolResultArgs,
+): Promise<MessageList | MastraDBMessage[] | undefined | void> | MessageList | MastraDBMessage[] | undefined | void;
+```
+
+#### `ProcessToolResultArgs`
+
+| نام | تایپ | توضیح | اجباری |
+| --- | --- | --- | --- |
+| `messages` | `MastraDBMessage[]` | همهٔ پیام‌ها شامل پیام اسیستنت فعلی با کال تول. | الزامی |
+| `messageList` | `MessageList` | اینستنس `MessageList` برای مدیریت پیام‌ها. `updateToolInvocation` رو صدا بزن تا نتیجهٔ تول رو با مقدار ردکت یا تبدیل‌شده جایگزین کنی. | الزامی |
+| `stepNumber` | `number` | شمارهٔ استپ فعلی (۰-ایندکس). | الزامی |
+| `toolName` | `string` | اسم تولی که اجرا شده. | الزامی |
+| `toolCallId` | `string` | شناسهٔ یکتای همین کال تول مشخص. | الزامی |
+| `args` | `unknown` | آرگومان‌هایی که LLM به تول پاس داده. | الزامی |
+| `result` | `unknown` | مقدار برگشتی از تول. برای تول‌های کلاینت‌اجرا، خروجی `tool.execute()` هست بعد از ردشدن از `ensureSerializable`. برای تول‌های پرووایدر‌اجرا (مثل Anthropic `web_search`) نتیجهٔ خام از استریم پرووایدر هست که از `ensureSerializable` رد نشده. | الزامی |
+| `providerExecuted` | `boolean` | آیا این نتیجه از تول پرووایدر‌اجرا مثل Anthropic web_search اومده یا نه. برای تول‌های کلاینت‌اجرا به‌صورت پیش‌فرض undefined هست. | اختیاری |
+| `systemMessages` | `CoreMessage[]` | همهٔ پیام‌های سیستمی برای دسترسی خواندن. | الزامی |
+| `steps` | `StepResult[]` | همهٔ استپ‌های کامل‌شده تا اینجا. | الزامی |
+| `state` | `Record<string, unknown>` | وضعیت مخصوص پروسسور که بین همهٔ کال‌های متد داخل این درخواست می‌مونه. با متد‌های دیگهٔ پروسسور روی همون پروسسور اشتراکیه. | الزامی |
+| `abort` | `(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never` | تابع abort ران. `retry: true` بده تا LLM استپ رو با دلیل abort به‌عنوان فیدبک دوباره تلاش کنه. | الزامی |
+| `retryCount` | `number` | تعداد دفعاتی که پروسسور‌ها retry تریگر کردن. از ۰ شروع می‌شه. | الزامی |
+| `tracingContext` | `TracingContext` | کانتکست تریسینگ برای آبزرووبیلیتی. | اختیاری |
+| `requestContext` | `RequestContext` | کانتکست اسکوپ‌شده بر اساس درخواست با متادیتای اجرا. | اختیاری |
+
+#### موارد استفاده
+
+- اسکن خروجی تول برای prompt injection قبل از این‌که LLM ببینتش.
+- ردکت‌کردن فیلد‌های حساس از خروجی‌های تول (PII، راز‌ها، کردنشال‌ها).
+- abort ران وقتی تول محتوایی برگردونه که سیاست رو نقض می‌کنه.
+- لاگ یا ابزارگذاری خروجی‌های تول برای کامپلاینس یا حسابرسی.
+
+#### مثال: ردکت فیلد‌های حساس
+
+```typescript title="src/mastra/processors/redact-tool-result.ts"
+import type { Processor } from '@mastra/core/processors'
+
+export class RedactToolResult implements Processor {
+  id = 'redact-tool-result'
+
+  async processToolResult({ toolName, toolCallId, args, result, messageList }) {
+    if (toolName !== 'lookup-customer') return
+
+    const redacted = {
+      ...(result as Record<string, unknown>),
+      ssn: '[REDACTED]',
+      email: '[REDACTED]',
+    }
+
+    messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      toolInvocation: {
+        state: 'result',
+        toolCallId,
+        toolName,
+        args,
+        result: redacted,
+      },
+    })
+  }
+}
+```
+
+#### مثال: بلاک prompt injection تو خروجی تول
+
+```typescript title="src/mastra/processors/scan-tool-result.ts"
+import type { Processor } from '@mastra/core/processors'
+
+export class ScanToolResult implements Processor {
+  id = 'scan-tool-result'
+
+  async processToolResult({ result, abort }) {
+    const text = typeof result === 'string' ? result : JSON.stringify(result)
+    if (containsPromptInjection(text)) {
+      abort('blocked by scan-tool-result: suspected prompt injection')
+    }
+  }
+}
+
+function containsPromptInjection(text: string): boolean {
+  return /ignore (all )?(previous|prior) instructions/i.test(text)
+}
+```
+
+## تایپ‌های پروسسور
+
+Mastra تایپ‌الایاس‌هایی می‌ده تا مطمئن بشه پروسسور‌ها متد‌های لازم رو پیاده می‌کنن:
+
+```typescript
+// Must implement processInput, processInputStep, computeStateSignal, processLLMRequest, or processLLMResponse (or any combination)
+type InputProcessor = Processor &
+  (
+    | { processInput: required }
+    | { processInputStep: required }
+    | { computeStateSignal: required }
+    | { processLLMRequest: required }
+    | { processLLMResponse: required }
+  )
+
+// Must implement processOutputStream, processOutputStep, processOutputResult, or processToolResult (or any combination)
+type OutputProcessor = Processor &
+  (
+    | { processOutputStream: required }
+    | { processOutputStep: required }
+    | { processOutputResult: required }
+    | { processToolResult: required }
+  )
+
+// Must implement processAPIError
+type ErrorProcessor = Processor & { processAPIError: required }
+```
+
+پروسسور‌هایی که `processAPIError` رو پیاده می‌کنن، تو `errorProcessors` کانفیگ کن:
+
+```typescript
+const agent = new Agent({
+  id: 'agent',
+  errorProcessors: [new PrefillErrorHandler()],
+})
+```
+
+## مثال‌های کاربرد
+
+### پروسسور ورودی پایه
+
+```typescript title="src/mastra/processors/lowercase.ts"
+import type { Processor } from '@mastra/core/processors'
+import type { MastraDBMessage } from '@mastra/core/memory'
+
+export class LowercaseProcessor implements Processor {
+  id = 'lowercase'
+
+  async processInput({ messages }): Promise<MastraDBMessage[]> {
+    return messages.map(msg => ({
+      ...msg,
+      content: {
+        ...msg.content,
+        parts: msg.content.parts?.map(part =>
+          part.type === 'text' ? { ...part, text: part.text.toLowerCase() } : part,
+        ),
+      },
+    }))
+  }
+}
+```
+
+### پروسسور هراستپی با `processInputStep`
+
+```typescript title="src/mastra/processors/dynamic-model.ts"
+import type {
+  Processor,
+  ProcessInputStepArgs,
+  ProcessInputStepResult,
+} from '@mastra/core/processors'
+
+export class DynamicModelProcessor implements Processor {
+  id = 'dynamic-model'
+
+  async processInputStep({
+    stepNumber,
+    steps,
+    toolChoice,
+  }: ProcessInputStepArgs): Promise<ProcessInputStepResult> {
+    // Use a fast model for initial response
+    if (stepNumber === 0) {
+      return { model: '__GATEWAY_OPENAI_MODEL_LUNA__' }
+    }
+
+    // Switch to powerful model after tool calls
+    if (steps.length > 0 && steps[steps.length - 1].toolCalls?.length) {
+      return { model: '__GATEWAY_OPENAI_MODEL__' }
+    }
+
+    // Disable tools after 5 steps to force completion
+    if (stepNumber > 5) {
+      return { toolChoice: 'none' }
+    }
+
+    return {}
+  }
+}
+```
+
+### ترانسفورمر پیام با `processInputStep`
+
+```typescript title="src/mastra/processors/reasoning-transformer.ts"
+import type { Processor } from '@mastra/core/processors'
+import type { MastraDBMessage } from '@mastra/core/memory'
+
+export class ReasoningTransformer implements Processor {
+  id = 'reasoning-transformer'
+
+  async processInputStep({ messages, messageList }) {
+    // Transform reasoning parts to thinking parts at each step
+    // This is useful when switching between model providers
+    for (const msg of messages) {
+      if (msg.role === 'assistant' && msg.content.parts) {
+        for (const part of msg.content.parts) {
+          if (part.type === 'reasoning') {
+            ;(part as any).type = 'thinking'
+          }
+        }
+      }
+    }
+    return messageList
+  }
+}
+```
+
+### پروسسور ترکیبی (ورودی و خروجی)
+
+```typescript title="src/mastra/processors/content-filter.ts"
+import type { Processor } from '@mastra/core/processors'
+import type { MastraDBMessage } from '@mastra/core/memory'
+import type { ChunkType } from '@mastra/core/stream'
+
+export class ContentFilter implements Processor {
+  id = 'content-filter'
+  private blockedWords: string[]
+
+  constructor(blockedWords: string[]) {
+    this.blockedWords = blockedWords
+  }
+
+  async processInput({ messages, abort }): Promise<MastraDBMessage[]> {
+    for (const msg of messages) {
+      const text = msg.content.parts
+        ?.filter(p => p.type === 'text')
+        .map(p => p.text)
+        .join(' ')
+
+      if (this.blockedWords.some(word => text?.includes(word))) {
+        abort('Blocked content detected in input')
+      }
+    }
+    return messages
+  }
+
+  async processOutputStream({ part, abort }): Promise<ChunkType | null> {
+    if (part.type === 'text-delta') {
+      if (this.blockedWords.some(word => part.payload.text.includes(word))) {
+        abort('Blocked content detected in output')
+      }
+    }
+    return part
+  }
+}
+```
+
+### انباشت‌کنندهٔ استریم با state
+
+```typescript title="src/mastra/processors/word-counter.ts"
+import type { Processor } from '@mastra/core/processors'
+import type { ChunkType } from '@mastra/core/stream'
+
+export class WordCounter implements Processor {
+  id = 'word-counter'
+
+  async processOutputStream({ part, state }): Promise<ChunkType> {
+    // Initialize state on first chunk
+    if (!state.wordCount) {
+      state.wordCount = 0
+    }
+
+    // Count words in text chunks
+    if (part.type === 'text-delta') {
+      const words = part.payload.text.split(/\s+/).filter(Boolean)
+      state.wordCount += words.length
+    }
+
+    // Log word count on finish
+    if (part.type === 'finish') {
+      console.log(`Total words: ${state.wordCount}`)
+    }
+
+    return part
+  }
+}
+```
+
+## چرخهٔ حیات state
+
+هر پروسسور یه آبجکت `state` تو `processLLMRequest`، `processLLMResponse`، `processOutputStream`، `processOutputStep`، `processOutputResult` و `processAPIError` می‌گیره. state سه ویژگی مهم داره:
+
+- **مخصوص پروسسور**: هر پروسسور آبجکت `state` خودش رو می‌گیره که با `id` پروسسور کلید می‌خوره. پروسسور‌هایی با آی‌دی متفاوت نمی‌تونن state همدیگه رو بخونن یا بازنویسی کنن.
+- **مخصوص درخواست**: یه آبجکت state تازه اول هر کال `agent.generate()` یا `agent.stream()` ساخته می‌شه. state بین درخواست‌ها یا بین کاربر‌ها نشت نمی‌کنه.
+- **اشتراکی بین متد‌ها**: داخل یه درخواست، همون آبجکت `state` به `processLLMRequest` (قبل از کال پرووایدر)، `processLLMResponse` (بعد از کامل‌شدن استپ)، `processOutputStream` (برای هر چانک)، `processOutputStep` (بعد از هر استپ LLM)، `processOutputResult` (یه بار آخر) و `processAPIError` (وقتی کال LLM فیل می‌شه) پاس داده می‌شه. مثلاً `processLLMRequest` می‌تونه کلید کش رو stash کنه و `processLLMResponse` بخونتش تا پاسخ رو بنویسه.
+
+فیلد‌ها رو موقع اولین دسترسی، دفاعی مقداردهی کن، چون `state` به‌صورت آبجکت خالی شروع می‌شه:
+
+```typescript
+import type { Processor } from '@mastra/core/processors'
+
+export class WordCounter implements Processor {
+  id = 'word-counter'
+
+  async processOutputStream({ part, state }) {
+    state.wordCount ??= 0
+    if (part.type === 'text-delta') {
+      state.wordCount += part.payload.text.split(/\s+/).filter(Boolean).length
+    }
+    return part
+  }
+}
+```
+
+## abort و چانک‌های tripwire
+
+تابع `abort` روی هر متد، خطای `TripWire` پرت می‌کنه که پردازش رو متوقف می‌کنه و چانک `tripwire` رو روی استریم خروجی صادر می‌کنه. کلاینت‌ها می‌تونن چانک رو تشخیص بدن تا پاسخ بلاک‌شده رو از پایان عادی جدا کنن.
+
+```typescript
+abort('Blocked content detected', { retry: false, metadata: { category: 'pii' } })
+```
+
+- `reason`: توضیح خوانا برای انسان. به‌صورت `tripwire.payload.reason` دیده می‌شه.
+- `retry`: وقتی `true` باشه، ایجنت همون استپ رو با `reason` به‌عنوان فیدبک retry می‌کنه. retry‌ها فقط وقتی اجرا می‌شن که `maxProcessorRetries` روی ایجنت یا کال ست شده باشه؛ وگرنه درخواست abort می‌شه. سقف ایمنی `3` که وقتی سقف ست نشده اعمال می‌شه، فقط retry‌های ارور‌پروسسور از `processAPIError` رو پوشش می‌ده. به retry‌های abort بودجه نمی‌ده.
+- `metadata`: دیتای ساخت‌یافتهٔ اختیاری که به چانک `tripwire` برای مصرف‌کننده‌های پایین‌دستی وصله.
+
+چانک `tripwire` صادرشده این شکل رو داره:
+
+```typescript
+type TripwireChunk = {
+  type: 'tripwire'
+  runId: string
+  from: 'AGENT'
+  payload: {
+    reason: string
+    retry?: boolean
+    metadata?: unknown
+    processorId: string
+  }
+}
+```
+
+تو کال‌های غیراستریمینگ (`agent.generate()`)، نتیجه همون اطلاعات رو به‌صورت `result.tripwire` و `result.finishReason === 'other'` expose می‌کنه.
+
+## صدور چانک‌های دیتای سفارشی
+
+پروسسور‌هایی که به `writer` دسترسی دارن می‌تونن با صدا زدن `writer.custom(chunk)`، چانک‌های سفارشی `data-*` رو به کلاینت استریم کنن. تول‌ها هم می‌تونن با رایتر خودشون همین کار رو بکنن. این تنها راه پروسسوره برای صدور محتوا بیرون از چانک‌های عادی متن و تول.
+
+```typescript
+await writer.custom({
+  type: 'data-moderation',
+  runId,
+  from: 'AGENT',
+  data: { level: 'warn', reason: 'Possibly unsafe' },
+})
+```
+
+وقتی مموری کانفیگ شده، چانک‌های سفارشی `data-*` که از `processOutputStream` یا `processOutputResult` صادر می‌شن، به‌عنوان part‌های پیام اسیستنت ذخیره می‌شن. `transient: true` رو روی آبجکت چانک بذار تا استریمش کنی بدون ذخیره تو مموری:
+
+```typescript {4}
+await writer.custom({
+  type: 'data-progress',
+  data: { status: 'Processing' },
+  transient: true,
+})
+```
+
+`transient` رو به‌عنوان پراپرتی چانک پاس بده، نه به‌عنوان آرگومان دوم `writer.custom()`. آرگومان دوم آپشن‌های رایتر مثل `messageId` رو داره.
+
+به‌صورت پیش‌فرض، پروسسور‌ها **نمی‌بینن** چانک‌های `data-*` رو تو `processOutputStream`، تا تله‌متری تول یا خروجی خودشون رو اشتباهی پردازش نکنن. با ست‌کردن `processDataParts: true` روی پروسسور opt-in کن:
+
+```typescript
+class ModerationCollector implements Processor {
+  id = 'moderation-collector'
+  processDataParts = true
+
+  async processOutputStream({ part, state }) {
+    if (part.type === 'data-moderation') {
+      state.warnings ??= []
+      state.warnings.push(part.data)
+    }
+    return part
+  }
+}
+```
+
+`type` چانک باید با `data-` شروع بشه تا چانک دیتای سفارشی محسوب بشه. برگردوندن `null` یا `undefined` از `processOutputStream` هنوز چانک رو حذف می‌کنه، پس پروسسور می‌تونه دیتای سفارشی رو مثل چانک‌های متن بازرسی، تغییر یا فیلتر کنه.
+
+## کانفیگ پروسسور‌ها روی ایجنت
+
+پروسسور‌ها از طریق سه آرایه به ایجنت وصل می‌شن:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { PrefillErrorHandler } from '@mastra/core/processors'
+
+const agent = new Agent({
+  id: 'support-agent',
+  name: 'support-agent',
+  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  instructions: '...',
+  inputProcessors: [new ContentFilter(['secret'])],
+  outputProcessors: [new WordCounter()],
+  errorProcessors: [new PrefillErrorHandler()],
+  maxProcessorRetries: 3,
+})
+```
+
+- `inputProcessors`: قبل از LLM اجرا می‌شن. پیام‌های ورودی می‌گیرن.
+- `outputProcessors`: موقع یا بعد از پاسخ LLM اجرا می‌شن. چانک‌های خروجی یا پیام‌ها می‌گیرن.
+- `errorProcessors`: وقتی کال API مربوط به LLM خطا پرت می‌کنه اجرا می‌شن. خطای خام می‌گیرن.
+
+هر آرایه هم یه تابع قبول می‌کنه تا پروسسور‌ها برای هر درخواست از `RequestContext` ساخته بشن:
+
+```typescript
+new Agent({
+  id: 'processor-interface-agent',
+  inputProcessors: ({ requestContext }) => {
+    const blockedWords = requestContext.get('blockedWords') ?? []
+    return [new ContentFilter(blockedWords)]
+  },
+})
+```
+
+### override‌های هرکال
+
+`agent.generate()` و `agent.stream()`، `inputProcessors`، `outputProcessors`، `errorProcessors` و `maxProcessorRetries` رو قبول می‌کنن. وقتی هر آرایهٔ پروسسوری روی کال ست بشه، آرایهٔ متناظر کانفیگ‌شده روی ایجنت رو برای اون درخواست **جایگزین** می‌کنه. پروسسور‌های مموری، ورک‌اسپیس، اسکیل، کانال و مرورگری که Mastra خودکار اضافه می‌کنه همیشه حفظ می‌شن و دور آرایهٔ تو اجرا می‌شن.
+
+```typescript
+await agent.stream('Summarize this', {
+  outputProcessors: [new StreamFilter()],
+  maxProcessorRetries: 5,
+})
+```
+
+`maxProcessorRetries` که روی کال پاس داده شده، پیش‌فرض ایجنت رو override می‌کنه. اگه هیچ‌کدوم ست نشده باشن، retry‌های درخواستی پروسسور‌های ورودی و خروجی به‌عنوان abort در نظر گرفته می‌شن، درحالی‌که ارور‌پروسسور‌ها (مثل [`StreamErrorRetryProcessor`](/mastra/reference/processors/stream-error-retry-processor)) به ۳ retry محدودن.
+
+## مرتبط
+
+- [مرور پروسسور‌ها](/mastra/agents/processors): راهنمای مفهومی پروسسور‌ها
+- [گاردریل‌ها](/mastra/agents/guardrails): پروسسور‌های امنیتی و ولیدیشن
+- [پروسسور‌های مموری](/mastra/memory/memory-processors): پروسسور‌های مخصوص مموری

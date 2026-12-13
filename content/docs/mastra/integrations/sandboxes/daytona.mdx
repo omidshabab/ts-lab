@@ -1,0 +1,596 @@
+---
+title: دایتونا — Daytona
+description: دستور‌های ورک‌اسپیس Mastra رو توی سندباکس‌های ابری دایتونا با ایمیج سفارشی، ریسورس، والیوم، اسنپ‌شات، خروجی استریم‌شده و کنترل لایف‌سایکل اجرا کن.
+---
+
+دستور‌ها رو توی سندباکس‌های ابری ایزولهٔ [Daytona](https://www.daytona.io) اجرا می‌کنه. از چند ران‌تایم، کانفیگ ریسورس، والیوم، اسنپ‌شات، خروجی استریم‌شده، ری‌کانکت سندباکس، مانت فایل‌سیستم (S3 و GCS) و ایزولاسیون شبکه پشتیبانی می‌کنه. برای جزئیات اینترفیس، [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) رو ببین.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/daytona @daytona/sdk
+```
+
+کلید API دایتوناته رو به یکی از این سه روش ست کن:
+
+### اکسپورت توی شل
+
+```bash
+export DAYTONA_API_KEY=your-api-key
+```
+
+### فایل .env
+
+```bash
+DAYTONA_API_KEY=your-api-key
+```
+
+### کانستراکتور
+
+```typescript
+new DaytonaSandbox({ apiKey: 'your-api-key' })
+```
+
+## استفاده
+
+یه `DaytonaSandbox` به ورک‌اسپیس اضافه کن و به یه ایجنت اساینش کن:
+
+```typescript title="src/mastra/agents/code-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { DaytonaSandbox } from '@mastra/daytona'
+
+const workspace = new Workspace({
+  sandbox: new DaytonaSandbox({
+    language: 'typescript',
+    timeout: 120_000,
+  }),
+})
+
+export const codeAgent = new Agent({
+  id: 'code-agent',
+  name: 'Code Agent',
+  instructions: 'You are a coding assistant working in this workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+```
+
+ایجنت رو روی اینستنس Mastra رجیستر کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+ایجنت رو صدا بزن:
+
+```typescript
+const response = await codeAgent.generate(
+  'Print "Hello, world!" and show the current working directory.',
+)
+
+console.log(response.text)
+// I'll run both commands simultaneously!
+//
+// Here are the results:
+//
+// 1. **Hello, world!** — Successfully printed the message.
+// 2. **Current Working Directory** — `/home/daytona`
+//
+// Both commands ran in parallel and completed successfully!
+```
+
+### با اسنپ‌شات
+
+از یه اسنپ‌شات از پیش ساخته‌شده استفاده کن تا زمان ستاپ محیط رو اسکیپ کنی:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new DaytonaSandbox({
+    snapshot: 'my-snapshot-id',
+    timeout: 60_000,
+  }),
+})
+```
+
+### ایمیج سفارشی با ریسورس
+
+از یه ایمیج داکر سفارشی با تخصیص ریسورس مشخص استفاده کن:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new DaytonaSandbox({
+    image: 'node:20-slim',
+    resources: { cpu: 2, memory: 4, disk: 6 },
+    language: 'typescript',
+  }),
+})
+```
+
+### سندباکس زودگذر
+
+برای تسک‌های تک‌باره: سندباکس بلافاصله موقع استاپ پاک می‌شه:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new DaytonaSandbox({
+    ephemeral: true,
+    language: 'python',
+  }),
+})
+```
+
+### خروجی استریم‌شده
+
+خروجی دستور رو در لحظه با کال‌بک‌های `onStdout` و `onStderr` استریم کن:
+
+```typescript
+await sandbox.executeCommand('bash', ['-c', 'for i in 1 2 3; do echo "line $i"; sleep 1; done'], {
+  onStdout: chunk => process.stdout.write(chunk),
+  onStderr: chunk => process.stderr.write(chunk),
+})
+```
+
+هر دو کال‌بک اختیاری‌ان و می‌تونی جداگانه ازشون استفاده کنی.
+
+### ری‌کانکت
+
+با دادن همون `id` به یه سندباکس موجود دوباره وصل شو. سندباکس با فایل‌ها و استیت دست‌نخورده رزیوم می‌کنه:
+
+```typescript
+const sandbox = new DaytonaSandbox({ id: 'my-persistent-sandbox' })
+
+// First session
+await sandbox._start()
+await sandbox.executeCommand('sh', ['-c', 'echo "session 1" > /tmp/state.txt'])
+await sandbox._stop()
+
+// Later — reconnects to the same sandbox
+const sandbox2 = new DaytonaSandbox({ id: 'my-persistent-sandbox' })
+await sandbox2._start()
+const result = await sandbox2.executeCommand('cat', ['/tmp/state.txt'])
+console.log(result.stdout) // "session 1"
+```
+
+اگه سندباکس تو حالت استاپ یا آرشیو باشه، خودکار ری‌استارت می‌شه. اگه تو حالت dead باشه (نابودشده یا ارورخورده)، به‌جاش یه سندباکس تازه ساخته می‌شه.
+
+### مانت فایل‌سیستم
+
+باکت‌های S3 یا GCS رو به‌عنوان دایرکتوری لوکال داخل سندباکس مانت کن.
+
+#### با کانفیگ مانتس ورک‌اسپیس
+
+ساده‌ترین روش: فایل‌سیستم‌ها وقتی سندباکس استارت می‌شه خودکار مانت می‌شن:
+
+```typescript
+import { Workspace } from '@mastra/core/workspace'
+import { DaytonaSandbox } from '@mastra/daytona'
+import { GCSFilesystem } from '@mastra/gcs'
+import { S3Filesystem } from '@mastra/s3'
+
+const workspace = new Workspace({
+  mounts: {
+    '/s3-data': new S3Filesystem({
+      bucket: process.env.S3_BUCKET!,
+      region: 'auto',
+      accessKeyId: process.env.S3_ACCESS_KEY_ID,
+      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+      endpoint: process.env.S3_ENDPOINT, // e.g. https://<account-id>.r2.cloudflarestorage.com
+    }),
+    '/gcs-data': new GCSFilesystem({
+      bucket: process.env.GCS_BUCKET!,
+      projectId: 'my-project-id',
+      credentials: JSON.parse(process.env.GCS_SERVICE_ACCOUNT_KEY!),
+    }),
+  },
+  sandbox: new DaytonaSandbox({ language: 'python' }),
+})
+```
+
+وقتی ورک‌اسپیس استارت می‌شه، فایل‌سیستم‌ها خودکار توی پث‌های مشخص مانت می‌شن. کد داخل سندباکس می‌تونه به فایل‌های `/s3-data` و `/gcs-data` دسترسی داشته باشه، انگار دایرکتوری لوکالن.
+
+#### کریدنشیال‌های موقت S3
+
+وقتی از کریدنشیال‌های موقت استفاده می‌کنی، هر سه مقدار کریدنشیال رو به `S3Filesystem` بده. دایتونا توکن سشن رو به s3fs فوروارد می‌کنه:
+
+```typescript
+import { Workspace } from '@mastra/core/workspace'
+import { DaytonaSandbox } from '@mastra/daytona'
+import { S3Filesystem } from '@mastra/s3'
+
+const workspace = new Workspace({
+  mounts: {
+    '/s3-data': new S3Filesystem({
+      bucket: process.env.S3_BUCKET!,
+      region: process.env.S3_REGION ?? 'us-east-1',
+      endpoint: process.env.S3_ENDPOINT,
+      prefix: 'resource-123/thread-456/',
+      accessKeyId: process.env.SCOPED_S3_ACCESS_KEY_ID!,
+      secretAccessKey: process.env.SCOPED_S3_SECRET_ACCESS_KEY!,
+      sessionToken: process.env.SCOPED_S3_SESSION_TOKEN!,
+    }),
+  },
+  sandbox: new DaytonaSandbox({ language: 'python', ephemeral: true }),
+})
+```
+
+قبل از استارت ورک‌اسپیس، از پرووایدر استوریجت کریدنشیال‌هایی بگیر که فقط پری‌فیکس موردنظر رو مجاز می‌کنن. صدور کریدنشیال مخصوص پرووایدره. Mastra کریدنشیال نمی‌سازه و محدودشون نمی‌کنه. یه `prefix` یه دایرکتوری رو انتخاب می‌کنه ولی authorization رو enforce نمی‌کنه. هر ریکوئست رو احراز هویت کن، ریسورس و تردش رو مجاز کن و برای اسکوپ‌های امنیتی جدا، از سندباکس‌های جدا استفاده کن.
+
+کریدنشیال‌های موقت وقتی مانت استارت می‌شه لود می‌شن و خودکار رفرش نمی‌شن. فانکشن‌های پرووایدر کریدنشیال سمت هاست، مانت رو رفرش نمی‌کنن. اجرا‌ها رو داخل طول عمر کریدنشیال نگه دار و برای اجرا‌های بعدی یه سندباکس تازه با کریدنشیال تازه بساز، چون ری‌کانکت به یه سندباکس کریدنشیال‌هاش رو رینیو نمی‌کنه.
+
+کریدنشیال‌ها توی فایل‌های owner-only داخل دایرکتوری‌های پرایوت آپلود می‌شن. بعد از لانچ s3fs، دایتونا فایل و دایرکتوری استیجینگ کریدنشیال موقت رو حذف می‌کنه. دیمون کریدنشیال‌ها رو توی اینویرانمنتش نگه می‌داره که کد سندباکس با همون کاربر یا روت هنوز می‌تونه بخونتش. هرگز کریدنشیال گسترده‌تر از نیاز سندباکس نده. مانت‌هایی که از کریدنشیال‌های لانگ‌لایو استفاده می‌کنن فایل‌های پسوردشون رو تا وقتی s3fs لازمشون داره نگه می‌دارن. آن‌مانت و کلین‌آپ ری‌کانکت اون فایل‌ها رو بعد از وریفای خروج دیمون حذف می‌کنن. اگه دیمونی هنوز فعال باشه، شامل وقتی مانت کنار گذاشته شده، یا استاتوسش چک نشه، فایل‌ها نگه داشته می‌شن و یه وارنینگ لاگ می‌شه. کلین‌آپ توی آن‌مانت بعدی همون پث، حذف رو دوباره ترای می‌کنه. حذف سندباکس هر فایل باقی‌مونده رو حذف می‌کنه.
+
+فایل‌سیستم‌های پری‌فیکس‌دار موقع اینیشیالایزیشن نیاز به پرمیشن لیست کردن پری‌فیکسشون دارن. با s3fs، یه مانت پری‌فیکس‌دار ممکنه یه آبجکت صفر‌بایتی توی کلید دقیق `<prefix>/` هم لازم داشته باشه. قبل از مانت اون مارکر دایرکتوری رو پراویژن کن. بعد از لانچ s3fs، دایتونا متادیتای دایرکتوری مانت‌شده رو بدون لیست کردنش، با تایم‌اوت ۱۵ ثانیه و ترمینیشن اجباری بعد از ۵ ثانیهٔ دیگه چک می‌کنه. چک ناموفق، به‌عنوان خطای مانت ریپورت می‌شه. کلین‌آپ آن‌مانت مانت ناموفق رو ترای می‌کنه و اگه لازم باشه مانت گیرکرده رو کنار می‌ذاره تا پث اصلی برای ری‌ترای آزاد بشه. مانت‌های استیل موو‌شده ممکنه تا حذف سندباکس بمونن و این چک استارتاپ، دسترسی رید یا رایت به فایل‌های تکی یا سلامت مداوم دیمون رو گارانتی نمی‌کنه. یه رید و رایت از طریق پث مانت‌شده وریفای کن.
+
+#### با `sandbox.mount()`
+
+هر وقت بعد از استارت سندباکس، دستی مانت کن:
+
+#### S3
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+await sandbox.mount(
+  new S3Filesystem({
+    bucket: process.env.S3_BUCKET!,
+    region: 'us-east-1',
+    accessKeyId: process.env.S3_ACCESS_KEY_ID,
+    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+  }),
+  '/data',
+)
+```
+
+#### S3-سازگار (Cloudflare R2 و MinIO)
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+await sandbox.mount(
+  new S3Filesystem({
+    bucket: process.env.S3_BUCKET!,
+    region: 'auto',
+    accessKeyId: process.env.S3_ACCESS_KEY_ID,
+    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+    endpoint: process.env.S3_ENDPOINT, // e.g. https://<account-id>.r2.cloudflarestorage.com
+  }),
+  '/data',
+)
+```
+
+#### GCS
+
+```typescript
+import { GCSFilesystem } from '@mastra/gcs'
+
+await sandbox.mount(
+  new GCSFilesystem({
+    bucket: process.env.GCS_BUCKET!,
+    projectId: 'my-project-id',
+    credentials: JSON.parse(process.env.GCS_SERVICE_ACCOUNT_KEY!),
+  }),
+  '/data',
+)
+```
+
+### ایزولاسیون شبکه
+
+دسترسی شبکهٔ خروجی رو محدود کن:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new DaytonaSandbox({
+    networkBlockAll: true,
+    networkAllowList: '10.0.0.0/8,192.168.0.0/16',
+  }),
+})
+```
+
+برای سرویس‌هایی که آدرس IP‌شون عوض می‌شه، مثل رجیستری‌های پکیج و API‌های هاست‌شده، از `domainAllowList` استفاده کن:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new DaytonaSandbox({
+    networkBlockAll: true,
+    domainAllowList: 'registry.npmjs.org,*.githubusercontent.com',
+  }),
+})
+```
+
+هر دو لیست مجاز موقع ساخت سندباکس اعمال می‌شن و توسط `clone()` حفظ می‌شن. برای عوض کردن پالیسی بعد از استارت سندباکس، از سندباکس زیربنایی دایتونا استفاده کن:
+
+```typescript
+await sandbox.instance.updateNetworkSettings({
+  domainAllowList: 'api.example.com',
+})
+```
+
+### سکرت‌ها
+
+کریدنشیال‌ها رو بدون در معرض گذاشتن مقدار خام برای کد داخل سندباکس اینجکت کن. یه [Daytona Secret](https://www.daytona.io/docs/en/secrets/) رو یه بار برای سازمانت بساز (با داشبورد یا SDK دایتونا)، بعد اسم‌های متغیر محیطی رو به اسم‌های Secret نگاشت کن:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new DaytonaSandbox({
+    secrets: {
+      GITHUB_TOKEN: 'github-token',
+    },
+  }),
+})
+```
+
+داخل سندباکس، متغیر محیطی یه پلیس‌هولدر اپیک رو نگه می‌داره. پروکسی اگزرس دایتونا مقدار واقعی رو توی هدر‌های ریکوئست HTTPS به سمت هاست‌های مجاز Secret جایگزین می‌کنه، پس کریدنشیال خام هرگز وارد سندباکس نمی‌شه. سکرت‌ها موقع ساخت سندباکس اعمال می‌شن و توسط `clone()` حفظ می‌شن.
+
+### استفاده از کامپیوتر (دسکتاپ)
+
+قابلیت [کامپیوتر](/mastra/sandbox/computer) رو با `computerUse` فعال کن. این کار اسکرین‌شات، ماوس و کنترل کیبورد رو به سندباکس اضافه می‌کنه. وقتی سندباکس توی یه ورک‌اسپیس استفاده بشه، ایجنت‌ها خودکار تول‌های `mastra_workspace_computer_*` رو می‌گیرن.
+
+استفاده از کامپیوتر به‌صورت پیش‌فرض غیرفعاله. `computerUse: true` رو ست کن تا پروسس‌های دسکتاپ (Xvfb و xfce4 و x11vnc و noVNC) به‌صورت لیزی موقع اولین آپریشن کامپیوتری استارت بشن:
+
+```typescript
+const sandbox = new DaytonaSandbox({ computerUse: true })
+await sandbox.start()
+
+await sandbox.computer.leftClick(100, 200)
+await sandbox.computer.type('hello')
+const { data } = await sandbox.computer.screenshot() // PNG bytes
+
+// Live desktop view via the noVNC preview link
+const url = await sandbox.computer.streamUrl()
+```
+
+برای کانفیگ قابلیت یه آبجکت آپشن پاس بده. مثلاً وقتی خودت پروسس دایتونا رو مستقیم منیج می‌کنی، استارت خودکار دسکتاپ رو غیرفعال کن:
+
+```typescript
+const sandbox = new DaytonaSandbox({
+  computerUse: { autoStart: false },
+})
+
+await sandbox.start()
+await sandbox.daytona.computerUse.start()
+```
+
+برای API‌های دسکتاپ مخصوص دایتونا (ریجن‌ها، اسکرین‌شات فشرده، رکورد اسکرین، درخت دسترس‌پذیری)، از اسکیپ‌هچ [دسترسی مستقیم به SDK](#direct-sdk-access) استفاده کن: `sandbox.daytona.computerUse`.
+
+## چک‌کردن راه‌اندازی
+
+یه دستور رو توی سندباکس از طریق ورک‌اسپیس ایجنت رجیسترشده اجرا کن.
+
+یه اسکریپت کنار دایرکتوری `src/mastra` بساز:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+اجراش کن:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+اسکریپت `Sandbox works` رو پرینت می‌کنه. `workspace.init()` سندباکس رو استارت می‌کنه و `workspace.destroy()` بعدش حذفش می‌کنه.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `id` | string | آیدی یونیک برای این اینستنس سندباکس. اختیاریه. | Auto-generated |
+| `apiKey` | string | کلید API دایتونا برای احراز هویت. برمی‌گرده به متغیر محیطی `DAYTONA_API_KEY`. اختیاریه. | - |
+| `apiUrl` | string | اندپوینت API دایتونا. برمی‌گرده به `DAYTONA_API_URL` یا `DAYTONA_SERVER_URL` منسوخ‌شده (SDK دیگه هیچ‌کدوم رو از فایل‌های `.env` نمی‌خونه). اگه فایل `.env` یا `.env.local` یا `.env.development` توی دایرکتوری کاری یکی از این متغیر‌ها رو تعریف کنه، که با `mastra dev` رایجه، سندباکس با خطای «endpoint is ambiguous» استارت نمی‌خوره. برای دایتونای سلف-هاست، اندپوینت رو صریح بده، مثلاً `apiUrl: process.env.DAYTONA_API_URL`. اختیاریه. | - |
+| `target` | string | ریجن رانر. برمی‌گرده به متغیر محیطی `DAYTONA_TARGET`. اختیاریه. | - |
+| `timeout` | number | تایم‌اوت پیش‌فرض اجرا به میلی‌ثانیه. اختیاریه. | `300000` (۵ دقیقه) |
+| `language` | `'typescript' \| 'javascript' \| 'python'` | زبان ران‌تایم سندباکس. اختیاریه. | `'typescript'` |
+| `snapshot` | string | آیدی اسنپ‌شات از پیش ساخته‌شده برای ساخت سندباکس. روی `image` اولویت داره. اختیاریه. | - |
+| `image` | string | ایمیج داکر برای ساخت سندباکس. وقتی ست بشه، ساخت ایمیج-محور رو تریگر می‌کنه. با `resources` قابل ترکیبه. وقتی `snapshot` ست باشه نادیده گرفته می‌شه. اختیاریه. | - |
+| `resources` | `{ cpu?: number; memory?: number; disk?: number }` | تخصیص ریسورس سندباکس (هسته‌های CPU و مموری به GiB و دیسک به GiB). فقط وقتی `image` ست باشه استفاده می‌شه. اختیاریه. | - |
+| `env` | `Record<string, string>` | متغیر‌های محیطی که توی سندباکس ست می‌شن. اختیاریه. | `{}` |
+| `workingDirectory` | string | دایرکتوری پیش‌فرض برای اجرای دستور وقتی `cwd` جدا برای هر دستور داده نشده. `cwd` جداگانه همیشه می‌بره. وقتی ست بشه، سندباکس پروب خودکار دایرکتوری کاریش رو اسکیپ می‌کنه؛ وقتی نباشه، پروب بعد از استارت، گتر `workingDirectory` رو پر می‌کنه. اختیاریه. | - |
+| `labels` | `Record<string, string>` | لیبل‌های متادیتای سفارشی. اختیاریه. | `{}` |
+| `name` | string | اسم نمایشی سندباکس. اختیاریه. | آیدی سندباکس |
+| `user` | string | کاربر سیستم‌عاملی که دستور‌ها باهاش اجرا می‌شن. اختیاریه. | `'daytona'` |
+| `public` | boolean | پری‌ویو پورت‌ها عمومی بشن. اختیاریه. | `false` |
+| `ephemeral` | boolean | سندباکس بلافاصله موقع استاپ پاک بشه. اختیاریه. | `false` |
+| `autoStopInterval` | number | اینتروال اتواستاپ به دقیقه. `0` یعنی غیرفعال. اختیاریه. | `15` |
+| `autoArchiveInterval` | number | اینتروال اتوآرشیو به دقیقه. `0` یعنی حداکثر اینتروال (۷ روز). اختیاریه. | 7 days |
+| `autoDeleteInterval` | number | اینتروال اتودیلیت به دقیقه. مقدار منفی اتودیلیت رو غیرفعال می‌کنه. `0` یعنی موقع استاپ حذف بشه. اختیاریه. | disabled |
+| `volumes` | `Array<{ volumeId: string; mountPath: string }>` | والیوم‌های دایتونا که موقع ساخت سندباکس وصل می‌شن. اختیاریه. | - |
+| `networkBlockAll` | boolean | همهٔ دسترسی شبکهٔ خروجی از سندباکس بلاک بشه. اختیاریه. | `false` |
+| `networkAllowList` | string | لیست جدا‌شده با کاما از آدرس‌های CIDR مجاز وقتی دسترسی شبکه محدوده. اختیاریه. | - |
+| `domainAllowList` | string | لیست جدا‌شده با کاما از دامنه‌های مجاز وقتی دسترسی شبکه محدوده. از وایلدکارد پشتیبانی می‌کنه، مثلاً `*.githubusercontent.com`. برای سرویس‌هایی که IP‌شون عوض می‌شه به‌جای `networkAllowList` از این استفاده کن. اختیاریه. | - |
+| `secrets` | `Record<string, string>` | سکرت‌های دایتونا که داخل سندباکس در معرض قرار می‌گیرن؛ نگاشت اسم متغیر محیطی به اسم Daytona Secret. متغیر محیطی یه پلیس‌هولدر اپیک نگه می‌داره؛ مقدار واقعی موقع اگزرس، توی هدر‌های ریکوئست HTTPS به سمت هاست‌های مجاز Secret جایگزین می‌شه. اختیاریه. | - |
+| `computerUse` | `boolean \| { autoStart?: boolean; noVncPort?: number }` | کانفیگ قابلیت استفاده از کامپیوتر (دسکتاپ). برای فعال‌سازی `true` ست کن یا یه آبجکت آپشن بده. `autoStart` رو `false` کن تا پروسس‌های دسکتاپ رو خودت منیج کنی. `noVncPort` پورت ویوئر noVNC-ای رو ست می‌کنه که `computer.streamUrl()` استفاده می‌کنه. اختیاریه. | `false` |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| - | - | - |
+| `id` | string | شناسهٔ اینستنس سندباکس |
+| `name` | string | اسم پرووایدر (`'DaytonaSandbox'`) |
+| `provider` | string | شناسهٔ پرووایدر (`'daytona'`) |
+| `status` | `ProviderStatus` | `'pending' \| 'initializing' \| 'ready' \| 'starting' \| 'running' \| 'stopping' \| 'stopped' \| 'destroying' \| 'destroyed' \| 'error'` |
+| `daytona` | `Sandbox` | اینستنس زیربنایی Daytona Sandbox. اگه سندباکس استارت نشده باشه `SandboxNotReadyError` پرتاب می‌کنه. |
+| `instance` | `Sandbox` | **منسوخ:** به‌جاش از `daytona` استفاده کن. اینستنس زیربنایی Daytona Sandbox. اگه سندباکس استارت نشده باشه `SandboxNotReadyError` پرتاب می‌کنه. |
+| `processes` | `DaytonaProcessManager` | منیجر پروسس بک‌گراند. رفرنس [SandboxProcessManager](/mastra/reference/workspace/process-manager) رو ببین. |
+| `computer` | `SandboxComputer \| undefined` | قابلیت استفاده از کامپیوتر: اسکرین‌شات، ماوس، کیبورد و URL استریم. فقط وقتی `computerUse` صریحاً فعال باشه در دسترسه. رفرنس [SandboxComputer](/mastra/reference/workspace/sandbox#computer-capability) رو ببین. |
+
+## پروسس‌های بک‌گراند
+
+`DaytonaSandbox` یه پروسس منیجر built-in برای اسپاون و منیج پروسس‌های بک‌گراند داره. پروسس‌ها توی سندباکس ابری دایتونا با اجرای دستور سشن-محور اجرا می‌شن.
+
+```typescript
+const sandbox = new DaytonaSandbox({ language: 'typescript' })
+await sandbox.start()
+
+// Spawn a background process
+const handle = await sandbox.processes.spawn('node server.js', {
+  env: { PORT: '3000' },
+  onStdout: data => console.log(data),
+})
+
+// Interact with the process
+console.log(handle.stdout)
+await handle.sendStdin('input\n')
+await handle.kill()
+```
+
+برای API کامل، رفرنس [`SandboxProcessManager`](/mastra/reference/workspace/process-manager) رو ببین.
+
+## مانت کردن استوریج ابری
+
+سندباکس‌های دایتونا می‌تونن باکت‌های S3 یا GCS رو مانت کنن تا استوریج ابری داخل سندباکس به‌صورت دایرکتوری لوکال در دسترس باشه. این برای این کار‌ها مفیده:
+
+- پروسس دیتاست‌های بزرگی که توی باکت‌های ابری ذخیره شدن
+- نوشتن فایل‌های خروجی مستقیم توی استوریج ابری
+- اشتراک‌گذاری دیتا بین سشن‌های سندباکس
+
+برای مثال‌های استفاده، [مانت فایل‌سیستم](#filesystem-mounting) رو ببین.
+
+سندباکس‌های دایتونا برای مانت استوریج ابری از FUSE (Filesystem in Userspace) استفاده می‌کنن:
+
+- **S3/R2**: از طریق [s3fs-fuse](https://github.com/s3fs-fuse/s3fs-fuse) مانت می‌شه
+- **GCS**: از طریق [gcsfuse](https://github.com/GoogleCloudPlatform/gcsfuse) مانت می‌شه
+
+تول‌های FUSE لازم، اگه از قبل توی ایمیج سندباکس نباشن، موقع مانت خودکار نصب می‌شن.
+
+### متغیر‌های محیطی S3
+
+| متغیر | توضیح |
+| - | - |
+| `S3_BUCKET` | اسم باکت |
+| `S3_REGION` | ریجن AWS یا `auto` برای R2/MinIO |
+| `S3_ACCESS_KEY_ID` | آیدی کلید دسترسی |
+| `S3_SECRET_ACCESS_KEY` | کلید دسترسی سکرت |
+| `S3_ENDPOINT` | URL اندپوینت (فقط S3-سازگار) |
+
+### متغیر‌های محیطی GCS
+
+| متغیر | توضیح |
+| - | - |
+| `GCS_BUCKET` | اسم باکت |
+| `GCS_SERVICE_ACCOUNT_KEY` | JSON کلید اکانت سرویس (رشتهٔ JSON کامل، نه پث) |
+
+### کم‌کردن تأخیر کلد استارت با اسنپ‌شات
+
+به‌صورت پیش‌فرض، `s3fs` و `gcsfuse` موقع اولین مانت با `apt` نصب می‌شن که زمان استارت رو اضافه می‌کنه. برای حذفش، این‌ها رو توی یه اسنپ‌شات دایتونا پرِبِیک کن و اسم اسنپ‌شات رو با آپشن `snapshot` پاس بده.
+
+**آپشن ۱: ساخت ایمیج دکلراتیو**
+
+```typescript
+import { Daytona, Image } from '@daytona/sdk'
+
+const template = Image.base('daytonaio/sandbox')
+  .runCommands('sudo apt-get update -qq')
+  .runCommands('sudo apt-get install -y s3fs')
+  // gcsfuse requires the Google Cloud apt repository
+  .runCommands(
+    'sudo mkdir -p /etc/apt/keyrings && ' +
+      'curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg -o /tmp/gcsfuse-key.gpg && ' +
+      'sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/gcsfuse.gpg /tmp/gcsfuse-key.gpg && ' +
+      // Use gcsfuse-jammy for Ubuntu, gcsfuse-bookworm for Debian
+      'echo "deb [signed-by=/etc/apt/keyrings/gcsfuse.gpg] https://packages.cloud.google.com/apt gcsfuse-jammy main" | sudo tee /etc/apt/sources.list.d/gcsfuse.list',
+  )
+  .runCommands('sudo apt-get update -qq && sudo apt-get install -y gcsfuse')
+
+const daytona = new Daytona()
+
+await daytona.snapshot.create(
+  {
+    name: 'cloud-fs-mounting',
+    image: template,
+  },
+  { onLogs: console.log },
+)
+```
+
+**آپشن ۲: Dockerfile:** از [`Image.fromDockerfile()`](https://www.daytona.io/docs/typescript-sdk/image#fromdockerfile) استفاده کن
+
+```dockerfile
+FROM daytonaio/sandbox
+RUN sudo apt-get update -qq
+RUN sudo apt-get install -y s3fs
+# Use gcsfuse-jammy for Ubuntu, gcsfuse-bookworm for Debian
+RUN sudo mkdir -p /etc/apt/keyrings && curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg -o /tmp/gcsfuse-key.gpg && sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/gcsfuse.gpg /tmp/gcsfuse-key.gpg && echo "deb [signed-by=/etc/apt/keyrings/gcsfuse.gpg] https://packages.cloud.google.com/apt gcsfuse-jammy main" | sudo tee /etc/apt/sources.list.d/gcsfuse.list
+RUN sudo apt-get update -qq && sudo apt-get install -y gcsfuse
+```
+
+```typescript
+import { Daytona, Image } from '@daytona/sdk'
+
+const daytona = new Daytona()
+
+await daytona.snapshot.create(
+  {
+    name: 'cloud-fs-mounting',
+    image: Image.fromDockerfile('./Dockerfile'),
+  },
+  { onLogs: console.log },
+)
+```
+
+بعد اسم اسنپ‌شات رو توی کانفیگ سندباکست استفاده کن:
+
+```typescript
+const workspace = new Workspace({
+  mounts: {
+    '/s3-data': new S3Filesystem({/* ... */}),
+    '/gcs-data': new GCSFilesystem({/* ... */}),
+  },
+  sandbox: new DaytonaSandbox({ snapshot: 'cloud-fs-mounting' }),
+})
+```
+
+## دسترسی مستقیم به SDK
+
+برای آپریشن‌های فایل‌سیستم، گیت و بقیه آپریشن‌هایی که از طریق اینترفیس `WorkspaceSandbox` در معرض نیستن، به اینستنس زیربنایی `Sandbox` دایتونا دسترسی داشته باش:
+
+```typescript
+const daytonaSandbox = sandbox.instance
+
+// Upload a file
+await daytonaSandbox.fs.uploadFile(Buffer.from('hello'), '/tmp/hello.txt')
+
+// Run git operations
+await daytonaSandbox.git.clone('https://github.com/org/repo', '/workspace/repo')
+```
+
+گتر `instance` اگه سندباکس هنوز استارت نشده باشه `SandboxNotReadyError` پرتاب می‌کنه.
+
+## حالت‌های ساخت سندباکس
+
+`DaytonaSandbox` بر اساس آپشن‌های داده‌شده یه حالت ساخت انتخاب می‌کنه:
+
+| آپشن‌ها | حالت ساخت |
+| - | - |
+| `snapshot` ست شده | اسنپ‌شات‌محور (اسنپ‌شات روی ایمیج اولویت داره) |
+| `image` ست شده (بدون اسنپ‌شات) | ایمیج‌محور (اختیاری با `resources`) |
+| هیچ‌کدوم ست نشده | پیش‌فرض اسنپ‌شات‌محور |
+
+ریسورس‌ها فقط وقتی اعمال می‌شن که `image` ست شده باشه. پاس دادن `resources` بدون `image` اثری نداره.
+
+## مرتبط
+
+- [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager)
+- [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox)
+- [رفرنس LocalSandbox](/mastra/reference/workspace/local-sandbox)
+- [رفرنس S3Filesystem](/mastra/integrations/file-storage/amazon-s3)
+- [رفرنس GCSFilesystem](/mastra/integrations/file-storage/google-cloud-storage)
+- [سندباکس](/mastra/sandbox)

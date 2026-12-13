@@ -1,0 +1,1309 @@
+---
+title: صدای بلادرنگ با LiveKit — LiveKit
+description: با Mastra و LiveKit ایجنت صوتی بلادرنگ بساز برای تماس مرورگر یا تلفن، با تشخیص نوبت، قطع‌کردن وسط حرف، ابزار‌ها، حافظه و تلفنی.
+---
+
+صدای بلادرنگ ایجنت Mastra رو تبدیل می‌کنه به یه تماس زنده که کاربر می‌تونه وسط حرفش بپره، توی مرورگر یا با تلفن. Mastra این رو روی [LiveKit](https://livekit.io) می‌سازه، یه پلتفرم متن‌باز WebRTC برای صوت و ویدیوی بلادرنگ.
+
+پکیج [`@mastra/livekit`](#api-reference) ایجنت‌های Mastra رو به [فریم‌ورک LiveKit Agents](https://docs.livekit.io/agents/) وصل می‌کنه: LiveKit حلقهٔ صوتی رو مدیریت می‌کنه، مثل تشخیص فعالیت صوتی، گفتاربه‌متن استریمینگ، تشخیص معنایی نوبت، قطع‌کردن وسط حرف (barge-in) و متن‌به‌گفتار. ایجنت Mastraـت هر جواب رو با مدل، ابزار‌ها و حافظهٔ خودش می‌سازه.
+
+وقتی مکالمهٔ صوتی کم‌تأخیر و قابل‌قطع می‌خوای از صدای بلادرنگ استفاده کن. برای گفتاربه‌گفتار مبتنی‌بر پرووایدر بدون LiveKit، [Speech to Speech](/mastra/reference/voice/speech-to-speech) رو ببین.
+
+## نصب
+
+پکیج اینтеграیشن رو با فریم‌ورک LiveKit Agents و پلاگین‌هاش برای تشخیص فعالیت صوتی و تشخیص نوبت نصب کن:
+
+```bash npm2yarn
+npm install @mastra/livekit @livekit/agents @livekit/agents-plugin-silero @livekit/agents-plugin-livekit
+```
+
+<a id="usage"></a>
+
+## استفاده
+
+یه سشن صوتی دو بخش داره: یه API route روی سرور Mastraـت که توکن دسترسی می‌ده، و یه پروسهٔ worker جدا که خط لولهٔ صوتی رو اجرا می‌کنه و هر نوبت ایجنتت رو صدا می‌زنه.
+
+1. اعتبار‌های LiveKit رو توی فایل `.env` بذار. یه پروژهٔ رایگان روی [LiveKit Cloud](https://cloud.livekit.io) بساز، یا سرور لوکال رو با [`livekit-server --dev`](https://docs.livekit.io/home/self-hosting/local/) اجرا کن:
+
+    ```bash title=".env"
+    LIVEKIT_URL=wss://your-project.livekit.cloud
+    LIVEKIT_API_KEY=your-api-key
+    LIVEKIT_API_SECRET=your-api-secret
+    ```
+
+2. یه ایجنت صوتی به نمونهٔ Mastraـت اضافه کن و روت اتصال رو expose کن. هلپر `liveKitConnectionRoute()` یه اندپوینت `POST /voice/livekit/connection-details` اضافه می‌کنه که توکن LiveKit می‌سازه و ایجنتت رو توی یه اتاق dispatch می‌کنه:
+
+    ```typescript title="src/mastra/index.ts"
+    import { Mastra } from '@mastra/core/mastra'
+    import { Agent } from '@mastra/core/agent'
+    import { liveKitConnectionRoute } from '@mastra/livekit'
+
+    const supportAgent = new Agent({
+      id: 'support',
+      name: 'Support',
+      instructions: 'You are a friendly phone support agent. Keep replies short and conversational.',
+      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    })
+
+    export const mastra = new Mastra({
+      agents: { support: supportAgent },
+      server: {
+        apiRoutes: [liveKitConnectionRoute({ agentName: 'mastra-voice' })],
+      },
+    })
+    ```
+
+3. ورکر رو بساز. به‌صورت پروسهٔ جدا اجرا می‌شه، به سشن‌های LiveKit جواب می‌ده و هر نوبت ایجنتت رو صدا می‌زنه. API‌های ورکر روی ورودی `@mastra/livekit/worker` هستن، پس سرور Mastra هیچ‌وقت رانتایم LiveKit agents رو لود نمی‌کنه. این مثال از رشته‌های مدل LiveKit Inference برای گفتاربه‌متن و متن‌به‌گفتار استفاده می‌کنه، پس پلاگین پرووایدر لازم نداری:
+
+    ```typescript title="src/mastra/voice-worker.ts"
+    import { fileURLToPath } from 'node:url'
+    import { createLiveKitWorker, runLiveKitWorker } from '@mastra/livekit/worker'
+    import { mastra } from './index'
+
+    export default createLiveKitWorker({
+      mastra,
+      agent: 'support',
+      stt: 'deepgram/nova-3',
+      tts: 'cartesia/sonic-3',
+      turnDetection: 'multilingual',
+      greeting: 'Hi! How can I help you today?',
+    })
+
+    if (process.argv[1] === fileURLToPath(import.meta.url)) {
+      runLiveKitWorker({ entry: import.meta.url, agentName: 'mastra-voice' })
+    }
+    ```
+
+    آپشن `agent` انتخاب می‌کنه کدوم ایجنت Mastra به هر سشن جواب بده. یا کلید ثابت رو بده، مثل مثال، یا حذفش کن تا از `agentId` توی متادیتای dispatch استفاده بشه و یه ورکر بتونه به همهٔ ایجنت‌های نمونهٔ Mastraـت سرویس بده.
+
+4. مدل‌های تشخیص نوبت و تشخیص فعالیت صوتی رو یه بار دانلود کن. بعد ورکر رو توی یه ترمینال و سرور Mastra رو توی ترمینال دیگه اجرا کن:
+
+    ```bash
+    npx livekit-agents download-files
+    npx tsx src/mastra/voice-worker.ts dev
+    ```
+
+    ```bash npm2yarn
+    npm run dev
+    ```
+
+    ورکر روی سرور LiveKitـت ثبت می‌شه و منتظر سشن می‌مونه، و `mastra dev` روت اتصال رو سرو می‌کنه.
+
+5. با ایجنتت حرف بزن. [LiveKit Agents Playground](https://agents-playground.livekit.io) میزبانی‌شده رو باز کن و به پروژه‌ت وصلش کن تا بدون ساختن فرانت‌اند تماس شروع کنی.
+
+    برای وصل‌کردن اپ خودت، روت اتصال رو برای گرفتن توکن صدا بزن. `POST /voice/livekit/connection-details` فیلد‌های اختیاری `agentId`، `threadId` و `resourceId` رو توی بادی ریکوئست می‌گیره و این‌ها رو برمی‌گردونه:
+
+    ```json
+    {
+      "serverUrl": "wss://your-project.livekit.cloud",
+      "roomName": "mastra-voice-a1b2c3d4",
+      "participantName": "user-1",
+      "participantToken": "eyJhbGci..."
+    }
+    ```
+
+    این پاسخ با قراردادی که استارتر‌های فرانت‌اند LiveKit استفاده می‌کنن می‌خونه، پس اپ‌هایی که از [agent-starter-react](https://github.com/livekit-examples/agent-starter-react) یا [کامپوننت‌های React لایو‌کیت](https://docs.livekit.io/reference/components/react/) ساخته شدن بدون تغییر کار می‌کنن.
+
+### راه‌اندازی رو بررسی کن
+
+با ورکر و `mastra dev` در حال اجرا، جزئیات اتصال رو از روت بگیر:
+
+```bash
+curl -X POST http://localhost:4111/voice/livekit/connection-details \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+پاسخ شامل `serverUrl`، `roomName`، `participantName` و `participantToken` ـه. خطایی که می‌گه LiveKit پیکربندی نشده یعنی `LIVEKIT_URL`، `LIVEKIT_API_KEY` یا `LIVEKIT_API_SECRET` نیست. اگه سرور Mastraـت [احراز هویت](/mastra/auth) داره، اعتبار‌های معمولت رو با ریکوئست بفرست، چون روت به‌صورت پیش‌فرض احراز هویت می‌خواد.
+
+بعد از [LiveKit Agents Playground](https://agents-playground.livekit.io) تماس شروع کن. ترمینال ورکر سشن رو لاگ می‌کنه، ایجنت سلام اولیه رو می‌گه و وقتی حرف بزنی جواب می‌ده.
+
+### تشخیص نوبت و قطع‌شدن وسط حرف
+
+LiveKit تصمیم می‌گیره کاربر کی حرفش تموم شده و کی ایجنت قطع شده. پیش‌فرض‌ها خوب کار می‌کنن؛ با `turnHandling` تنظیمشون کن:
+
+```typescript title="src/mastra/voice-worker.ts"
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+  turnDetection: 'multilingual',
+  turnHandling: {
+    endpointing: { mode: 'dynamic', minDelay: 300, maxDelay: 3000 },
+    interruption: { minDuration: 500, resumeFalseInterruption: true },
+  },
+})
+```
+
+- `turnDetection: 'multilingual'`: مدل معنایی پایان نوبت LiveKit رو لوکال روی CPU اجرا می‌کنه. ترنسکریپت زنده رو می‌خونه تا کاربر رو وسط فکرکردن قطع نکنه. برای endpointing مبتنی‌بر سکوت از `'vad'` یا `'stt'` استفاده کن.
+- `endpointing`: محدود می‌کنه ایجنت بعد از اینکه کاربر حرف‌زدن رو قطع کرد چقدر صبر کنه.
+- `interruption`: قطع‌کردن وسط حرف رو کنترل می‌کنه. وقتی کاربر روی حرف ایجنت می‌پره، LiveKit پخش رو متوقف می‌کنه و استریم در حال اجرای Mastra رو کنسل می‌کنه، پس تولید توکن هم متوقف می‌شه.
+- `preemptiveGeneration`: جواب ایجنت Mastra رو وقتی شروع می‌کنه که کاربر هنوز داره حرفش رو تموم می‌کنه و time-to-first-token رو پنهان می‌کنه. ورکر به‌صورت پیش‌فرض خاموشش می‌کنه: هر تلاش پیش‌دستانه ایجنت رو روی ترنسکریپت موقت اجرا می‌کنه و اجرایی که LiveKit بعداً دور می‌ندازه، قبلش یه پیام کاربر ناقص و یه جواب ناگفتهٔ ناقص رو توی ترد ذخیره کرده. اگه تأخیر برات مهم‌تر از تاریخچهٔ دقیق ترد بود، با `preemptiveGeneration: { enabled: true }` روشنش کن، یا هر دو رو با اجرای نوبت‌ها به‌صورت read-only داشته باش. [تولید پیش‌دستانه با حافظه](#preemptive-generation-with-memory) رو ببین.
+
+همهٔ آپشن‌ها رو توی [مستندات تشخیص نوبت LiveKit](https://docs.livekit.io/agents/logic/turns/) ببین.
+
+برای غیرفعال‌کردن تشخیص فعالیت صوتی، روی `createLiveKitWorker()` مقدار `vad: false` بذار. ورکر `null` رو به LiveKit می‌ده، که در غیر این صورت وقتی `vad` حذف شده باشه detector داخلیش رو فعال می‌کنه. وقتی غیرفعالش می‌کنی، حالت تشخیص نوبتی انتخاب کن که به VAD نیاز نداره، مثل `'manual'`. مقدار‌های `sessionOptions` روی آپشن‌های ساخته‌شدهٔ ورکر، از جمله `vad`، سوار می‌شن.
+
+### صدا‌ها و رونویسی به‌ازای هر تماس
+
+آپشن‌های سطح بالای `stt` و `tts` روی همهٔ تماس‌ها اعمال می‌شن. برای انتخاب به‌ازای هر تماس، یکی صدا یا زبان برای هر tenant، به‌جاش resolver‌های `configuration.stt` و `configuration.tts` رو تنظیم کن. هر resolver یه بار به‌ازای هر تماس با متادیتای dispatch، request context، اسم اتاق و job context اجرا می‌شه و مقداری برمی‌گردونه که آپشن سطح بالای هم‌نامش می‌پذیره. مقدار یا نمونهٔ پلاگینـه یا رشتهٔ مدل inference. برای fallback به آپشن سطح بالا، `undefined` برگردون.
+
+این مثال به هر tenant صدای متن‌به‌گفتار خودش رو می‌ده، بر اساس ورودی `tenant` توی متادیتای dispatch:
+
+```typescript title="src/mastra/voice-worker.ts"
+import * as cartesia from '@livekit/agents-plugin-cartesia'
+
+// One voice id per tenant, resolved from the dispatch metadata on each call.
+const tenantVoices: Record<string, string> = {
+  meridian: 'your-cartesia-voice-id-1',
+  coastal: 'your-cartesia-voice-id-2',
+}
+// The resolver runs during call setup, so cache plugin instances across calls.
+const ttsByVoice = new Map<string, cartesia.TTS>()
+
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+  configuration: {
+    tts: ({ requestContext }) => {
+      const voice = tenantVoices[requestContext?.tenant as string]
+      if (!voice) return undefined // fall back to the top-level `tts`
+      let tts = ttsByVoice.get(voice)
+      if (!tts) {
+        tts = new cartesia.TTS({ voice })
+        ttsByVoice.set(voice, tts)
+      }
+      return tts
+    },
+  },
+})
+```
+
+`configuration.stt` برای رونویسی به‌ازای هر تماس هم همین‌طوری کار می‌کنه، مثلاً مدل رونویسی یا زبان متفاوت برای هر tenant. سلام اولیه هم فرم به‌ازای هر تماس داره: `configuration.greeting.text` یه resolver با همون کانتکست تماس می‌پذیره، پس یه ورکر می‌تونه با عبارت هر tenant باز بشه.
+
+### تشخیص نوبت به‌ازای هر تماس
+
+کلاس‌های `TurnDetector` لایو‌کیت وقتی ساخته می‌شن inference executor جاب رو می‌خونن، پس فقط می‌تونن داخل یه جاب LiveKit ساخته بشن، نه در سطح ماژول که آپشن‌های ورکر اونجا هستن. برای استفاده از یکیشون، resolver `configuration.turnDetection` رو تنظیم کن. یه بار به‌ازای هر تماس با همون کانتکست تماس `configuration.stt` اجرا می‌شه و هر چیزی رو برمی‌گردونه که آپشن سطح بالای `turnDetection` می‌پذیره. برای fallback، `undefined` برگردون.
+
+```typescript title="src/mastra/voice-worker.ts"
+import { turnDetector } from '@livekit/agents-plugin-livekit'
+
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+  turnDetection: 'multilingual',
+  configuration: {
+    // Constructed inside the job, where the inference executor is available.
+    turnDetection: () => new turnDetector.MultilingualModel(0.2),
+  },
+})
+```
+
+رانر‌های inference مدل معنایی باید قبل از بوت‌شدن سرور ایجنت ثبت شده باشن، پس وقتی این resolver ست می‌شه ورکر `@livekit/agents-plugin-livekit` رو از اول ایمپورت می‌کنه. `turnDetection` سطح بالا رو روی `'multilingual'` یا `'english'` نگه دار تا فقط همون مدل از قبل ثبت بشه؛ در غیر این صورت هر دو در دسترس می‌مونن.
+
+### حافظه و ترد‌ها
+
+وقتی ایجنت Mastra حل‌شده حافظه پیکربندی‌شده داره، هر تماس یه ترد حافظه می‌شه:
+
+- `thread` به‌صورت پیش‌فرض `threadId` از متادیتای dispatch ـه، بعد اسم اتاق.
+- `resource` به‌صورت پیش‌فرض `resourceId` از متادیتای dispatch ـه، بعد ترد. آی‌دی کاربر نهایی‌ت رو اینجا بفرست تا تماس‌ها زیر کاربر درست گروه‌بندی بشن. Mastra Studio آی‌دی ایجنت رو می‌فرسته، هم‌خوان با اینکه سایدبارش ترد‌ها رو چطوری لیست می‌کنه.
+- وقتی ترد هنوز وجود نداره، ورکر اون رو با عنوان «Voice call» و متادیتای `{ source: 'livekit' }` می‌سازه و سلام گفته‌شده به‌عنوان اولین پیام دستیار ذخیره می‌شه تا ترد مثل ترنسکریپت کامل تماس خونده بشه (با `persistGreeting: false` غیرفعالش کن).
+
+هر نوبت فقط ورودی جدید کاربر رو می‌فرسته؛ Mastra Memory تاریخچه، semantic recall و working memory رو تأمین می‌کنه. سشن رو با دادن `threadId` توی بادی ریکوئست اتصال به یه ترد موجود پین کن، که برای ادامه‌دادن مکالمهٔ متنی با صدا مفیده. توی Studio، شروع تماس از یه چت باز، تماس رو به اون ترد وصل می‌کنه و ترنسکریپت بعد از هر تبادل توی چت پر می‌شه.
+
+وقتی کاربر ایجنت رو قطع می‌کنه، تولید در حال اجرا abort می‌شه و در اون لحظه چیزی از اون نوبت ذخیره نمی‌شه. LiveKit بخشی رو که کاربر واقعاً شنیده توی ترنسکریپتش نگه می‌داره و ورکر توی نوبت بعدی همون قطعهٔ فقط‌شنیده‌شده رو دوباره می‌فرسته تا ترد با تماس یکی بشه و backfill بشه. کاربری که بلافاصله بعد از قطع‌کردن تماس رو قطع می‌کنه، اون قطعهٔ نهایی رو ثبت‌نشده می‌ذاره. جزئیات و دستور reconcile رو توی [نوبت‌های قطع‌شده](#interrupted-turns) ببین.
+
+<a id="preemptive-generation-with-memory"></a>
+
+#### تولید پیش‌دستانه با حافظه
+
+تولید پیش‌دستانهٔ LiveKit ایجنت Mastra رو روی ترنسکریپت‌های موقت صدا می‌زنه و اجرا‌هایی رو دور می‌ندازه که ترنسکریپتشون عوض شده. پلاگین نمی‌تونه اجرای speculative رو از نوبت واقعی تشخیص بده، پس با ست‌شدن `memory` همهٔ اجرا‌ها ذخیره می‌شن، از جمله دورانداخته‌شده‌ها. برای روشن نگه‌داشتن تولید پیش‌دستانه بدون خراب‌کردن ترد، توی نگاشت حافظه `options: { readOnly: true }` بده. ایجنت از ترد تاریخچه، semantic recall و working memory رو می‌خونه ولی چیزی نمی‌نویسه، پس اجرا‌های speculative هیچ ردی نمی‌ذارن. ذخیرهٔ نوبت‌های commit‌شده بعدش مال خودته: از رویداد `ConversationItemAdded` لایو‌کیت ذخیره‌شون کن، که فقط برای آیتم‌هایی فایر می‌شه که سشن commit کرده. پیام‌ها آی‌دی‌های LiveKit رو نگه می‌دارن، پس ذخیره‌ها روی retry‌ها idempotent می‌مونن.
+
+```typescript title="src/mastra/voice-worker.ts"
+import { voice } from '@livekit/agents'
+import { createLiveKitWorker } from '@mastra/livekit/worker'
+import { mastra } from './index'
+
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  memory: ({ metadata, roomName }) => ({
+    thread: metadata.threadId ?? roomName,
+    resource: metadata.resourceId ?? roomName,
+    options: { readOnly: true },
+  }),
+  turnHandling: { preemptiveGeneration: { enabled: true } },
+  onSessionStart: async ({ session, ctx, agent }) => {
+    const mapping = agent.memory
+    const memory = await mastra.getAgent('support').getMemory()
+    if (!mapping || !memory) return
+
+    let shuttingDown = false
+    const maxRetries = 5
+    const retryTimers = new Set<ReturnType<typeof setTimeout>>()
+    ctx.addShutdownCallback(async () => {
+      shuttingDown = true
+      for (const timer of retryTimers) clearTimeout(timer)
+      retryTimers.clear()
+    })
+
+    session.on(voice.AgentSessionEventTypes.ConversationItemAdded, ({ item }) => {
+      if (item.type !== 'message' || (item.role !== 'user' && item.role !== 'assistant')) return
+
+      const persist = async (attempt = 0): Promise<void> => {
+        try {
+          await memory.saveMessages({
+            messages: [
+              {
+                id: item.id,
+                threadId: mapping.thread,
+                resourceId: mapping.resource ?? mapping.thread,
+                role: item.role,
+                content: {
+                  format: 2,
+                  parts: [{ type: 'text', text: item.textContent ?? '' }],
+                },
+                type: 'text',
+                createdAt: new Date(),
+              },
+            ],
+          })
+        } catch (error) {
+          if (shuttingDown) return
+          if (attempt >= maxRetries) {
+            console.error(`Failed to persist committed voice item ${item.id}; giving up`, error)
+            return
+          }
+          console.error(`Failed to persist committed voice item ${item.id}; retrying`, error)
+          const delay = Math.min(1_000 * 2 ** attempt, 30_000)
+          const timer = setTimeout(() => {
+            retryTimers.delete(timer)
+            void persist(attempt + 1)
+          }, delay)
+          retryTimers.add(timer)
+        }
+      }
+
+      void persist()
+    })
+  },
+})
+```
+
+همون فیلد `options` روی `MastraVoiceAgent` و `MastraLLM` هم کار می‌کنه. روی ترنسپورت remote، توی بادی ریکوئست به‌صورت `memory.options` فوروارد می‌شه.
+
+### وقتی ابزار‌ها دارن اجرا می‌شن حرف بزن
+
+مکالمهٔ صوتی نمی‌تونه وقتی ابزار کندی در حال اجراس سکوت کنه. با `toolFeedback` وقتی ایجنت Mastra کال ابزار رو شروع می‌کنه یه عبارت کوتاه بگو:
+
+```typescript title="src/mastra/voice-worker.ts"
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+  toolFeedback: ({ toolName }) =>
+    toolName === 'searchOrders' ? 'Let me look that up.' : undefined,
+})
+```
+
+عبارت به‌عنوان بخشی از جواب گفته می‌شه و توی ترنسکریپت ثبت می‌شه.
+
+### جواب‌ها رو با ورک‌فلو بساز
+
+به‌صورت پیش‌فرض ورکر هر جواب رو با ایجنت Mastra می‌سازه. برای اجرای منطق چندمرحله‌ای به‌ازای هر نوبت (مثلاً تشخیص نیت، روت‌کردن، صدا‌زدن ابزار‌ها به‌ترتیب، بعد ساختن جواب)، به‌جای `agent` مقدار `workflow` رو بذار تا جواب‌ها با [ورک‌فلو](/mastra/workflows) Mastra ساخته بشن.
+
+LiveKit باز حلقهٔ صوتی رو مدیریت می‌کنه و هر نوبت یه بار وارد Mastra می‌شه. ورک‌فلو هر نوبت تا کامل اجرا می‌شه. ورک‌فلو نمی‌تونه suspend یا resume کنه و هیچ وضعیت مکالمه‌ای بین نوبت‌ها حمل نمی‌شه. ترنسکریپت رو از راه `workflowInput` بده تا ورک‌فلو stateless بمونه:
+
+```typescript title="src/mastra/voice-worker.ts"
+import { createLiveKitWorker, chatContextToMessages } from '@mastra/livekit/worker'
+import { mastra } from './index'
+
+export default createLiveKitWorker({
+  mastra,
+  workflow: 'phoneConversation',
+  workflowInput: ({ chatCtx }) => ({ history: chatContextToMessages(chatCtx) }),
+  replyStep: 'generateResponse',
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+  turnDetection: 'multilingual',
+})
+```
+
+ورک‌فلو رویداد‌های ساخت‌یافتهٔ step استریم می‌کنه، نه متن. برای اینکه توکن‌ها هم‌زمان با تولید گفته بشن، step جواب متن ایجنتش رو به `writer` استپ pipe می‌کنه:
+
+```typescript title="src/mastra/workflows/phone-conversation.ts"
+import { createStep } from '@mastra/core/workflows'
+
+const generateResponse = createStep({
+  id: 'generateResponse',
+  // input and output schemas omitted
+  execute: async ({ inputData, mastra, writer, abortSignal }) => {
+    const stream = await mastra.getAgent('voice').stream(inputData.history, { abortSignal })
+    await stream.textStream.pipeTo(writer)
+    return { assistantMessage: await stream.text }
+  },
+})
+```
+
+- `replyStep`: خروجی گفته‌شده رو به یه step محدود می‌کنه. بذارش تا هر stepی که به `writer` خودش می‌نویسه گفته بشه؛ حذفش کنی همه گفته می‌شن.
+- `resultText`: fallbackـی که وقتی هیچ stepـی متن استریم نکرد، جواب رو از نتیجهٔ نهایی اجرا درمی‌آره. استریم از راه `writer` time-to-first-token پایین‌تری می‌ده، پس همون رو ترجیح بده.
+- `abortSignal`: `abortSignal` استپ رو به `agent.stream()` فوروارد کن تا barge-in بلافاصله تولید رو متوقف کنه. وقتی کاربر قطع می‌کنه، ورکر اجرا رو کنسل می‌کنه.
+- `generate`: برای کنترل کامل، به‌جاش تابع `generate` بده. می‌تونه هر ژنراتور جوابی باشه که نوبت رو به استریم متن تبدیل می‌کنه.
+
+با ورک‌فلو، ورکر نوبت‌ها رو خودکار مثل `stream()` ایجنت ذخیره نمی‌کنه. تاریخچهٔ مکالمه رو داخل ورک‌فلو ذخیره کن، یا ترنسکریپت LiveKit رو منبع حقیقت نگه دار و هر نوبت اون رو بده.
+
+<a id="use-mastra-as-the-llm-component"></a>
+
+### از Mastra به‌عنوان کامپوننت LLM استفاده کن
+
+`createLiveKitWorker()` سشن LiveKit رو برات مدیریت می‌کنه. برای اینکه سشن مال خودت باشه، به‌جاش از [`MastraLLM`](#mastrallm) استفاده کن: یه پلاگین استاندارد LLM لایو‌کیت که ایجنت Mastra رو توی اسلات `llm` از `voice.AgentSession` خودت می‌ذاره. اپ Mastra، حلقهٔ ایجنت، ابزار‌ها، حافظه و observability روی سرور Mastraـت اجرا می‌شن و ورکر از راه HTTP بهش می‌رسه. پروسهٔ ورکر به اپ Mastra، دیتابیس یا کلید پرووایدر مدل نیاز نداره.
+
+```typescript title="src/mastra/voice-worker-plugin.ts"
+import { fileURLToPath } from 'node:url'
+import { defineAgent, voice } from '@livekit/agents'
+import * as silero from '@livekit/agents-plugin-silero'
+import { MastraLLM } from '@mastra/livekit/plugin'
+import { runLiveKitWorker } from '@mastra/livekit/worker'
+
+export default defineAgent({
+  entry: async ctx => {
+    await ctx.connect()
+
+    const session = new voice.AgentSession({
+      llm: new MastraLLM({
+        remote: { baseUrl: process.env.MASTRA_URL!, agentId: 'support' },
+        memory: { thread: ctx.room.name!, resource: 'user-7' },
+      }),
+      stt: 'deepgram/nova-3',
+      tts: 'cartesia/sonic-3',
+      vad: await silero.VAD.load(),
+      // Required with `memory` unless memory.options.readOnly is set: LiveKit enables
+      // preemptive generation by default.
+      turnHandling: { preemptiveGeneration: { enabled: false } },
+    })
+
+    await session.start({
+      // These instructions never reach the Mastra agent; its own instructions apply.
+      agent: new voice.Agent({ instructions: 'Replies come from the Mastra agent.' }),
+      room: ctx.room,
+    })
+
+    session.say('Hi! How can I help you today?')
+  },
+})
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  runLiveKitWorker({ entry: import.meta.url, agentName: 'mastra-voice' })
+}
+```
+
+هر دو مسیر زیرشون خط لولهٔ جواب یکسانی دارن؛ بر اساس اینکه کی باید مالک سشن باشه انتخاب کن:
+
+| | `createLiveKitWorker()` | `MastraLLM` |
+| - | - | - |
+| مالکیت سشن | هلپر ورکر `AgentSession` رو می‌سازه و مدیریت می‌کنه | کد تو سشن رو می‌سازه؛ هر آپشن و هوک LiveKit مال خودته |
+| اپ Mastra کجا اجرا می‌شه | توی پروسهٔ ورکر | روی سرور Mastraـت، از راه HTTP (یا in-process با `agent`) |
+| نیاز پروسهٔ ورکر | اپ Mastraـت، استوریج و کلید‌های پرووایدر مدل | فقط SDK لایو‌کیت و دسترسی شبکه به سرورت |
+| امکانات آماده | سلام اولیه، گیت رضایت، قطع تماس توسط ایجنت، بوت‌استرپ ترد، roll-up observability | چیزی که لازم داری رو با [هلپر‌های سشن](#runendcall) از نو بساز |
+| بهترین برای | سریع‌ترین مسیر به ایجنت صوتی کارا؛ حالت صوتی Studio | اپ‌های LiveKit موجود و کنترل کامل روی سشن |
+
+ابزار‌ها روی ایجنت Mastra می‌مونن و روی سرور اجرا می‌شن. ابزار‌های سمت LiveKit که به سشن داده می‌شن نادیده گرفته می‌شن. فعالیت ابزار از راه `toolFeedback` (پرکنندهٔ گفته‌شده)، `onToolCall` (با شروع هر کال ابزار فایر می‌شه) و `onTurnComplete` (بعد از هر جواب با متن، کال‌های ابزار و مصرف توکن فایر می‌شه) به ورکر می‌رسه. قطع تماس توسط ایجنت چند خط بیشتر نیست: `onToolCall` رو با [`runEndCall()`](#runendcall) جفت کن.
+
+> **هشدار:** آپشن `memory` رو با `preemptiveGeneration` لایو‌کیت ترکیب نکن، که LiveKit توی سشن‌هایی که خودت می‌سازی به‌صورت پیش‌فرض روشنش می‌کنه. نوبت speculative یه پیام کاربر ناقص و یه جواب ناگفتهٔ ناقص رو قبل از اینکه LiveKit دورش بندازه توی ترد ذخیره می‌کنه. `turnHandling: { preemptiveGeneration: { enabled: false } }` تنظیم کن، بدون `memory` اجرا کن و ترنسکریپت کامل رو هر نوبت بده، یا `memory.options.readOnly` بذار و نوبت‌های commit‌شده رو خودت ذخیره کن. [تولید پیش‌دستانه با حافظه](#preemptive-generation-with-memory) رو ببین.
+
+`MastraLLM` یه نمونهٔ `agent` این‌پروسس Mastra، مالکیت سشن بدون استقرار دوم، یا تابع `generate` سفارشی هم می‌پذیره. ترنسپورت remote به‌تنهایی به‌صورت [`createRemoteAgentReplyGenerator()`](#createremoteagentreplygenerator) در دسترسه، که به آپشن `generate` از `createLiveKitWorker` هم وصل می‌شه تا ورکر آماده رو روی سرور remote اجرا کنی.
+
+### سشن‌های آغازشده توسط سرور
+
+با `dispatchVoiceSession()` از کد خودت ایجنت صوتی رو به یه اتاق اضافه کن، مثلاً برای پیوستن به اتاق موجود یا راندن [تماس SIP](https://docs.livekit.io/sip/) خروجی:
+
+```typescript
+import { dispatchVoiceSession } from '@mastra/livekit'
+
+await dispatchVoiceSession({
+  roomName: 'support-call-42',
+  agentName: 'mastra-voice',
+  metadata: { agentId: 'support', threadId: 'thread-42', resourceId: 'user-7' },
+})
+```
+
+### تماس‌ها رو ضبط کن
+
+`recording` رو به `dispatchVoiceSession()` یا `liveKitConnectionRoute()` بده تا اتاق با [LiveKit auto egress](https://docs.livekit.io/transport/media/ingress-egress/egress/autoegress/) ساخته بشه. Mastra اتاق رو با ضبط پیکربندی‌شده می‌سازه، بعد ایجنت صوتی رو dispatch می‌کنه. حذف‌کردن `recording` رفتار و مقادیر برگشتی موجود رو نگه می‌داره.
+
+ضبط به LiveKit Cloud یا [سرویس egress](https://docs.livekit.io/transport/self-hosting/egress/) خودمیزبان، به‌علاوهٔ مقصد خروجی نیاز داره. مثال پایین تماس‌گیرنده و ایجنت رو توی یه فایل صوتی OGG مخلوط‌شده توی باکت S3 ضبط می‌کنه. روی سرورت، کنار اعتبار‌های LiveKit، متغیر‌های `RECORDINGS_S3_BUCKET`، `RECORDINGS_S3_REGION`، `RECORDINGS_S3_ACCESS_KEY` و `RECORDINGS_S3_SECRET` رو تنظیم کن.
+
+برای استفاده از enum فرمت خروجی، SDK سرور رو نصب کن:
+
+```bash npm2yarn
+npm install livekit-server-sdk
+```
+
+تنظیمات ضبط رو توی یه ماژول فقط‌سروری تعریف کن:
+
+```typescript title="src/mastra/recording.ts"
+import type { LiveKitRecordingOptions } from '@mastra/livekit'
+import { EncodedFileType } from 'livekit-server-sdk'
+
+export const recording: LiveKitRecordingOptions = {
+  room: {
+    audioOnly: true,
+    fileOutputs: [
+      {
+        fileType: EncodedFileType.OGG,
+        filepath: 'calls/{room_name}.ogg',
+        output: {
+          case: 's3',
+          value: {
+            bucket: process.env.RECORDINGS_S3_BUCKET!,
+            region: process.env.RECORDINGS_S3_REGION!,
+            accessKey: process.env.RECORDINGS_S3_ACCESS_KEY!,
+            secret: process.env.RECORDINGS_S3_SECRET!,
+          },
+        },
+      },
+    ],
+  },
+}
+```
+
+`LiveKitRecordingOptions` تنظیماتی رو می‌پذیره که برای ساختن `RoomEgress` لایو‌کیت استفاده می‌شن، به‌صورت آبجکت ساده یا نمونهٔ SDK. برای صوت مخلوط `room.audioOnly: true` بذار، یا برای ضبط‌های جدا از `tracks` یا `participant` استفاده کن. Mastra این تنظیمات رو به LiveKit می‌ده و برات فرمت یا پرووایدر استوریج انتخاب نمی‌کنه. مقصد‌های دیگه رو توی [آپشن‌های خروجی LiveKit](https://docs.livekit.io/transport/media/ingress-egress/egress/outputs/) ببین.
+
+برای تماس تلفنی خروجی، ضبط رو قبل از اضافه‌کردن شرکت‌کنندهٔ تلفن پیکربندی کن:
+
+```typescript title="src/start-call.ts"
+import { randomUUID } from 'node:crypto'
+import { dispatchVoiceSession } from '@mastra/livekit'
+import { recording } from './mastra/recording'
+
+const roomName = `support-call-${randomUUID()}`
+
+await dispatchVoiceSession({
+  roomName,
+  metadata: { agentId: 'support', resourceId: 'caller-7' },
+  recording,
+})
+
+// Add the phone participant to roomName through your existing LiveKit SIP code.
+```
+
+برای هر سشن ضبط‌شده اسم اتاق تازه استفاده کن و قبل از شماره‌گیری منتظر dispatch بمون. `dispatchVoiceSession()` اگه اتاق از قبل باشه خطای `LiveKitRecordingRoomConflictError` می‌ده. این خطا رو از `@mastra/livekit` ایمپورت کن تا conflict رو هندل کنی. چون چک وجود و ساخت اتاق ریکوئست‌های جدا هستن، اپت باید جلوی ساخت هم‌زمان همون اتاق توسط پروسهٔ دیگه رو بگیره، و این آپشن ضبط رو توی اتاق موجود شروع نمی‌کنه و صوت قبلی رو هم نمی‌گیره.
+
+برای سشن‌های مرورگر، همون تنظیمات رو به روت اتصال بده:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { liveKitConnectionRoute } from '@mastra/livekit'
+import { recording } from './recording'
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [liveKitConnectionRoute({ recording })],
+  },
+})
+```
+
+با ضبط فعال، روت وقتی جزئیات اتصال درخواست می‌شه، قبل از اینکه مرورگر بپیونده، اتاق رو می‌سازه و ایجنت رو dispatch می‌کنه. پاسخ همون `{ serverUrl, roomName, participantName, participantToken }` می‌مونه. تنظیمات ضبط و اعتبار‌های استوریج روی سرور می‌مونن و توی توکن پیوستن یا متادیتای ایجنت نیستن.
+
+روت یه کال‌بک `recording` سینک یا اسینک هم می‌پذیره. `{ body, context, roomName }` رو می‌گیره، از جمله اسم اتاق حل‌شده، پس سرورت می‌تونه برای هر سشن تنظیمات انتخاب کنه. برای ردکردن ضبط اون ریکوئست، `undefined` برگردون. پیکربندی ضبط مستقیم از بادی ریکوئست خونده نمی‌شه.
+
+اتاق ضبط موجود قبل از dispatch ایجنت یا صدور توکن، HTTP 409 برمی‌گردونه. بقیهٔ خطا‌های ساخت اتاق و dispatch عملیات رو reject می‌کنن و روت روی خطا توکن صادر نمی‌کنه. اگه dispatch بعد از ساخت اتاق خطا بده، اتاق توی LiveKit می‌مونه و راه‌اندازی موفق تضمین نمی‌کنه ضبط تموم یا آپلود بشه. با [رویداد‌های egress](https://docs.livekit.io/intro/basics/rooms-participants-tracks/webhooks-events/#webhook-events) لایو‌کیت کامل‌شدن رو چک کن و جزئیات فایل رو بگیر قبل از اینکه ضبط رو به کاربر‌ها بدی. برای بررسی راه‌اندازی، یه تماس تستی بگیر، اتاق رو تموم کن و به فایل کامل‌شده زیر `calls/` توی باکتت گوش بده.
+
+#### چرخهٔ حیات ضبط و رضایت
+
+فعال‌کردن `recording` ضبط رو موقع ساخت اتاق شروع می‌کنه، قبل از اینکه مرورگر وصل بشه یا شرکت‌کنندهٔ تلفن بپیونده. ریکوئست اتصال رهاشده هم می‌تونه ایجنت رو شروع کنه و منابع ضبط و استوریج مصرف کنه. قبل از expose‌کردن روت اتصال به کاربر‌ها، احراز هویت و محدودیت‌های اپ رو روش پیکربندی کن.
+
+`createConsentTool()` و `configuration.consentPolicy` egress لایو‌کیت رو کنترل نمی‌کنن. ضبط خودکار رو تأخیر نمی‌دن، pause یا stop نمی‌کنن. اگه اپت موقع تماس قبل از ضبط صوت به رضایت نیاز داره، اول رضایت بگیر و با API‌های egress صریح LiveKit ضبط رو توی اتاق موجود شروع کن. سلام گفته‌شده به‌تنهایی این قابلیت رو گیت نمی‌کنه.
+
+ضبط‌ها از چرخهٔ حیات اتاق LiveKit پیروی می‌کنن و فقط قطع‌کردن ایجنت لزوماً اتاق رو تموم یا فایل رو نهایی نمی‌کنه. منتظر وضعیت تکمیل egress موفق و نتایج فایل بمون قبل از اینکه ضبط رو آماده علامت بزنی. راه‌اندازی ناموفق و اتاق‌های رهاشده مسئولیت پاک‌سازی اپت هستن.
+
+فایل صوتی توی استوریج خروجی پیکربندی‌شده زندگی می‌کنه، جدا از حافظه، ترنسکریپت‌ها و تریس‌های Mastra، پس حذف یه ترد Mastra ضبط رو حذف نمی‌کنه. اپت دسترسی استوریج، retention و لینک‌های دانلود برای کاربر نهایی رو مدیریت می‌کنه. اعتبار‌های استوریج رو توی پیکربندی سرور نگه دار، از جمله وقتی تنظیمات ضبط رو به‌ازای هر سشن انتخاب می‌کنی.
+
+<a id="review-recordings-in-studio"></a>
+
+### ضبط‌ها رو توی Studio ببین
+
+`liveKitRecordingRoute()` رو ثبت کن تا دکمهٔ **Review Audio** به پنل تریس تماس صوتی توی Studio اضافه بشه. دکمه برای اون تماس یه پلیر صوتی باز می‌کنه. هم استوریج ضبط و هم استوریج تریس باید پیکربندی‌شده باشن: روت اسپن ذخیره‌شدهٔ `voice call` رو می‌خونه و `roomName` اون رو به resolver سمت سرورت می‌ده. مرورگر فقط آی‌دی تریس رو می‌ده.
+
+resolver مقدار `{ url, expiresAt? }` برمی‌گردونه، یا وقتی فایلی در دسترس نیست `undefined`. برای استوریج خصوصی، URL امضاشدهٔ کوتاه‌عمر استفاده کن، چون روت URL‌های پخش رو توی تریس ذخیره نمی‌کنه و Studio هر بار که بازبینی باز می‌شه URL تازه درخواست می‌کنه. فایل‌های گمشده و خطای پخش، **Refresh recording** رو پیشنهاد می‌دن تا بعد از تمام‌شدن آپلود یا منقضی‌شدن لینک دوباره تلاش کنی.
+
+برای پیکربندی S3 بالا، برای ضبط و پخش از همون کلید آبجکت `calls/{room_name}.ogg` استفاده کن. اسم اتاق‌ها باید بین تماس‌ها یکتا بمونن، از جمله بعد از تموم‌شدن اتاق. SDK آمازون رو توی اپت نصب کن:
+
+```bash npm2yarn
+npm install @aws-sdk/client-s3 @aws-sdk/s3-request-presigner
+```
+
+```typescript title="src/mastra/recording-playback.ts"
+import {
+  GetObjectCommand,
+  HeadObjectCommand,
+  S3Client,
+  S3ServiceException,
+} from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { liveKitRecordingRoute } from '@mastra/livekit'
+import { authorizeRecording } from './recording-access'
+
+const s3 = new S3Client({
+  region: process.env.RECORDINGS_S3_REGION!,
+  credentials: {
+    accessKeyId: process.env.RECORDINGS_S3_ACCESS_KEY!,
+    secretAccessKey: process.env.RECORDINGS_S3_SECRET!,
+  },
+})
+
+export const recordingReviewRoute = liveKitRecordingRoute({
+  authorize: authorizeRecording,
+  resolveRecording: async ({ roomName }) => {
+    const object = {
+      Bucket: process.env.RECORDINGS_S3_BUCKET!,
+      Key: `calls/${roomName}.ogg`,
+    }
+    try {
+      await s3.send(new HeadObjectCommand(object))
+    } catch (error) {
+      if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404)
+        return undefined
+      throw error
+    }
+    const expiresIn = 15 * 60
+    return {
+      url: await getSignedUrl(
+        s3,
+        new GetObjectCommand({ ...object, ResponseContentType: 'audio/ogg' }),
+        { expiresIn },
+      ),
+      expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+    }
+  },
+})
+```
+
+`recordingReviewRoute` رو کنار `liveKitConnectionRoute({ recording })` به `server.apiRoutes` اضافه کن. مسیر پیش‌فرض `GET /voice/livekit/recordings/:traceId` رو برای کشف Studio نگه دار. هم ضبط‌های روت اتصال و هم ضبط‌های dispatch آغازشده توسط سرور قابل بازبینی‌ان، به‌شرطی که ورکر تریس تماس رو ذخیره کرده باشه و resolverـت بتونه فایلش رو پیدا کنه.
+
+روت بازبینی به‌صورت پیش‌فرض احراز هویت می‌خواد و یه کال‌بک صریح `authorize({ traceId, context })` می‌خواد. هلپر `authorizeRecording` رو توی اپت پیاده کن تا دسترسی کاربر احراز‌شده به تریس درخواستی رو در مقابل رکورد‌های مالکیت یا tenant قابل‌اعتماد خودت چک کنی. فقط وقتی دسترسی مجازه `true` برگردون. احراز هویت به‌تنهایی مالکیت ضبط رو ثابت نمی‌کنه.
+
+روت کال‌بک‌های authorize گمشده رو موقع ثبت رد می‌کنه، از جمله وقتی `requiresAuth` ـه `false`. ریکوئست ردشده قبل از خونده‌شدن استوریج تریس یا ساخته‌شدن URL پخش، 403 برمی‌گردونه. خطا‌های policy هم resolve رو متوقف می‌کنن. resolver اسپن ذخیره‌شده و `context` ریکوئست رو فقط بعد از موفق‌شدن authorize می‌گیره.
+
+> **هشدار:** از `requiresAuth: false` فقط برای دموی لوکال استفاده کن. کال‌بک authorize لازم برای ضبط رو بای‌پس نمی‌کنه. اگه policy دموت همهٔ ضبط‌ها رو اجازه می‌ده، اون policy رو صریحاً به توسعهٔ لوکال محدود نگه دار و قبل از استقرار عوضش کن.
+
+مجوز‌های آپلود ضبط به‌تنهایی دسترسی پخش نمی‌دن. اعتبار‌های امضا برای آبجکت‌های ضبط به `s3:GetObject` نیاز دارن، از جمله چک `HEAD`. S3 برای اینکه به‌جای 403، برای آبجکت گمشده 404 برگردونه به `s3:ListBucket` هم نیاز داره. اپت می‌تونه برای پخش اعتبار‌های خواندن جدا استفاده کنه. مرورگر یه URL موقت می‌گیره که دسترسی به اون فایل رو مجاز می‌کنه، پس مثل دادهٔ حساس باهاش رفتار کن. [مجوز‌های آبجکت S3](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html) و [URL‌های presigned](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) رو ببین.
+
+`liveKitRecordingRoute()` مستقل از استوریجه. می‌تونی URL‌ها رو از پرووایدر دیگه یا ایندکس ضبطی که رویداد‌های تکمیل LiveKit پرش می‌کنن resolve کنی. به نگه‌داشتن جاب‌های egress تاریخی توسط LiveKit وابسته نیست. اگه از اسم فایل‌های timestampدار استفاده می‌کنی یا باکت رو عوض می‌کنی، نگاشت اتاق به آبجکت رو توی اپت نگه دار و همون نگاشت رو resolve کن، نه اینکه کلید بسازی.
+
+### Observability
+
+وقتی نمونهٔ Mastra [observability](/mastra/observability) پیکربندی‌شده داره، ورکر هر تماس رو تریس می‌کنه. به‌ازای هر سشن یه اسپن `voice call` باز می‌کنه و همه‌چیز رو زیرش nest می‌کنه:
+
+- اجرای ایجنت Mastra هر نوبت، با تولید مدل، کال‌های ابزار و عملیات حافظه، دقیقاً مثل اینکه چت متنی ثبتشون می‌کنه.
+- یه اسپن فرزند برای هر متریک خط لولهٔ LiveKit: گفتاربه‌متن، متن‌به‌گفتار، پایان گفتار (تشخیص نوبت)، تشخیص فعالیت صوتی و time-to-first-token مدل. این‌ها اندازه‌گیری‌های تأخیر و صوت رو حمل می‌کنن که تریس‌های متنی نمی‌تونن نشون بدن.
+- یه roll-up مصرف به‌ازای هر مدل (مجموع‌های توکن، کاراکتر و صوت برای کل تماس) که موقع پایان سشن روی اسپن نوشته می‌شه.
+
+ورکر پروسهٔ جداس، پس استوریج رو به بک‌اندی اشاره کن که از نوشتن هم‌زمان هم از سرور و هم از ورکر پشتیبانی می‌کنه. [LibSQL](/mastra/integrations/databases/libsql) با پشتوانهٔ SQLite کار می‌کنه. استور‌های تک‌نویسنده کار نمی‌کنن. تریس‌ها، حافظه و ترد‌ها می‌تونن یه استور رو به اشتراک بذارن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { LibSQLStore } from '@mastra/libsql'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  storage: new LibSQLStore({ id: 'voice-agent-storage', url: 'file:./voice-agent.db' }),
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'voice-agent',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+تریسینگ به‌صورت پیش‌فرض روشنه. برای خاموش‌کردنش، به `createLiveKitWorker` مقدار `observability: false` بده.
+
+### از اپت پخش ضبط رو درخواست کن
+
+هلپر کلاینت مرورگر رو از `@mastra/livekit/client` ایمپورت کن. برای استفاده از این ورودی، `@mastra/client-js` نسخهٔ 1.51.2 یا جدیدتر در بازهٔ 1.x رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/livekit @mastra/client-js
+```
+
+```typescript
+import { MastraClient } from '@mastra/client-js'
+import { getLiveKitRecording } from '@mastra/livekit/client'
+import type { LiveKitRecordingResponse } from '@mastra/livekit/client'
+
+const client = new MastraClient({
+  baseUrl: 'https://mastra.example.com',
+  credentials: 'include',
+})
+
+const recording: LiveKitRecordingResponse = await getLiveKitRecording(client, traceId)
+if (recording.status === 'ready') {
+  audioElement.src = recording.url
+}
+```
+
+اول [`liveKitRecordingRoute()`](#review-recordings-in-studio) رو روی سرور ثبت کن. هلپر مسیر پیش‌فرض `/voice/livekit/recordings/:traceId` رو درخواست می‌کنه، مستقل از پیشوند API کلاینت. هدر‌های احراز هویت، کوکی‌ها، تابع fetch سفارشی و سیگنال abort کلاینت رو نگه می‌داره. برای کنسل‌کردن یه ریکوئست تکی، `{ signal }` رو به‌عنوان آرگومان سوم بده. ریکوئست‌های ناموفق از `MastraClientError` استفاده می‌کنن و خودکار retry نمی‌شن.
+
+`@mastra/client-js@1.51.2` پشتیبانی از Zod 3 و 4 رو اعلام می‌کنه، ولی وابستگی `@ai-sdk/ui-utils@1.2.11` اون یه peer dependency از نوع Zod 3 اعلام می‌کنه. این ناهماهنگی می‌تونه نصب سخت‌گیرانهٔ npm با Zod 4 رو به خطا بندازه. با اون SDK از Zod `^3.25.76` استفاده کن تا هر دو بازهٔ peer رو راضی کنی. مصرف‌کننده‌های سرور و ورکر بدون SDK کلاینت اختیاری، Zod 4 رو هم پشتیبانی می‌کنن.
+
+ورودی `/client` ایمپورت‌های سرور و ورکر LiveKit رو حذف می‌کنه. بقیهٔ ورودی‌های اینтеграیشن به `@mastra/client-js` نیاز ندارن. نصب `@mastra/livekit` باز هم وابستگی‌های سطح پکیجش رو نصب می‌کنه. ورودی مرورگر فقط کنترل می‌کنه کدوم کد وارد باندل مرورگر بشه. اعتبار‌های استوریج و authorize ضبط روی سرور می‌مونن.
+
+### متریک‌های نوبت و تکمیل پخش
+
+`createLiveKitWorker()` دو observer برای ارزیابی تماس‌های صوتی می‌پذیره:
+
+```typescript title="src/mastra/voice-worker.ts"
+import { createLiveKitWorker } from '@mastra/livekit/worker'
+
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  onTurnMetrics: metrics => {
+    console.info('voice metric', metrics)
+  },
+  onSpeechComplete: speech => {
+    console.info('speech outcome', speech.speechId, speech.outcome)
+  },
+})
+```
+
+Observer‌ها ناهمگام اجرا می‌شن و خط لولهٔ صوتی منتظرشون نمی‌مونه. خطا‌ها لاگ می‌شن. کارشون رو کوچیک نگه دار. هیچ‌کدوم حافظه رو نمی‌نویسن یا reconcile نمی‌کنن.
+
+`onTurnMetrics` رکورد‌های versionدار می‌گیره با `phase: 'generation'` یا `phase: 'speech'`. رکورد‌های generation شامل `turnId`، یه `attemptId` یکتا، یه `outcome` پایانی، `durationMs`، در صورت وجود `firstTextMs` و زمان‌بندی‌های ابزار هستن. تلاش‌های یه پیام کاربر یه آی‌دی نوبت مشترک دارن. مدت ابزار‌ها از وقتی bridge کال ابزار رو می‌گیره تا وقتی نتیجه‌ش رو می‌گیره اجرا می‌شه. مدت‌های remote ترنسپورت رو هم شامل می‌شن و زمان خالص اجرای سرور نیستن. ابزاری بدون نتیجه مدت نداره.
+
+رکورد‌های speech هم `speechId` لایو‌کیت رو دارن. bridge آی‌دی‌های نوبت و تلاش رو توی متادیتای پیام دستیار حمل می‌کنه تا بعد از پخش به هم join بشن. speech بدون پیام دستیار هم‌بسته، مثل speech کنسل‌شده که خروجی نداشته، از آی‌دی speech خودش به‌عنوان آی‌دی نوبت استفاده می‌کنه و آی‌دی تلاش رو حذف می‌کنه. هم‌بستگی رو با حدس از ترتیب رسیدن رویداد‌ها استنباط نکن.
+
+| اندازه‌گیری | معنی |
+| - | - |
+| Generation `firstTextMs` | زمان از شروع تولید تا اولین متنی که به سمت سنتز گفتار فوروارد شد. می‌تونه filler شامل بشه. |
+| Speech `firstAudioMs` | زمان از پایان گفتار تماس‌گیرنده تا اولین صوت خروجی، طبق گزارش LiveKit. می‌تونه filler شامل بشه. |
+| Speech `completionMs` | زمان از پایان گفتار تماس‌گیرنده تا پخش کامل خروجی. برای speech قطع‌شده، کنسل‌شده یا ناموفق حذف می‌شه. |
+| `speechStartedAt` / `speechEndedAt` | تایم‌استمپ‌های پخش با epoch یونیکس بر حسب میلی‌ثانیه، وقتی در دسترسن. |
+
+اندازه‌گیری‌های گمشده `undefined` هستن، نه صفر. مدت‌های تولید لوکال از ساعت monotonic استفاده می‌کنن. مقدار‌های زمان‌بندی speech لایو‌کیت به میلی‌ثانیه تبدیل می‌شن. وقتی observability پیکربندی‌شده باشه، این رکورد‌ها به‌صورت رویداد توی تریس موجود `voice call` ظاهر می‌شن. رویداد‌های متریک خط لوله وقتی داده شده باشه `speechId` لایو‌کیت رو نگه می‌دارن.
+
+`onSpeechComplete` یه بار اجرا می‌شه وقتی هندل speech تموم می‌شه، یا وقتی سشن با اون speech در انتظار بسته می‌شه. متریک‌های speech رو به‌علاوهٔ `playedText` و `transcriptSource` اختیاری می‌ده. Outcome‌ها `completed`، `interrupted`، `cancelled` یا `failed` هستن. چرخهٔ حیات speech کامل‌شده به‌تنهایی ثابت نمی‌کنه صوتی تولید شده. چک کن آیا اندازه‌گیری‌های صوتی مربوطه هستن یا نه.
+
+منبع اندازه‌گیری `server-playout` ـه. ترنسکریپت commit‌شدهٔ LiveKit می‌تونه ناقص یا تخمینی باشه، بسته به پشتیبانی سینک خروجی. ثابت نمی‌کنه شنوندهٔ remote مرورگر یا تلفن هر کلمه رو شنیده. `transcriptSource: 'unavailable'` یعنی هیچ ترنسکریپت commit‌شدهٔ دستیاری در دسترس نبوده.
+
+برای قرارداد تولید موجودت از `onTurnComplete` استفاده کن. می‌تونه با `interrupted: false` قبل از تموم‌شدن پخش speech فایر بشه، حتی وقتی تماس‌گیرنده بعداً صوت رو قطع می‌کنه. برای outcome‌های پخش از `onSpeechComplete` استفاده کن. حافظهٔ موجود ایجنت ممکنه از قبل متن تولیدشده رو داشته باشه و اضافه‌کردن این هوک اون رفتار ذخیره‌سازی رو عوض نمی‌کنه.
+
+برای سشنی که مال خودته، قبل از `session.start()` از `@mastra/livekit/worker` یا `@mastra/livekit/plugin` تابع `observeVoiceSession(session, { onTurnMetrics, onSpeechComplete })` رو صدا بزن. مقدار برگشتیش observer رو detach می‌کنه و speech در انتظار رو به‌عنوان کنسل‌شده نهایی می‌کنه. ورکر observer خودش رو خودکار وصل می‌کنه.
+
+### مرز‌های سگمنت گفتار
+
+ژنراتور‌های جواب داخلی ایجنت، remote و ورک‌فلو مرز‌های سگمنت متن و استپ ابزار رو نگه می‌دارن. بازخورد ابزار بعد از اینکه متنش صف‌بندی شد flush می‌شه، پس یه تأیید می‌تونه در حالی که ابزار هنوز در حال اجراس به متن‌به‌گفتار برسه. flush یه مرز سگمنت درخواست می‌کنه. تضمین نمی‌کنه هر پرووایدر speech صوت فوری بده.
+
+ژنراتور‌های سفارشی می‌تونن استریم‌های رشته‌ای برگردوندن رو ادامه بدن. برای انتشار یه مرز صریح، `ReadableStream<VoiceReplyChunk>` برگردون و `VOICE_TEXT_FLUSH` رو enqueue کن، هر دو از `@mastra/livekit/worker` و `@mastra/livekit/plugin` اکسپورت می‌شن. مصرف‌کننده‌هایی که ژنراتور جواب رو مستقیم می‌خونن باید رشته‌ها رو از آبجکت‌های مرز تشخیص بدن. هیچ‌وقت آبجکت مرز رو توی ترنسکریپت concatenate نکن.
+
+ورکر مرز‌ها رو به `FlushSentinel` لایو‌کیت ترجمه می‌کنه. با پلاگین `MastraLLM`، آداپتر نود رو به ایجنت LiveKit خودت اضافه کن:
+
+```typescript
+import { voice } from '@livekit/agents'
+import { MastraLLM, mastraLLMNode } from '@mastra/livekit/plugin'
+
+class SupportAgent extends voice.Agent {
+  override llmNode(...args: Parameters<voice.Agent['llmNode']>) {
+    return mastraLLMNode(this, ...args)
+  }
+}
+
+const session = new voice.AgentSession({
+  llm: new MastraLLM({ agent: supportAgent }),
+  // Configure STT and TTS for your application.
+})
+await session.start({ agent: new SupportAgent({ instructions: 'Support assistant' }), room })
+```
+
+بدون آداپتر، پلاگین باز هم متن می‌ده، ولی نود پیش‌فرض LiveKit متادیتای مرز پلاگین رو به نشانگر flush ترجمه نمی‌کنه. برای حفظ مرز‌ها و نتایج ابزار مورداستفاده برای زمان‌بندی، توی استپ جواب ورک‌فلو از `pipeAgentReplyToWriter()` استفاده کن.
+
+### استقرار
+
+ورکر پروسه‌ای جداس از سرور Mastraـت. با کامند پروداکشن به‌صورت سرویس Node بلندمدت استقرارش بده:
+
+```bash
+node dist/voice-worker.js start
+```
+
+راهنمای LiveKit دربارهٔ سایزینگ، خاموشی graceful و هاستینگ بدون تغییر اعمال می‌شه. [استقرار ایجنت‌ها](https://docs.livekit.io/agents/ops/deployment/) رو ببین. ورکر‌ها به‌صورت خروجی به LiveKit وصل می‌شن، پس پورت ورودی لازم ندارن.
+
+### چطوری کار می‌کنه
+
+یه سشن صوتی LiveKit سه بخش داره:
+
+1. سرور Mastraـت توکن دسترسی LiveKit می‌سازه و ایجنتت رو توی یه اتاق dispatch می‌کنه. dispatch متادیتایی حمل می‌کنه مثل آی‌دی ایجنت Mastra، ترد حافظه و resource.
+2. یه ورکر ایجنت LiveKit (یه پروسهٔ بلندمدت جدا) جاب رو می‌گیره و خط لولهٔ صوتی رو اجرا می‌کنه. صوت بین مرورگر و ورکر از راه WebRTC جریان داره و هیچ‌وقت از سرور HTTP Mastraـت رد نمی‌شه.
+3. هر بار کاربر نوبتش رو تموم می‌کنه، ورکر `stream()` ایجنت Mastra رو با ورودی جدید صدا می‌زنه و متن استریم‌شده رو می‌گه. وقتی کاربر قطع می‌کنه، LiveKit استریم رو کنسل می‌کنه و Mastra تولید رو متوقف می‌کنه.
+
+تاریخچهٔ مکالمه توی Mastra Memory زندگی می‌کنه، پس سشن‌های صوتی و چت متنی می‌تونن یه ترد مشترک داشته باشن.
+
+## آپگرید به 0.5.0
+
+پری‌ریلیز 0.5.0 به LiveKit Agents 1.7.1 یا جدیدتر در بازهٔ 1.x نیاز داره. هلپر‌های speech از `FlushSentinel` و `SpeechHandle.exception()` استفاده می‌کنن که توی Agents 1.4.0 نیستن. نسخهٔ پری‌ریلیز داده‌شده یا آرشیو پکیج رو قبل از استقرار تست کن. یادت باشه آپدیت‌کردن بازهٔ وابستگی، lockfile موجود رو آپدیت نمی‌کنه، پس بعد از نصب نسخه‌های نصب‌شده رو چک کن.
+
+اگه توی اسنپ‌شات قبلی از `client.getLiveKitRecording(traceId)` استفاده کردی، به `getLiveKitRecording(client, traceId)` از `@mastra/livekit/client` سوئیچ کن. تایپ `LiveKitRecordingResponse` رو از همون ورودی ایمپورت کن، نه `GetLiveKitRecordingResponse` از client-js.
+
+### به دسترسی ضبط authorize بده
+
+قبل از آپگرید اپی که `liveKitRecordingRoute()` ثبت می‌کنه، یه کال‌بک `authorize({ traceId, context })` اضافه کن که دسترسی کاربر احراز‌شده به تریس درخواستی رو چک کنه. کال‌بک حتی وقتی `requiresAuth: false` ـه هم لازمه. حذفش موقع ثبت روت خطا می‌ده. فقط برای اجازه‌دادن دسترسی `true` برگردون، قبل از لوکاپ تریس یا resolve URL پخش. مثال راه‌اندازی رو توی [ضبط‌ها رو توی Studio ببین](#review-recordings-in-studio) ببین.
+
+### پکیج‌های سازگار رو نصب کن
+
+برای Agents و پلاگین‌هاش از همون ریلیز دقیق استفاده کن. خط مبنای تست‌شده این‌هاست:
+
+| پکیج | نسخه |
+| - | - |
+| `@livekit/agents` | `1.7.1` |
+| `@livekit/agents-plugin-livekit` | `1.7.1` |
+| `@livekit/agents-plugin-silero` | `1.7.1` |
+| `@livekit/rtc-node` | `0.13.34` |
+| `livekit-server-sdk` | `2.16.0` |
+
+برای آرشیو پری‌ریلیز لوکال، با پکیج‌های LiveKit هم‌خوان نصبش کن:
+
+```bash npm2yarn
+npm install ./mastra-livekit-0.5.0-next.0.tgz @livekit/agents@1.7.1 @livekit/agents-plugin-livekit@1.7.1 @livekit/agents-plugin-silero@1.7.1 @livekit/rtc-node@0.13.34 livekit-server-sdk@2.16.0
+```
+
+مسیر آرشیو رو با پری‌ریلیز داده‌شده عوض کن. بقیهٔ پکیج‌های `@livekit/agents-plugin-*` رو در ریلیز هم‌خوان نصب کن. Agents 1.7.1 و Silero 1.7.1 به RTC `^0.13.34` نیاز دارن. RTC 1.x اون نیاز رو برآورده نمی‌کنه. برای نصبش خطا‌های peer dependency رو override نکن.
+
+Node.js 22.13 یا جدیدتر رو نگه دار. هم `@mastra/livekit` و هم Agents به Zod `^3.25.76 || ^4.1.8` نیاز دارن. قبل از نصب 0.5.0 نسخه‌های قدیمی Zod رو آپگرید کن. درخت وابستگی نصب‌شده رو بررسی کن و مدل‌های ورکر رو مقداردهی کن:
+
+```bash npm2yarn
+npm ls @mastra/livekit @livekit/agents @livekit/agents-plugin-livekit @livekit/agents-plugin-silero @livekit/rtc-node
+npx tsx src/mastra/voice-worker.ts download-files
+```
+
+هم این اینتگریشن و هم یه `voice.AgentSession` سفارشی باید از یه کپی نصب‌شدهٔ Agents استفاده کنن. چند کپی می‌تونن چک‌های کلاس رانتایم LiveKit رو به خطا بندازن.
+
+### VAD و تشخیص نوبت رو چک کن
+
+`vad: false` حالا VAD رو موقع ساخت سشن غیرفعال می‌کنه. قبلاً ورکر پری‌وارم پلاگین رو رد می‌کرد ولی `undefined` رو به LiveKit می‌داد، که می‌تونست VAD داخلیش رو فعال کنه. اگه اپی به اون رفتار تکیه کرده بود، detector رو صریح پیکربندی کن.
+
+```typescript title="src/mastra/voice-worker.ts"
+import { createLiveKitWorker } from '@mastra/livekit/worker'
+import { mastra } from './index'
+
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  vad: false,
+  turnDetection: 'manual',
+})
+```
+
+پیش‌فرض باز هم موقع پری‌وارم پلاگین Silero رو لود می‌کنه. آپشن‌های تشخیص نوبت `'english'` و `'multilingual'` باز هم مدل‌های متنی موجودشون رو انتخاب می‌کنن. API‌های جدیدتر `inference.VAD` و `inference.TurnDetector` لایو‌کیت از راه آپشن‌های نمونه و resolver موجود در دسترسن؛ سوئیچ بهشون انتخاب جداس که می‌تونه endpointing، دانلود مدل‌ها و مصرف ابری رو عوض کنه.
+
+### ابزار‌های سفارشی LiveKit رو بازبینی کن
+
+ابزار‌های Mastra باز هم از راه ایجنت Mastra اجرا می‌شن. اگه ابزار‌های LiveKit یا پلاگین سفارشی LiveKit هم پیاده می‌کنی، تغییرات از Agents 1.4 رو در نظر بگیر:
+
+- `ToolContext` یه کلاسه. به‌جای اینکه به‌صورت آبجکت ساده بشماری یا mutateش کنی، از accessorهاش و `flatten()` استفاده کن.
+- لیست‌های ابزار نام‌دار و چک اسم تکراری پشتیبانی می‌شن. shorthand آبجکت با ابزار‌های ناشناس باز هم پشتیبانی می‌شه. تبدیل همهٔ نگاشت‌های ابزار لازم نیست.
+- ابزار‌های پرووایدر به‌جای API قدیمی `ProviderDefinedTool` از زیرکلاس‌های `ProviderTool` استفاده می‌کنن.
+
+جزئیات مهاجرت پلاگین سفارشی رو توی [API ابزار LiveKit](https://github.com/livekit/agents-js/blob/main/agents/src/llm/tool_context.ts) ببین.
+
+### خاموشی رو بازبینی کن
+
+هوک `onCallEnd` باز هم از کال‌بک‌های shutdown جاب LiveKit استفاده می‌کنه. پاک‌سازی رو داخل پنجرهٔ shutdown پیکربندی‌شده نگه دار و بررسی کن وقتی تماس‌گیرنده قطع می‌شه یا ورکر سیگنال shutdown می‌گیره کامل می‌شه.
+
+### ضبط‌ها و تماس‌ها رو بررسی کن
+
+پیکربندی `recording` در سطح اتاق اینtegrـشن و مجوز‌های S3 همون می‌مونن. `AgentSession.start({ record })` لایو‌کیت Agents ضبط سشن و تله‌متری جدا رو کنترل می‌کنه. غیرفعال‌کردن یکی، اون یکی رو غیرفعال نمی‌کنه.
+
+قبل از ارتقای پری‌ریلیز، هم تماس مرورگر و هم تماس تلفن از راه ترانک SIP پیکربندی‌شده رو تست کن. هر دو گوینده، قطع‌کردن‌ها، ابزار‌ها، رفتار سلام و رضایت، hangup، تریس کامل‌شده و `onCallEnd` رو بررسی کن. وقتی ضبط فعاله، منتظر آبجکت S3 بمون و با **Review Audio** پخشش کن. ضبط غیرفعال و ردشدن اسم اتاق موجود رو هم تست کن. این چک‌ها رو روی ایمیج استقرار با فایل‌های مدل و لایبری‌های native نصب‌شده اجرا کن.
+
+<a id="api-reference"></a>
+
+## مرجع API
+
+پکیج `@mastra/livekit` ایجنت‌های Mastra رو به فریم‌ورک LiveKit Agents وصل می‌کنه. LiveKit خط لولهٔ صوتی رو اجرا می‌کنه (تشخیص فعالیت صوتی، گفتاربه‌متن، تشخیص نوبت، متن‌به‌گفتار، barge-in) و پکیج تولید جواب رو به کال `stream()` ایجنت Mastra پل می‌کنه.
+
+برای راه‌اندازی و مفاهیم، [صدای بلادرنگ](#usage) رو ببین.
+
+پکیج سه ورودی داره:
+
+- `@mastra/livekit`: API‌های سمت سرور، [`liveKitConnectionRoute()`](#livekitconnectionroute)، [`dispatchVoiceSession()`](#dispatchvoicesession)، [`pipeAgentReplyToWriter()`](#pipeagentreplytowriter)، [`serializeSessionMetadata()`](#livekitsessionmetadata) و [`createEndCallTool()`](#createendcalltool). این‌ها رو از کد سرور Mastra ایمپورت کن. این ورودی هیچ‌وقت رانتایم LiveKit agents رو لود نمی‌کنه.
+- `@mastra/livekit/worker`: رانتایم ورکر، [`createLiveKitWorker()`](#createlivekitworker)، [`runLiveKitWorker()`](#runlivekitworker)، [`chatContextToMessages()`](#chatcontexttomessages)، کلاس ایجنت به‌ازای سشن [`MastraVoiceAgent`](#mastravoiceagent) و هلپر‌های سشن [`speakGreeting()`](#speakgreeting)، [`waitForAgentDoneSpeaking()`](#waitforagentdonespeaking) و [`runEndCall()`](#runendcall). فقط از فایل ورودی ورکر ایمپورتش کن.
+- `@mastra/livekit/plugin`: پلاگین کامپوننت LLM، [`MastraLLM`](#mastrallm) و [`createRemoteAgentReplyGenerator()`](#createremoteagentreplygenerator). توی ورکر‌هایی ایمپورتش کن که `voice.AgentSession` خودشون رو می‌سازن. `createRemoteAgentReplyGenerator()` از `@mastra/livekit/worker` هم اکسپورت می‌شه چون به آپشن `generate` از `createLiveKitWorker()` وصل می‌شه. `MastraLLM` فقط پلاگینه.
+
+### `createLiveKitWorker()`
+
+تعریف ایجنت LiveKit می‌سازه که با ایجنت‌های Mastra به سشن‌های صوتی جواب می‌ده. به‌عنوان اکسپورت پیش‌فرض فایل ورودی ورکرت استفادهش کن.
+
+```typescript title="src/mastra/voice-worker.ts"
+import { fileURLToPath } from 'node:url'
+import { createLiveKitWorker, runLiveKitWorker } from '@mastra/livekit/worker'
+import { mastra } from './index'
+
+export default createLiveKitWorker({
+  mastra,
+  agent: 'support',
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+  turnDetection: 'multilingual',
+})
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  runLiveKitWorker({ entry: import.meta.url, agentName: 'mastra-voice' })
+}
+```
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `mastra` | `Mastra` | نمونهٔ Mastra که ایجنت‌هاش سشن‌های صوتی رو هندل می‌کنن. |
+| `agent` | `string \| (args) => string \| Agent \| Promise<string \| Agent>` | اختیاری. کدوم ایجنت Mastra به هر سشن جواب بده: کلید یا آی‌دی ثابت ایجنت، یا resolverـی که به‌ازای هر سشن با متادیتای dispatch و کانتکست جاب صدا زده می‌شه. پیش‌فرضش `agentId` از متادیتای dispatch ـه. |
+| `workflow` | `string \| Workflow \| (args) => string \| Promise<string>` | اختیاری. جواب هر نوبت رو به‌جای ایجنت با ورک‌فلو Mastra بساز: نمونهٔ Workflow، کلید یا آی‌دی ثابت ورک‌فلو، یا resolverـی که آی‌دی ورک‌فلو رو به‌ازای هر سشن برمی‌گردونه. ورک‌فلو هر نوبت یه بار تا کامل اجرا می‌شه (بدون suspend یا resume). با `agent` ناسازگار؛ `workflowInput` می‌خواد. |
+| `workflowInput` | `(args: VoiceTurnContext & { metadata }) => unknown \| Promise<unknown>` | اختیاری. نوبت رو به `inputData` ورک‌فلو نگاشت می‌کنه. وقتی `workflow` ست شده لازمه. نگاشت statelessـی که ترنسکریپت کامل رو هر نوبت می‌ده از حمل وضعیت مکالمه توی ورک‌فلو جلوگیری می‌کنه. |
+| `replyStep` | `string` | اختیاری. فقط از این آی‌دی استپ ورک‌فلو متن استریم کن. پیش‌فرضش هر stepـی که به `writer` خودش می‌نویسه. |
+| `resultText` | `(result: unknown) => string \| undefined` | اختیاری. fallback وقتی ورک‌فلو از راه writer متنی استریم نکرد: جواب گفته‌شده رو از نتیجهٔ نهایی اجرا دربیار. |
+| `generate` | `VoiceReplyGenerator` | اختیاری. پایین‌ترین سطح escape hatch: هر ژنراتور جوابی رو مستقیم بده (ورک‌فلو سفارشی، پل remote و غیره). |
+| `stt` | `STT \| string` | اختیاری. گفتاربه‌متن: نمونهٔ پلاگین LiveKit یا رشتهٔ مدل inference مثل `'deepgram/nova-3'`. برای انتخاب به‌ازای هر تماس، resolver `configuration.stt` رو تنظیم کن؛ اولویت با اونه و این آپشن fallbackـه. |
+| `tts` | `TTS \| string` | اختیاری. متن‌به‌گفتار: نمونهٔ پلاگین LiveKit یا رشتهٔ مدل inference مثل `'cartesia/sonic-3'`. برای انتخاب به‌ازای هر تماس، resolver `configuration.tts` رو تنظیم کن؛ اولویت با اونه و این آپشن fallbackـه. |
+| `vad` | `VAD \| 'silero' \| false` | اختیاری، پیش‌فرض `'silero'`. تشخیص فعالیت صوتی. `'silero'` موقع پری‌وارم VAD سیلرو رو از `@livekit/agents-plugin-silero` لود می‌کنه. نمونه بده تا مال خودت باشه، یا false برای غیرفعال‌کردن. |
+| `turnDetection` | `'multilingual' \| 'english' \| TurnDetectionMode` | اختیاری. تشخیص پایان نوبت. `'multilingual'` و `'english'` detector معنایی LiveKit رو از `@livekit/agents-plugin-livekit` لود می‌کنن. مقدار‌های دیگه مثل `'vad'`، `'stt'` یا `'manual'` عبور می‌کنن. برای ساختن نمونهٔ TurnDetector به‌ازای هر تماس، resolver `configuration.turnDetection` رو تنظیم کن؛ اولویت با اونه و این fallbackـه. |
+| `turnHandling` | `Partial<TurnHandlingOptions>` | اختیاری. تنظیم تشخیص نوبت: تأخیر‌های endpointing، حساسیت قطع، تولید پیش‌دستانه. ورکر `preemptiveGeneration` رو غیرفعال می‌کنه مگر اینکه اینجا ست بشه؛ هر تلاش پیش‌دستانه ایجنت رو دوباره اجرا می‌کنه و پیام‌های ناقص کاربر و دستیار رو ذخیره می‌کنه مگر اینکه `memory.options.readOnly` ست شده باشه. |
+| `sessionOptions` | `Partial<AgentSessionOptions>` | اختیاری. آپشن‌های اضافهٔ LiveKit `AgentSession` که روی چیزی که این هلپر می‌سازه merge می‌شن. |
+| `memory` | `false \| ((args) => { thread, resource, options? } \| false)` | اختیاری. نگاشت حافظه. وقتی ایجنت حل‌شده حافظه پیکربندی‌شده داره، پیش‌فرضش `{ thread: metadata.threadId ?? room name, resource: metadata.resourceId ?? thread }` ـه. برای غیرفعال‌کردن `false` بده یا برای سفارشی‌کردن تابع. `options` به‌عنوان پیکربندی حافظهٔ به‌ازای تماس به ایجنت فوروارد می‌شه؛ `{ readOnly: true }` نوبت‌های speculative رو خارج ترد نگه می‌داره. |
+| `toolFeedback` | `(toolCall) => string \| undefined` | اختیاری. وقتی ایجنت Mastra وسط جواب کال ابزار رو شروع می‌کنه صدا زده می‌شه. عبارت کوتاهی برگردون تا وقتی ابزار در حال اجراس گفته بشه. |
+| `onTurnComplete` | `(ctx: VoiceTurnCompleteContext) => void \| Promise<void>` | اختیاری. یه بار به‌ازای هر نوبت بعد از اینکه جواب به متن‌به‌گفتار استریم تموم شد صدا زده می‌شه. خارج مسیر صوت اجرا می‌شه و منتظرش نمی‌مونن. کانتکست جواب تولیدشده (متن، toolCalls، interrupted، usage) و نگاشت حافظهٔ حل‌شده رو حمل می‌کنه. |
+| `configuration` | `LiveKitWorkerConfiguration` | اختیاری. پیکربندی گروهی مکالمه و compliance: سلام اولیه و افشای AI، نیازمندی‌های رضایت، قطع تماس توسط ایجنت و انتخاب STT/TTS/تشخیص نوبت به‌ازای هر تماس. جزئیات در ردیف‌های پایین. |
+| `configuration.greeting` | `GreetingConfiguration` | اختیاری. سلام اولیه و افشای AI: `text` (رشتهٔ ثابت یا resolver به‌ازای تماس برای سلام‌های per-tenant)، `allowInterruptions`، `awaitPlayout`، `persist` و افشای مجدد دوره‌ای با `repeatEvery` و `repeatText`. |
+| `configuration.consentPolicy` | `ConsentConfiguration` | اختیاری. سیاست رضایت تماس، به‌صورت نیازمندی‌های نام‌دار (شروع با summaryStorage). فقط اعلانی؛ ورکر به‌تنهایی چیزی رو بلاک نمی‌کنه. grant‌ها رو در رانتایم با `createConsentTool` بگیر و توی کد خودت اعمالشون کن؛ policy اعلام‌شده روی `onCallEnd` برای cross-check میاد. |
+| `configuration.endCall` | `EndCallConfiguration` | اختیاری. قطع تماس توسط ایجنت: ورکر هر نوبت رو برای ابزار end-call می‌بینه (با `createEndCallTool` جفتش کن)، منتظر می‌مونه کلمات پایانی ایجنت پخش بشن، بعد قطع می‌کنه و موقع خروج `onCallEnd` رو اجرا می‌کنه. |
+| `configuration.stt` | `(context: VoiceCallContext) => STT \| string \| undefined` | اختیاری. گفتاربه‌متن به‌ازای تماس: resolverـی که یه بار به‌ازای هر تماس (بعد از اتصال) با `{ metadata, requestContext, roomName, ctx }` صدا زده می‌شه و هر چیزی رو برمی‌گردونه که آپشن سطح بالای stt می‌پذیره. برای fallback به stt سطح بالا `undefined` برگردون. نمونه‌های پلاگین رو بین تماس‌ها کش کن؛ resolver موقع راه‌اندازی تماس اجرا می‌شه. |
+| `configuration.tts` | `(context: VoiceCallContext) => TTS \| string \| undefined` | اختیاری. متن‌به‌گفتار به‌ازای تماس: resolverـی که یه بار به‌ازای هر تماس (بعد از اتصال) با `{ metadata, requestContext, roomName, ctx }` صدا زده می‌شه و هر چیزی رو برمی‌گردونه که آپشن سطح بالای tts می‌پذیره؛ یه صدا یا زبان برای هر tenant. برای fallback به tts سطح بالا `undefined` برگردون. نمونه‌های پلاگین رو بین تماس‌ها کش کن. |
+| `configuration.turnDetection` | `(context: VoiceCallContext) => TurnDetectionMode \| undefined` | اختیاری. تشخیص پایان نوبت به‌ازای تماس: resolverـی که یه بار به‌ازای هر تماس (بعد از اتصال، داخل جاب LiveKit) با `{ metadata, requestContext, roomName, ctx }` صدا زده می‌شه و هر چیزی رو برمی‌گردونه که آپشن سطح بالای turnDetection می‌پذیره. برای ساختن نمونه‌های TurnDetector لایو‌کیت استفادهش کن، که به inference executor جاب نیاز دارن. برای fallback به turnDetection سطح بالا `undefined` برگردون. |
+| `greeting` | `string` | اختیاری. سلام ثابتی که موقع شروع سشن گفته می‌شه. منسوخ‌شده: `configuration.greeting.text` رو ترجیح بده. |
+| `persistGreeting` | `boolean` | اختیاری، پیش‌فرض `true`. سلام گفته‌شده رو به‌عنوان پیام دستیار توی ترد حافظه ذخیره می‌کنه و ترد ذخیره‌شده رو ترنسکریپت دقیق تماس می‌کنه. فقط وقتی سلامی ست شده و حافظه فعاله اعمال می‌شه. منسوخ‌شده: `configuration.greeting.persist` رو ترجیح بده. |
+| `observability` | `boolean` | اختیاری، پیش‌فرض `true`. وقتی نمونهٔ Mastra observability پیکربندی‌شده داره هر تماس رو تریس می‌کنه. به‌ازای هر سشن یه اسپن `voice call` باز می‌کنه: اجرای ایجنت هر نوبت زیرش nest می‌شه، متریک‌های تأخیر STT، TTS، پایان گفتار، VAD و LLM لایو‌کیت اسپن فرزند می‌شن و اسپن با roll-up مصرف به‌ازای هر مدل بسته می‌شه. برای غیرفعال‌کردن `false` بده. |
+| `inputOptions` | `Partial<RoomInputOptions>` | اختیاری. آپشن‌های ورودی اتاق LiveKit که به `session.start()` داده می‌شن. |
+| `outputOptions` | `Partial<RoomOutputOptions>` | اختیاری. آپشن‌های خروجی اتاق LiveKit که به `session.start()` داده می‌شن. |
+| `onSessionStart` | `(args: { session, ctx, agent, metadata }) => void \| Promise<void>` | اختیاری. بعد از شروع سشن صدا زده می‌شه. اینجا event listener بچسبون یا جواب‌ها رو تریگر کن. |
+
+### `runLiveKitWorker()`
+
+CLI ورکر LiveKit (زیرکامند‌های `dev`، `start` و `connect`) رو برای فایل ورودی ورکر شروع می‌کنه. از فایلی صداش بزن که تعریف ورکر رو اکسپورت پیش‌فرض می‌کنه و گاردش کن تا فقط وقتی مستقیم اجرا می‌شه اجرا بشه (ورکر به‌ازای هر سشن یه پروسهٔ فرزند spawn می‌کنه که همون فایل رو دوباره ایمپورت می‌کنه). استفاده از این هلپر به‌جای `cli.runApp` از `@livekit/agents` تضمین می‌کنه رانتایم ورکر و bridge یه کپی از SDK لایو‌کیت رو به اشتراک بذارن.
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `entry` | `string \| URL` | ماژول ورودی ورکر که اکسپورت پیش‌فرضش تعریف ایجنته. `import.meta.url` رو بده. |
+| `agentName` | `string` | اختیاری، پیش‌فرض `'mastra-voice'`. اسم ایجنت LiveKit برای dispatch صریح. |
+| `serverOptions` | `Partial<ServerOptions>` | اختیاری. آپشن‌های اضافهٔ LiveKit `ServerOptions` که روی چیزی که این هلپر می‌سازه merge می‌شن. |
+
+### `pipeAgentReplyToWriter()`
+
+جواب ایجنت Mastra رو توی مسیر جواب ورک‌فلو به `writer` استپ ورک‌فلو استریم می‌کنه. دلتا‌های متن ایجنت رو فوروارد می‌کنه، پس متن‌به‌گفتار قبل از آماده‌شدن جواب کامل شروع می‌شه، و چانک‌های کال ابزار رو تا `toolFeedback` فایر بشه و `onTurnComplete` لیست ابزار‌ها رو ببینه. pipe کردن فقط `stream.textStream` کال‌های ابزار رو بی‌صدا حذف می‌کنه. `abortSignal` استپ رو به `agent.stream()` بده تا barge-in بلافاصله تولید رو متوقف کنه.
+
+```typescript title="src/mastra/workflows/phone-conversation.ts"
+import { pipeAgentReplyToWriter } from '@mastra/livekit'
+import { createStep } from '@mastra/core/workflows'
+
+const generateResponse = createStep({
+  id: 'generateResponse',
+  // input and output schemas omitted
+  execute: async ({ inputData, mastra, writer, abortSignal }) => {
+    const stream = await mastra.getAgent('support').stream(inputData.turn, { abortSignal })
+    const reply = await pipeAgentReplyToWriter(stream, writer)
+    return { reply }
+  },
+})
+```
+
+برمی‌گردونه: `Promise<string>`، متن انباشتهٔ جواب.
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `agentStream` | `AgentReplyStreamLike` | استریم برگشتی از `agent.stream()`؛ هر چیزی که یه fullStream async iterable expose کنه. |
+| `writer` | `WritableStream<unknown>` | writer استپ ورک‌فلو. |
+
+### `chatContextToMessages()`
+
+کانتکست چت LiveKit رو به پیام‌های ساده‌ای تبدیل می‌کنه که `agent.stream()` می‌پذیره، بدون instructions و کال‌های تابع. توی `workflowInput` ازش استفاده کن تا ترنسکریپت کامل رو به ورک‌فلو stateless بدی.
+
+```typescript title="src/mastra/voice-worker.ts"
+import { createLiveKitWorker, chatContextToMessages } from '@mastra/livekit/worker'
+
+export default createLiveKitWorker({
+  mastra,
+  workflow: 'phoneConversation',
+  workflowInput: ({ chatCtx }) => ({ history: chatContextToMessages(chatCtx) }),
+})
+```
+
+برمی‌گردونه: `VoiceTurnMessage[]`، که هر ورودی `{ role: 'system' \| 'user' \| 'assistant'; content: string; id?: string }` ـه.
+
+### `MastraVoiceAgent`
+
+زیرکلاس `voice.Agent` لایوکیت که [`createLiveKitWorker()`](#createlivekitworker) برای هر سشن می‌سازه. جواب‌ها از ایجنت Mastra (یا منبع سفارشی `generate`) از راه `llmNode` ایجنت میان؛ LiveKit حلقهٔ صوتی، تشخیص نوبت و barge-in رو نگه می‌داره. وقتی خودت مالک `voice.AgentSession` هستی خودت بسازش، مثلاً برای تست ایجنت پشتوانه-Mastra با هارنس `voice.testing` از `@livekit/agents` بدون گفتاربه‌متن، متن‌به‌گفتار یا ورکر زنده. `createMastraVoiceAgent(options)` یه فکتوری معادله.
+
+```typescript title="src/mastra/voice-agent.test.ts"
+import { initializeLogger, voice } from '@livekit/agents'
+import { MastraVoiceAgent } from '@mastra/livekit/worker'
+import { supportAgent } from './agents/support'
+
+// Required outside a LiveKit worker: AgentSession needs the LiveKit logger initialized.
+initializeLogger({ level: 'silent', pretty: false })
+
+const session = new voice.AgentSession()
+await session.start({ agent: new MastraVoiceAgent({ agent: supportAgent, memory: false }) })
+
+// run() returns a RunResult, not a promise; wait() resolves when the turn completes.
+const result = session.run({ userInput: 'What are your opening hours?' })
+await result.wait()
+result.expect.nextEvent().isMessage({ role: 'assistant' })
+result.expect.noMoreEvents()
+```
+
+ایجنت یه `llm.LLM` placeholder خودش رو حمل می‌کنه تا LiveKit خط لولهٔ جواب رو اجرا کنه؛ تولید همیشه از `llmNode` می‌ره، پس `FakeLLM` توی اسلات `llm` سشن نادیده گرفته می‌شه و صدا‌زدن `chat()` placeholder خطا می‌ده. برای stub کردن مدل توی تست‌ها، به ایجنت Mastra مدل mock بده یا تابع `generate` سفارشی بده.
+
+#### پارامتر‌های سازنده
+
+دقیقاً یه منبع جواب بده: `agent` یا `generate`.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `agent` | `Agent` | اختیاری. ایجنت Mastra این‌پروسس. ابزار‌ها و حافظه داخلش اجرا می‌شن. |
+| `generate` | `VoiceReplyGenerator` | اختیاری. منبع جواب سفارشی، مثلاً از `createRemoteAgentReplyGenerator()`. منبع generate هوک‌های خودش رو داره؛ `toolFeedback`، `onToolCall`، `onTurnComplete` و `streamOptions` فقط روی منبع agent اعمال می‌شن. |
+| `memory` | `MastraVoiceAgentMemory \| false` | اختیاری، پیش‌فرض `false`. ماندگاری مکالمه به‌صورت `{ thread, resource?, options? }`. وقتی ست شده، هر نوبت فقط پیام‌های جدید از وقتی ایجنت آخرین بار حرف زده فرستاده می‌شن و Mastra Memory تاریخچه رو تأمین می‌کنه. `options` به‌عنوان پیکربندی حافظهٔ به‌ازای تماس به ایجنت فوروارد می‌شه، مثلاً `{ readOnly: true }`. وقتی `false` ـه، کانتکست کامل LiveKit درون‌سشنی هر نوبت فرستاده می‌شه. |
+| `requestContext` | `RequestContext \| Record<string, unknown>` | اختیاری. ورودی‌های request context که به هر تولید فوروارد می‌شن. |
+| `toolFeedback` | `(toolCall: VoiceToolCall) => string \| undefined \| void` | اختیاری. عبارت کوتاهی برگردون تا وقتی ابزار در حال اجراس گفته بشه. فقط منبع agent. |
+| `onToolCall` | `(toolCall: VoiceToolCall) => void` | اختیاری. با شروع هر کال ابزار صدا زده می‌شه، قبل از اینکه نتیجه‌ش معلوم بشه. ارزون و بدون خطا نگهش دار. فقط منبع agent. |
+| `onTurnComplete` | `VoiceTurnCompleteHook` | اختیاری. یه بار به‌ازای هر نوبت بعد از اینکه جواب به متن‌به‌گفتار استریم تموم شد. Fire-and-forget؛ خطا‌ها لاگ می‌شن. فقط منبع agent. |
+| `greetingReminder` | `{ everyMs: number; text?: string }` | اختیاری. افشای مجدد دوره‌ای AI: وقتی `everyMs` گذشت، جواب بعدی با `text` پیشوند می‌خوره (در مرز نوبت گفته می‌شه). ورکر این رو از `configuration.greeting.repeatEvery` / `repeatText` درمی‌آره. |
+| `streamOptions` | `MastraStreamOptions` | اختیاری. آپشن‌های اضافه که توی هر کال `agent.stream()` merge می‌شن. فقط منبع agent. |
+| `instructions` | `string` | اختیاری. instructions ایجنت LiveKit. برای تولید جواب استفاده نمی‌شه؛ ایجنت Mastra instructions خودش رو اعمال می‌کنه. |
+| `id / stt / vad / tts / turnHandling` | `voice.AgentOptions['id' \| 'stt' \| 'vad' \| 'tts' \| 'turnHandling']` | اختیاری. به سازندهٔ `voice.Agent` لایوکیت عبور داده می‌شن. برای ست‌کردن کامپوننت‌های گفتار به‌ازای ایجنت یا turn handling ازشون استفاده کن. |
+
+### `MastraLLM`
+
+یه پلاگین استاندارد LLM لایوکیت (`llm.LLM`) که از ایجنت Mastra پشتیبانی می‌گیره. وقتی خودت `voice.AgentSession` رو می‌سازی و Mastra رو توی اسلات `llm` می‌خوای ازش استفاده کن. [`createLiveKitWorker()`](#createlivekitworker) جایگزین مدیریت‌شده‌ست. برای انتخاب ببین [از Mastra به‌عنوان کامپوننت LLM استفاده کن](#use-mastra-as-the-llm-component).
+
+با `remote`، پلاگین هر نوبت رو از راه HTTP با Server-Sent Events (SSE) از سرور Mastraـت استریم می‌کنه. حلقهٔ ایجنت، ابزار‌ها و حافظه سمت سرور اجرا می‌شن و قطع‌کردن ایجنت تولید سمت سرور رو abort می‌کنه.
+
+```typescript title="src/mastra/voice-worker-plugin.ts"
+import { voice } from '@livekit/agents'
+import { MastraLLM } from '@mastra/livekit/plugin'
+
+const session = new voice.AgentSession({
+  llm: new MastraLLM({
+    remote: { baseUrl: process.env.MASTRA_URL!, agentId: 'support' },
+    memory: { thread: callId, resource: userId },
+  }),
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+  // Required with `memory` unless memory.options.readOnly is set: LiveKit enables
+  // preemptive generation by default.
+  turnHandling: { preemptiveGeneration: { enabled: false } },
+})
+```
+
+پلاگین `provider` رو `mastra` و `model` رو آی‌دی ایجنت گزارش می‌کنه، پس متریک‌های LiveKit و آداپتر‌های fallback مثل هر LLM دیگه‌ای شناسایی‌ش می‌کنن.
+
+#### پارامتر‌های سازنده
+
+دقیقاً یه منبع جواب بده: `remote`، `agent` یا `generate`.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `remote` | `RemoteMastraAgentOptions` | اختیاری. سرور Mastra remote از راه HTTP. همون آپشن‌های اتصال `createRemoteAgentReplyGenerator()` رو می‌گیره: baseUrl، agentId، apiPrefix، headers، fetch، timeoutMs، retries، body. |
+| `agent` | `Agent` | اختیاری. ایجنت Mastra این‌پروسس. مالکیت سشن بدون استقرار دوم. |
+| `generate` | `VoiceReplyGenerator` | اختیاری. منبع جواب سفارشی. منبع generate هوک‌های خودش رو داره؛ `toolFeedback`، `onToolCall` و `onTurnComplete` پایین فقط روی منبع‌های remote و agent اعمال می‌شن. |
+| `memory` | `{ thread: string; resource?: string; options?: MemoryConfig } \| false` | اختیاری، پیش‌فرض `false`. ماندگاری مکالمه، حل‌شده به‌ازای هر تماس (مثلاً از هویت تماس‌گیرنده SIP). وقتی ست شده، هر نوبت فقط پیام‌های جدید از وقتی ایجنت آخرین بار حرف زده فرستاده می‌شن و Mastra Memory تاریخچه رو تأمین می‌کنه. `options` توی بادی ریکوئست به‌صورت `memory.options` فوروارد می‌شه، مثلاً `{ readOnly: true }`. وقتی حذف شده، کانتکست چت کامل LiveKit هر نوبت فرستاده می‌شه. |
+| `requestContext` | `RequestContext \| Record<string, unknown>` | اختیاری. request context فورواردشده به تولید (tenant، شماره گرفته‌شده و غیره). |
+| `toolFeedback` | `(toolCall: VoiceToolCall) => string \| undefined` | اختیاری. عبارت کوتاهی برگردون تا وقتی ابزار سمت سرور در حال اجراس گفته بشه. |
+| `onToolCall` | `(toolCall: VoiceToolCall) => void` | اختیاری. با شروع هر کال ابزار، وسط استریم صدا زده می‌شه. برای پیاده‌کردن جریان قطع تماس توسط ایجنت خودت، با `runEndCall()` جفتش کن. |
+| `onTurnComplete` | `(ctx: VoiceTurnCompleteContext) => void \| Promise<void>` | اختیاری. یه بار به‌ازای هر نوبت بعد از تموم‌شدن استریم جواب، خارج مسیر صوت و بدون await صدا زده می‌شه. کانتکست جواب تولیدشده رو حمل می‌کنه: متن، toolCalls، interrupted و usage. |
+
+> **هشدار:** `memory` رو با آپشن `preemptiveGeneration` سشن ترکیب نکن، که LiveKit توی سشن‌هایی که خودت می‌سازی به‌صورت پیش‌فرض روشنش می‌کنه. نوبت speculative یه پیام کاربر ناقص و یه جواب ناگفتهٔ ناقص رو قبل از اینکه LiveKit دورش بندازه توی ترد ذخیره می‌کنه. روی سشن `turnHandling: { preemptiveGeneration: { enabled: false } }` تنظیم کن، یا `memory.options.readOnly` بذار و نوبت‌های commit‌شده رو خودت ذخیره کن. [تولید پیش‌دستانه با حافظه](#preemptive-generation-with-memory) رو ببین. حالت stateless (بدون `memory`) با تولید پیش‌دستانه کار می‌کنه.
+
+#### ابزار‌ها روی ایجنت Mastra اجرا می‌شن
+
+ابزار‌ها روی ایجنت Mastra تعریف و سمت سرور اجرا می‌شن. پلاگین هیچ‌وقت تعریف‌های ابزار LiveKit رو فوروارد نمی‌کنه: اگه سشن `toolCtx` غیرخالی بده، یه هشدار یک‌باره لاگ می‌کنه که ابزار‌های نادیده‌گرفته‌شده رو نام می‌بره. هر ابزار باید سمت سرور کامل بشه: ابزاری که به تأیید یا اجرای سمت کلاینت نیاز داره، به‌جای آویزون‌نگه‌داشتن تماس، نوبت رو با خطای توصیفی به خطا می‌ندازه.
+
+فعالیت ابزار از راه `toolFeedback`، `onToolCall` و `onTurnComplete` به ورکر می‌رسه.
+
+#### Instructions
+
+LiveKit `instructions` از `voice.Agent`ـت رو به کانتکست چت هر ریکوئست تزریق می‌کنه. پلاگین حذفشون می‌کنه چون instructions خود ایجنت Mastra سمت سرور معتبره. برای عوض‌کردن پرامپت، ایجنت Mastra رو عوض کن.
+
+<a id="interrupted-turns"></a>
+
+#### نوبت‌های قطع‌شده
+
+وقتی کاربر جواب رو قطع می‌کنه:
+
+1. پلاگین استریم رو کنسل می‌کنه. سرور تولید رو abort می‌کنه و چیزی از اون نوبت ذخیره نمی‌کنه.
+2. LiveKit بخشی رو که کاربر واقعاً شنیده توی کانتکست چتش ثبت می‌کنه و به‌عنوان قطع‌شده علامتش می‌زنه.
+3. توی نوبت بعدی، پلاگین اون قطعهٔ فقط‌شنیده‌شده رو دوباره می‌فرسته، مرتب‌شده قبل از پیام جدید کاربر، که ترد حافظه رو backfill می‌کنه تا با تماس یکی بشه. پیام‌ها آی‌دی‌های پیام LiveKit رو حمل می‌کنن و سرور با آی‌دی deduplicate می‌کنه، پس retry‌ها و ارسال‌های مجدد idempotent می‌مونن.
+
+کاربری که بلافاصله بعد از قطع‌کردن تماس رو قطع می‌کنه، اون قطعهٔ نهایی رو ثبت‌نشده می‌ذاره. وقتی ترنسکریپت باید ثبتش کنه، بلافاصله از رویداد سشن reconcile کن؛ آی‌دی پیام مشترک یعنی ارسال مجدد نوبت بعدی به‌جای تکرار، upsert می‌کنه:
+
+```typescript title="src/mastra/voice-worker-plugin.ts"
+import { voice } from '@livekit/agents'
+import { MastraClient } from '@mastra/client-js'
+
+const client = new MastraClient({ baseUrl: process.env.MASTRA_URL! })
+
+session.on(voice.AgentSessionEventTypes.ConversationItemAdded, ({ item }) => {
+  if (item.type !== 'message' || item.role !== 'assistant' || !item.interrupted) return
+  void client.saveMessageToMemory({
+    agentId: 'support',
+    messages: [
+      {
+        id: item.id,
+        threadId: callId,
+        resourceId: userId,
+        role: 'assistant',
+        content: item.textContent ?? '',
+        type: 'text',
+        createdAt: new Date(),
+      },
+    ],
+  })
+})
+```
+
+#### متریک‌های مصرف
+
+وقتی سرور مصرف توکن یه نوبت رو گزارش می‌ده، پلاگین اون رو به LiveKit می‌ده، پس رویداد‌های `metrics_collected` سشن time-to-first-token، مدت و شمارش توکن رو مثل هر پلاگین LLM دیگه‌ای حمل می‌کنن. همون آبجکت مصرف (`promptTokens`، `completionTokens`، `promptCachedTokens`، `totalTokens`) روی `onTurnComplete` به‌صورت `result.usage` می‌رسه.
+
+#### خطا‌ها و تایم‌اوت‌ها
+
+ترنسپورت تایپ‌های `APIError` لایوکیت (`APIStatusError`، `APIConnectionError`، `APITimeoutError`) رو پرتاب می‌کنه، پس سیاست retry سشن (`connOptions.maxRetry`) و failover `FallbackAdapter` بدون تغییر کار می‌کنن. نوبت هیچ‌وقت بعد از اولین توکنش retry نمی‌شه: جواب صوتی بهتره سریع به خطا بخوره تا نصفه‌شنیده بازپخش بشه.
+
+یه واچ‌داگ اتصال و اولین توکن از `connOptions.timeoutMs` سشن استفاده می‌کنه (به‌صورت پیش‌فرض 10 ثانیه)، پس سروری که اتصال رو می‌پذیره ولی هیچ‌وقت استریم نمی‌کنه نمی‌تونه سکوت بی‌نهایت درست کنه.
+
+اگه سرور Mastra وسط تماس بیفته، هر تلاش جواب بعد از retry‌هاش با خطای تایپ‌دار به خطا می‌خوره و LiveKit بعد از چند جواب ناموفق پیاپی سشن رو می‌بنده. سرور رو برگردون قبل از اینکه اون بودجه تموم بشه و تماس توی نوبت بعدی برمی‌گرده.
+
+#### محتوای پیام
+
+استخراج پیام فقط متنیه: محتوای تصویری حذف می‌شه و محتوای صوتی فقط از راه ترنسکریپتش شامل می‌شه. خطوط لولهٔ صوتی تحت تأثیر نیستن، ولی آیتم‌هایی که خودت به کانتکست چت تزریق می‌کنی باید متن حمل کنن.
+
+### `createRemoteAgentReplyGenerator()`
+
+ژنراتور جوابی می‌سازه که حلقهٔ ایجنت رو روی سرور Mastra **remote** از راه HTTP/SSE اجرا می‌کنه. حالت `remote` از `MastraLLM` ازش داخلی استفاده می‌کنه. مستقیم از راه آپشن `generate` از `createLiveKitWorker` استفادهش کن تا ورکر آماده رو روی سرور remote اجرا کنی:
+
+```typescript title="src/mastra/voice-worker.ts"
+import { createLiveKitWorker, createRemoteAgentReplyGenerator } from '@mastra/livekit/worker'
+import { mastra } from './index'
+
+export default createLiveKitWorker({
+  mastra, // local instance for logger and worker config; replies come from the remote server
+  generate: createRemoteAgentReplyGenerator({
+    baseUrl: process.env.MASTRA_URL!,
+    agentId: 'support',
+  }),
+  memory: ({ metadata, roomName }) => ({ thread: metadata.threadId ?? roomName }),
+  stt: 'deepgram/nova-3',
+  tts: 'cartesia/sonic-3',
+})
+```
+
+روی مسیر `generate`، آپشن‌های سطح ورکر `toolFeedback` و `onTurnComplete` اعمال نمی‌شن و تشخیص end-call ورکر فایر نمی‌شه؛ هوک‌ها رو به‌جاش به ژنراتور بده.
+
+کنسل‌کردن یه نوبت (barge-in) ریکوئست HTTP رو از هم می‌پاشه، که تولید روی سرور رو abort می‌کنه. خطا‌ها به‌صورت تایپ‌های `APIError` لایوکیت پرتاب می‌شن. آپشن `retries` فقط روی تلاش‌های اتصال اولیه اعمال می‌شه. نوبت هیچ‌وقت بعد از اولین چانکش retry نمی‌شه.
+
+برمی‌گردونه: `VoiceReplyGenerator`.
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `baseUrl` | `string` | URL پایهٔ سرور Mastra remote، مثلاً https://my-app.example.com. |
+| `agentId` | `string` | کلید یا آی‌دی ثبت‌شدهٔ ایجنت روی نمونهٔ Mastra remote. |
+| `apiPrefix` | `string` | اختیاری، پیش‌فرض `'/api'`. پیشوند مسیر API Mastra. |
+| `headers` | `Record<string, string> \| () => Record<string, string> \| Promise<Record<string, string>>` | اختیاری. هدر‌های ثابت، یا resolverـی که به‌ازای هر نوبت صدا زده می‌شه؛ مثلاً برای ساخت توکن authorize تازه. |
+| `fetch` | `typeof fetch` | اختیاری، پیش‌فرض `globalThis.fetch`. پیاده‌سازی fetch قابل تزریق برای تست‌ها یا پروکسی‌ها. |
+| `timeoutMs` | `number` | اختیاری، پیش‌فرض `10000`. تایم‌اوت اتصال و اولین توکن بر حسب میلی‌ثانیه. وقتی از راه `MastraLLM` استفاده می‌شه، پیش‌فرضش به‌جاش `connOptions.timeoutMs` سشنـه. |
+| `retries` | `number` | اختیاری، پیش‌فرض `2`. تلاش‌های retry اتصال اولیه، فقط قبل از اولین چانک. وقتی از راه `MastraLLM` استفاده می‌شه، سشن LiveKit مالک retry‌هاس و این روی 0 اجبار می‌شه. |
+| `body` | `Record<string, unknown>` | اختیاری. فیلد‌های اضافه که توی بادی هر ریکوئست استریم merge می‌شن. |
+| `toolFeedback` | `(toolCall: VoiceToolCall) => string \| undefined` | اختیاری. عبارت کوتاهی برگردون تا وقتی ابزار سمت سرور در حال اجراس گفته بشه. |
+| `onToolCall` | `(toolCall: VoiceToolCall) => void` | اختیاری. با شروع هر کال ابزار، وسط استریم صدا زده می‌شه. |
+| `onTurnComplete` | `(ctx: VoiceTurnCompleteContext) => void \| Promise<void>` | اختیاری. یه بار به‌ازای هر نوبت بعد از تموم‌شدن استریم جواب، خارج مسیر صوت صدا زده می‌شه. |
+
+### `speakGreeting()`
+
+روی سشنی که مال خودته سلام اولیه می‌گه و آپشن‌های قطع و playout رو رعایت می‌کنه. `SpeechHandle` لایوکیت رو برمی‌گردونه، یا وقتی متن سلامی نیست `undefined`. `createLiveKitWorker()` داخلی برای پیکربندی `greeting` خودش ازش استفاده می‌کنه.
+
+```typescript
+import { speakGreeting } from '@mastra/livekit/worker'
+
+await speakGreeting(session, {
+  text: "You've reached support. You're speaking with an AI assistant.",
+  allowInterruptions: false,
+  awaitPlayout: true,
+})
+```
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `session` | `voice.AgentSession` | سشنی که روش حرف بزنی. |
+| `greeting` | `{ text?: string; allowInterruptions?: boolean; awaitPlayout?: boolean }` | متن سلام و آپشن‌های playout. وقتی `awaitPlayout` ـه `true`، پرامیس برگشتی بعد از اینکه سلام پخشش تموم شد (یا قطع شد) resolve می‌شه. |
+
+### `waitForAgentDoneSpeaking()`
+
+وقتی resolve می‌شه که ایجنت دیگه جواب تولید یا پخش نمی‌کنه: حالتش از `thinking` و `speaking` خارج شده. وقتی ایجنت از قبل idle ـه بلافاصله resolve می‌شه و همیشه داخل `maxWaitMs` (به‌صورت پیش‌فرض 30 ثانیه) به‌عنوان سقف ایمنی resolve می‌شه. قبل از ازبین‌بردن سشن ازش استفاده کن تا کلمات پایانی پخش بشن به‌جای اینکه بریده بشن.
+
+```typescript
+import { waitForAgentDoneSpeaking } from '@mastra/livekit/worker'
+
+await waitForAgentDoneSpeaking(session)
+```
+
+### `runEndCall()`
+
+بعد از اینکه ایجنت درخواست قطع تماس می‌کنه، تماس رو تموم می‌کنه. منتظر کلمات پایانی ایجنت می‌مونه و یه `message` نهایی اختیاری رو بدون قطع می‌گه. بعد اتاق رو حذف می‌کنه و تماس‌گیرنده رو قطع می‌کنه، از جمله تماس‌گیرنده‌های SIP. جاب با کال‌بک‌های ثبت‌شده‌ش خاموش می‌شه.
+
+با `onToolCall` از [`MastraLLM`](#mastrallm) و یه [ابزار end-call](#createendcalltool) روی ایجنت سمت سرور جفتش کن تا قطع تماس توسط ایجنت رو روی سشنی که مال خودته بازسازی کنی:
+
+```typescript title="src/mastra/voice-worker-plugin.ts"
+import { MastraLLM } from '@mastra/livekit/plugin'
+import { DEFAULT_END_CALL_TOOL, runEndCall } from '@mastra/livekit/worker'
+
+let ending = false
+
+const llm = new MastraLLM({
+  remote: { baseUrl: process.env.MASTRA_URL!, agentId: 'support' },
+  onToolCall: ({ toolName }) => {
+    if (toolName !== DEFAULT_END_CALL_TOOL || ending) return
+    ending = true
+    void runEndCall(session, ctx, {}, console)
+  },
+})
+```
+
+ثابت‌های اکسپورت‌شدهٔ `DEFAULT_END_CALL_TOOL` (`'endCall'`)، `DEFAULT_END_CALL_REASON` و `DEFAULT_END_CALL_MAX_WAIT_MS` (30000) پیش‌فرض‌ها رو نگه می‌دارن.
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `session` | `voice.AgentSession` | سشنی که ایجنتش داره کلمات پایانی رو تموم می‌کنه. |
+| `ctx` | `JobContext` | کانتکست جاب LiveKit که برای حذف اتاق و خاموشی استفاده می‌شه. |
+| `config` | `{ message?: string; reason?: string; maxWaitMs?: number; drainMs?: number }` | پیام نهایی اختیاری گفته‌شده قبل از قطع، دلیل خاموشی برای ثبت، سقف ایمنی انتظار کلمات پایانی و drain بعد از playout (پیش‌فرض 800ms) که می‌ذاره صوت بافرشده روی تماس‌گیرنده پخشش تموم بشه قبل از حذف اتاق؛ accounting پخش LiveKit لوکال ورکره، پس قطع‌کردن لحظه‌ای که پاک بشه خداحافظی رو می‌بره. |
+| `logger` | `{ warn: (message: string, ...args: unknown[]) => void }` | وقتی قدم‌های teardown به خطا می‌خورن هشدار‌ها رو می‌گیره. لاگرت یا console رو بده. |
+
+### `createEndCallTool()`
+
+ابزار Mastra رو می‌سازه که وقتی ایجنت می‌خواد تماس رو تموم کنه صداش می‌زنه. ابزار نیت رو سیگنال می‌ده و می‌تونه بوک‌کیپینگ اختیاری اجرا کنه. ورکر قطع واقعی تماس رو انجام می‌ده. ابزار روی ورودی ریشهٔ امن-برای-سرور زندگی می‌کنه. به ایجنت‌هایی اضافهش کن که توی کد سرور تعریف شدن.
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createEndCallTool } from '@mastra/livekit'
+
+const supportAgent = new Agent({
+  id: 'support',
+  name: 'Support',
+  instructions:
+    'Help the caller. When everything is wrapped up, say goodbye and call endCall as your final action.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: { endCall: createEndCallTool() },
+})
+```
+
+با `createLiveKitWorker()`، مقدار `configuration: { endCall: {} }` بذار تا ورکر ابزار رو ببینه و قطع کنه. روی سشنی که مال خودته، قطع تماس رو با [`runEndCall()`](#runendcall) بازسازی کن.
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | اختیاری، پیش‌فرض `'endCall'`. آی‌دی ابزاری که ایجنت برای تموم‌کردن تماس صدا می‌زنه. باید با اسمی که ورکر براش می‌گرده بخونه (ـه `configuration.endCall.tool` ورکر، یا چک `onToolCall` خودت). |
+| `description` | `string` | اختیاری. توضیحی که مدل وقتی تصمیم می‌گیره ابزار رو صدا بزنه می‌بینه override کن. |
+| `onEndCall` | `(request: { reason?: string; resourceId?: string; threadId?: string }) => void \| Promise<void>` | اختیاری. هوک بوک‌کیپینگ وقتی ایجنت ابزار رو صدا می‌زنه؛ دلیل رو ثبت کن یا تماس رو resolved علامت بزن. داخل نوبت اجرا می‌شه؛ سریع نگهش دار. تماس رو قطع نمی‌کنه. |
+
+### `liveKitConnectionRoute()`
+
+یه [API route](/mastra/server/custom-api-routes) برمی‌گردونه که با ایجنت صوتی dispatch‌شده توی اتاق، توکن دسترسی LiveKit می‌سازه. فرانت‌اند‌ها برای پیوستن به سشن صداش می‌زنن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { liveKitConnectionRoute } from '@mastra/livekit'
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [liveKitConnectionRoute({ agentName: 'mastra-voice' })],
+  },
+})
+```
+
+روت بادی JSON با فیلد‌های اختیاری `agentId`، `threadId` و `resourceId` می‌پذیره و با `{ serverUrl, roomName, participantName, participantToken }` جواب می‌ده. `threadId` به‌صورت پیش‌فرض اسم اتاق ساخته‌شده‌ست.
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `path` | `string` | اختیاری، پیش‌فرض `'/voice/livekit/connection-details'`. مسیر روت. |
+| `serverUrl` | `string` | اختیاری، پیش‌فرض `process.env.LIVEKIT_URL`. URL سرور LiveKit. |
+| `apiKey` | `string` | اختیاری، پیش‌فرض `process.env.LIVEKIT_API_KEY`. کلید API لایو‌کیت. |
+| `apiSecret` | `string` | اختیاری، پیش‌فرض `process.env.LIVEKIT_API_SECRET`. سکرت API لایو‌کیت. |
+| `agentName` | `string` | اختیاری، پیش‌فرض `'mastra-voice'`. اسم ایجنت LiveKit برای dispatch صریح. باید با `agentName` ورکر بخونه. |
+| `ttl` | `string \| number` | اختیاری، پیش‌فرض `'15m'`. عمر توکن (time-to-live). |
+| `requiresAuth` | `boolean` | اختیاری، پیش‌فرض `true`. اینکه روت احراز هویت می‌خواد یا نه. |
+| `roomName` | `string \| (args) => string` | اختیاری. اسم اتاق یا تابعی که از ریکوئست یکیش رو درمی‌آره. با ضبط فعال، برای هر تماس اسم یکتا استفاده کن. اتاق موجود قبل از dispatch ایجنت یا صدور توکن HTTP 409 برمی‌گردونه. |
+| `participantIdentity` | `string \| (args) => string` | اختیاری. هویت شرکت‌کننده یا تابعی که از ریکوئست یکیش رو درمی‌آره. |
+| `metadata` | `(args) => LiveKitSessionMetadata \| Promise<LiveKitSessionMetadata>` | اختیاری. متادیتای سشنی که به ورکر تحویل داده می‌شه می‌سازه. پیش‌فرضش عبور دادن `agentId`، `threadId` و `resourceId` از بادی ریکوئسته. |
+| `recording` | `LiveKitRecordingOptions \| (args) => LiveKitRecordingOptions \| undefined \| Promise<LiveKitRecordingOptions \| undefined>` | اختیاری. اتاق تازه با ضبط خودکار می‌سازه و ایجنت رو قبل از برگردوندن جزئیات اتصال dispatch می‌کنه. کال‌بک سمت سرور body، context و roomName حل‌شده رو می‌گیره. برای ردکردن ضبط `undefined` برگردون. اتاق‌های موجود HTTP 409 برمی‌گردونن. بقیهٔ خطا‌های راه‌اندازی ریکوئست رو reject می‌کنن. |
+
+### `dispatchVoiceSession()`
+
+ایجنت صوتی Mastra رو به‌صورت برنامه‌ای توی اتاق LiveKit dispatch می‌کنه: برای سشن‌های آغازشده توسط سرور مثل تماس‌های خروجی.
+
+```typescript
+import { dispatchVoiceSession } from '@mastra/livekit'
+
+await dispatchVoiceSession({
+  roomName: 'support-call-42',
+  agentName: 'mastra-voice',
+  metadata: { agentId: 'support', threadId: 'thread-42' },
+})
+```
+
+#### پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `roomName` | `string` | اتاقی که ایجنت توش dispatch می‌شه. در صورت نیاز ساخته می‌شه. با ضبط فعال، برای هر تماس اسم یکتا استفاده کن. اتاق موجود خطای `LiveKitRecordingRoomConflictError` می‌ده. |
+| `agentName` | `string` | اختیاری، پیش‌فرض `'mastra-voice'`. باید با `agentName` ورکر بخونه. |
+| `metadata` | `LiveKitSessionMetadata` | اختیاری. متادیتای سشن: agentId، threadId، resourceId، requestContext. |
+| `recording` | `LiveKitRecordingOptions` | اختیاری. اتاق تازه با ضبط خودکار قبل از dispatch می‌سازه. تنظیمات `RoomEgress` لایوکیت رو به‌صورت آبجکت ساده یا نمونهٔ SDK می‌پذیره. اتاق‌های موجود و خطا‌های راه‌اندازی عملیات رو reject می‌کنن. حذفش کن تا رفتار فقط-dispatch نگه داشته بشه. |
+| `serverUrl` | `string` | اختیاری، پیش‌فرض `process.env.LIVEKIT_URL`. URL سرور LiveKit. |
+| `apiKey` | `string` | اختیاری، پیش‌فرض `process.env.LIVEKIT_API_KEY`. کلید API لایو‌کیت. |
+| `apiSecret` | `string` | اختیاری، پیش‌فرض `process.env.LIVEKIT_API_SECRET`. سکرت API لایو‌کیت. |
+
+### `LiveKitSessionMetadata`
+
+متادیتایی که از سرور Mastra از راه dispatch جاب LiveKit به ورکر می‌رسه.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `agentId` | `string` | اختیاری. ایجنت Mastra برای اجرا، با کلید ثبت‌شده یا آی‌دی ایجنت. |
+| `threadId` | `string` | اختیاری. آی‌دی ترد حافظه. پیش‌فرضش اسم اتاق LiveKit ـه. |
+| `resourceId` | `string` | اختیاری. آی‌دی resource حافظه، معمولاً آی‌دی کاربر نهایی. |
+| `requestContext` | `Record<string, unknown>` | اختیاری. ورودی‌های آبجکت-ساده که توی یه RequestContext برای اجرای ایجنت restore می‌شن. |
+
+متادیتا به‌صورت رشتهٔ JSON سفر می‌کنه. `liveKitConnectionRoute()` و `dispatchVoiceSession()` برات سریالایزش می‌کنن؛ وقتی از راه کد خودت dispatch می‌کنی از `serializeSessionMetadata(metadata)` استفاده کن، یا JSON رو مستقیم توی پیکربندی سمت LiveKit مثل قانون dispatch SIP بنویس. ورودی‌های `requestContext` هر نوبت تماس به instructions، ابزار‌ها و input processor‌های تعریف‌شده در رانتایم ایجنت می‌رسن.
+
+## مرتبط
+
+- [گفتاربه‌گفتار](/mastra/reference/voice/speech-to-speech)
+- [حافظهٔ ایجنت](/mastra/memory)
+- [مستندات LiveKit Agents](https://docs.livekit.io/agents/)

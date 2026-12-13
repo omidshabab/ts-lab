@@ -1,0 +1,181 @@
+---
+title: صدای Sarvam — Sarvam
+description: متن‌به‌گفتار و گفتاربه‌متن Sarvam رو با زبان‌های هندی، صدا‌ها، فرمت‌های صوتی و آپشن‌های ترجمه‌ی قابل‌تنظیم به Mastra اضافه کن.
+---
+
+کلاس `SarvamVoice` توی Mastra قابلیت متن‌به‌گفتار و گفتاربه‌متن رو با مدل‌های Sarvam AI می‌ده.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/voice-sarvam@latest
+```
+
+## استفاده
+
+### کلید API رو تنظیم کن
+
+وقتی `speechModel.apiKey` یا `listeningModel.apiKey` ست نشده باشه، `SarvamVoice`، `SARVAM_API_KEY` رو می‌خونه. اگه هیچ کلیدی نباشه، سازنده خطای `SARVAM_API_KEY must be set` می‌ده.
+
+```bash title=".env"
+SARVAM_API_KEY=your-sarvam-api-key
+```
+
+### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { SarvamVoice } from '@mastra/voice-sarvam'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new SarvamVoice({
+    speechModel: {
+      language: 'en-IN',
+      properties: { output_audio_codec: 'wav' },
+    },
+  }),
+})
+```
+
+مدل پیش‌فرض متن‌به‌گفتار `bulbul:v3`ـه و مدل پیش‌فرض گفتاربه‌متن `saarika:v2.5`. پراپرتی‌های درخواست رو توی [API متن‌به‌گفتار Sarvam](https://docs.sarvam.ai/api-reference-docs/text-to-speech/convert) ببین.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### جواب‌های ایجنت رو بگو
+
+صدای ایجنت رو با `getVoice()` بگیر، یه جواب بساز و با `speak()` به صوت تبدیلش کن؛ `speak()` یه استریم صوتی خواندنی برمی‌گردونه. این مثال صوت رو توی یه فایل ذخیره می‌کنه:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.wav'))
+```
+
+### صوت رو رونویسی کن
+
+با `listen()` و یه استریم صوتی، متن رونویسی‌شده رو بگیر. `getVoice()` تایپ کلی صدا رو برمی‌گردونه، پس قبل از این‌که نتیجه رو به ایجنت بدی، چک کن که از نوع `string` باشه. برای ضبط‌های MP3 مقدار `filetype: 'mp3'` رو بده؛ پیش‌فرض WAVـه.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.wav'), { filetype: 'wav' })
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه جمله رو از طریق صدای ایجنت به گفتار تبدیل کنه و بایت‌های صوتی برگشتی رو بشماره:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+اسکریپت `Voice works: received <n> bytes of audio` رو چاپ می‌کنه. اگه خطا داد، `SARVAM_API_KEY` رو چک کن.
+
+## کانفیگ
+
+### پارامتر‌های سازنده
+
+- `speechModel` (`SarvamVoiceConfig`، اختیاری، پیش‌فرض `{ model: 'bulbul:v3', language: 'en-IN' }`): کانفیگ ساخت متن‌به‌گفتار.
+  - `apiKey` (`string`، اختیاری): کلید API ساروم. اگه نباشه، از متغیر محیطی `SARVAM_API_KEY` می‌خونه.
+  - `model` (`SarvamTTSModel`، اختیاری، پیش‌فرض `'bulbul:v3'`): مدل متن‌به‌گفتار؛ `bulbul:v2`، `bulbul:v3` یا `bulbul:v3-beta` (نسخه‌ی بتای `bulbul:v3` با همون کاتالوگ صدا). `bulbul:v1` رو Sarvam منسوخ کرده و پشتیبانی نمی‌شه.
+  - `language` (`SarvamTTSLanguage`، اختیاری، پیش‌فرض `'en-IN'`): زبان هدف ساخت گفتار؛ `hi-IN`، `bn-IN`، `kn-IN`، `ml-IN`، `mr-IN`، `od-IN`، `pa-IN`، `ta-IN`، `te-IN`، `en-IN`، `gu-IN`.
+  - `properties` (`object`، اختیاری): پراپرتی‌های اضافی صدا برای شخصی‌سازی.
+  - `properties.pace` (`number`، اختیاری): سرعت صوت. توی `bulbul:v2` بازه‌ی 0.3–3.0 و توی `bulbul:v3` بازه‌ی 0.5–2.0.
+  - `properties.temperature` (`number`، اختیاری): دمای نمونه‌برداری که تصادفی‌بودن صدای ساخته‌شده رو کنترل می‌کنه. فقط `bulbul:v3`، بازه‌ی 0.01–2.0، پیش‌فرض 0.6.
+  - `properties.dict_id` (`string`، اختیاری): آی‌دی دیکشنری تلفظ. فقط `bulbul:v3`.
+  - `properties.pitch` (`number`، اختیاری): زیر و بمی صوت؛ مقدار کمتر صدای عمیق‌تر و مقدار بیشتر صدای تیزتر می‌ده. فقط `bulbul:v2`، بازه‌ی -0.75 تا 0.75.
+  - `properties.loudness` (`number`، اختیاری): بلندی صدای صوت. فقط `bulbul:v2`، بازه‌ی 0.3 تا 3.0.
+  - `properties.enable_preprocessing` (`boolean`، اختیاری، پیش‌فرض `false`): نرمال‌کردن کلمات انگلیسی و موجودیت‌های عددی (عدد، تاریخ و…) رو فعال می‌کنه. فقط `bulbul:v2`.
+  - `properties.speech_sample_rate` (`8000 | 16000 | 22050 | 24000 | 32000 | 44100 | 48000`، اختیاری): نرخ نمونه‌ی صوت بر حسب هرتز.
+  - `properties.output_audio_codec` (`'mp3' | 'wav' | 'linear16' | 'mulaw' | 'alaw' | 'opus' | 'flac' | 'aac'`، اختیاری): کدک خروجی صوت.
+- `speaker` (`SarvamVoiceId`، اختیاری، پیش‌فرض `'shubh'` برای `bulbul:v3` و `'anushka'` برای `bulbul:v2`): صدای خروجی صوت. `bulbul:v3`، ۳۹ صدا داره (shubh، aditya، ritu، priya، neha، rahul، pooja، rohan، simran، kavya، amit، dev، ishita، shreya، ratan، varun، manan، sumit، roopa، kabir، aayan، ashutosh، advait، amelia، sophia، anand، tanya، tarun، sunny، mani، gokul، vijay، shruti، suhani، mohit، kavitha، rehan، soham، rupali) و `bulbul:v2`، ۷ صدا (anushka، manisha، vidya، arya، abhilash، karun، hitesh). اسم‌های صدا بین نسخه‌های مدل جابه‌جا نمی‌شن.
+- `listeningModel` (`SarvamListenOptions`، اختیاری، پیش‌فرض `{ model: 'saarika:v2.5', languageCode: 'unknown' }`): کانفیگ تشخیص گفتاربه‌متن.
+  - `apiKey` (`string`، اختیاری): کلید API ساروم. اگه نباشه، از متغیر محیطی `SARVAM_API_KEY` می‌خونه.
+  - `model` (`SarvamSTTModel`، اختیاری، پیش‌فرض `'saarika:v2.5'`): مدل گفتاربه‌متن؛ `saarika:v2.5` (رونویسی) یا `saaras:v3` (چندحالته: transcribe/translate/verbatim/translit/codemix). `saarika:v1`، `saarika:v2` و `saarika:flash` رو Sarvam منسوخ کرده.
+  - `languageCode` (`SarvamSTTLanguage`، اختیاری، پیش‌فرض `'unknown'`): کد زبان BCP-47 صوت ورودی. برای `saarika:v2.5` و `saaras:v3` اختیاریه و با `'unknown'`، API زبان رو خودکار تشخیص می‌ده. گزینه‌ها: unknown، hi-IN، bn-IN، kn-IN، ml-IN، mr-IN، od-IN، pa-IN، ta-IN، te-IN، en-IN، gu-IN.
+  - `filetype` (`'mp3' | 'wav'`، اختیاری): فرمت صوت ورودی.
+  - `mode` (`SarvamSTTMode`، اختیاری): حالت عملیات. فقط با مدل `saaras:v3` معتبره و `saarika:v2.5` نادیده‌ش می‌گیره؛ گزینه‌ها: `'transcribe'`، `'translate'`، `'verbatim'`، `'translit'`، `'codemix'`.
+
+## متد‌ها
+
+### `speak()`
+
+متن رو با مدل‌های متن‌به‌گفتار Sarvam به گفتار تبدیل می‌کنه.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی برای تبدیل به گفتار.
+- `options` (`Options`، اختیاری):
+  - `speaker` (`SarvamVoiceId`، اختیاری، پیش‌فرض مقدار `speaker` سازنده): آی‌دی صدا برای ساخت گفتار.
+
+برمی‌گردونه: `Promise<NodeJS.ReadableStream>`
+
+### `listen()`
+
+صوت رو با مدل‌های تشخیص گفتار Sarvam رونویسی می‌کنه.
+
+- `input` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+- `options` (`SarvamListenOptions`، اختیاری): کانفیگ تشخیص گفتار.
+
+برمی‌گردونه: `Promise<string>`
+
+### `getSpeakers()`
+
+یه آرایه از گزینه‌های صدای موجود برمی‌گردونه.
+
+برمی‌گردونه: `Promise<Array<{voiceId: SarvamVoiceId}>>`
+
+## نکته‌ها
+
+- کلید API رو می‌تونی با آپشن‌های سازنده یا متغیر محیطی `SARVAM_API_KEY` بدی.
+- اگه کلید API ندی، سازنده خطا می‌ده.
+- سرویس با API هوش‌مصنوعی Sarvam توی `https://api.sarvam.ai` ارتباط برقرار می‌کنه.
+- صوت به‌صورت استریمی برمی‌گرده که دیتای صوتی باینری داره.
+- تشخیص گفتار از فرمت‌های صوتی mp3 و wav پشتیبانی می‌کنه.
+- `bulbul:v1`، `saarika:v1`، `saarika:v2` و `saarika:flash` رو Sarvam منسوخ کرده و پشتیبانی نمی‌شن. برای TTS از `bulbul:v3` (یا `bulbul:v2`) و برای STT از `saarika:v2.5` (یا `saaras:v3`) استفاده کن.
+- اسم‌های صدا بین `bulbul:v2` و `bulbul:v3` جابه‌جا نمی‌شن. هر نسخه‌ی مدل کاتالوگ صدای خودش رو داره.

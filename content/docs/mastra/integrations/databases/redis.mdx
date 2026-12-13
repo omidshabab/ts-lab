@@ -1,0 +1,271 @@
+---
+title: Redis — Redis
+description: داده‌های اپلیکیشن Mastra رو توی Redis ذخیره کن، با کانکشن استرینگ، تنظیمات هاست یا کلاینت سفارشی، شامل دپلوی‌های Sentinel.
+---
+
+پیاده‌سازی استوریج Redis یه راه‌حل پرپرفورمنس با اتصال مستقیم Redis از طریق [`node-redis`](https://github.com/redis/node-redis) (کلاینت رسمی Redis برای Node.js) می‌ده. از Redis تکی پشتیبانی می‌کنه و از طریق کلاینت سفارشی، Redis Sentinel رو هم. Redis Cluster پشتیبانی نمی‌شه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/redis@latest
+```
+
+با `connectionString` یا `host`، ‏`RedisStore` با نسخهٔ پروتکل ۳ (RESP3) وصل می‌شه که به Redis 6 یا جدیدتر نیاز داره. برای سرور قدیمی‌تر، یا پروکسی‌ای که هندشیک `HELLO 3` رو رد می‌کنه، [یه کلاینت پاس بده](#using-pre-configured-client) که با `RESP: 2` ساخته شده باشه.
+
+کلاینتی که `RedisStore` می‌سازه تایم‌اوت دستور نداره، پس یه فراخوانی استوریج که موقع reconnect کلاینت انجام بشه، برای اتصال صبر می‌کنه.
+
+## استفاده
+
+کانکشن استرینگ Redis رو توی `.env` بذار:
+
+```bash title=".env"
+REDIS_URL=redis://localhost:6379
+```
+
+`RedisStore` فقط آپشن‌هایی رو می‌خونه که پاس می‌دی. ثبتش کن به‌عنوان `storage` روی نمونهٔ Mastra:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RedisStore } from '@mastra/redis'
+
+export const mastra = new Mastra({
+  storage: new RedisStore({
+    id: 'redis-storage',
+    connectionString: process.env.REDIS_URL!,
+  }),
+})
+```
+
+Mastra قبل از استفاده از یه استور ثبت‌شده، `init()` رو روش صدا می‌زنه. اگه استور رو مستقیم بدون Mastra استفاده می‌کنی، اول `await storage.init()` رو صدا بزن.
+
+### استفاده با کانکشن استرینگ
+
+```typescript
+import { RedisStore } from '@mastra/redis'
+
+const storage = new RedisStore({
+  id: 'redis-storage',
+  connectionString: 'redis://localhost:6379',
+})
+
+await storage.init()
+```
+
+### استفاده با کانفیگ هاست و پورت
+
+```typescript
+import { RedisStore } from '@mastra/redis'
+
+const storage = new RedisStore({
+  id: 'redis-storage',
+  host: 'localhost',
+  port: 6379,
+  password: 'your-password',
+  db: 0,
+})
+
+await storage.init()
+```
+
+### استفاده با کلاینت ازپیش‌کانفیگ‌شده
+
+برای کانفیگ‌های پیشرفته مثل Sentinel، می‌تونی یه کلاینت Redis ازپیش‌کانفیگ‌شده پاس بدی. با `redis` نسخهٔ ۶ بسازش، همون نسخه‌ای که `@mastra/redis` بهش وابسته است. کلاینت آپشن‌های خودش رو نگه می‌داره و پیش‌فرض `redis` دستوری رو رد می‌کنه که بیشتر از ۵ ثانیه برای ارسال صبر کرده باشه. اگه فراخوانی‌های استوریج باید برای reconnect صبر کنن، `commandOptions: { timeout: undefined }` بذار:
+
+```typescript
+import { RedisStore } from '@mastra/redis'
+import { createClient } from 'redis'
+
+const client = createClient({
+  url: 'redis://localhost:6379',
+  socket: {
+    reconnectStrategy: retries => Math.min(retries * 50, 2000),
+  },
+})
+
+// Connect the client before passing to RedisStore
+await client.connect()
+
+const storage = new RedisStore({
+  id: 'redis-storage',
+  client,
+})
+```
+
+### اضافه‌کردن حافظه به‌ایجنت
+
+```typescript title="src/mastra/agents/redis-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { RedisStore } from '@mastra/redis'
+
+export const redisAgent = new Agent({
+  id: 'redis-agent',
+  name: 'Redis Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new RedisStore({
+      id: 'redis-agent-storage',
+      connectionString: process.env.REDIS_URL!,
+    }),
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  }),
+})
+```
+
+### استفاده از ایجنت
+
+با `memory.options` دایرهٔ recall رو توی ریکوئست بعدی مشخص کن. `messageHistory: { maxTokens: 8000 }` تاریخچهٔ ریکال‌شده رو توی بودجهٔ ۸٬۰۰۰ توکن نگه می‌داره.
+
+```typescript title="src/test-redis-agent.ts"
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('redisAgent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## تست تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `REDIS_URL` رو چک کن و این‌که سرور Redis در دسترسه یا نه.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | شناسهٔ یکتای این نمونهٔ استوریج |
+| `connectionString` | `string` | URL اتصال Redis (مثلاً `redis://localhost:6379` یا `redis://:password@localhost:6379`). اختیاری |
+| `host` | `string` | آدرس هاست Redis. اختیاری |
+| `port` | `number` | شمارهٔ پورت Redis. اختیاری، پیش‌فرض: `6379` |
+| `password` | `string` | پسورد Redis برای احراز هویت. اختیاری |
+| `db` | `number` | شمارهٔ دیتابیس Redis. اختیاری، پیش‌فرض: `0` |
+| `client` | `RedisClient` | کلاینت ازپیش‌کانفیگ‌شدهٔ redis (از پکیج `redis`) برای ستاپ‌های پیشرفته. اختیاری |
+
+> **نکته:** باید یکی از `connectionString`، ‏`host` یا `client` رو بدی. این آپشن‌ها با هم غیرممکنن.
+
+## نکته‌های اضافه
+
+### ساختار کلید‌ها
+
+پیاده‌سازی استوریج Redis از این الگو‌های کلید استفاده می‌کنه:
+
+- Threads: ‏`mastra_threads:id:{threadId}`
+- Messages: ‏`mastra_messages:threadId:{threadId}:id:{messageId}`
+- Message index: ‏`msg-idx:{messageId}` (برای لوکاپ سریع)
+- Thread messages sorted set: ‏`thread:{threadId}:messages`
+- Workflow snapshots: ‏`mastra_workflow_snapshot:namespace:{ns}:workflow_name:{name}:run_id:{id}`
+- Scores: ‏`mastra_scorers:id:{scoreId}`
+- Resources: ‏`mastra_resources:{resourceId}`
+
+### Redis Sentinel
+
+برای دپلوی‌های پر در دسترس با Redis Sentinel، یه کلاینت سفارشی بساز:
+
+```typescript
+import { RedisStore } from '@mastra/redis'
+import { createClient } from 'redis'
+
+const client = createClient({
+  url: 'redis://sentinel-host:26379',
+  // Configure sentinel options as needed for your setup
+})
+
+await client.connect()
+
+const storage = new RedisStore({
+  id: 'redis-sentinel-storage',
+  client,
+})
+```
+
+### Redis Cluster
+
+Redis Cluster پشتیبانی نمی‌شه. `RedisStore` فقط یه کلاینت تکی از `createClient()` قبول می‌کنه، و چندتا عملیات کلید‌هایی رو می‌خونن یا می‌نویسن که به اسلات‌های مختلف هش می‌شن و Redis Cluster اون‌ها رو با ارور `CROSSSLOT` رد می‌کنه.
+
+### دسترسی به کلاینت زیرین
+
+می‌تونی برای عملیات سفارشی به کلاینت زیرین Redis دسترسی داشته باشی:
+
+```typescript
+const storage = new RedisStore({
+  id: 'redis-storage',
+  connectionString: 'redis://localhost:6379',
+})
+
+await storage.init()
+
+const client = storage.getClient()
+
+// Custom Redis operations
+await client.set('custom-key', 'value')
+const value = await client.get('custom-key')
+```
+
+### بستن اتصال‌ها
+
+موقع خاموش‌کردن اپلیکیشنت، اتصال Redis رو ببند:
+
+```typescript
+await storage.close()
+```

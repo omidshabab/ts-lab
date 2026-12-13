@@ -1,0 +1,192 @@
+---
+title: اکسپورتر دیتاداگ — DatadogExporter
+description: با DatadogExporter تریس‌های Mastra رو می‌تونی به Datadog LLM Observability بفرستی تا اسپن‌ها و عملکرد AI رو مانیتور و آنالیز کنی.
+packages:
+  - "@mastra/core"
+  - "@mastra/observability"
+---
+
+داده‌ی تریسینگ رو می‌فرسته به محصول LLM Observability دیتاداگ، برای مانیتورینگ و آنالیتیکس.
+
+> **نکته:** اگه APM auto-instrumentation با `dd-trace` رو هم داری و می‌خوای درست زیر اسپن‌های Mastra parent بشه، از [DatadogBridge](/mastra/reference/observability/tracing/bridges/datadog) استفاده کن. اکسپورتر داده‌ی LLM Observability رو بعد از تمام شدن اجرا می‌فرسته، پس توی scope زنده‌ی `dd-trace` شرکت نمی‌کنه.
+
+## کانستراکتور
+
+```typescript
+new DatadogExporter(config: DatadogExporterConfig)
+```
+
+## `DatadogExporterConfig`
+
+```typescript
+interface DatadogExporterConfig extends BaseExporterConfig {
+  apiKey?: string
+  mlApp?: string
+  site?: string
+  service?: string
+  env?: string
+  agentless?: boolean
+  integrationsEnabled?: boolean
+  flushGraceMs?: number
+  requestContextKeys?: string[]
+}
+```
+
+از `BaseExporterConfig` extend می‌کنه که این‌ها رو داره:
+
+- `logger?: IMastraLogger` — اینستنس لاگر
+- `logLevel?: LogLevel | 'debug' | 'info' | 'warn' | 'error'` — سطح لاگ (پیش‌فرض: INFO)
+
+| فیلد | تایپ | توضیح |
+| --- | --- | --- |
+| `apiKey` | `string` | کلید API دیتاداگ. برای حالت agentless لازمه. اگه نباشه، از env var `DD_API_KEY` می‌خونه. اختیاریه. |
+| `mlApp` | `string` | اسم اپلیکیشن ML برای گروه‌بندی تریس‌ها. **لازمه.** اگه نباشه، از `DD_LLMOBS_ML_APP` می‌خونه. اختیاریه. |
+| `site` | `string` | سایت دیتاداگ (مثلاً `'datadoghq.com'`، `'datadoghq.eu'`، `'us3.datadoghq.com'`). اگه نباشه، از `DD_SITE` می‌خونه. پیش‌فرض: `'datadoghq.com'`. اختیاریه. |
+| `service` | `string` | اسم سرویس اپلیکیشن. پیش‌فرضش مقدار `mlApp`ـه. اختیاریه. |
+| `env` | `string` | اسم محیط (مثلاً `'production'`، `'staging'`). اگه نباشه، از `DD_ENV` می‌خونه. اختیاریه. |
+| `agentless` | `boolean` | intake مستقیم HTTPS (`true`) یا Datadog Agent لوکال (`false`). پیش‌فرض: true. اختیاریه. |
+| `integrationsEnabled` | `boolean` | یکپارچه‌سازی‌های خودکار `dd-trace` رو فعال می‌کنه. پیش‌فرض: false. اختیاریه. |
+| `flushGraceMs` | `number` | مدت زمانی که `flush()` بعد از تحویل داده به `dd-trace` صبر می‌کنه، به میلی‌ثانیه. `dd-trace` داده‌ی LLM Observability رو توی پس‌زمینه می‌فرسته و راهی برای await کردن ریکوئست نمی‌ده، پس این صبر جلوی قطع شدن ارسال رو می‌گیره اگه پروسس درست بعد از `flush()` تموم بشه. فقط وقتی صبر می‌کنه که از فلاش قبلی چیزی فرستاده شده باشه. `0` بذار تا غیرفعال بشه. پیش‌فرض: 2000. اختیاریه. |
+| `requestContextKeys` | `string[]` | کلید‌های request context (که با `requestContextKeys` توی کانفیگ observability Mastra ست می‌شن) که به‌جای تو‌در‌تو شدن داخل `annotations.metadata`، به تگ‌های flat دیتاداگ LLM Observability ارتقا پیدا می‌کنن. تگ‌های flat ایندکس‌پذیر و فیلترپذیرن و برای فیلتر چند‌مستاجری مثل `tenantId` یا `agentId` مناسبه. اختیاریه. |
+
+## متد‌ها
+
+### `exportTracingEvent`
+
+```typescript
+async exportTracingEvent(event: TracingEvent): Promise<void>
+```
+
+رویداد تریسینگ رو به Datadog LLM Observability اکسپورت می‌کنه.
+
+### `onFeedbackEvent`
+
+```typescript
+async onFeedbackEvent(event: FeedbackEvent): Promise<void>
+```
+
+رویداد فیدبک رو به Datadog LLM Observability اکسپورت می‌کنه. ببین [اکسپورت فیدبک](#feedback-export).
+
+### flush
+
+```typescript
+async flush(): Promise<void>
+```
+
+اسپن‌های بافرشده رو بدون خاموش کردن اکسپورتر به زور به دیتاداگ فلاش می‌کنه. توی محیط‌های serverless مفیده که باید مطمئن بشی اسپن‌ها قبل از تموم شدن runtime اکسپورت شدن.
+
+فلاش best-effortـه: `dd-trace` داده‌ی LLM Observability رو از یه writer پس‌زمینه می‌فرسته و راهی برای await کردن ریکوئست نمی‌ده، پس `flush()` بعد از درخواست فلاش از `dd-trace`، به اندازه‌ی `flushGraceMs` (پیش‌فرض 2000 میلی‌ثانیه) صبر می‌کنه. هر فلاشی که داده‌ی جدید فرستاده باشه، کل این صبر رو هزینه می‌ده؛ پس یه هندلر serverless که برای هر ریکوئست `flush()` رو await می‌کنه، برای هر ریکوئست این هزینه رو می‌ده. اگه اسپن‌های پروسس‌های کوتاه‌عمر توی دیتاداگ گمه، زیادش کن، یا `0` بذار تا صبر رو رد کنی وقتی چیز دیگه‌ای پروسس رو زنده نگه می‌داره.
+
+### shutdown
+
+```typescript
+async shutdown(): Promise<void>
+```
+
+داده‌های در انتظار رو فلاش می‌کنه و اکسپورتر رو خاموش می‌کنه. تایمر‌های cleanup pending رو cancel می‌کنه و LLM Observability رو غیرفعال می‌کنه.
+
+## استفاده
+
+### بدون کانفیگ (با متغیر محیطی)
+
+```typescript
+import { DatadogExporter } from '@mastra/datadog'
+
+// Reads from DD_LLMOBS_ML_APP, DD_API_KEY, DD_SITE, DD_ENV
+const exporter = new DatadogExporter()
+```
+
+### کانفیگ صریح
+
+```typescript
+import { DatadogExporter } from '@mastra/datadog'
+
+const exporter = new DatadogExporter({
+  mlApp: 'my-llm-app',
+  apiKey: process.env.DD_API_KEY,
+  site: 'datadoghq.com',
+  env: 'production',
+})
+```
+
+### با agent لوکال دیتاداگ
+
+```typescript
+const exporter = new DatadogExporter({
+  mlApp: 'my-llm-app',
+  agentless: false, // Use local Datadog Agent
+  env: 'production',
+})
+```
+
+## مپینگ اسپن‌ها
+
+تایپ‌های اسپن Mastra به kindهای اسپن Datadog LLM Observability مپ می‌شن. وقتی نسخه‌های `@mastra/core` و `@mastra/observability` تو اسپن‌های `MODEL_INFERENCE` (قابلیت `model-inference-span`) می‌دن، `MODEL_INFERENCE` می‌شه اسپن `llm` و `MODEL_STEP` می‌شه اسپن `workflow` که دورش می‌پیچه:
+
+| Mastra SpanType | Datadog Kind |
+| --- | --- |
+| `AGENT_RUN` | `agent` |
+| `MODEL_GENERATION` | `workflow` |
+| `MODEL_STEP` | `llm`، یا `workflow` وقتی اسپن‌های `MODEL_INFERENCE` داده می‌شن |
+| `MODEL_INFERENCE` | `llm` |
+| `TOOL_CALL` | `tool` |
+| `MCP_TOOL_CALL` | `tool` |
+| `PROVIDER_TOOL_CALL` | `tool` |
+| `WORKFLOW_RUN` | `workflow` |
+| بقیه‌ی تایپ‌ها | `task` |
+
+همه‌ی تایپ‌های مپ‌نشده (از جمله `MODEL_CHUNK`، `WORKFLOW_STEP`، `GENERIC` و تایپ‌های آینده) خودکار `task` می‌شن.
+
+## اکسپورت فیدبک
+
+فیدبکی که با [`addFeedback()`](/mastra/observability/feedback) ثبت می‌کنی به‌عنوان فیدبک کاربر نهایی به دیتاداگ اکسپورت می‌شه. فیدبک با `spanId` اون اسپن رو هدف می‌گیره و فیدبک فقط با `traceId` تریس رو هدف می‌گیره. کانفیگ اضافه لازم نیست.
+
+```typescript
+if (!mastra.observability.addFeedback) {
+  throw new Error('Feedback is not supported by the active observability implementation')
+}
+
+await mastra.observability.addFeedback({
+  traceId,
+  feedback: {
+    feedbackType: 'thumbs',
+    value: 'down',
+    comment: 'Wrong answer',
+    feedbackUserId: 'user-123',
+    metadata: { datadog: { assessment: 'fail' } },
+  },
+})
+```
+
+trace ID دیتاداگ LLM Observability همون trace ID Mastraـه و هر span ID دیتاداگ همون span ID Mastraـه. فیدبک ساعت‌ها بعد از اجرا یا از پروسس دیگه هم به تریس یا اسپنش می‌رسه. می‌تونی توی دیتاداگ هم با `traceId`ـی که اجرا برمی‌گردونه سرچ کنی.
+
+| فیلد فیدبک Mastra | فیلد فیدبک Datadog |
+| --- | --- |
+| `traceId` | `trace_id`، هدف وقتی `spanId` نباشه |
+| `spanId` | `span_id`، اسپن هدف |
+| `feedbackType` | `label`، با تغییر هر `.` به `_` |
+| `value` | `score_value` برای عدد‌ها، `text_value` برای فیدبک `comment` و `correction`، `categorical_value` برای رشته‌های دیگه |
+| `comment` | `reasoning` |
+| `feedbackUserId` (یا `metadata.userId`) | `submitter.id`، یا `anonymous` وقتی هیچ‌کدوم ست نباشن یا `feedbackUserId` برابر `null` باشه |
+| `feedbackSource` | تگ `feedback_source` |
+| `metadata.datadog.assessment` | `assessment`، وقتی مقدارش `pass` یا `fail` باشه |
+
+`assessment` اختیاریه. اپ تو تصمیم می‌گیره کدوم فیدبک pass می‌شه یا fail می‌شه و Mastra از مقدارش استخراجش نمی‌کنه. روی خود فیدبک ست کن، نه روی اجرا، چون فیدبک می‌تونه متادیتای اجرایی که روش rate می‌ده رو به ارث ببره. برای پیدا کردن فیدبک‌های fail با labelِ `thumbs` توی دیتاداگ، سرچ کن `@feedback.thumbs.assessment:fail`.
+
+فیدبک بدون `traceId` دور انداخته می‌شه. فیدبک بدون `spanId` نمی‌تونه به اجرایی برسه که به یه تریس LLM Observability دیگه join شده، مثل اجرای داخل `llmobs.trace()` خودت یا اجرایی که از یه سرویس upstream ادامه پیدا کرده. اون اجرا‌ها trace ID دیتاداگ رو نگه می‌دارن که `dd-trace` بهشون داده.
+
+## اکسپورت اسکور
+
+اسکور‌هایی که با `mastra.observability.addScore()` ثبت می‌شن به‌عنوان ارزیابی (evaluation) روی اسپنی که rateش می‌کنن به دیتاداگ اکسپورت می‌شن. اسکور حتی اگه بعد از اجرا یا از پروسس دیگه برسه، به اسپنش می‌رسه. اسکور دیررس نمی‌تونه به اجرایی برسه که به یه تریس LLM Observability دیگه join شده.
+
+## متغیر‌های محیطی
+
+اکسپورتر کانفیگ رو از این متغیر‌های محیطی می‌خونه:
+
+| متغیر | توضیح |
+| --- | --- |
+| `DD_API_KEY` | کلید API دیتاداگ |
+| `DD_LLMOBS_ML_APP` | اسم اپلیکیشن ML |
+| `DD_SITE` | سایت دیتاداگ |
+| `DD_ENV` | اسم محیط |
+| `DD_LLMOBS_AGENTLESS_ENABLED` | `'false'` یا `'0'` بذار تا از agent لوکال استفاده کنه |

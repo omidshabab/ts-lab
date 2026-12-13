@@ -1,0 +1,161 @@
+---
+title: دسکتاپ E2B — E2B Desktop
+description: ایجنت‌های Mastra رو توی دسکتاپ‌های ابری E2B با اسکرین‌شات، ماوس، کیبورد، اجرای دستور، مشاهدهٔ زنده، مانت استوریج و تول‌های استفاده از کامپیوتر اجرا کن.
+---
+
+یه محیط دسکتاپ کامل لینوکس رو توی یه سندباکس ابری ایزولهٔ [E2B](https://e2b.dev) با کنترل اسکرین‌شات، ماوس و کیبورد اجرا می‌کنه. `E2BDesktopSandbox` از [`E2BSandbox`](/mastra/integrations/sandboxes/e2b) ارث می‌بره، پس همه‌چیزی که پرووایدر پایه پشتیبانی می‌کنه (اجرای دستور، پروسس‌های بک‌گراند، آپلود فایل، پاز/ریزیوم ری‌کانکت) روی همون ماشین دسکتاپ کار می‌کنه. برای جزئیات اینترفیس، [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) رو ببین.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/e2b-desktop
+```
+
+کلید API ای‌تو‌بی‌ت رو با متغیر محیطی `E2B_API_KEY` یا آپشن `apiKey` ست کن.
+
+## استفاده
+
+یه `E2BDesktopSandbox` به ورک‌اسپیس اضافه کن و به یه ایجنت اساینش کن. چون سندباکس از [قابلیت کامپیوتر](/mastra/sandbox/computer) پشتیبانی می‌کنه، ورک‌اسپیس تول‌های `mastra_workspace_computer_*` رو کنار تول‌های شل و پروسس رجیستر می‌کنه:
+
+```typescript title="src/mastra/agents/desktop-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { E2BDesktopSandbox } from '@mastra/e2b-desktop'
+
+const workspace = new Workspace({
+  sandbox: new E2BDesktopSandbox({
+    resolution: [1280, 720],
+  }),
+})
+
+export const desktopAgent = new Agent({
+  id: 'desktop-agent',
+  name: 'Desktop Agent',
+  instructions: 'You can control a Linux desktop and run shell commands.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+```
+
+ایجنت رو روی اینستنس Mastra رجیستر کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { desktopAgent } from './agents/desktop-agent'
+
+export const mastra = new Mastra({
+  agents: { desktopAgent },
+})
+```
+
+ایجنت رو صدا بزن:
+
+```typescript
+const response = await desktopAgent.generate(
+  'Take a screenshot, then create /tmp/hello.txt with the text "hello" and cat it.',
+)
+```
+
+ایجنت می‌تونه اکشن‌های دسکتاپ (ورودی پوینتر، تایپ کردن و اسکرین‌شات) رو با دستور‌های شل قاطی کنه. هر دو سطح روی یه ماشین کار می‌کنن.
+
+### کنترل مستقیم دسکتاپ
+
+از قابلیت `computer` به‌صورت پروگرماتیک بدون ایجنت استفاده کن:
+
+```typescript
+const sandbox = new E2BDesktopSandbox()
+await sandbox.start()
+
+await sandbox.computer.leftClick(100, 200)
+await sandbox.computer.type('hello')
+const { data } = await sandbox.computer.screenshot() // PNG bytes
+
+const size = await sandbox.computer.getScreenSize()
+console.log(size) // { width: 1024, height: 768 }
+```
+
+### مشاهدهٔ زندهٔ دسکتاپ
+
+`streamUrl()` یه استریم احراز هویت‌شدهٔ noVNC داخل سندباکس استارت می‌کنه و یه URL ویوئر برمی‌گردونه. توی مرورگر بازش کن تا کار ایجنت رو نگاه کنی:
+
+```typescript
+const url = await sandbox.computer.streamUrl()
+// https://6080-<sandbox-id>.e2b.app/vnc.html?...&password=<auth-key>
+```
+
+### اسکیپ‌هچ SDK دسکتاپ
+
+API‌های فقط-دسکتاپ مثل `launch` و `open` و هلپر‌های ویندوز و کنترل سفارشی استریم روی سندباکس زیربنایی [`@e2b/desktop`](https://github.com/e2b-dev/desktop) در دسترسن:
+
+```typescript
+await sandbox.desktop.launch('xfce4-terminal')
+await sandbox.desktop.open('https://mastra.ai')
+```
+
+## چک‌کردن راه‌اندازی
+
+یه دستور رو توی سندباکس از طریق ورک‌اسپیس ایجنت رجیسترشده اجرا کن.
+
+کریدنشیال‌ها رو به `.env` اضافه کن:
+
+```bash title=".env"
+E2B_API_KEY=your-api-key
+```
+
+یه اسکریپت کنار دایرکتوری `src/mastra` بساز:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('desktopAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+اجراش کن:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+اسکریپت `Sandbox works` رو پرینت می‌کنه. `workspace.init()` سندباکس رو استارت می‌کنه و `workspace.destroy()` بعدش حذفش می‌کنه.
+
+## پارامتر‌های کانستراکتور
+
+همهٔ [آپشن‌های `E2BSandbox`](/mastra/integrations/sandboxes/e2b#constructor-parameters) رو قبول می‌کنه به‌علاوهٔ این‌ها:
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `resolution` | `[number, number]` | رزولوشن نمایش دسکتاپ به‌صورت `[width, height]` به پیکسل. فقط روی سندباکس‌های تازه‌ساخته اعمال می‌شه. اختیاریه. |
+| `dpi` | number | DPI نمایش دسکتاپ. فقط روی سندباکس‌های تازه‌ساخته اعمال می‌شه. اختیاریه. |
+
+وقتی `template` داده نشده، به‌جای تمپلیت قابل‌مانت پرووایدر پایه، تمپلیت `desktop` هاست‌شده روی E2B استفاده می‌شه.
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| - | - | - |
+| `computer` | `SandboxComputer` | قابلیت استفاده از کامپیوتر: اسکرین‌شات، ماوس، کیبورد و URL استریم. رفرنس [SandboxComputer](/mastra/reference/workspace/sandbox#computer-capability) رو ببین. |
+| `desktop` | `Sandbox` | سندباکس SDK زیربنایی `@e2b/desktop` برای API‌های فقط-دسکتاپ. اگه سندباکس استارت نشده باشه ارور پرتاب می‌کنه. |
+| `name` | string | اسم پرووایدر (`'E2BDesktopSandbox'`) |
+| `provider` | string | شناسهٔ پرووایدر (`'e2b-desktop'`) |
+
+## مانت استوریج ابری
+
+تمپلیت پیش‌فرض `desktop` هیچ تول FUSE نداره، پس [مانت استوریج ابری](/mastra/integrations/sandboxes/e2b#mounting-cloud-storage) یه تمپلیت دسکتاپ سفارشی با `s3fs` یا `gcsfuse` نصب‌شده لازم داره. با آپشن `template` پاسش بده.
+
+## مرتبط
+
+- [تول‌های استفاده از کامپیوتر](/mastra/sandbox/computer#computer-tools)
+- [رفرنس `E2BSandbox`](/mastra/integrations/sandboxes/e2b)
+- [اینترفیس `WorkspaceSandbox`](/mastra/reference/workspace/sandbox)
+- [سندباکس](/mastra/sandbox)

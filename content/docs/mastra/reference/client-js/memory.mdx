@@ -1,0 +1,314 @@
+---
+title: حافظه — Memory API
+description: با Memory API می‌تونی ترد‌های گفتگو و هیستوری پیام‌ها رو توی مسترا مدیریت کنی.
+---
+
+Memory API متدهایی می‌ده که باهاشون می‌تونی ترد‌های گفتگو و هیستوری پیام‌ها رو توی مسترا مدیریت کنی.
+
+## گرفتن همهٔ ترد‌ها
+
+همهٔ ترد‌های حافظه برای یه ریسورس مشخص رو بگیر:
+
+```typescript
+const threads = await mastraClient.listMemoryThreads({
+  resourceId: 'resource-1',
+  agentId: 'agent-1', // Optional - can be omitted if storage is configured
+})
+```
+
+وقتی `agentId` رو حذف کنی و استوریج روی سرور کانفیگ شده باشه، ترد‌ها مستقیم از استوریج گرفته می‌شن. این وقتی به کارت می‌آد که چند ایجنت یه ترد رو اشتراکی دارن (مثلاً توی ورک‌فلو‌هایی با چند استپ ایجنت).
+
+## ساخت یه ترد تازه
+
+یه ترد حافظهٔ تازه بساز:
+
+```typescript
+const thread = await mastraClient.createMemoryThread({
+  title: 'New Conversation',
+  metadata: { category: 'support' },
+  resourceId: 'resource-1',
+  agentId: 'agent-1',
+})
+```
+
+## کار با یه ترد مشخص
+
+یه اینستنس از یه ترد حافظهٔ مشخص بگیر:
+
+```typescript
+const thread = mastraClient.getMemoryThread({ threadId: 'thread-id', agentId: 'agent-id' })
+```
+
+## متد‌های ترد
+
+### گرفتن جزئیات ترد
+
+جزئیات یه ترد مشخص رو بگیر:
+
+```typescript
+const details = await thread.get()
+```
+
+### آپدیت ترد
+
+ویژگی‌های ترد رو آپدیت کن:
+
+```typescript
+const updated = await thread.update({
+  title: 'Updated Title',
+  metadata: { status: 'resolved' },
+  resourceId: 'resource-1',
+})
+```
+
+### حذف ترد
+
+یه ترد و پیام‌هاش رو حذف کن:
+
+```typescript
+await thread.delete()
+```
+
+### کلون‌کردن ترد
+
+یه کپی از یه ترد با همهٔ پیام‌هاش بساز:
+
+```typescript
+const { thread: clonedThread, clonedMessages } = await thread.clone()
+```
+
+کلون با آپشن:
+
+```typescript
+const { thread: clonedThread, clonedMessages } = await thread.clone({
+  newThreadId: 'custom-clone-id',
+  title: 'Cloned Conversation',
+  metadata: { branch: 'experiment-1' },
+  options: {
+    messageLimit: 10, // Only clone last 10 messages
+  },
+})
+```
+
+کلون با فیلتر پیام:
+
+```typescript
+const { thread: clonedThread } = await thread.clone({
+  options: {
+    messageFilter: {
+      startDate: new Date('2024-01-01'),
+      endDate: new Date('2024-01-31'),
+    },
+  },
+})
+```
+
+پاسخ کلون شامل این‌هاست:
+
+- `thread`: ترد کلون‌شدهٔ تازه‌ساخته با متادیتای کلون
+- `clonedMessages`: آرایهٔ پیام‌های کلون‌شده با آیدی‌های تازه
+
+### ساخت برنچ با هیستوری اشتراکی
+
+یه ترد فرزند توی یه مرز پیام inclusive بساز. `agentId` هم وقتی `getMemoryThread()` رو صدا می‌زنی لازمه هم توی پارامتر‌های متد.
+
+```typescript
+const source = mastraClient.getMemoryThread({
+  threadId: 'conversation-1',
+  agentId: 'agent-1',
+})
+
+const { thread: child, branch } = await source.branch({
+  branchPointMessageId: 'message-3',
+  title: 'Alternative answer',
+  metadata: { reason: 'regenerate' },
+})
+```
+
+ریکوئست آیدی مقصد یا آیدی ریسورس قبول نمی‌کنه، پس مسترا `child.id` رو تولید می‌کنه. پاسخ شامل ترد فرزند sanitize‌شده و این‌هاست:
+
+```typescript
+{
+  parentThreadId: string
+  branchPointMessageId: string
+  branchPointCreatedAt: Date
+  branchCreatedAt: Date
+}
+```
+
+برخلاف `clone()`، متد `branch()` ردیف‌های پیام به‌ارث‌رسیده یا امبدینگ‌ها رو کپی نمی‌کنه. برای رفتار fork و حافظهٔ مشتق‌شده [`Memory.branchThread()`](/mastra/reference/memory/branchThread) رو ببین.
+
+### گرفتن والد
+
+```typescript
+const parent = await mastraClient
+  .getMemoryThread({ threadId: child.id, agentId: 'agent-1' })
+  .getParent()
+```
+
+`getParent()` ترد والد مستقیم رو برمی‌گردونه یا برای ترد ریشه `null` برمی‌گردونه. می‌تونی `{ agentId, requestContext }` پاس بدی تا مقادیر داده‌شده به `getMemoryThread()` رو override یا کامل کنی.
+
+### لیست برنچ‌های مستقیم
+
+```typescript
+const result = await source.listBranches({
+  page: 0,
+  perPage: 20,
+})
+
+console.log(result.branches)
+console.log(result.total, result.hasMore)
+```
+
+`perPage` یه عدد مثبت یا `false` قبول می‌کنه. با `{ page: 0, perPage: false }` همهٔ فرزند‌های مستقیم در دسترس برمی‌گردن. هر مورد همون شکل `{ thread, branch }` رو داره که `branch()` برمی‌گردونه.
+
+### گرفتن هیستوری برنچ
+
+```typescript
+const { history } = await mastraClient
+  .getMemoryThread({ threadId: child.id, agentId: 'agent-1' })
+  .getBranchHistory()
+```
+
+`history` از ریشه تا ترد انتخاب‌شده مرتب شده. مورد ریشه `branch: null` داره. مورد‌های بعدی متادیتای عمومی برنچ رو دارن که بالا نشون داده شد. سرور ترد انتخاب‌شده و همهٔ اجدادش رو موقع خواندن authorize می‌کنه.
+
+## عملیات پیام
+
+### ذخیرهٔ پیام‌ها
+
+پیام‌ها رو توی حافظه ذخیره کن:
+
+```typescript
+const result = await mastraClient.saveMessageToMemory({
+  messages: [
+    {
+      role: 'user',
+      content: 'Hello!',
+      id: '1',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      createdAt: new Date(),
+      format: 2,
+    },
+  ],
+  agentId: 'agent-1',
+})
+
+// result.messages contains the saved messages
+console.log(result.messages)
+```
+
+### گرفتن پیام‌های ترد
+
+پیام‌های وابسته به یه ترد حافظه رو بگیر:
+
+```typescript
+// Get all messages in the thread (paginated)
+const result = await thread.listMessages()
+console.log(result.messages) // Array of messages
+console.log(result.total) // Total count
+console.log(result.hasMore) // Whether more pages exist
+
+// Get messages with pagination
+const result = await thread.listMessages({
+  page: 0,
+  perPage: 20,
+})
+
+// Get messages with ordering
+const result = await thread.listMessages({
+  orderBy: { field: 'createdAt', direction: 'ASC' },
+})
+
+// Get messages with shallow metadata filters
+const result = await thread.listMessages({
+  filter: {
+    metadata: {
+      category: 'billing',
+      escalated: true,
+      priority: 2,
+      archivedAt: null,
+    },
+  },
+})
+```
+
+فیلتر‌های متادیتا فقط روی مقادیر اسکالر کم‌عمق مچ می‌شن: `string`، `number` متناهی، `boolean` و `null`. هر زوج کلید-مقدار باید با منطق AND مچ بشه. `null` فقط روی کلید‌هایی مچ می‌شه که صراحتاً `null` ست شدن. کلید‌های متادیتا باید با یه حرف یا آندراسکور شروع بشن و فقط حرف، عدد یا آندراسکور داشته باشن. حدش 128 کاراکتره. کلید‌های رزرو prototype مثل `__proto__`، `constructor` و `prototype` مجاز نیستن. پرفورمنس به بک‌اند استوریج سرور بستگی داره و فیلتر‌های دلخواه متادیتا ممکنه پیام‌های کاندید رو اسکن کنن.
+
+### حذف پیام‌ها
+
+یه یا چند پیام رو از یه ترد حذف کن:
+
+```typescript
+// Delete a single message
+const result = await thread.deleteMessages('message-id')
+
+// Delete multiple messages
+const result = await thread.deleteMessages(['message-1', 'message-2', 'message-3'])
+
+// Returns: { success: true, message: "Message deleted successfully" }
+```
+
+## حافظهٔ کاری
+
+حافظهٔ کاری اجازه می‌ده ایجنت‌ها اطلاعات ماندگار دربارهٔ کاربر‌ها رو بین تعامل‌ها نگه دارن. اسکوپش می‌تونه یه ترد مشخص باشه یا همهٔ ترد‌های یه ریسورس (کاربر).
+
+### گرفتن حافظهٔ کاری
+
+حافظهٔ کاری فعلی یه ترد رو بگیر:
+
+```typescript
+const workingMemory = await mastraClient.getWorkingMemory({
+  agentId: 'agent-1',
+  threadId: 'thread-1',
+  resourceId: 'user-123', // Optional, required for resource-scoped memory
+})
+```
+
+پاسخ شامل این‌هاست:
+
+- `workingMemory`: محتوای فعلی حافظهٔ کاری به‌صورت رشته، یا `null`. حافظهٔ کاری اسکما‌مبنا یه رشتهٔ JSON-اینکود‌شده‌ست.
+- `source`: اینکه حافظه از اسکوپ `"thread"`ـه یا `"resource"`
+- `workingMemoryTemplate`: تمپلیتی که برای حافظهٔ کاری استفاده شده (اگه کانفیگ شده باشه)
+- `threadExists`: اینکه ترد وجود داره یا نه
+
+### آپدیت حافظهٔ کاری
+
+محتوای حافظهٔ کاری یه ترد رو آپدیت کن:
+
+```typescript
+await mastraClient.updateWorkingMemory({
+  agentId: 'agent-1',
+  threadId: 'thread-1',
+  workingMemory: `# User Profile
+- Name: John Doe
+- Location: New York
+- Preferences: Prefers formal communication
+`,
+  resourceId: 'user-123', // Optional, required for resource-scoped memory
+})
+
+// Returns: { success: true }
+```
+
+برای حافظهٔ کاری resource-scoped باید پارامتر `resourceId` رو بدی. اجازه می‌ده حافظه بین همهٔ ترد‌های گفتگوی اون کاربر ماندگار بمونه.
+
+به‌صورت پیش‌فرض کال کل رکورد رو جایگزین می‌کنه. برای حافظهٔ کاری اسکما‌مبنا و resource-scoped، `mode: 'merge'` رو با یه رشتهٔ آبجکت JSON پاس بده تا فقط فیلد‌های داده‌شده به‌صورت اتمیک deep-merge بشن. سرور اگه آداپتور استوریج merge اتمیک رو پشتیبانی نکنه `400` برمی‌گردونه (در حال حاضر فقط `@mastra/pg` پشتیبانی می‌کنه).
+
+```typescript
+await mastraClient.updateWorkingMemory({
+  agentId: 'agent-1',
+  threadId: 'thread-1',
+  resourceId: 'user-123',
+  workingMemory: JSON.stringify({ city: 'Berlin' }),
+  mode: 'merge',
+})
+```
+
+### گرفتن وضعیت حافظه
+
+وضعیت سیستم حافظه رو چک کن:
+
+```typescript
+const status = await mastraClient.getMemoryStatus('agent-id')
+```

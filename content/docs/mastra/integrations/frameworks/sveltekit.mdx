@@ -1,0 +1,248 @@
+---
+title: اتصال Mastra به SvelteKit — SvelteKit
+description: یه ایجنت Mastra ابزار‌صدا‌زن توی SvelteKit بساز، روت‌های سرور و چت اضافه کن، AI SDK UI رو وصل کن و تجربهٔ استریم تعاملی رو تست کن.
+---
+
+توی این راهنما یه ایجنت هوش مصنوعی ابزار‌صدا‌زن با Mastra می‌سازی، بعد با import و صدا‌زدن مستقیم ایجنت از روت‌هات وصلش می‌کنی به SvelteKit.
+
+برای ساختن یه تجربهٔ چت زیبا و تعاملی از [AI SDK UI](https://ai-sdk.dev/docs/ai-sdk-ui/overview) استفاده می‌کنی.
+
+## قبل از شروع
+
+- به یه کلید API از یه [پروایدر مدل](https://mastra.ai/models) پشتیبانی‌شده نیاز داری. برای دسترسی به جدیدترین مدل‌ها، [Mastra Gateway](/mastra/mastra-platform/gateway/quickstart) توصیه می‌شه. با یه کلید Mastra Gateway به OpenAI، Anthropic، Google و پروایدر‌های دیگه دسترسی داری.
+- Node.js نسخهٔ `v22.13.0` یا بالاتر رو نصب کن.
+
+## ساخت یه اپ جدید SvelteKit (اختیاری)
+
+اگه از قبل یه اپ SvelteKit با Tailwind داری، برو مرحلهٔ بعدی.
+
+این دستور رو اجرا کن تا [یه اپ جدید SvelteKit بسازی](https://svelte.dev/docs/kit/creating-a-project):
+
+```bash npm2yarn
+npx sv create mastra-svelte --template minimal --types ts --add tailwindcss="plugins:forms" --install npm
+```
+
+این یه پروژه به نام `mastra-svelte` می‌سازه، ولی می‌تونی با هر اسمی که خواستی جاش بذاری. Tailwind برای استایل‌دهی در ادامه اضافه شده.
+
+## مقداردهی اولیهٔ Mastra
+
+برو به پروژهٔ SvelteKit خودت:
+
+```bash
+cd mastra-svelte
+```
+
+[`mastra init`](/mastra/reference/cli/mastra#mastra-init) رو اجرا کن. وقتی ازت خواست، یه پروایدر انتخاب کن (مثل OpenAI) و کلیدت رو وارد کن:
+
+```bash npm2yarn
+npx mastra@latest init
+```
+
+این دستور تعاملی همچنین می‌پرسه آیا Mastra Observability رو فعال کنی یا نه، که اگه آره بگی یه ورود به مرورگر باز می‌کنه. برای ردکردن پرامپت‌ها، مثلاً وقتی یه ایجنت کدنویسی ستاپ رو اجرا می‌کنه، آپشن‌ها رو به‌صورت فلگ بده که ورود رو هم رد می‌کنه. `<provider>` رو با پروایدر مدل‌ات جایگزین کن (مثل `openai`). این دستور یه کلید placeholder توی `.env.example` می‌نویسه. اون متغیر رو با کلید API خودت به `.env` اضافه کن:
+
+```bash npm2yarn
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
+```
+
+برای استفاده از Mastra Gateway، این دستور رو با `--llm openai` اجرا کن. بعد `MASTRA_GATEWAY_API_KEY` رو به `.env` اضافه کن و `model` رو توی `src/mastra/agents/weather-agent.ts` به `'mastra/__GATEWAY_OPENAI_MODEL__'` عوض کن.
+
+این یه پوشهٔ `src/mastra` می‌سازه با یه ایجنت نمونهٔ آب‌وهوا و فایل‌های زیر:
+
+- `index.ts`: پیکربندی Mastra، شامل ذخیره‌سازی و observability
+- `tools/weather-tool.ts`: ابزاری برای گرفتن آب‌وهوای یه موقعیت
+- `agents/weather-agent.ts`: یه ایجنت آب‌وهوا با مموری و یه پرامپت که از ابزار استفاده می‌کنه
+
+توی مرحله‌های بعدی `weather-agent.ts` رو از روت‌های SvelteKit صدا می‌زنی.
+
+## نصب AI SDK UI
+
+AI SDK UI رو همراه با اداپتور Mastra نصب کن:
+
+```bash npm2yarn
+npm install @mastra/ai-sdk@latest @ai-sdk/svelte ai
+```
+
+## ساخت روت چت
+
+فایل `src/routes/api/chat/+server.ts` رو بساز:
+
+```ts title="src/routes/api/chat/+server.ts"
+import type { RequestHandler } from './$types'
+import { handleChatStream } from '@mastra/ai-sdk'
+import { toAISdkV5Messages } from '@mastra/ai-sdk/ui'
+import { createUIMessageStreamResponse } from 'ai'
+import { mastra } from '../../../mastra'
+
+const THREAD_ID = 'weather-chat'
+// Replace with the signed-in user's ID from your auth provider
+const RESOURCE_ID = 'example-user-id'
+
+export const POST: RequestHandler = async ({ request }) => {
+  const params = await request.json()
+  const stream = await handleChatStream({
+    mastra,
+    agentId: 'weather-agent',
+    params: {
+      ...params,
+      memory: {
+        ...params.memory,
+        thread: THREAD_ID,
+        resource: RESOURCE_ID,
+      },
+    },
+  })
+
+  return createUIMessageStreamResponse({ stream })
+}
+
+export const GET: RequestHandler = async () => {
+  const memory = await mastra.getAgentById('weather-agent').getMemory()
+  let response = null
+
+  try {
+    response = await memory?.recall({
+      threadId: THREAD_ID,
+      resourceId: RESOURCE_ID,
+    })
+  } catch {
+    console.log('No previous messages found.')
+  }
+
+  const uiMessages = toAISdkV5Messages(response?.messages || [])
+
+  return Response.json(uiMessages)
+}
+```
+
+روت `POST` یه پرامپت رو قبول می‌کنه و پاسخ ایجنت رو به‌صورت استریم در قالب AI SDK برمی‌گردونه. روت `GET` هم تاریخچهٔ پیام‌ها رو از مموری می‌گیره تا وقتی کلاینت reload می‌کنه، UI بتونه hydrate بشه.
+
+`THREAD_ID` مکالمه رو مشخص می‌کنه و `RESOURCE_ID` کاربری رو که صاحب اون مکالمه‌ست. هر دو اینجا ثابت‌ان، پس اپ یه مکالمهٔ مشترک واحد داره. توی یه اپ واقعی، resource ID رو از احراز هویت‌ت بگیر (مثلاً آیدی کاربر لاگین‌شده) و برای هر مکالمه یه thread ID جدا بساز. توی پروداکشن برای همهٔ کاربر‌ها از یه resource ID استفاده نکن، وگرنه همهٔ کاربر‌ها یه مموری مشترک دارن. روت `GET` باید از همون آیدی‌های روت `POST` استفاده کنه تا تاریخچهٔ درست رو لود کنه.
+
+برای اینکه هندلر `GET` صدا زده بشه، باید یه فایل `src/routes/+page.ts` بسازی. تابع `load()`ـش کنار `+page.svelte` اجرا می‌شه.
+
+```ts title="src/routes/+page.ts"
+import type { UIDataTypes, UIMessage, UITools } from 'ai'
+import type { PageLoad } from './$types'
+
+export const load: PageLoad = async ({ fetch }) => {
+  const response = await fetch('/api/chat')
+  const initialMessages = (await response.json()) as UIMessage<unknown, UIDataTypes, UITools>[]
+  return { initialMessages }
+}
+```
+
+## اضافه‌کردن UI چت
+
+فایل `src/routes/+page.svelte` رو با محتوای زیر جایگزین کن.
+
+```svelte title="src/routes/+page.svelte" oxfmt:false
+<script lang="ts">
+  import { Chat } from '@ai-sdk/svelte';
+  import { DefaultChatTransport, type ToolUIPart } from 'ai';
+
+  let input = $state('');
+  const { data } = $props();
+  let messages = $derived(data.initialMessages)
+
+  const chat = new Chat({
+    transport: new DefaultChatTransport({
+      api: '/api/chat'
+    }),
+    get messages() {
+      return messages;
+    }
+  });
+
+  function handleSubmit(event: SubmitEvent) {
+    event.preventDefault();
+    chat.sendMessage({ text: input });
+    input = '';
+  }
+
+  const STATE_TO_LABEL_MAP: Record<ToolUIPart["state"], string> = {
+    "input-streaming": "Pending",
+    "input-available": "Running",
+    // @ts-expect-error - Only available in AI SDK v6
+    "approval-requested": "Awaiting Approval",
+    "approval-responded": "Responded",
+    "output-available": "Completed",
+    "output-error": "Error",
+    "output-denied": "Denied",
+  };
+</script>
+
+<main class="max-w-3xl mx-auto p-6 size-full h-screen">
+  <div class="flex flex-col h-full">
+    <div class="flex-1 min-h-0 overflow-y-auto" data-name="conversation">
+      <div data-name="conversation-content" class="flex flex-col gap-8">
+        {#each chat.messages as message, messageIndex (messageIndex)}
+          <div>
+            {#each message.parts as part, partIndex (partIndex)}
+              {#if part.type === 'text'}
+                <div data-name="message" class={[message.role === 'user' && 'ml-auto justify-end', 'group flex w-full max-w-[95%] flex-col gap-2', message.role === 'user' ? 'is-user' : 'is-assistant']}>
+                  <div data-name="message-content" class={["is-user:dark flex w-fit max-w-full min-w-0 flex-col gap-2 overflow-hidden text-sm",
+      "group-[.is-user]:ml-auto group-[.is-user]:rounded-lg group-[.is-user]:bg-blue-100 group-[.is-user]:px-4 group-[.is-user]:py-3 group-[.is-user]:text-foreground",
+      "group-[.is-assistant]:text-foreground"]}>
+                    <div data-name="message-response" class="size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+                      {part.text}
+                    </div>
+                  </div>
+                </div>
+              {:else if part.type.startsWith('tool-')}
+                <div data-name="tool" class="not-prose mb-6 w-full rounded-lg border border-gray-300 shadow">
+                  <details data-name="tool-header" class="w-full p-3 hover:cursor-pointer">
+                    <summary class="font-medium text-sm">{(part as ToolUIPart).type.split("-").slice(1).join("-")} - {STATE_TO_LABEL_MAP[(part as ToolUIPart).state ?? 'output-available']}</summary>
+                    <div data-name="tool-content" class="">
+                      <div data-name="tool-input" class="space-y-2 overflow-hidden py-4">
+                        <div class="font-medium text-muted-foreground text-xs uppercase tracking-wide">Parameters</div>
+                        <pre class="w-full overflow-x-auto rounded-md border border-gray-300 bg-gray-50 p-3 text-sm"><code>{JSON.stringify((part as ToolUIPart).input, null, 2)}</code></pre>
+                      </div>
+                      <div data-name="tool-output" class="space-y-2 overflow-hidden py-4">
+                        <div class="font-medium text-muted-foreground text-xs uppercase tracking-wide">{(part as ToolUIPart).errorText ? 'Error' : 'Result'}</div>
+                        <pre class="w-full overflow-x-auto rounded-md border border-gray-300 bg-gray-50 p-3 text-sm"><code>{JSON.stringify((part as ToolUIPart).output, null, 2)}</code></pre>
+                        {#if (part as ToolUIPart).errorText}
+                          <div data-name="tool-error" class="text-red-600">
+                            {(part as ToolUIPart).errorText}
+                          </div>
+                        {/if}
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        {/each}
+      </div>
+    </div>
+    <form class="w-full grid grid-cols-[1fr_auto] gap-6 shrink-0 pt-4" onsubmit={handleSubmit} data-name="prompt-input">
+      <input name="chat-input" class="rounded-lg border border-gray-300 shadow h-10" placeholder="City name" bind:value={input} />
+      <button class="bg-blue-600 text-white shadow-lg border border-blue-400 px-4 whitespace-nowrap rounded-lg text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]" type="submit">Send</button>
+    </form>
+  </div>
+</main>
+```
+
+این صفحه [`Chat`](https://ai-sdk.dev/docs/reference/ai-sdk-ui/use-chat) رو به endpoint `api/chat` وصل می‌کنه؛ پرامپت‌ها رو اونجا می‌فرسته و پاسخ رو به‌صورت تکه‌تکه استریم می‌کنه.
+
+متن پاسخ رو با کامپوننت‌های سفارشی پیام و ابزار رندر می‌کنه.
+
+## تست ایجنت
+
+1. اپ SvelteKit‌ت رو با `npm run dev` اجرا کن
+2. چت رو توی [http://localhost:5173](http://localhost:5173) باز کن
+3. امتحان کن و دربارهٔ آب‌وهوا بپرس. اگه کلید API‌ت درست ستاپ شده باشه، پاسخ می‌گیری
+
+## قدم‌های بعدی
+
+از اینجا می‌تونی پروژه رو با ابزار‌ها و منطق خودت گسترش بدی:
+
+- بیشتر دربارهٔ [ایجنت‌ها](/mastra/agents) یاد بگیر
+- به ایجنت‌ت [ابزار‌های](/mastra/agents/tools) خودش رو بده
+- [مموری](/mastra/memory) شبیه انسان به ایجنت‌ت اضافه کن
+
+وقتی آماده بودی، بیشتر بخون که چطور Mastra با AI SDK UI و SvelteKit یکپارچه می‌شه و چطور ایجنت‌ت رو هرجایی deploy کنی:
+
+- Mastra رو با [AI SDK UI](/mastra/integrations/agentic-ui/ai-sdk-ui) یکپارچه کن
+- ایجنت‌ت رو [هرجایی](/mastra/deployment) deploy کن
+- [AI Elements غیررسمی Svelte](https://svelte-ai-elements.vercel.app/) رو امتحان کن

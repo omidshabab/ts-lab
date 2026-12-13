@@ -1,0 +1,99 @@
+---
+title: ترنسپورت کد مود QuickJS — QuickJsCodeModeTransport
+description: کلاس QuickJsCodeModeTransport برنامه‌های کد مود رو توی یه runtime از نوع QuickJS که به WebAssembly کامپایل شده اجرا می‌کنه، اون هم داخل خودت پروسس.
+packages:
+  - "@mastra/quickjs"
+---
+
+`QuickJsCodeModeTransport` برنامه‌های [کد مود](/mastra/agents/code-mode) رو توی یه runtime از نوع [QuickJS](https://bellard.org/quickjs/) که به WebAssembly کامپایل شده، داخل خودت پروسس اجرا می‌کنه. خود runtime مرز اجراییـه، پس sandbox ورک‌اسپیس لازم نداری: برنامه به فایل‌سیستم، شبکه، پروسس و ماژول‌ها دسترسی نداره. تنها قابلیت‌هاش توابع `external_*` هستن که به tool‌های واقعی روی host برمی‌گردن.
+
+برخلاف [`IsolatedVmCodeModeTransport`](/mastra/reference/tools/isolated-vm-transport)، این ترنسپورت هیچ باینری نیتیو نصب نمی‌کنه و به فلگ Node.js هم نیاز نداره، پس روی پلتفرم‌های سرورلس که هر دوتاشون رو ممنوع می‌کنن هم اجرا می‌شه. نقطه‌ضعفش سرعته؛ ببین [انتخاب ترنسپورت](#choosing-a-transport).
+
+## نصب
+
+```bash
+npm install @mastra/quickjs
+```
+
+پکیج ماژول WebAssembly رو داره، پس نصب فقط فایل‌ها رو کپی می‌کنه و چیز دیگه‌ای اجرا نمی‌کنه.
+
+## استفاده
+
+ترنسپورت رو به‌عنوان آرگومان دوم به `createCodeMode()` بده. `sandbox` لازم نداری:
+
+```typescript
+import { createCodeMode } from '@mastra/core/tools'
+import { QuickJsCodeModeTransport } from '@mastra/quickjs'
+
+const { tool, instructions } = createCodeMode(
+  { tools: { getTopProducts, getProductRatings } },
+  new QuickJsCodeModeTransport({ memoryLimitMb: 128 }),
+)
+```
+
+### ران‌تایم‌های میزبان
+
+ایمپورت `@mastra/quickjs` استریپر پیش‌فرض TypeScript رو فعال نمی‌کنه، پس ایمپورت روی host‌هایی که گلوبال‌های Node.js مثل `__filename` رو ندارن، ازجمله Cloudflare Workers، امنه. استریپر پیش‌فرض ([ts-blank-space](https://github.com/bloomberg/ts-blank-space)) توی اولین اجرایی که لازمش داره لود می‌شه و روی این host‌ها اصلاً نمی‌تونه لود بشه: پکیج `typescript` رو می‌کشه که موقع مقداردهی اولیه `__filename` رو می‌خونه. یه استریپر بده که روی host اجرا بشه:
+
+```typescript
+import { QuickJsCodeModeTransport } from '@mastra/quickjs'
+
+// Programs that are already plain JavaScript need no transform, and nothing
+// that depends on Node.js globals is loaded.
+const transport = new QuickJsCodeModeTransport({ stripTypes: code => code })
+```
+
+استریپر کل برنامه رو می‌گیره و JavaScriptـی که اجرا می‌شه رو برمی‌گردونه، پس باید هم‌گام (sync) باشه. اگه مرحله‌ی build می‌تونه تایپ‌ها رو حذف کنه، برنامه رو از قبل strip‌شده بفرست. برای کنترل زمان لود ماژول WebAssembly، یه `module` از قبل لود‌شده هم بده.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح | اختیاری | پیش‌فرض |
+|---|---|---|---|---|
+| `options` | `QuickJsCodeModeTransportOptions` | پیکربندی runtime از نوع QuickJS. | آره | — |
+| `options.memoryLimitMb` | `number` | سقف heap runtime برحسب MiB. برنامه‌ای که از سقف رد بشه kill می‌شه و tool یه نتیجه‌ی خطادار برمی‌گردونه. | آره | `128` |
+| `options.maxStackSizeBytes` | `number` | سقف stack runtime برحسب بایت. برنامه‌ای که از سقف رد بشه — معمولاً به‌خاطر ریکورشن بی‌قید — kill می‌شه و tool یه نتیجه‌ی خطادار برمی‌گردونه. | آره | `262144` |
+| `options.module` | `QuickJSWASMModule` | یه ماژول WebAssembly از پیش لود‌شده‌ی QuickJS. بده تا کنترل کنی ماژول کی لود بشه، یا یه ماژول رو بین چند ترنسپورت share کنی. اگه نباشه، توی اولین اجرا لود می‌شه. | آره | — |
+| `options.stripTypes` | `(code: string) => string` | تابعی که سینتکس تایپ TypeScript رو قبل از اجرا از برنامه حذف می‌کنه. روی host‌هایی که نمی‌تونن استریپر پیش‌فرض رو لود کنن بده، مثل Cloudflare Workers که اصلاً لود نمی‌شه. پیش‌فرض: ts-blank-space، لودشده توی اولین اجرایی که لازمش داره. | آره | — |
+| `options.maxInterruptTicks` | `number` | تعداد چک‌های interrupt مجاز برای یه برنامه. وقتی شمارش به سقف برسه برنامه می‌ایسته و tool یه نتیجه‌ی `ExecutionLimitError` برمی‌گردونه. پیش‌فرض: ست نشده. | آره | — |
+| `options.shouldInterrupt` | `() => boolean` | توی هر چک interrupt صدا زده می‌شه. وقتی `true` برگردونه، برنامه می‌ایسته و tool یه نتیجه‌ی `InterruptError` برمی‌گردونه. برای اعمال یه بودجه که به ساعت guest وابسته نباشه ازش استفاده کن. پیش‌فرض: ست نشده. | آره | — |
+
+## سقف‌های اجرا
+
+وقتی ترنسپورت رو از طریق [`createCodeMode()`](/mastra/reference/tools/create-code-mode) بسازی، پنج [سقف اجرا](/mastra/reference/tools/create-code-mode#execution-limits) روی هر اجرا اعمال می‌شن. Core دور هر کال `external_*` سقف‌های کال، هم‌زمانی و نتیجه رو اعمال می‌کنه. سقف‌های لاگ (`maxLogBytes` و `maxLogLines`) هم به ترنسپورت پاس داده می‌شن تا خروجی کنسول گرفته‌شده رو حین اجرا محدود کنه و برنامه‌ی پرحرف نتونه حافظه‌ی ترنسپورت رو بی‌نهایت بزرگ کنه.
+
+بودجه‌های runtime در سازنده (`memoryLimitMb`، `maxStackSizeBytes` و جفت `maxInterruptTicks` / `shouldInterrupt`) مستقل از این سقف‌ها هستن. یه host چند‌مستأجری باید هر دوتا رو ست کنه: بودجه‌های runtime خود guest رو محدود می‌کنن و سقف‌های اجرا کال‌ها، نتیجه‌ها و لاگ‌هاش رو.
+
+## انتخاب ترنسپورت
+
+هر سه ترنسپورت همون allow-list، ولیدیشن tool و tracing رو روی host اعمال می‌کنن. فرقشون اینه که برنامه‌ی داخل خودشون به چی می‌تونه برسه و host چی باید فراهم کنه:
+
+|  | `StdioCodeModeTransport` | `IsolatedVmCodeModeTransport` | `QuickJsCodeModeTransport` |
+|---|---|---|---|
+| مرز ایزولاسیون | sandbox ورک‌اسپیس | V8 isolate | runtime از نوع WebAssembly در QuickJS |
+| نیازمند sandbox | آره | نه | نه |
+| باینری نیتیو | runtime از نوع Node.js داخل sandbox | آره | نه |
+| فلگ Node.js | هیچی | `--no-node-snapshot` روی Node.js 20 و بالاتر | هیچی |
+| اجرا توی مرورگر | نه | نه | آره |
+| سرعت اجرا | سریع‌ترین | سریع | کندترین |
+
+`QuickJsCodeModeTransport` رو وقتی انتخاب کن که host نتونه add-on نیتیو نصب کنه یا فلگ Node.js ست کنه، که روی پلتفرم‌های سرورلس رایجه. `IsolatedVmCodeModeTransport` رو وقتی انتخاب کن که host هر دوتاش رو اجازه می‌ده و برنامه‌ها محاسبات سنگین انجام می‌دن.
+
+تفاوت سرعت توی بدنه‌ی برنامه‌ست، نه توی کال‌های tool. QuickJS تفسیر می‌کنه نه JIT، پس یه حلقه‌ی پرمحاسبه می‌تونه ده‌ها برابر کندتر از یه V8 isolate اجرا بشه، ولی برنامه‌ای که بیشترش `await` روی کال‌های `external_*`ـه تقریباً هم‌سرعته چون وقت روی tool‌ها می‌ره. برنامه‌های کد مود معمولاً از دومی‌ان.
+
+## سازوکارش چطوره
+
+هر اجرا یه runtime تازه‌ی QuickJS با heap خودش می‌سازه. TypeScript روی host strip می‌شه — پیش‌فرض با [ts-blank-space](https://github.com/bloomberg/ts-blank-space) یا با تابع `stripTypes` داده‌شده — که annotationهای تایپ رو بدون کامپایلر نیتیو پاک می‌کنه. بعد برنامه داخل runtime ارزیابی می‌شه. هر کال `external_*` به‌صورت رشته‌های JSON در هر دو جهت از مرز رد می‌شه، پس هیچ رفرنس آبجکتی از host به کد نوشته‌شده‌ی مدل نشت نمی‌کنه.
+
+یه کال `external_*` یه پرومس در انتظار به برنامه برمی‌گردونه و کنترل رو مستقیم برمی‌گردونه به host، پس کلی کال می‌تونن هم‌زمان در حال انجام باشن و `Promise.all` همون‌طوری رفتار می‌کنه که انتظار داری.
+
+`timeout` پیکربندی‌شده روی `createCodeMode()` روی هر دوتا هنگ‌های ناهم‌گام و حلقه‌های بی‌نهایت هم‌گام اعمال می‌شه و runtime بعد از هر اجرا dispose می‌شه.
+
+استریپ TypeScript، وقتی `stripTypes` داده نشده باشه، تا اولین اجرا عقب می‌افته، پس ایمپورت پکیج روی host‌های بدون گلوبال Node.js هیچ side effectـی نداره.
+
+`maxInterruptTicks` و `shouldInterrupt` یه بودجه اعمال می‌کنن که به `timeout` دیواری وابسته نیست. یه تیک یه چک از interrupt-handler در QuickJSـه و تعداد تیک‌هایی که یه برنامه می‌سوزونه به این بستگی داره runtime هر چند وقت یه بار yield می‌کنه، پس یه بودجه‌ی تیک ثابت یه سقف قابل‌حمل برای زمان اجرا نیست. تایم‌اوت دیواری برای تغییرات معمول runtime و انتظار‌های سمت host مفیده. بودجه‌ی تیک و predicate می‌ذاره یه host چند‌مستأجری حلقه‌های سنگین guest رو روی runtime‌هایی که ساعت guest فریزه سقف بذاره — به همین دلیله که host‌های چند‌مستأجری باید بودجه‌ی interrupt پیکربندی کنن.
+
+## مرتبط
+
+- [کد مود](/mastra/agents/code-mode)
+- [مرجع `createCodeMode()`](/mastra/reference/tools/create-code-mode)
+- [مرجع `IsolatedVmCodeModeTransport`](/mastra/reference/tools/isolated-vm-transport)

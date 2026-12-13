@@ -1,0 +1,320 @@
+---
+title: داینامودی‌بی — DynamoDB
+description: داده‌های Mastra رو توی Amazon DynamoDB با دیزاین تک‌جدولی ElectroDB، ایندکس‌های قابل‌کانفیگ، پشتیبانی TTL، کریدنشیال‌ها و مقداردهی جدول ذخیره کن.
+---
+
+پیاده‌سازی استوریج DynamoDB یه راه‌حل دیتابیس NoSQL پرظرفیت و پرفورمر برای Mastra می‌ده، با الگوی دیزاین تک‌جدولی و [ElectroDB](https://electrodb.dev/).
+
+> **هشدار:** استوریج DynamoDB **دامنهٔ observability رو پشتیبانی نمی‌کنه**. تریس‌های `MastraStorageExporter` رو نمی‌شه توی DynamoDB ذخیره کرد و قابلیت‌های observability در [Studio](/mastra/studio) با DynamoDB به‌عنوان تنها پرووایدر استوریج کار نمی‌کنن. برای فعال‌کردن observability، از [استوریج ترکیبی](/mastra/reference/storage/composite#specialized-storage-for-observability) استفاده کن تا داده‌های observability رو به یه پرووایدر پشتیبانی‌شده مثل ClickHouse روت کنی.
+
+> **هشدار:** DynamoDB یه **حداکثر سایز آیتم 400 KB** اعمال می‌کنه. این لیمیت وقتی پیام‌هایی با اتچمنت‌های base64 مثل عکس ذخیره می‌کنی رد می‌شه. برای راه‌حل‌های کاری از جمله آپلود اتچمنت‌ها به استوریج خارجی ببین [مدیریت اتچمنت‌های بزرگ](/mastra/memory/memory-processors#handling-large-attachments).
+
+## قابلیت‌ها
+
+- دیزاین تک‌جدولی کارآمد برای همهٔ نیاز‌های استوریج Mastra
+- مبتنی بر ElectroDB برای دسترسی تایپ‌سیف به DynamoDB
+- پشتیبانی کریدنشیال‌های AWS، ریجن‌ها و اندپوینت‌ها
+- سازگار با DynamoDB Local برای دولوپمنت
+- ذخیرهٔ داده‌های Thread، Message، Eval و Workflow
+- بهینه‌شده برای محیط‌های سرورلس
+- TTL قابل‌کانفیگ (Time To Live) برای انقضای خودکار داده به‌ازای هر تایپ موجودیت
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/dynamodb@latest
+```
+
+## پیش‌نیاز‌ها
+
+قبل از استفاده از این پکیج، **باید** یه جدول DynamoDB با ساختار مشخص، از جمله کلید‌های اصلی و ایندکس‌های ثانویهٔ سراسری (GSI)، بسازی. این آداپتر انتظار داره جدول DynamoDB و GSI‌هاش بیرونی پروویژن شده باشن.
+
+دستورالعمل‌های مفصل ستاپ جدول با AWS CloudFormation یا AWS CDK توی [TABLE_SETUP.md](https://github.com/mastra-ai/mastra/blob/main/stores/dynamodb/TABLE_SETUP.md) هست. مطمئن شو جدولت طبق اون دستورالعمل‌ها کانفیگ شده قبل از این‌که ادامه بدی.
+
+## استفاده
+
+### استفادهٔ پایه
+
+اسم جدول و ریجن رو به `.env` اضافه کن. `DynamoDBStore` از زنجیرهٔ پیش‌فرض پرووایدر کریدنشیال AWS SDK استفاده می‌کنه، مگر این‌که `config.credentials` رو پاس بدی، پس `AWS_ACCESS_KEY_ID` و `AWS_SECRET_ACCESS_KEY` رو هم اونجا ست کن، یا از یه پروفایل AWS یا رول IAM استفاده کن:
+
+```bash title=".env"
+DYNAMODB_TABLE_NAME=mastra-single-table
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+استور رو به‌عنوان `storage` روی نمونهٔ Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { DynamoDBStore } from '@mastra/dynamodb'
+
+export const mastra = new Mastra({
+  storage: new DynamoDBStore({
+    name: 'dynamodb',
+    config: {
+      id: 'dynamodb',
+      tableName: process.env.DYNAMODB_TABLE_NAME!,
+      region: process.env.AWS_REGION, // Defaults to 'us-east-1'
+    },
+  }),
+})
+```
+
+ایجنت‌های ثبت‌شده روی نمونه از این استور برای حافظه استفاده می‌کنن. برای این‌که به یه ایجنت استور خودش رو بدی، به `Memory` پاسش بده:
+
+```typescript
+import { Memory } from '@mastra/memory'
+import { DynamoDBStore } from '@mastra/dynamodb'
+
+const memory = new Memory({
+  storage: new DynamoDBStore({
+    name: 'dynamodb',
+    config: { id: 'dynamodb-agent-memory', tableName: process.env.DYNAMODB_TABLE_NAME! },
+  }),
+  options: {
+    messageHistory: { maxTokens: 8000 },
+  },
+})
+```
+
+### دولوپمنت لوکال با DynamoDB Local
+
+برای دولوپمنت لوکال می‌تونی از [DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.html) استفاده کنی.
+
+1. **اجرای DynamoDB Local (مثلاً با Docker):**
+
+   ```bash
+   docker run -p 8000:8000 amazon/dynamodb-local
+   ```
+
+2. **کانفیگ `DynamoDBStore` برای استفاده از اندپوینت لوکال:**
+
+   ```typescript
+   import { DynamoDBStore } from '@mastra/dynamodb'
+
+   const storage = new DynamoDBStore({
+     name: 'dynamodb-local',
+     config: {
+       id: 'dynamodb-local',
+       tableName: 'mastra-single-table', // Ensure this table is created in your local DynamoDB
+       region: 'localhost', // Can be any string for local, 'localhost' is common
+       endpoint: 'http://localhost:8000',
+       // For DynamoDB Local, credentials are not typically required unless configured.
+       // If you've configured local credentials:
+       // credentials: { accessKeyId: "fakeMyKeyId", secretAccessKey: "fakeSecretAccessKey" }
+     },
+   })
+   ```
+
+   باز هم باید جدول و GSI‌ها رو توی نمونهٔ لوکال DynamoDBت بسازی؛ مثلاً با AWS CLI اشاره‌کرده به اندپوینت لوکال.
+
+## وریفای تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، چک کن جدول و GSI‌هاش همون‌طور که توی [پیش‌نیاز‌ها](#prerequisites) توضیح داده شده وجود دارن و این‌که کریدنشیال‌های AWSات می‌تونن جدول رو بخونن و بنویسن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `name` | `string` | اسم این نمونهٔ استوریج. لازم |
+| `config.id` | `string` | شناسهٔ یکتای این نمونهٔ استوریج. لازم |
+| `config.tableName` | `string` | اسم جدول DynamoDBات. لازم |
+| `config.region` | `string` | ریجن AWS. پیش‌فرض `us-east-1` است. برای دولوپمنت لوکال می‌تونه `localhost` یا مشابه باشه. اختیاری |
+| `config.endpoint` | `string` | اندپوینت سفارشی DynamoDB (مثلاً `http://localhost:8000` برای دولوپمنت لوکال). اختیاری |
+| `config.credentials` | `object` | آبجکت کریدنشیال AWS با `accessKeyId` و `secretAccessKey`. اگه داده نشه، AWS SDK تلاش می‌کنه کریدنشیال‌ها رو از متغیر‌های محیطی، رول‌های IAM (مثلاً برای EC2/Lambda) یا فایل کریدنشیال مشترک AWS بگیره. اختیاری |
+| `config.ttl` | `object` | کانفیگ TTL (Time To Live) برای انقضای خودکار داده. به‌ازای هر تایپ موجودیت کانفیگ کن: thread، message، trace، eval، workflow_snapshot، resource، score. هر کانفیگ موجودیت شامل: enabled (بولین)، attributeName (رشته، پیش‌فرض: `ttl`)، defaultTtlSeconds (عدد). اختیاری |
+
+## کانفیگ TTL (time to live)
+
+TTL در DynamoDB بهت اجازه می‌ده آیتم‌ها رو بعد از مدت مشخص خودکار حذف کنی؛ برای این کیس‌ها:
+
+- **بهینه‌سازی هزینه**: حذف خودکار داده‌های قدیمی برای کاهش هزینهٔ استوریج
+- **مدیریت چرخهٔ حیات داده**: پیاده‌سازی پالیسی‌های ریتنشن برای کامپلاینس
+- **پرفورمنس**: جلوگیری از رشد نامحدود جدول‌ها
+- **کامپلاینس حریم خصوصی**: پاک‌سازی خودکار داده‌های شخصی بعد از دوره‌های مشخص
+
+### فعال‌کردن TTL
+
+برای استفاده از TTL باید:
+
+1. **TTL رو توی DynamoDBStore کانفیگ کنی** (پایین نشون داده شده)
+2. **TTL رو روی جدول DynamoDBت فعال کنی** از طریق کنسول AWS یا CLI، با مشخص‌کردن اسم اتریبیوت (پیش‌فرض: `ttl`)
+
+```typescript
+import { DynamoDBStore } from '@mastra/dynamodb'
+
+const storage = new DynamoDBStore({
+  name: 'dynamodb',
+  config: {
+    id: 'dynamodb',
+    tableName: 'mastra-single-table',
+    region: 'us-east-1',
+    ttl: {
+      // Messages expire after 30 days
+      message: {
+        enabled: true,
+        defaultTtlSeconds: 30 * 24 * 60 * 60, // 30 days
+      },
+      // Threads expire after 90 days
+      thread: {
+        enabled: true,
+        defaultTtlSeconds: 90 * 24 * 60 * 60, // 90 days
+      },
+      // Traces expire after 7 days with custom attribute name
+      trace: {
+        enabled: true,
+        attributeName: 'expiresAt', // Custom TTL attribute
+        defaultTtlSeconds: 7 * 24 * 60 * 60, // 7 days
+      },
+      // Workflow snapshots don't expire
+      workflow_snapshot: {
+        enabled: false,
+      },
+    },
+  },
+})
+```
+
+### تایپ موجودیت‌های پشتیبانی‌شده
+
+TTL رو می‌تونی برای این تایپ موجودیت‌ها کانفیگ کنی:
+
+| موجودیت | توضیح |
+| - | - |
+| `thread` | ترد‌های مکالمه |
+| `message` | پیام‌های داخل ترد‌ها |
+| `trace` | تریس‌های observability |
+| `eval` | نتایج ارزیابی |
+| `workflow_snapshot` | اسنپ‌شات‌های وضعیت ورک‌فلو |
+| `resource` | داده‌های کاربر/ریسورس |
+| `score` | نتایج اسکورینگ |
+
+### کانفیگ موجودیت TTL
+
+هر تایپ موجودیت این کانفیگ رو قبول می‌کنه:
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `enabled` | `boolean` | این‌که TTL برای این تایپ موجودیت فعاله یا نه. لازم |
+| `attributeName` | `string` | اسم اتریبیوت DynamoDB برای TTL. باید با اتریبیوت TTL کانفیگ‌شده روی جدول DynamoDBت مچ بشه. پیش‌فرض `ttl` است. اختیاری |
+| `defaultTtlSeconds` | `number` | TTL پیش‌فرض به ثانیه از زمان ساخت آیتم. آیتم‌ها بعد از این مدت توسط DynamoDB به‌صورت خودکار حذف می‌شن. اختیاری |
+
+### فعال‌کردن TTL روی جدول DynamoDBت
+
+بعد از کانفیگ TTL توی کدت، باید TTL رو روی خود جدول DynamoDB فعال کنی:
+
+**با AWS CLI:**
+
+```bash
+aws dynamodb update-time-to-live \
+  --table-name mastra-single-table \
+  --time-to-live-specification "Enabled=true, AttributeName=ttl"
+```
+
+**با کنسول AWS:**
+
+1. برو به کنسول DynamoDB
+2. جدولت رو انتخاب کن
+3. به تب «Additional settings» برو
+4. زیر «Time to Live (TTL)»، «Manage TTL» رو انتخاب کن
+5. TTL رو فعال کن و اسم اتریبیوت رو مشخص کن (پیش‌فرض: `ttl`)
+
+> **نکته:** DynamoDB آیتم‌های منقضی رو ظرف ۴۸ ساعت بعد از انقضا حذف می‌کنه. آیتم‌ها تا وقتی واقعاً حذف بشن قابل‌کوئری می‌مونن.
+
+## پرمیشن‌های AWS IAM
+
+رول یا کاربر IAM‌ای که کد رو اجرا می‌کنه، به پرمیشن مناسب برای تعامل با جدول DynamoDB مشخص‌شده و ایندکس‌هاش نیاز داره. یه پالیسی نمونه پایین هست. `${YOUR_TABLE_NAME}` رو با اسم واقعی جدولت و `${YOUR_AWS_REGION}` و `${YOUR_AWS_ACCOUNT_ID}` رو با مقدار‌های مناسب جایگزین کن.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DescribeTable",
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:Query",
+        "dynamodb:Scan",
+        "dynamodb:BatchGetItem",
+        "dynamodb:BatchWriteItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:${YOUR_AWS_REGION}:${YOUR_AWS_ACCOUNT_ID}:table/${YOUR_TABLE_NAME}",
+        "arn:aws:dynamodb:${YOUR_AWS_REGION}:${YOUR_AWS_ACCOUNT_ID}:table/${YOUR_TABLE_NAME}/index/*"
+      ]
+    }
+  ]
+}
+```
+
+## نکته‌های کلیدی
+
+قبل از رفتن سراغ جزئیات معماری، این نکته‌های کلیدی رو وقتی با آداپتر استوریج DynamoDB کار می‌کنی یادت باشه:
+
+- **پروویژنینگ بیرونی جدول:** این آداپتر _نیازمند_ اینه که جدول DynamoDB و ایندکس‌های ثانویهٔ سراسری (GSI) رو قبل از استفاده از آداپتر، خودت بسازی و کانفیگ کنی. گاید توی [TABLE_SETUP.md](https://github.com/mastra-ai/mastra/blob/main/stores/dynamodb/TABLE_SETUP.md) رو دنبال کن.
+- **دیزاین تک‌جدولی:** همهٔ داده‌های Mastra (ترد‌ها، پیام‌ها و غیره) توی یه جدول DynamoDB ذخیره می‌شن. این یه انتخاب دیزاین عمدیه که برای DynamoDB بهینه شده و با رویکرد‌های دیتابیس رابطه‌ای فرق داره.
+- **درک GSI‌ها:** آشنایی با این‌که GSI‌ها چطور ساختار دارن (طبق `TABLE_SETUP.md`) برای درک بازیابی داده و پترن‌های احتمالی کوئری مهمه.
+- **ElectroDB:** آداپتر از ElectroDB برای مدیریت تعامل‌ها با DynamoDB استفاده می‌کنه و یه لایهٔ انتزاع و تایپ‌سیفتی روی عملیات خام DynamoDB می‌ده.
+
+## رویکرد معماری
+
+این آداپتر از یه **الگوی دیزاین تک‌جدولی** با [ElectroDB](https://electrodb.dev/) استفاده می‌کنه؛ یه رویکرد رایج و پیشنهادی برای DynamoDB. این از نظر معماری با آداپتر‌های دیتابیس رابطه‌ای (مثل `@mastra/pg` یا `@mastra/libsql`) فرق داره که معمولاً از چند جدول استفاده می‌کنن، هر کدوم اختصاصی به یه موجودیت (ترد‌ها، پیام‌ها و غیره).
+
+نکته‌های کلیدی این رویکرد:
+
+- **نیتیو DynamoDB:** دیزاین تک‌جدولی برای قابلیت‌های key-value و کوئری DynamoDB بهینه شده و اغلب نسبت به تقلید مدل‌های رابطه‌ای پرفورمنس و ظرفیت بهتری می‌ده.
+- **مدیریت بیرونی جدول:** برخلاف بعضی آداپتر‌ها که شاید هلپر برای ساخت جدول با کد بدن، این آداپتر **انتظار داره جدول DynamoDB و GSI‌هاش قبل از استفاده بیرونی پروویژن شده باشن**. برای دستورالعمل‌های مفصل با ابزار‌هایی مثل AWS CloudFormation یا CDK به [TABLE_SETUP.md](https://github.com/mastra-ai/mastra/blob/main/stores/dynamodb/TABLE_SETUP.md) مراجعه کن. آداپتر فقط روی تعامل با ساختار جدول موجود تمرکز می‌کنه.
+- **ثبات از طریق اینترفیس:** با این‌که مدل استوریج زیرین فرق داره، این آداپتر به همون اینترفیس `MastraStorage` بقیهٔ آداپتر‌ها پایبنده و مطمئن می‌کنه می‌تونه به‌صورت تعویض‌پذیر داخل کامپوننت `Memory` در Mastra استفاده بشه.
+
+### داده‌های Mastra توی تک‌جدول
+
+داخل تک‌جدول DynamoDB، موجودیت‌های مختلف دادهٔ Mastra (مثل Threads، Messages، Traces، Evals و Workflows) با ElectroDB مدیریت و متمایز می‌شن. ElectroDB برای هر تایپ موجودیت مدل‌های مشخصی تعریف می‌کنه که ساختار کلید یکتا و اتریبیوت‌ها رو شامل می‌شن. به آداپتر اجازه می‌ده تایپ‌های مختلف داده رو به‌صورت کارآمد داخل همون جدول ذخیره و بازیابی کنه.
+
+مثلاً یه آیتم `Thread` ممکنه کلید اصلی‌ای مثل `THREAD#<threadId>` داشته باشه، درحالی‌که یه آیتم `Message` متعلق به اون ترد ممکنه `THREAD#<threadId>` رو به‌عنوان کلید پارتیشن و `MESSAGE#<messageId>` رو به‌عنوان کلید سورت استفاده کنه. GSI‌ها که توی `TABLE_SETUP.md` جزئیاتش هست، به‌صورت استراتژیک دیزاین شدن تا پترن‌های دسترسی رایج بین این موجودیت‌های مختلف رو پشتیبانی کنن، مثل گرفتن همهٔ پیام‌های یه ترد یا کوئری تریس‌های مرتبط با یه ورک‌فلو.
+
+### مزایای دیزاین تک‌جدولی
+
+این پیاده‌سازی از الگوی دیزاین تک‌جدولی با ElectroDB استفاده می‌کنه و چند مزیت توی بستر DynamoDB داره:
+
+1. **هزینهٔ پایین‌تر (در بعضی کیس‌ها):** جدول‌های کمتر پروویژنینگ و مدیریت RCU/WCU رو ساده‌تر می‌کنه، مخصوصاً با ظرفیت آن‌دمند.
+2. **پرفورمنس بهتر:** داده‌های مرتبط رو می‌شه کنار هم گذاشت یا از طریق GSI‌ها به‌صورت کارآمد بهشون دسترسی داشت و لوکاپ‌های سریع برای پترن‌های دسترسی رایج فعال می‌شه.
+3. **ادارهٔ ساده‌تر:** جدول‌های متمایز کمتر برای مانیتور و بکاپ، با چیز‌های کمتری برای مدیریت.
+4. **پیچیدگی کمتر در پترن‌های دسترسی:** ElectroDB کمک می‌کنه پیچیدگی تایپ آیتم‌ها و پترن‌های دسترسی روی یه جدول رو مدیریت کنی.
+5. **پشتیبانی ترنزکشن:** ترنزکشن‌های DynamoDB رو می‌شه بین تایپ‌های مختلف «موجودیت» ذخیره‌شده داخل همون جدول استفاده کرد، اگه لازم باشه.

@@ -1,0 +1,220 @@
+---
+title: فایل‌های Vercel — Vercel Files
+description: فایل‌های ورک‌اسپیس Mastra رو از طریق Vercel Files و اداپتر‌های FilesSDK برای S3، R2، GCS، Azure Blob، Vercel Blob، MinIO یا استوریج لوکال ذخیره کن.
+packages:
+  - "@mastra/files-sdk"
+---
+
+فایل‌ها رو تو هر بک‌اند استوریجی ذخیره می‌کنه که [FilesSDK](https://files-sdk.dev) ساپورت می‌کنه: یه انتزاع یکپارچه روی S3، Cloudflare R2، Google Cloud Storage، Azure Blob، Vercel Blob، MinIO، فایل‌سیستم لوکال و غیره. برای جزئیات اینترفیس ببین [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem).
+
+از `FilesSDKFilesystem` استفاده کن وقتی یه اداپتر واحد می‌خوای که بتونه با همون کد چند بک‌اند استوریج رو هدف بگیره. درایور زیرین رو عوض کن بدون این‌که راه‌اندازی ورک‌اسپیس رو تغییر بدی. اگه فقط یه بک‌اند رو هدف می‌گیری و آپشن‌های کلاس‌اول برای اون بک‌اند رو می‌خوای، پروایدر اختصاصی رو ترجیح بده (مثلاً [`S3Filesystem`](/mastra/integrations/file-storage/amazon-s3) یا [`GCSFilesystem`](/mastra/integrations/file-storage/google-cloud-storage)).
+
+## نصب
+
+```bash
+npm install @mastra/files-sdk@latest files-sdk
+```
+
+‏`@mastra/files-sdk` به `files-sdk` وابسته‌ست. اون رو هم تو پروژت نصب کن، چون کدت اداپتر استوریج رو ازش ایمپورت می‌کنه.
+
+## استفاده
+
+این مثال از اداپتر S3 فایل‌SDK استفاده می‌کنه. اسم باکت و اعتبارنامه‌های AWS رو به `.env` اضافه کن. اداپتر وقتی اون‌ها رو پاس ندادی، `AWS_REGION` و زنجیره‌ی اعتبارنامه‌ی AWS ‏(`AWS_ACCESS_KEY_ID` و `AWS_SECRET_ACCESS_KEY`، یه نقش IAM، یا یه پروفایل اشتراکی) رو می‌خونه:
+
+```bash title=".env"
+S3_BUCKET=my-bucket
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+یه اینستنس `Files` از FilesSDK با اداپتر بساز، بعد به `FilesSDKFilesystem` پاسش بده. ورک‌اسپیس رو تو فایل خودش بساز تا ایجنت‌ها و اسکریپت‌ها بتونن اشتراکش بذارن:
+
+```typescript title="src/mastra/workspace.ts"
+import { Workspace } from '@mastra/core/workspace'
+import { FilesSDKFilesystem } from '@mastra/files-sdk'
+import { Files } from 'files-sdk'
+import { s3 } from 'files-sdk/s3'
+
+const files = new Files({
+  adapter: s3({
+    bucket: process.env.S3_BUCKET!,
+  }),
+})
+
+export const workspace = new Workspace({
+  filesystem: new FilesSDKFilesystem({ files }),
+})
+```
+
+ورک‌اسپیس رو به یه ایجنت اختصاص بده:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
+  id: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  workspace,
+})
+```
+
+ایجنت رو روی اینستنس Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
+})
+```
+
+### عوض‌کردن اداپتر‌ها
+
+همون `FilesSDKFilesystem` با هر اداپتر FilesSDK کار می‌کنه. برای عوض‌کردن بک‌اند، فکتوری درایور رو جایگزین کن:
+
+```typescript
+import { Files } from 'files-sdk'
+import { r2 } from 'files-sdk/r2'
+import { gcs } from 'files-sdk/gcs'
+import { azure } from 'files-sdk/azure'
+import { neon } from 'files-sdk/neon'
+import { fs } from 'files-sdk/fs'
+
+// Cloudflare R2
+const r2Files = new Files({ adapter: r2({ accountId, bucket, accessKeyId, secretAccessKey }) })
+
+// Google Cloud Storage
+const gcsFiles = new Files({ adapter: gcs({ bucket, projectId }) })
+
+// Azure Blob
+const azureFiles = new Files({ adapter: azure({ container, connectionString }) })
+
+// Neon Object Storage (reads AWS_* variables from `neon env pull`)
+const neonFiles = new Files({ adapter: neon({ bucket }) })
+
+// Local filesystem (useful for tests and development)
+const localFiles = new Files({ adapter: fs({ root: './workspace' }) })
+```
+
+برای کاتالوگ کامل اداپتر‌ها و آپشن‌های کانفیگ، [مستندات FilesSDK](https://files-sdk.dev) رو ببین.
+
+### مانت‌های read-only
+
+```typescript
+const filesystem = new FilesSDKFilesystem({
+  files,
+  readOnly: true,
+})
+```
+
+همه‌ی عملیات‌های نوشتاری (`writeFile`، `appendFile`، `deleteFile`، `copyFile`، `moveFile`، `mkdir`، `rmdir`) وقتی read-onlyـه `WorkspaceReadOnlyError` پرتاب می‌کنن، درحالی‌که خواندن‌ها موفقن.
+
+## تست راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که با ورک‌اسپیس یه فایل می‌نویسه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+اسکریپت `Filesystem works` رو چاپ می‌کنه. اگه خطا داد، اسم باکت، ریجن و این‌که اعتبارنامه‌ها می‌تونن تو باکت آبجکت بخونن، بنویسن و حذف کنن رو چک کن.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `files` | `Files` | — | یه اینستنس ازپیش‌کانفیگ‌شده‌ی `Files` در FilesSDK که به اداپتر و اعتبارنامه‌هایی که می‌خوای وصل شده. |
+| `id` | `string` | خودکار | شناسه‌ی یکتای این اینستنس فایل‌سیستم. اختیاری. |
+| `displayName` | `string` | — | اسم نمایشی خوش‌خوان برای UI. اختیاری. |
+| `icon` | `FilesystemIcon` | — | شناسه‌ی آیکون برای UI. اختیاری. |
+| `description` | `string` | — | توضیح کوتاه این فایل‌سیستم برای UI. اختیاری. |
+| `readOnly` | `boolean` | `false` | وقتی `true`ـه، همه‌ی عملیات‌های نوشتاری بلاک می‌شن. اختیاری. |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی اینستنس فایل‌سیستم. |
+| `name` | `string` | اسم پروایدر (`'FilesSDKFilesystem'`). |
+| `provider` | `string` | شناسه‌ی پروایدر (`'files-sdk'`). |
+| `readOnly` | `boolean \| undefined` | این‌که فایل‌سیستم read-onlyـه یا نه. |
+
+## متد‌ها
+
+‏`FilesSDKFilesystem` اینترفیس [WorkspaceFilesystem](/mastra/reference/workspace/filesystem) رو پیاده می‌کنه و همه‌ی متد‌های استاندارد فایل‌سیستم رو داره:
+
+- `readFile(path, options?)` — خواندن محتوای فایل
+- `writeFile(path, content, options?)` — نوشتن محتوا تو یه فایل
+- `appendFile(path, content)` — اضافه‌کردن محتوا به فایل
+- `deleteFile(path, options?)` — حذف فایل
+- `copyFile(src, dest, options?)` — کپی فایل
+- `moveFile(src, dest, options?)` — جابه‌جا یا ری‌نیم فایل
+- `mkdir(path, options?)` — ساخت دایرکتوری (برای آبجکت‌استور‌ها no-opـه)
+- `rmdir(path, options?)` — حذف دایرکتوری
+- `readdir(path, options?)` — لیست محتوای دایرکتوری
+- `exists(path)` — چک‌کردن وجود مسیر
+- `stat(path)` — گرفتن متادیتای فایل یا دایرکتوری
+
+### `init()`
+
+فایل‌سیستم رو راه‌اندازی می‌کنه. مطمئن می‌شه اداپتر کانفیگ‌شده می‌تونه با اعتبارنامه‌های داده‌شده کلید‌ها رو لیست کنه.
+
+```typescript
+await filesystem.init()
+```
+
+### `getInfo()`
+
+متادیتای این اینستنس فایل‌سیستم رو برمی‌گردونه.
+
+```typescript
+const info = filesystem.getInfo()
+// { id: '...', name: 'FilesSDKFilesystem', provider: 'files-sdk', status: 'ready' }
+```
+
+### `files`
+
+اینستنس زیرین `Files` در FilesSDK به‌عنوان یه پراپرتی public expose می‌شه اگه لازم باشه API‌های اختصاصی اداپتر رو مستقیم صدا بزنی.
+
+```typescript
+const url = await filesystem.files.url('reports/q3.pdf')
+```
+
+## معنای آبجکت‌استور
+
+‏`FilesSDKFilesystem` بک‌اند کانفیگ‌شده رو به‌عنوان یه آبجکت‌استور در نظر می‌گیره، حتی وقتی اداپتر زیرین سلسله‌مراتبی‌ـه (مثل `fs`). این رفتار رو بین اداپتر‌ها یکدست نگه می‌داره:
+
+- **`mkdir`** یه no-opـه. دایرکتوری‌ها به‌صورت ضمنی وقتی کلیدهایی با اون پیشوند وجود دارن ساخته می‌شن.
+- **`exists`** فقط وقتی `true` برمی‌گردونه که یه کلید دقیق به‌عنوان فایل حاضر باشه، یا وقتی مسیر یه پیشوند باشه که دست‌کم یه کلید فرزند داره. دایرکتوری‌های خالی باقی‌مونده روی اداپتر‌های سلسله‌مراتبی حساب نمی‌شن.
+- **`deleteFile`** وقتی کلید وجود نداره `FileNotFoundError` پرتاب می‌کنه، مگر این‌که `{ force: true }` پاس داده بشه.
+- **`deleteFile`** روی یه دایرکتوری به `rmdir({ recursive: true })` واگذار می‌شه و با رفتار [`S3Filesystem`](/mastra/integrations/file-storage/amazon-s3) و [`GCSFilesystem`](/mastra/integrations/file-storage/google-cloud-storage) مچ می‌شه.
+- **`moveFile`** به‌صورت `copyFile` و بعدش `deleteFile` پیاده شده. **اتمیک نیست**. اگه حذف مبدأ بعد از کپی موفق فیل بشه، مقصد می‌مونه و مبدأ حذف نمی‌شه.
+- **`appendFile`** یه عملیات read-modify-writeـه. appendهای هم‌زمان به همون کلید ممکنه روی هم بنویسن. این ذاتی آبجکت‌استوریجه و مخصوص FilesSDK نیست.
+- **`readdir({ recursive: true })`** ورودی‌های دایرکتوری میانی رو هم صادر می‌کنه (مثلاً `a/b` کنار `a/b/c.txt` صادر می‌شه).
+
+## مرتبط
+
+- [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem)
+- [مرجع S3Filesystem](/mastra/integrations/file-storage/amazon-s3)
+- [مرجع GCSFilesystem](/mastra/integrations/file-storage/google-cloud-storage)
+- [مرجع AzureBlobFilesystem](/mastra/integrations/file-storage/azure-blob)
+- [فایل‌سیستم](/mastra/sandbox/filesystem)
+- [مستندات FilesSDK](https://files-sdk.dev)

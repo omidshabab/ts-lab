@@ -1,0 +1,150 @@
+---
+title: کنترل هزینه‌ی توکن — TokenCostControl
+description: روی کل حلقه‌ی ایجنتی سقف هزینه‌ی پولی بذار و وقتی از آستانه‌ی کانفیگ‌شده رد شدی، بلاک کن یا هشدار بده.
+---
+
+`TokenCostControl` روی کل حلقه‌ی ایجنتی سقف هزینه‌ی پولی اعمال می‌کنه؛ وقتی از آستانه‌ی هزینه‌ی قابل کانفیگ رد بشی، بلاک یا هشدار می‌ده.
+
+از `processInputStep` استفاده می‌کنه تا قبل از هر فراخوانی LLM سقف هزینه رو چک کنه. داده‌ی هزینه از APIهای ذخیره‌سازی observability (`getMetricAggregate`) برای همه‌ی اسکوپ‌ها کوئری گرفته می‌شه. برای همه‌ی اسکوپ‌ها به‌جز `run`، هزینه توی یه پنجره‌ی زمانی قابل کانفیگ (پیش‌فرض ۷ روز) روی اجرا‌ها تجمیع می‌شه. برای اسکوپ `run`، هزینه‌ی trace جاری کوئری گرفته می‌شه.
+
+برای سقف‌های مبتنی بر توکن، به‌جاش از `TokenLimiterProcessor` استفاده کن.
+
+> **نکته:** اسمش از `CostGuardProcessor` عوض شده. اکسپورت `CostGuardProcessor` (و تایپ‌های آپشن و جزئیات `CostGuard*`) به‌عنوان alias منسوخشده برای همون کلاس در دسترس می‌مونه، از جمله شناسه‌ی پردازشگر `'token-cost-control'`. ایمپورت‌هات رو به `TokenCostControl` مهاجرت بده.
+
+شش حالت اسکوپینگ رو پشتیبانی می‌کنه:
+
+- **اسکوپ Run**: با trace ID هزینه رو داخل یه اجرای منفرد ایجنت دنبال می‌کنه.
+- **اسکوپ Resource** (پیش‌فرض): هزینه‌ی تجمعی هر `resourceId` رو روی اجرا‌ها دنبال می‌کنه.
+- **اسکوپ Thread**: هزینه‌ی تجمعی هر `threadId` رو روی اجرا‌ها دنبال می‌کنه.
+- **اسکوپ User**: هزینه‌ی تجمعی هر `userId` رو روی اجرا‌ها دنبال می‌کنه.
+- **اسکوپ Organization**: هزینه‌ی تجمعی هر `organizationId` رو روی اجرا‌ها دنبال می‌کنه.
+- **اسکوپ Session**: هزینه‌ی تجمعی هر `sessionId` رو روی اجرا‌ها دنبال می‌کنه.
+
+> **هشدار:** کنترل هزینه تقریبی‌ـه. داده‌ی هزینه به‌صورت ناهمگام از طریق exporterهای بافرشده توی پایپ‌لاین observability ذخیره می‌شه. ایجنت‌های سریع ممکنه قبل از اینکه متریک‌ها برای کوئری در دسترس بشن از سقف کانفیگ‌شده رد بشن. `maxCost` رو یه آستانه‌ی تقریبی بدون که ایجنت‌های سریع ممکنه ازش رد بشن.
+
+> **نکته:** فقط انتساب به ایجنت. هزینه با فیلتر متریک `entityType: 'agent'` انتساب داده می‌شه. فراخوانی‌های مدلی بیرون از اجرای ایجنت (مثلاً استفاده‌ی مستقیم از مدل توی استپ‌های ورک‌فلو) اسپن پدر ایجنت ندارن و توسط این گارد شمرده نمی‌شن.
+
+## مثال استفاده
+
+هزینه‌ی تجمعی هر ریسورس رو دنبال کن (اسکوپ پیش‌فرض):
+
+```typescript
+import { TokenCostControl } from '@mastra/core/processors'
+
+const tokenCostControl = new TokenCostControl({
+  maxCost: 1.0,
+})
+```
+
+هزینه‌ی تجمعی هر ترد رو با پنجره‌ی ۲۴ ساعته و هشدار نرم توی ۸۰٪ سقف دنبال کن:
+
+```typescript
+import { TokenCostControl } from '@mastra/core/processors'
+
+const tokenCostControl = new TokenCostControl({
+  maxCost: 5.0,
+  scope: 'thread',
+  window: '24h',
+  warnAtPercent: 80,
+})
+```
+
+با پاس‌دادن فانکشن به‌عنوان `maxCost` بودجه‌ی هر سطح بساز:
+
+```typescript
+import { TokenCostControl } from '@mastra/core/processors'
+
+const tokenCostControl = new TokenCostControl({
+  maxCost: requestContext => (requestContext?.get('tier') === 'pro' ? 10.0 : 1.0),
+  scope: 'user',
+})
+```
+
+با کال‌بک `onViolation` و تفکیک هر پروایدر/مدل به ایجنت وصلش کن:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { TokenCostControl } from '@mastra/core/processors'
+
+const tokenCostControl = new TokenCostControl({
+  maxCost: 5.0,
+  scope: 'resource',
+  window: '30d',
+  strategy: 'warn',
+  includeBreakdown: true,
+})
+
+tokenCostControl.onViolation = ({ detail }) => {
+  console.log(
+    `Cost ${detail.threshold} threshold for ${detail.scopeKey}: $${detail.usage}/$${detail.limit}`,
+  )
+  for (const entry of detail.breakdown ?? []) {
+    console.log(`  ${entry.provider}/${entry.model}: $${entry.estimatedCost}`)
+  }
+}
+
+const agent = new Agent({
+  id: 'my-agent',
+  name: 'my-agent',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  inputProcessors: [tokenCostControl],
+})
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `maxCost` | `number \| ((requestContext?: RequestContext) => number)` | — | حداکثر هزینه‌ی تخمینی مجاز (مثلاً ۰.۵۰ برای ۰.۵۰ دلار آمریکا). عدد باید متناهی و مثبت باشه. فانکشن با `RequestContext` اون درخواست توی هر چک صدا زده می‌شه تا بودجه‌ی هر سطح یا هر کاربر ممکن بشه؛ اگه چیزی جز عدد متناهی مثبت برگردونه، چک برای اون درخواست رد می‌شه (fail-open) و هشدار لاگ می‌شه. به‌خاطر تأخیر ذخیره‌سازی متریک، این سقف تقریبی‌ـه. اجباریه. |
+| `scope` | `'run' \| 'resource' \| 'thread' \| 'user' \| 'organization' \| 'session'` | `'resource'` | اسکوپ دنبال‌کردن هزینه. `'run'` هزینه رو داخل اجرای جاری ایجنت با trace ID دنبال می‌کنه. `'resource'` هزینه‌ی تجمعی هر `resourceId` رو روی اجرا‌ها دنبال می‌کنه (پیش‌فرض). `'thread'` هر `threadId` رو دنبال می‌کنه. `'user'`، `'organization'` و `'session'` به‌ترتیب هزینه‌ی تجمعی هر `userId`، `organizationId` و `sessionId` رو دنبال می‌کنن که از کلید‌های ساده‌ی `RequestContext` یعنی `'userId'`، `'organizationId'` و `'sessionId'` خونده می‌شن. همه‌ی اسکوپ‌ها به ذخیره‌سازی observability با پشتیبانی `getMetricAggregate` نیاز دارن. |
+| `window` | `'1h' \| '6h' \| '24h' \| '7d' \| '30d' \| '365d'` | `'7d'` | پنجره‌ی زمانی تجمیع هزینه برای همه‌ی اسکوپ‌ها به‌جز `'run'`. اختیاریه. |
+| `strategy` | `'block' \| 'warn'` | `'block'` | وقتی از سقف هزینه رد شدی: `'block'` با خطای TripWire متوقف می‌کنه. `'warn'` هشدار لاگ می‌کنه و حداکثر یه بار برای هر درخواست `onViolation` رو صدا می‌زنه، بعد می‌ذاره استپ ادامه پیدا کنه. اختیاریه. |
+| `message` | `string` | `'Cost control: estimated cost limit exceeded ({usage}/{limit})'` | تمپلیت پیام سفارشی برای دلیل abort. از placeholderهای `{usage}` و `{limit}` پشتیبانی می‌کنه. اختیاریه. |
+| `warnAtPercent` | `number` | — | آستانه‌ی نرم اختیاری به‌صورت درصدی از `maxCost` (بین ۰ تا ۱۰۰ به‌جز دو سر، مثلاً ۸۰). وقتی هزینه‌ی تخمینی به این درصد از سقف برسه ولی هنوز زیرش باشه، هشدار لاگ می‌شه و `onViolation` یه بار برای هر درخواست با `threshold: "soft"` صدا زده می‌شه، مستقل از استراتژی. هیچ‌وقت استپ رو متوقف نمی‌کنه. اختیاریه. |
+| `includeBreakdown` | `boolean` | `false` | وقتی `true`ـه، تخلف‌ها (نرم و سخت) تفکیک هزینه‌ی هر پروایدر/مدل رو دارن که با `getMetricBreakdown` کوئری گرفته می‌شه. تفکیک به ۱۰ گروه برتر پروایدر/مدل بر اساس حجم توکن تجمیع‌شده محدوده، نه بر اساس هزینه. کوئری تفکیک فقط وقتی تخلف اتفاق بیفته اجرا می‌شه، هیچ‌وقت توی مسیر عادی. اگه استور کانفیگ‌شده از کوئری تفکیک پشتیبانی نکنه یا کوئری خطا بده، تخلف بدون فیلد breakdown شلیک می‌شه. اختیاریه. |
+
+## ویژگی‌های نمونه
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `'token-cost-control'` | شناسه‌ی پردازشگر. |
+| `name` | `'Token Cost Control'` | اسم نمایشی پردازشگر. |
+| `onViolation` | `(violation: ProcessorViolation) => void \| Promise<void>` | کال‌بکی که وقتی تخلف هزینه تشخیص داده شد، مستقل از استراتژی، صدا زده می‌شه. برای استراتژی warn و آستانه‌های نرم، گارد اون رو با `TokenCostControlViolationDetail` (استفاده، سقف، آستانه و تفکیک اختیاری) حداکثر یه بار برای هر درخواست در هر سطح آستانه صدا می‌زنه. خطا‌های این مسیر گرفته و از طریق لاگر Mastra لاگ می‌شن. برای استراتژی block، رانر پردازشگر اون رو با متادیتای TripWire به‌عنوان جزئیات صدا می‌زنه (ببین رفتار خطا) و خطا‌های کال‌بک رو بی‌صدا می‌گیره. برای اثرات جانبی مثل هشدار، لاگ‌کردن توی سیستم‌های بیرونی یا ایمیل به کاربرا ازش استفاده کن. اختیاریه. |
+| `processInputStep` | `(args: ProcessInputStepArgs) => Promise<void>` | قبل از هر فراخوانی LLM هزینه‌ی تخمینی تجمعی رو با `maxCost` حل‌شده چک می‌کنه. برای داده‌ی هزینه از ذخیره‌سازی observability کوئری می‌گیره: اسکوپ run با trace ID فیلتر می‌کنه، بقیه‌ی اسکوپ‌ها با شناسه‌های مربوطشون و پنجره‌ی زمانی. وقتی از سقف رد شدی `abort()` می‌کنه (استراتژی block) یا هشدار لاگ می‌کنه (استراتژی warn). چک‌های هزینه به‌خاطر تأخیر ذخیره‌سازی متریک تقریبی‌ان. |
+
+## رفتار خطا
+
+وقتی استراتژی `block` فعاله (پیش‌فرض)، `TokenCostControl` وقتی از سقف هزینه رد بشی با `retry: false`، `abort()` می‌کنه. متادیتای TripWire اینا رو داره:
+
+- `processorId`: مقدار `'token-cost-control'`
+- `usage`: استفاده‌ی تجمعی جاری (`estimatedCost`، `costUnit`)
+- `maxCost`: سقف هزینه‌ی حل‌شده برای درخواست
+- `scope`: اسکوپ فعال
+- `scopeKey`: شناسه‌ی اسکوپ برای اسکوپ‌های غیر-run (اگه کاربرد داشته باشه)
+- `threshold`: همیشه `'hard'`ـه، چون فقط سقف سخت متوقف می‌کنه.
+- `breakdown`: ورودی‌های هزینه‌ی هر پروایدر/مدل (فقط وقتی `includeBreakdown` فعاله و کوئری تفکیک موفق بوده)
+
+با استراتژی `warn`، هشدار سقف سخت و کال‌بک `onViolation` حداکثر یه بار برای هر درخواست شلیک می‌شن. استپ‌های بعدی توی همون درخواست بدون تکرار هشدار ادامه پیدا می‌کنن.
+
+عددهایی که توی پیام‌های تخلف interpolate می‌شن تا حداکثر ۶ رقم اعشار نرمالایز می‌شن، پس پیام‌ها هیچ‌وقت آرتیفکت دقت float ندارن.
+
+## رفتار اسکوپینگ
+
+| اسکوپ | دنبال‌کردن روی اجرا‌ها | فیلتر | نیازمند کانتکست |
+| --- | --- | --- | --- |
+| `run` | نه | `traceId` از اسپن جاری | کانتکست tracing (خودکار) |
+| `resource` | بله | `resourceId` + پنجره‌ی زمانی | `resourceId` توی `RequestContext` |
+| `thread` | بله | `threadId` + پنجره‌ی زمانی | `threadId` توی `RequestContext` |
+| `user` | بله | `userId` + پنجره‌ی زمانی | کلید `userId` توی `RequestContext` |
+| `organization` | بله | `organizationId` + پنجره‌ی زمانی | کلید `organizationId` توی `RequestContext` |
+| `session` | بله | `sessionId` + پنجره‌ی زمانی | کلید `sessionId` توی `RequestContext` |
+
+همه‌ی اسکوپ‌ها به ذخیره‌سازی observability با پشتیبانی `getMetricAggregate` نیاز دارن؛ بدون ذخیره‌سازی observability کانفیگ‌شده، نمونه‌ی Mastra موقع ثبت ارور می‌ده.
+
+برای اسکوپ `run`، پردازشگر trace ID رو از کانتکست tracing اسپن جاری می‌خونه. اگه کانتکست tracing در دسترس نباشه، چک رد می‌شه (fail-open).
+
+برای همه‌ی اسکوپ‌های دیگه، اگه شناسه‌ی کانتکست لازم موقع اجرا گم باشه، چک رد می‌شه. شکست‌های کوئری observability هم با استراتژی fail-open هندل می‌شن: اگه کوئری خطا بده، هشدار از طریق لاگر Mastra لاگ می‌شه و استپ ادامه پیدا می‌کنه.
+
+> **نکته:** اسکوپ‌های `user`، `organization` و `session` به traceهای annotationشده نیاز دارن. این اسکوپ‌ها رکورد‌های متریک رو با فیلد‌های `userId`، `organizationId` و `sessionId` مچ می‌کنن که از متادیتای اسپن روی trace پر می‌شن (مثلاً از طریق متادیتای آپشن‌های tracing). بدون متادیتای trace مچ‌شده، این اسکوپ‌ها صفر رکورد مچ می‌کنن و گارد هیچ‌وقت شلیک نمی‌کنه، چون ست‌کردن کلید `RequestContext` به‌تنهایی کافی نیست: هم کلید `RequestContext` (برای حل اسکوپ) و هم متادیتای اسپن (برای انتساب هزینه) باید presence داشته باشن.
+
+> **نکته:** درباره‌ی تأخیر ذخیره‌سازی متریک. پایپ‌لاین observability از exporterهای بافرشده استفاده می‌کنه که متریک‌ها رو ناهمگام flush می‌کنن. بین تکمیل یه فراخوانی LLM و در دسترس‌شدن متریک‌های هزینه‌اش برای کوئری یه تأخیر کوتاه هست. موقع اجرای ایجنت با فرکانس بالا، کنترل هزینه ممکنه نقض سقف رو تا یه یا چند استپ بعد از اینکه هزینه‌ی واقعی از آستانه رد شده تشخیص نده.

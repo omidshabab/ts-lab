@@ -1,0 +1,314 @@
+---
+title: ذخیره‌بردار پاینکون — Pinecone
+description: embedding‌ها رو تو Pinecone ذخیره کن و از Mastra با سرچ ترکیبی، فیلتر متادیتا و مدیریت namespace کوئری بزن.
+---
+
+`PineconeVector` embedding‌ها رو تو [Pinecone](https://www.pinecone.io/)، یه دیتابیس برداری managed، ذخیره می‌کنه. با Mastra ثبتش کن و سند‌های خودت رو سرچ کن، یا به `Memory` بدیش تا ایجنتت یادآوری معنایی داشته باشه. جزئی از پکیج `@mastra/pinecone`ـه و فیلتر متادیتا، namespace‌ها و سرچ ترکیبی رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash
+npm install @mastra/pinecone@latest
+```
+
+## استفاده
+
+### کانکشن رو تنظیم کن
+
+تو [کنسول Pinecone](https://app.pinecone.io/) یه API key بساز. `PineconeVector` اون رو به‌عنوان آپشن کانستراکتور می‌گیره. این راهنما اون رو از `.env` می‌خونه:
+
+```bash title=".env"
+PINECONE_API_KEY=your-api-key
+```
+
+### ذخیره‌بردار رو ثبت کن
+
+استور رو بساز و زیر `vectors` روی نمونه‌ی `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PineconeVector } from '@mastra/pinecone'
+
+export const mastra = new Mastra({
+  vectors: {
+    pineconeVector: new PineconeVector({
+      id: 'pinecone-vector',
+      apiKey: process.env.PINECONE_API_KEY!,
+    }),
+  },
+})
+```
+
+هرجا نمونه‌ی `Mastra` رو داری، با `mastra.getVector('pineconeVector')` استور رو بگیر.
+
+### بردار ذخیره و کوئری کن
+
+یه ایندکس بساز که بُعدش با مدل embedding تو یکی باشه، بردار‌ها رو با متادیتا upsert کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('pineconeVector')
+
+await store.createIndex({
+  indexName: 'my-index',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my-index',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-index',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+نام ایندکس‌های Pinecone فقط می‌تونن حروف کوچیک، عدد و `-` داشته باشن. `createIndex()` یه ایندکس serverless تو `cloud` و `region` می‌سازه که پیش‌فرضشون `aws` و `us-east-1`ـه. Pinecone ممکنه کمی طول بکشه تا یه ایندکس و بردار‌های جدید قابل کوئری بشن.
+
+### برای یادآوری معنایی استفاده‌ش کن
+
+اگه می‌خوای ایجنت پیام‌های قبلی رو بر اساس معنا یادآوری کنه، استور رو همراه یه embedder به `Memory` بده. `Memory` یه storage adapter هم می‌خواد. اگه آپشن `storage` رو ندی، وقتی ایجنت رو زیر `agents` روی همون نمونه‌ی `Mastra` ثبت کنی، از storage همون نمونه استفاده می‌کنه. اگه اون نمونه `storage` نداره، اونجا چیزی مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن یا `storage` رو مستقیم به `Memory` بده.
+
+```bash
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/pinecone-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { PineconeVector } from '@mastra/pinecone'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new PineconeVector({
+      id: 'pinecone-vector',
+      apiKey: process.env.PINECONE_API_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه بردار upsert می‌کنه، کوئریش می‌کنه و ایندکس رو حذف می‌کنه. از بردار سه‌بعدی استفاده می‌کنه، پس به مدل embedding نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('pineconeVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+
+  // Pinecone creates the index in the background, so retry the first write for up to 2 minutes
+  let id: string | undefined
+  let lastError: unknown
+  for (let attempt = 0; attempt < 60 && !id; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 2000))
+    try {
+      const ids = await store.upsert({
+        indexName,
+        vectors: [[0.1, 0.2, 0.3]],
+        metadata: [{ text: 'hello' }],
+      })
+      id = ids[0]
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!id) throw lastError
+
+  // New vectors become searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (results.length === 0 && lastError) throw lastError
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجه‌ی مطابق چاپ می‌کنه. اگه خطا داد، `PINECONE_API_KEY` رو چک کن و مطمئن شو پلن Pineconeـت اجازه‌ی یه ایندکس دیگه رو می‌ده.
+
+## پارامتر‌های کانستراکتور
+
+کانستراکتور همه‌ی [آپشن‌های پیکربندی Pinecone](https://docs.pinecone.io/reference/typescript-sdk) رو به‌علاوه‌ی فیلد‌های مخصوص Mastra قبول می‌کنه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `id` | `string` | شناسه‌ی یکتای این نمونه‌ی ذخیره‌بردار. | — |
+| `apiKey` | `string` | کلید API پاینکون. | — |
+| `controllerHostUrl` | `string` | **اختیاری.** URL سفارشی هاست controller پاینکون. | — |
+| `additionalHeaders` | `Record<string, string>` | **اختیاری.** هدر‌های HTTP اضافی برای گنجاندن تو درخواست‌ها. | — |
+| `sourceTag` | `string` | **اختیاری.** تگ منبع برای ردیابی درخواست. | — |
+| `cloud` | `'aws' \| 'gcp' \| 'azure'` | **اختیاری.** ارائه‌دهنده‌ی ابری برای ساخت ایندکس جدید. | `aws` |
+| `region` | `string` | **اختیاری.** ریجن برای ساخت ایندکس جدید. | `us-east-1` |
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که ساخته می‌شه. | — |
+| `dimension` | `number` | بُعد بردار؛ باید با مدل embedding تو یکی باشه. | — |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | **اختیاری.** متریک فاصله برای سرچ شباهت. اگه سرچ ترکیبی رو برنامه داری، از `'dotproduct'` استفاده کن. | `cosine` |
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکس Pinecone تو. | — |
+| `vectors` | `number[][]` | آرایه‌ی بردار‌های embedding متراکم (dense). | — |
+| `sparseVectors` | `{ indices: number[], values: number[] }[]` | **اختیاری.** آرایه‌ی بردار‌های sparse برای سرچ ترکیبی. هر بردار باید آرایه‌های indices و values هم‌تعداد داشته باشه. | — |
+| `metadata` | `Record<string, any>[]` | **اختیاری.** متادیتای هر بردار. | — |
+| `ids` | `string[]` | **اختیاری.** شناسه‌های بردار دلخواه؛ اگه ندی، خودکار تولید می‌شن. | — |
+| `namespace` | `string` | **اختیاری.** namespace دلخواه برای ذخیره‌ی بردار‌ها. بردار‌های namespace‌های مختلف از هم ایزوله‌ان. | — |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که کوئری می‌گیری. | — |
+| `queryVector` | `number[]` | بردار کوئری متراکم برای پیدا کردن بردار‌های مشابه. | — |
+| `sparseVector` | `{ indices: number[], values: number[] }` | **اختیاری.** بردار sparse دلخواه برای سرچ ترکیبی. باید آرایه‌های indices و values هم‌تعداد داشته باشه. | — |
+| `topK` | `number` | **اختیاری.** تعداد نتیجه‌هایی که برگردونده می‌شن. | `10` |
+| `filter` | `Record<string, any>` | **اختیاری.** فیلتر‌های متادیتا برای کوئری. | — |
+| `includeVector` | `boolean` | **اختیاری.** بردار تو نتیجه بیاد یا نه. | `false` |
+| `namespace` | `string` | **اختیاری.** namespace دلخواه برای کوئری بردار‌ها. فقط نتیجه‌های همون namespace رو برمی‌گردونه. | — |
+
+### `listIndexes()`
+
+آرایه‌ای از نام ایندکس‌ها به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که توصیف می‌کنی. |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که حذف می‌کنی. |
+
+### `updateVector()`
+
+یه بردار تنها رو با ID یا فیلتر متادیتا به‌روز کن. یا `id` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار داخلشه. |
+| `id` | `string` | **اختیاری.** ID برداری که به‌روز می‌کنی (متقابلاً انحصاری با filter). |
+| `filter` | `Record<string, any>` | **اختیاری.** فیلتر متادیتا برای شناسایی بردار(های) به‌روزرسانی‌شونده (متقابلاً انحصاری با id). |
+| `namespace` | `string` | **اختیاری.** namespace دلخواه برای عملیات update. |
+| `update` | `object` | پارامتر‌های به‌روزرسانی. |
+| `update.vector` | `number[]` | **اختیاری.** مقادیر جدید بردار. |
+| `update.metadata` | `Record<string, any>` | **اختیاری.** متادیتای جدید. |
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار داخلشه. |
+| `id` | `string` | ID برداری که حذف می‌کنی. |
+
+### `deleteVectors()`
+
+چند بردار رو با ID‌ها یا فیلتر متادیتا حذف کن. یا `ids` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار‌های حذف‌شونده داخلشن. |
+| `ids` | `string[]` | **اختیاری.** آرایه‌ی ID بردار‌هایی که حذف می‌شن (متقابلاً انحصاری با filter). |
+| `filter` | `Record<string, any>` | **اختیاری.** فیلتر متادیتا برای شناسایی بردار‌های حذف‌شونده (متقابلاً انحصاری با ids). |
+| `namespace` | `string` | **اختیاری.** namespace دلخواه برای عملیات حذف. |
+
+## تایپ‌های پاسخ
+
+نتایج کوئری در این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## مدیریت خطا
+
+استور نمونه‌های `MastraError` از `@mastra/core/error` پرت می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_PINECONE_QUERY_FAILED'
+    console.log(error.domain) // 'STORAGE'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## سرچ ترکیبی
+
+Pinecone از سرچ ترکیبی با ترکیب بردار‌های dense و sparse پشتیبانی می‌کنه. برای استفاده از سرچ ترکیبی:
+
+1. ایندکس رو با `metric: 'dotproduct'` بساز.
+2. موقع upsert، بردار‌های sparse رو با پارامتر `sparseVectors` بده.
+3. موقع کوئری، بردار sparse رو با پارامتر `sparseVector` بده.
+
+## مطالب مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

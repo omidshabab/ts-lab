@@ -1,0 +1,206 @@
+---
+title: اسکورر دقت کانتکست — Context precision scorer
+description: تابع createContextPrecisionScorer() اسکورری می‌سازه که ارزیابی می‌کند تکه‌های کانتکست بازیابی‌شده برای ساختن خروجی موردانتظار چقدر مرتبط و خوب‌جاشده‌ان.
+---
+
+تابع `createContextPrecisionScorer()` اسکورری می‌سازه که ارزیابی می‌کنه تکه‌های کانتکست بازیابی‌شده برای ساختن خروجی موردانتظار چقدر مرتبط و خوب‌جاشده‌ان. از **Mean Average Precision (MAP)** استفاده می‌کنه تا سیستم‌هایی رو تشویق کنه که کانتکست مرتبط رو زودتر توی دنباله می‌ذارن.
+
+به‌خصوص توی این حالت‌ها به کارت میاد:
+
+## ارزیابی سیستم RAG
+
+برای ارزیابی کانتکست بازیابی‌شده توی پایپ‌لاین‌های RAG ایده‌آله، وقتی:
+
+- ترتیب کانتکست برای عملکرد مدل مهمه
+- باید کیفیت بازیابی رو فراتر از مرتبط‌بودن پایه اندازه بگیری
+- کانتکست مرتبط زودتر از کانتکست مرتبط دیرتر باارزش‌تره
+
+## بهینه‌سازی پنجره‌ی کانتکست
+
+وقتی برای این‌ها انتخاب کانتکست رو بهینه می‌کنی ازش استفاده کن:
+
+- پنجره‌های کانتکست محدود
+- محدودیت بودجه‌ی توکن
+- تسک‌های استدلال چندمرحله‌ای
+
+## پارامتر‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | مدل زبانی برای ارزیابی مرتبط‌بودن کانتکست |
+| `options` | `ContextPrecisionMetricOptions` | بله | کانفیگ اسکورر |
+| `options.context` | `string[]` | نه | آرایه‌ی تکه‌های کانتکست برای ارزیابی مرتبط‌بودن |
+| `options.contextExtractor` | `(input, output) => string[]` | نه | تابعی که کانتکست رو از ورودی و خروجی اجرا به‌صورت پویا درمیاره |
+| `options.scale` | `number` | نه | ضریب مثبت که در امتیاز نهایی ضرب می‌شه (پیش‌فرض: `1`). امتیاز از ۰ تا `scale`ـه |
+
+باید یا `context` بدی یا `contextExtractor`. `contextExtractor` فقط وقتی صدا زده می‌شه که ورودی و خروجی اجرا فرم ایجنتی داشته باشن: ورودی آرایه‌های `inputMessages`، `rememberedMessages` و `systemMessages` به‌علاوه‌ی یه آبجکت `taggedSystemMessages` داره، و خروجی آرایه‌ای از پیام‌هاست. برای هر فرم دیگه‌ای از ورودی و خروجی، اسکورر از `context` استفاده می‌کنه. وقتی هیچ‌کدوم داده نشن، اسکورر پرتاب می‌کنه.
+
+اگه `context` بدی، آرایه باید خالی نباشه. سازنده برق `Context array cannot be empty if provided` رو پرتاب می‌کنه حتی وقتی `contextExtractor` هم کانفیگ شده باشه. وقتی فقط `contextExtractor` کانفیگ شده و اجرا فرم ایجنتی نداره، کانتکستی برای امتیازدهی وجود نداره و ارزیابی با `No context available for evaluation` پرتاب می‌کنه.
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `score` | `number` | امتیاز Mean Average Precision بین ۰ و `scale` (پیش‌فرض ۰ تا ۱). با فرض scale‌ی مثبت |
+| `reason` | `string` | توضیح خوانا برای انسان از ارزیابی دقت کانتکست |
+
+## جزئیات امتیازدهی
+
+### Mean Average Precision (MAP)
+
+Context Precision از **Mean Average Precision** استفاده می‌کنه تا هم مرتبط‌بودن و هم جا رو ارزیابی کنه:
+
+1. **ارزیابی کانتکست**: هر تکه‌ی کانتکست برای ساختن خروجی موردانتظار به‌عنوان مرتبط یا نامرتبط دسته‌بندی می‌شه.
+2. **محاسبه‌ی دقت**: برای هر کانتکست مرتبط در موقعیت `i`، دقت = `relevant_items_so_far / (i + 1)`.
+3. **Average Precision**: همه‌ی مقدار‌های دقت رو جمع کن و بر تعداد کل آیتم‌های مرتبط تقسیم کن.
+4. **امتیاز نهایی**: در ضریب scale ضرب کن و تا ۲ رقم اعشار گرد کن.
+
+### فرمول امتیازدهی
+
+```text
+MAP = (Σ Precision@k) / R
+
+Where:
+- Precision@k = (relevant items in positions 1...k) / k
+- R = total number of relevant items
+- Only calculated at positions where relevant items appear
+```
+
+### تفسیر امتیاز
+
+- **۰٫۹ تا ۱٫۰**: دقت بالا — همه‌ی کانتکست مرتبط زود توی دنباله‌ست.
+- **۰٫۷ تا ۰٫۸**: دقت خوب — بیشتر کانتکست مرتبط خوب‌جا گرفته.
+- **۰٫۴ تا ۰٫۶**: دقت متوسط — کانتکست مرتبط با نامرتبط قاطی شده.
+- **۰٫۱ تا ۰٫۳**: دقت ضعیف — کانتکست مرتبط کم یا بدجا.
+- **۰٫۰**: هیچ کانتکست مرتبطی پیدا نشده.
+
+### تحلیل دلیل
+
+فیلد `reason` این‌ها رو توضیح می‌ده:
+
+- کدوم تکه‌های کانتکست مرتبط یا نامرتبط دونسته شدن
+- جا‌ها چطور روی محاسبه‌ی MAP اثر گذاشتن
+- معیار‌های مشخص مرتبط‌بودن استفاده‌شده توی ارزیابی
+
+### بینش‌های بهینه‌سازی
+
+از نتیجه‌ها استفاده کن تا:
+
+- **بازیابی رو بهتر کنی**: قبل از رتبه‌بندی کانتکست نامرتبط رو فیلتر کن.
+- **رتبه‌بندی رو بهینه کنی**: مطمئن شو کانتکست مرتبط زود بالا میاد.
+- **سایز چانک رو تیون کنی**: بین جزئیات کانتکست و دقت مرتبط‌بودن تعادل برقرار کن.
+- **embedding‌ها رو ارزیابی کنی**: مدل‌های embedding متفاوت رو برای بازیابی بهتر تست کن.
+
+### مثال محاسبه
+
+context: `[relevant, irrelevant, relevant, irrelevant]`
+
+- موقعیت ۰: مرتبط → Precision = 1/1 = 1.0
+- موقعیت ۱: رد می‌شه (نامرتبط)
+- موقعیت ۲: مرتبط → Precision = 2/3 = 0.67
+- موقعیت ۳: رد می‌شه (نامرتبط)
+
+MAP = (1.0 + 0.67) / 2 = 0.835 ≈ **0.83**
+
+## کانفیگ اسکورر
+
+### استخراج پویای کانتکست
+
+```typescript
+const scorer = createContextPrecisionScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    contextExtractor: (input, output) => {
+      // Extract context dynamically based on the query
+      const query = input?.inputMessages?.[0]?.content || ''
+
+      // Example: Retrieve from a vector database
+      const searchResults = vectorDB.search(query, { limit: 10 })
+      return searchResults.map(result => result.content)
+    },
+    scale: 1,
+  },
+})
+```
+
+### ارزیابی کانتکست بزرگ
+
+```typescript
+const scorer = createContextPrecisionScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: [
+      // Simulate retrieved documents from vector database
+      'Document 1: Highly relevant content...',
+      'Document 2: Somewhat related content...',
+      'Document 3: Tangentially related...',
+      'Document 4: Not relevant...',
+      'Document 5: Highly relevant content...',
+      // ... up to dozens of context pieces
+    ],
+  },
+})
+```
+
+## مثال
+
+دقت بازیابی کانتکست سیستم RAG رو برای کوئری‌های مختلف ارزیابی کن:
+
+```typescript title="src/example-context-precision.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createContextPrecisionScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agent'
+
+const scorer = createContextPrecisionScorer({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    contextExtractor: (input, output) => {
+      // Extract context from agent's retrieved documents
+      return output.metadata?.retrievedContext || []
+    },
+  },
+})
+
+const result = await runEvals({
+  data: [
+    {
+      input: 'How does photosynthesis work in plants?',
+    },
+    {
+      input: 'What are the mental and physical benefits of exercise?',
+    },
+  ],
+  scorers: [scorer],
+  target: myAgent,
+  onItemComplete: ({ scorerResults }) => {
+    console.log({
+      score: scorerResults[scorer.id].score,
+      reason: scorerResults[scorer.id].reason,
+    })
+  },
+})
+
+console.log(result.scores)
+```
+
+برای جزئیات بیشتر `runEvals`، [مرجع runEvals](/mastra/reference/evals/run-evals) رو ببین.
+
+برای اضافه‌کردن این اسکورر به یه ایجنت، راهنمای [مروری بر اسکورر‌ها](/mastra/evals#adding-scorers-to-agents) رو ببین.
+
+## مقایسه با ارتباط کانتکست
+
+اسکورر مناسب نیازت رو انتخاب کن:
+
+| کاربرد | ارتباط کانتکست | دقت کانتکست |
+| --- | --- | --- |
+| **ارزیابی RAG** | وقتی استفاده مهمه | وقتی رتبه‌بندی مهمه |
+| **کیفیت کانتکست** | سطح‌های ظریف | مرتبط‌بودن دودویی |
+| **تشخیص جای خالی** | ✓ خلأ‌ها رو پیدا می‌کنه | ✗ ارزیابی نمی‌شه |
+| **ردیابی استفاده** | ✓ استفاده رو ردیابی می‌کنه | ✗ در نظر گرفته نمی‌شه |
+| **حساسیت به موقعیت** | ✗ نسبت به موقعیت خنثیه | ✓ جای زودتر رو تشویق می‌کنه |
+
+## موارد مرتبط
+
+- [اسکورر مرتبط‌بودن پاسخ](/mastra/reference/evals/answer-relevancy): ارزیابی می‌کند جواب‌ها به پرسش جواب می‌دن یا نه.
+- [اسکورر وفاداری](/mastra/reference/evals/faithfulness): اندازه می‌گیره جواب چقدر توی کانتکست groundedـه.
+- [اسکورر‌های سفارشی](/mastra/evals/custom-scorers): ساختن معیار‌های ارزیابی خودت.

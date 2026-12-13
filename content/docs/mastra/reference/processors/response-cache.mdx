@@ -1,0 +1,115 @@
+---
+title: کش پاسخ — ResponseCache
+description: پاسخ‌های LLM رو روی مرز درخواست/پاسخ داخل حلقه‌ی ایجنتی کش کن تا فراخوانی‌های تکراری از کش برگردن.
+---
+
+> **هشدار:** ممکنه تا وقتی API پایدار بشه، بدون version bump اساسی تغییرات breaking اتفاق بیفته.
+
+`ResponseCache` یه پردازشگر ورودی‌ـه که پاسخ‌های LLM رو روی مرز درخواست/پاسخ داخل حلقه‌ی ایجنتی کش می‌کنه. برای جست‌وجوی کش به `processLLMRequest` هوک می‌شه و روی hit مسیر رو کوتاه می‌کنه. برای نوشتن پاسخ کامل از `processLLMResponse` استفاده می‌کنه.
+
+کلید کش از `LanguageModelV2Prompt` نهایی‌شده‌ای ساخته می‌شه که Mastra قراره به مدل بفرسته — یعنی *بعد* از اینکه حافظه لود شده و پردازشگر‌های ورودی قبلی پرامپت رو تغییر دادن — پس دو کاربر با کانتکست حافظه‌ی متفاوت، کلید‌های کش متفاوت می‌گیرن. هر استپ توی حلقه‌ی ابزار ایجنتی جداگانه کش می‌شه.
+
+هیچ آپشن سطح ایجنت برای کش پاسخ وجود نداره. `ResponseCache` رو صریح روی `inputProcessors` ثبت کن. overrideهای هر فراخوانی از طریق `RequestContext` با [`ResponseCache.context()`](#static-helpers) و [`ResponseCache.applyContext()`](#static-helpers) میان.
+
+## مثال استفاده
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { InMemoryServerCache } from '@mastra/core/cache'
+import { ResponseCache } from '@mastra/core/processors'
+
+const cache = new InMemoryServerCache()
+
+const agent = new Agent({
+  id: 'search-agent',
+  name: 'Search Agent',
+  instructions: 'You answer questions concisely.',
+  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  inputProcessors: [new ResponseCache({ cache, ttl: 600 })],
+})
+
+// First call hits the LLM and writes to the cache.
+await agent.generate('What is the capital of France?')
+
+// Second identical call replays the cached response.
+await agent.generate('What is the capital of France?')
+
+// Force a fresh call but still update the cache.
+await agent.generate('What is the capital of France?', {
+  requestContext: ResponseCache.context({ bust: true }),
+})
+```
+
+برای نمای مفهومی، قانون‌های اسکوپ و الگو‌های استقرار پیشنهادی ببین [کش پاسخ](/mastra/agents/processors#response-caching).
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `cache` | `MastraServerCache` | — | بک‌اند کش. اجباریه. هر پیاده‌سازی `MastraServerCache` رو پاس بده: `InMemoryServerCache` برای توسعه‌ی محلی، `RedisServerCache` از `@mastra/redis` برای پروداکشن، یا ساب‌کلاس خودت برای بک‌اند سفارشی. |
+| `ttl` | `number` | `300` | زمان حیات (ثانیه) ورودی‌هایی که این پردازشگر می‌نویسه. پیش‌فرض ۳۰۰ ثانیه (۵ دقیقه)ـه، مطابق پیاده‌سازی مرجع OpenRouter. |
+| `scope` | `string \| null` | — | اسکوپ تننتی که به کلید کش اضافه می‌شه. `null` یعنی از اسکوپینگ بیا بیرون. اگه ندی، پردازشگر از `resourceId` حل‌شده از کانتکست درخواست (`MASTRA_RESOURCE_ID_KEY`) برای جداسازی خودکار هر کاربر استفاده می‌کنه. |
+| `key` | `string \| (inputs: ResponseCacheKeyInputs) => string \| Promise<string>` | — | کلید کش خودکار رو override کن. رشته پاس بده تا کلید ثابت بشه، یا فانکشنتی که `{ agentId, scope, model, prompt, stepNumber }` می‌گیره و کلید برمی‌گردونه. اگه فانکشن خطا بده، پردازشگر به هش قطعی برمی‌گرده تا فراخوانی باز هم از کش سود ببره. |
+| `bust` | `boolean` | `false` | روی هر فراخوانی کش رو miss اجباری کن: خوندن رو رد کن ولی موقع تکمیل باز هم بنویس. برای مسیر‌های رفرش صریح به کارت میاد. |
+| `agentId` | `string` | `'mastra-response-cache'` | شناسه‌ی منطقی که توی نیم‌اسپیس کلید کش استفاده می‌شه. اگه می‌خوای ورودی‌های کش برای هر ایجنت اسکوپ بشن، بذارش روی شناسه‌ی ایجنت مالک. |
+
+## helperهای استاتیک
+
+`ResponseCache` دو helper استاتیک برای ست‌کردن overrideهای هر فراخوانی روی `RequestContext` نشون می‌ده. این helperها کلید کانتکست زیرین رو یه جزئیات پیاده‌سازی خصوصی نگه می‌دارن: ترجیحشون بده به خوندن/نوشتن کلید خام.
+
+### `ResponseCache.context(options)`
+
+یه `RequestContext` تازه بساز که با overrideهای کش پاسخ هر فراخوانی پر شده باشه.
+
+```typescript
+await agent.stream('hello', {
+  requestContext: ResponseCache.context({ key: 'custom', bust: true }),
+})
+```
+
+### `ResponseCache.applyContext(requestContext, options)`
+
+overrideهای کش پاسخ هر فراخوانی رو توی یه `RequestContext` موجود merge کن. همون کانتکست رو برای chaining برمی‌گردونه.
+
+```typescript
+const ctx = new RequestContext()
+ctx.set('caller-meta', { userId: 'u-123' })
+ResponseCache.applyContext(ctx, { bust: true })
+await agent.stream('hello', { requestContext: ctx })
+```
+
+## ResponseCacheContextOptions
+
+شکلی که به `ResponseCache.context()` / `ResponseCache.applyContext()` پاس داده می‌شه.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `key` | `string \| (inputs: ResponseCacheKeyInputs) => string \| Promise<string>` | کلید کش خودکار رو فقط برای این درخواست override می‌کنه. اختیاریه. |
+| `scope` | `string \| null` | اسکوپ تننت رو فقط برای این درخواست override می‌کنه. `null` یعنی از اسکوپینگ بیا بیرون. اختیاریه. |
+| `bust` | `boolean` | خوندن کش رو رد کن ولی موقع تکمیل باز هم بنویس. اختیاریه. |
+
+`cache`، `ttl` و `agentId` عمداً برای هر فراخوانی قابل override نیستن: نگرانی‌های سطح نمونه‌ان که نباید برای هر درخواست فرق کنن.
+
+## ResponseCacheKeyInputs
+
+آرگومانی که به فانکشن `key` پاس داده می‌شه (سازنده یا هر فراخوانی). همه‌ی فیلد‌ها به‌صورت پیش‌فرض توی هش قطعی شرکت می‌کنن.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `agentId` | `string` | شناسه‌ی منطقی پردازشگر که برای نیم‌اسپیس کلید کش استفاده می‌شه. اجباریه. |
+| `scope` | `string \| null \| undefined` | اسکوپ حل‌شده برای این درخواست، یا وقتی اسکوپینگ خاموشه `null`. اختیاریه. |
+| `model` | `{ provider?: string; modelId?: string; specVersion?: string }` | هویت پروایدر/مدل. مدل‌های مختلف پاسخ‌های مختلف می‌دن. اجباریه. |
+| `prompt` | `LanguageModelV2Prompt` | دقیقاً همون پرامپتی که پروایدر دریافت می‌کنه، بعد از لود حافظه و بعد از هر پردازشگر ورودی تغییردهنده‌ی پرامپت. اجباریه. |
+| `stepNumber` | `number` | شماره‌ی استپ صفرایندکس‌شده داخل حلقه‌ی ایجنتی. برای استپ‌های ابزار بزرگ‌تر از صفره. اجباریه. |
+
+## خروجی‌های کمکی
+
+- `buildResponseCacheKey(inputs)`: هش قطعی پیش‌فرض. re-exportش کن تا فیلد‌های منفرد رو override کنی و بقیه‌ی شکل استاندارد کلید رو نگه داری.
+- `DEFAULT_RESPONSE_CACHE_TTL_SECONDS`: مقدار پیش‌فرض `ttl` (`300`).
+- `RESPONSE_CACHE_CONTEXT_KEY`: کلیدی از `RequestContext` که helperهای استاتیک روش می‌نویسن. برای کیس‌های پیشرفته نشون داده شده (مثلاً پاک‌کردن override وسط پایپ‌لاین). helperها رو ترجیح بده.
+
+## مرتبط‌ها
+
+- [کش پاسخ](/mastra/agents/processors#response-caching)
+- [پردازشگر‌ها](/mastra/agents/processors)
+- [اینترفیس پردازشگر](/mastra/reference/processors/processor-interface)

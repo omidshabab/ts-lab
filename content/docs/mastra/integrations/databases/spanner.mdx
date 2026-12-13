@@ -1,0 +1,244 @@
+---
+title: گوگل کلود اسپنر — Google Cloud Spanner
+description: دیتای Mastra رو توی Google Cloud Spanner با سازگاری قوی، اسکیمای GoogleSQL و پشتیبانی از امولاتور ذخیره کن.
+---
+
+پیاده‌سازی استوریج Google Cloud Spanner یه بک‌اند ذخیره‌سازی سازگار قوی (strongly consistent) و با ظرفیت افقی بالا برای Mastra می‌ده. این آداپتور روی گویش GoogleSQL کلود اسپنر کار می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/spanner@latest
+```
+
+## استفاده
+
+آیدی‌های پروژه، اینستنس و دیتابیس رو به `.env` اضافه کن:
+
+```bash title=".env"
+SPANNER_PROJECT_ID=my-gcp-project
+SPANNER_INSTANCE_ID=my-instance
+SPANNER_DATABASE_ID=mastra
+```
+
+کلاینت `@google-cloud/spanner` با [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) احراز هویت می‌کنه؛ مثلاً لوکالی با `gcloud auth application-default login` یا توی پروداکشن با یه سرویس‌اکانت. اگه می‌خوای کریدنشیال‌ها رو مستقیم بدی، از `spannerOptions` استفاده کن.
+
+`SpannerStore` فقط آپشن‌هایی رو می‌خونه که خودت بهش می‌دی. این‌طوری به‌عنوان `storage` روی اینستنس Mastra رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { SpannerStore } from '@mastra/spanner'
+
+export const mastra = new Mastra({
+  storage: new SpannerStore({
+    id: 'spanner-storage',
+    projectId: process.env.SPANNER_PROJECT_ID!,
+    instanceId: process.env.SPANNER_INSTANCE_ID!,
+    databaseId: process.env.SPANNER_DATABASE_ID!,
+  }),
+})
+```
+
+اینستنس و دیتابیس باید از قبل وجود داشته باشن. آداپتور جدول‌های لازم رو توی اولین استفاده می‌سازه؛ یعنی کریدنشیال‌هایی که به کلاینت اسپنر می‌دی باید اجازهٔ اجرای تغییرات اسکیما رو داشته باشن (یا `storage.init()` رو یک بار با کریدنشیال ارتقایافته توی یه مرحلهٔ دیپلوی اجرا کن).
+
+## چک کردن ستاپ
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور رجیسترشده ذخیره کنه، دوباره بخونه و پاک کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه خطا داد، هر سه تا آیدی `SPANNER_*`، وجود اینستنس و دیتابیس، و اجازهٔ کریدنشیال‌هات برای تغییرات اسکیما رو چک کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح | اجباری؟ | پیش‌فرض |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتای این اینستنس استوریج | بله | — |
+| `projectId` | `string` | آیدی پروژهٔ Google Cloud. مگر اینکه `database` رو بدی، اجباریه | — | — |
+| `instanceId` | `string` | آیدی اینستنس Cloud Spanner. مگر اینکه `database` رو بدی، اجباریه | — | — |
+| `databaseId` | `string` | آیدی دیتابیس Cloud Spanner. مگر اینکه `database` رو بدی، اجباریه | — | — |
+| `database` | `@google-cloud/spanner Database` | هندل از پیش پیکربندی‌شدهٔ دیتابیس اسپنر. وقتی کلاینت اسپنر رو جای دیگه مدیریت می‌کنی از این استفاده کن (مثلاً برای اشتراک auth یا آپشن‌های کانکشن بین سرویس‌ها) | — | — |
+| `spannerOptions` | `object` | آپشن‌هایی که به سازندهٔ کلاینت `@google-cloud/spanner` پاس داده می‌شن. برای ست کردن کریدنشیال، اندپوینت سفارشی، یا پوینت کردن به امولاتور لوکال | — | — |
+| `disableInit` | `boolean` | اگه `true` باشه، ساخت خودکار جدول‌ها توی اولین استفاده رد می‌شه. باید `storage.init()` رو صریحاً توی یه مرحلهٔ دیپلوی جدا صدا بزنی | — | `false` |
+| `skipDefaultIndexes` | `boolean` | اگه `true` باشه، ساخت ایندکس‌های پیش‌فرض هنگام مقداردهی اولیه رد می‌شه | — | `false` |
+| `indexes` | `CreateIndexOptions[]` | ایندکس‌های ثانویهٔ سفارشی برای ساخت. هر ایندکس باید جدول خودش رو مشخص کنه. ایندکس‌ها بر اساس اسم جدول به دامنهٔ مناسب روت می‌شن | — | — |
+| `initMode` | `'sync' \| 'validate'` | رفتار مقداردهی اولیهٔ اسکیما رو کنترل می‌کنه. `'sync'` جدول‌ها، ستون‌ها و ایندکس‌های گم‌شده رو هنگام `init()` می‌سازه (رفتار تاریخی). `'validate'` هیچ DDL‌ی اجرا نمی‌کنه و فقط چک می‌کنه همهٔ جدول‌ها، ستون‌ها و ایندکس‌های پیش‌فرض/سفارشی مورد انتظار از قبل وجود دارن و اگه چیزی گم شده باشه یه خطای تایپ‌شدهٔ کاربری پرتاب می‌کنه. وقتی یه پروسهٔ بیرونی (Terraform، Liquibase، پایپ‌لاین ریلیز و…) صاحب اسکییماست و Mastra فقط باید تأییدش کنه به کار می‌آد | — | `'sync'` |
+
+## مثال‌های سازنده
+
+`SpannerStore` رو می‌تونی چند جور بسازی:
+
+```typescript
+import { Spanner } from '@google-cloud/spanner'
+import { SpannerStore } from '@mastra/spanner'
+
+// Using projectId / instanceId / databaseId
+const store1 = new SpannerStore({
+  id: 'spanner-storage-1',
+  projectId: 'my-gcp-project',
+  instanceId: 'my-instance',
+  databaseId: 'mastra',
+})
+
+// Reusing an existing Spanner Database handle
+const spanner = new Spanner({ projectId: 'my-gcp-project' })
+const database = spanner.instance('my-instance').database('mastra')
+
+const store2 = new SpannerStore({
+  id: 'spanner-storage-2',
+  database,
+})
+
+// Using the local Spanner emulator (set the SPANNER_EMULATOR_HOST env var)
+process.env.SPANNER_EMULATOR_HOST = 'localhost:9010'
+const store3 = new SpannerStore({
+  id: 'spanner-storage-emulator',
+  projectId: 'test-project',
+  instanceId: 'test-instance',
+  databaseId: 'test-db',
+  spannerOptions: { servicePath: 'localhost', port: 9010, sslCreds: undefined },
+})
+```
+
+## نکته‌های تکمیلی
+
+### مدیریت اسکیما
+
+آداپتور استوریج جدول‌های زیر رو می‌سازه؛ همه با گویش GoogleSQL:
+
+- `mastra_workflow_snapshot`: وضعیت و دیتای اجرای ورک‌فلو
+- `mastra_threads`: ترد‌های مکالمه
+- `mastra_messages`: پیام‌های تکی
+- `mastra_resources`: حافظهٔ کاری ریسورس‌ها
+- `mastra_scorers`: اسکور‌های ارزیابی
+- `mastra_background_tasks`: وضعیت اجرای تول‌های پس‌زمینه
+- `mastra_agents`: رکورد‌های سبک ایجنت (آیدی، وضعیت، نسخهٔ فعال)
+- `mastra_agent_versions`: اسنپ‌شات‌های نسخه‌دار کانفیگ ایجنت
+- `mastra_mcp_clients` / `mastra_mcp_client_versions`: کانفیگ‌های کلاینت MCP و تاریخچهٔ نسخه‌هاشون
+- `mastra_mcp_servers` / `mastra_mcp_server_versions`: کانفیگ‌های سرور MCP و تاریخچهٔ نسخه‌هاشون
+- `mastra_skills` / `mastra_skill_versions`: رکورد‌های اسکیل و اسنپ‌شات‌های نسخه‌دارشون (دستورالعمل‌ها، رفرنس‌ها، اسکریپت‌ها، اسِت‌ها، درخت محتوا)
+- `mastra_skill_blobs`: استور بلاب آدرس‌پذیر بر اساس هش SHA-256، برای محتوای نسخه‌های اسکیل
+- `mastra_prompt_blocks` / `mastra_prompt_block_versions`: رکورد‌های بلاک پرامپت و اسنپ‌شات‌های نسخه‌دار محتواشون (تمپلیت، قوانین، اسکیمای کانتکست درخواست)
+- `mastra_scorer_definitions` / `mastra_scorer_definition_versions`: رکورد‌های تعریف اسکورر و اسنپ‌شات‌های نسخه‌دار کانفیگشون (دستورالعمل داور، مدل، رنج اسکور، کانفیگ پیش‌تنظیم، سمپلینگ پیش‌فرض)
+- `mastra_schedules` / `mastra_schedule_triggers`: زمان‌بندی‌های ورک‌فلو بر اساس کرون و تاریخچهٔ تریگرهاشون، مصرف‌شده توسط `WorkflowScheduler` داخلی Mastra
+- `mastra_workspaces` / `mastra_workspace_versions`: رکورد‌های ورک‌اسپیس و اسنپ‌شات‌های نسخه‌دار کانفیگشون (فایل‌سیستم، سندباکس، مانت‌ها، سرچ، اسکیل‌ها، تول‌ها)
+- `mastra_datasets` / `mastra_dataset_items` / `mastra_dataset_versions`: دیتاست‌های ارزیابی، آیتم‌های نسخه‌دار SCD-2 و اسنپ‌شات‌های نسخه
+- `mastra_experiments` / `mastra_experiment_results`: اجرا‌های اکسپریمنت و نتیجه‌های هر آیتمشون
+- `mastra_favorites`: فیوریت‌های هر کاربر برای ایجنت‌ها و اسکیل‌ها، با `favoriteCount` دنرمالیزه‌شده روی رکورد والد
+- `mastra_channel_installations` / `mastra_channel_config`: نصب‌های کانال چندپلتفرمی و کانفیگ هر پلتفرم
+- `mastra_ai_spans`: اسپن‌های تریسینگ AI برای آبزروِبلیتی (رکورد‌های هر تریس و هر اسپن، برای UI تریس‌های استودیو)
+
+جدول‌ها با `STRING(MAX)` برای متن و پی‌لود‌های JSON، و `INT64`، `FLOAT64`، `BOOL` و `TIMESTAMP` ساخته می‌شن.
+
+این جدول‌ها ستون‌های جنریت‌شدهٔ `STORED` مخصوص اسپنر دارن که آداپتور از پی‌لود‌های JSON پرشون می‌کنه تا فیلتر‌های پرکاربرد به‌جای اسکن `JSON_VALUE` از یه ایندکس ثانویهٔ معمولی استفاده کنن:
+
+- `mastra_workflow_snapshot.snapshotStatus`: مقدار `$.status` رو از `snapshot` استخراج می‌کنه. پشتوانهٔ `listWorkflowRuns({ status })` هست.
+- `mastra_schedules.target_workflow_id`: مقدار `$.workflowId` رو از `target` استخراج می‌کنه. پشتوانهٔ `listSchedules({ workflowId })` هست.
+
+هر دو هنگام `init()` با `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` اضافه می‌شن و زیر `initMode: 'validate'` رد می‌شن (اون‌جا اسکیما بیرونی مالکشه). وقتی ستون نباشه، آداپتور هنگام اجرا به فیلتر `JSON_VALUE` برمی‌گرده.
+
+آداپتور اسکیما نمی‌سازه و استفاده هم نمی‌کنه. برای ایزولیشن از یه دیتابیس اختصاصی استفاده کن.
+
+### مقداردهی اولیه
+
+وقتی استوریج رو به کلاس `Mastra` می‌دی، `init()` به‌صورت خودکار قبل از هر عملیات استوریج صدا زده می‌شه:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { SpannerStore } from '@mastra/spanner'
+
+const storage = new SpannerStore({
+  id: 'spanner-storage',
+  projectId: process.env.SPANNER_PROJECT_ID!,
+  instanceId: process.env.SPANNER_INSTANCE_ID!,
+  databaseId: process.env.SPANNER_DATABASE_ID!,
+})
+
+const mastra = new Mastra({
+  storage, // init() is called automatically
+})
+```
+
+اگه استوریج رو مستقیم استفاده می‌کنی، قبل از اولین عملیات یک بار `init()` رو صدا بزن. اسپنر تغییرات اسکیمای هم‌زمان رو اجازه نمی‌ده، پس `SpannerStore.init()` ستاپ هر دامنه رو پشت سر هم اجرا می‌کنه.
+
+```typescript
+const storage = new SpannerStore({
+  id: 'spanner-storage',
+  projectId: process.env.SPANNER_PROJECT_ID!,
+  instanceId: process.env.SPANNER_INSTANCE_ID!,
+  databaseId: process.env.SPANNER_DATABASE_ID!,
+})
+
+await storage.init()
+const memory = await storage.getStore('memory')
+const thread = await memory?.getThreadById({ threadId: '...' })
+```
+
+> **هشدار:** اگه `init()` صدا زده نشه و `disableInit` روی `true` باشه، جدول‌های لازم وجود ندارن و عملیات‌های استوریج فیل می‌شن.
+
+### نکته‌های GoogleSQL
+
+یه سری رفتار‌ها با بقیهٔ آداپتور‌های رابطه‌ای فرق داره:
+
+- آپسرت‌ها با `INSERT OR UPDATE` انجام می‌شن. اسپنر برای آپسرت‌ها بند `RETURNING` نداره، پس کسی که وضعیت بعد از نوشتن رو لازم داره باید دوباره بخونه.
+- `TRUNCATE` وجود نداره. `dangerouslyClearAll()` دستور `DELETE WHERE TRUE` رو اجرا می‌کنه.
+- آیدی‌هاینت‌ها با بک‌تیک کوئوت می‌شن.
+- DDL از طریق `database.updateSchema(...)` اعمال می‌شه که اسینک‌رونه (عملیات زمان‌بر).
+- `NULLS FIRST/LAST` پشتیبانی نمی‌شه. مرتب‌سازی همراه با مدیریت نال از طریق یه کلید مرتب‌سازی `IS NULL` شبیه‌سازی می‌شه.
+- احتوای JSON به‌صورت بومی پشتیبانی نمی‌شه. فیلتر‌های `metadata` و `scope` توی `listTraces` به چک‌های برابری پرکلیدِ `JSON_VALUE(...) = @v` کامپایل می‌شن و فیلتر‌های `tags` به `EXISTS` روی `JSON_QUERY_ARRAY(...)`. این با اپراتور احتوای `@>` پستگرس فرق داره (که تونست ساختار تو‌در‌تو رو توی یه اسکن ایندکس مچ کنه): بیشتر جستجو‌های تک‌شاتی همچنان کار می‌کنن ولی مچ‌های ساختاری تو‌در‌تو بیان‌شدنی نیستن.
+
+### دسترسی مستقیم به دیتابیس
+
+`SpannerStore` آبجکت‌های زیرین کلاینت اسپنر رو اکسپوز می‌کنه:
+
+```typescript
+store.database // @google-cloud/spanner Database
+store.instance // @google-cloud/spanner Instance (when created internally)
+store.spanner // @google-cloud/spanner Spanner client (when created internally)
+```
+
+این‌ها برای سناریو‌های پیشرفته‌ای مثل ترنزکشن‌های سفارشی یا اینترواسپکشن اسکیما در نظر گرفته شدن. وقتی دیتابیس رو مستقیم استفاده می‌کنی، ولیدیشن و منطق تبدیل JSON آداپتور رو دور می‌زنی.
+
+### توسعهٔ لوکال با امولاتور
+
+امولاتور Cloud Spanner رو لوکالی با داکر اجرا کن:
+
+```bash
+docker run -p 9010:9010 -p 9020:9020 gcr.io/cloud-spanner-emulator/emulator
+```
+
+`SPANNER_EMULATOR_HOST=localhost:9010` رو ست کن و قبل از اجرای اپت اینستنس و دیتابیس رو بساز:
+
+```bash
+gcloud spanner instances create test-instance --config=emulator-config --nodes=1
+gcloud spanner databases create test-db --instance=test-instance
+```
+
+بعد با همون متغیر محیطی ست‌شده توی پروسهٔ Node.js وصل شو. کلاینت `@google-cloud/spanner` امولاتور رو خودش تشخیص می‌ده.

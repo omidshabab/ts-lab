@@ -1,0 +1,286 @@
+---
+title: ریلی‌وی — Railway
+description: دستور‌های ورک‌اسپیس Mastra رو توی سندباکس‌های ابری Railway با شبکه‌ی خصوصی، ایمیج سفارشی، استریم، چک‌پوینت و اتصال دوباره اجرا کن.
+---
+
+دستور‌ها رو توی سندباکس‌های موقت و ایزوله‌ی [Railway](https://docs.railway.com/sandboxes) اجرا می‌کنه. هر سندباکس یه VM ایزوله‌ی دبیان لینوکسه که هنگام نیاز با Railway TypeScript SDK ساخته می‌شه. اجرای دستور با خروجی استریم، تایم‌اوت دستور، تایم‌اوت idle قابل تنظیم، ایزوله‌سازی شبکه با `ISOLATED`/`PRIVATE`، بازیابی با چک‌پوینت و وصل‌شدن دوباره به سندباکس موجود با آیدی رو پشتیبانی می‌کنه. جزئیات اینترفیس رو توی [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) ببین.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/railway
+```
+
+اعتبارنامه‌های Railway رو یکی از این سه راه بذار:
+
+### Shell export
+
+```bash
+export RAILWAY_API_TOKEN=your-api-token
+export RAILWAY_ENVIRONMENT_ID=your-environment-id
+```
+
+### فایل .env
+
+```bash
+RAILWAY_API_TOKEN=your-api-token
+RAILWAY_ENVIRONMENT_ID=your-environment-id
+```
+
+### Constructor
+
+```typescript
+new RailwaySandbox({
+  token: 'your-api-token',
+  environmentId: 'your-environment-id',
+})
+```
+
+## استفاده
+
+یه `RailwaySandbox` به ورک‌اسپیس اضافه کن و به یه ایجنت بده:
+
+```typescript title="src/mastra/agents/code-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { RailwaySandbox } from '@mastra/railway'
+
+const workspace = new Workspace({
+  sandbox: new RailwaySandbox({
+    // token + environmentId read from RAILWAY_API_TOKEN / RAILWAY_ENVIRONMENT_ID
+    idleTimeoutMinutes: 30,
+  }),
+})
+
+export const codeAgent = new Agent({
+  id: 'code-agent',
+  name: 'Code Agent',
+  instructions: 'You are a coding assistant working in this workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+```
+
+ایجنت رو روی نمونه‌ی Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+ایجنت رو صدا بزن:
+
+```typescript
+const response = await codeAgent.generate(
+  'Print "Hello, world!" and show the current working directory.',
+)
+
+console.log(response.text)
+```
+
+### شبکه‌ی خصوصی
+
+به شبکه‌ی خصوصی محیط وصل شو تا به بقیه‌ی سرویس‌های Railway برسی (مثلاً `postgres.railway.internal`):
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new RailwaySandbox({
+    networkIsolation: 'PRIVATE',
+    env: { NODE_ENV: 'production' },
+  }),
+})
+```
+
+حالت پیش‌فرض `ISOLATED` فقط اینترنت خروجی می‌ده و اتصال به شبکه‌ی خصوصی نداره.
+
+### بازیابی با چک‌پوینت
+
+با `checkpointName` فایل‌سیستم سندباکس رو در برابر تعویض سندباکس Railway حفظ کن. هنگام `start()`، اول `RailwaySandbox` تلاش می‌کنه سندباکس رو از چک‌پوینت بسازه. اگه اون چک‌پوینت نباشه، `seedCheckpointName` رو — وقتی تنظیم شده و در دسترسه — ری‌استور می‌کنه و فقط وقتی هیچ‌کدوم نباشن از ایمیج پیش‌فرض سندباکس می‌سازه. بعد چک‌پوینت با refresh قبل از تایم‌اوت idle، با `snapshot()` یا هنگام `stop()` گرفته می‌شه:
+
+```typescript
+const sandbox = new RailwaySandbox({
+  checkpointName: 'project-session-42',
+  idleTimeoutMinutes: 30,
+})
+```
+
+`RailwaySandbox` چک‌پوینت رو کمی قبل از تایم‌اوت idle رفرش می‌کنه. بازیابی، آخرین چک‌پوینت موفق رو برمی‌گردونه. پروسس‌های در حال اجرا یا نوشتن‌های فایل‌سیستم بعد از آخرین چک‌پوینت رو برنمی‌گردونه.
+
+`seedCheckpointName` رو بذار تا وقتی `checkpointName` هنوز وجود نداره یه fallback فقط برای بوت داشته باشی. وقتی هر دو چک‌پوینت باشن، Railway اول `checkpointName` رو ری‌استور می‌کنه. اسنپ‌شات‌های بعدی فقط توی `checkpointName` می‌نویسن که تاریخچه‌ی بازیابی هر سندباکس رو مستقل نگه می‌داره:
+
+```typescript
+const sandbox = new RailwaySandbox({
+  checkpointName: 'project-session-42',
+  seedCheckpointName: 'project-base',
+})
+```
+
+بعد از آپدیت فایل‌سیستم `snapshot()` رو صدا بزن تا چک‌پوینت تنظیم‌شده رو همون لحظه بگیری. وقتی `checkpointName` تنظیم نشده باشه یا سندباکس در حال اجرا نباشه، بدون گرفتن چک‌پوینت resolve می‌شه:
+
+```typescript
+await sandbox.snapshot()
+```
+
+برای هر فایل‌سیستم مستقل یه اسم چک‌پوینت پایدار استفاده کن. اسم چک‌پوینت رو بین سشن‌ها یا پروژه‌های نامرتبط به اشتراک نذار.
+
+### چک‌پوینت‌های سندباکس کلون‌شده
+
+وقتی یه `RailwaySandbox` تنظیم‌شده الگوی یه ناوگان سندباکسه، از `clone({ checkpointName })` استفاده کن:
+
+```typescript
+const template = new RailwaySandbox({ idleTimeoutMinutes: 30 })
+
+const sessionSandbox = template.clone({
+  id: 'session-42',
+  checkpointName: 'project-session-42',
+})
+
+await sessionSandbox.start()
+```
+
+سندباکس کلون‌شده از چک‌پوینتی استفاده می‌کنه که به `clone()` دادی. اگه اور‌راید ندی، `checkpointName` سندباکس الگو رو به ارث می‌بره.
+
+### خروجی استریم
+
+خروجی دستور رو لحظه‌ای با کال‌بک‌های `onStdout` و `onStderr` استریم کن:
+
+```typescript
+await sandbox.executeCommand('bash', ['-c', 'for i in 1 2 3; do echo "line $i"; sleep 1; done'], {
+  onStdout: chunk => process.stdout.write(chunk),
+  onStderr: chunk => process.stderr.write(chunk),
+})
+```
+
+هر دو کال‌بک اختیاری‌ان و می‌تونن جدا استفاده بشن.
+
+### وصل‌شدن دوباره به سندباکس موجود
+
+سندباکس Railway بعد از پروسسی که ساختتش هم زنده می‌مونه. به‌جای ساختن یه جدید، با آیدی Railway‌ش وصل شو:
+
+```typescript
+const sandbox = new RailwaySandbox({ sandboxId: 'existing-railway-sandbox-id' })
+await sandbox.start()
+
+const result = await sandbox.executeCommand('cat', ['/tmp/state.txt'])
+```
+
+به‌صورت پیش‌فرض (`reattach: 'best-effort'`)، اگه سندباکس با اون آیدی دیگه وجود نداشته باشه یا در حال اجرا نباشه، `start()` یه سندباکس جایگزین می‌سازه و `{ outcome: 'created' }` گزارش می‌ده. وقتی جایگزین بی‌صدا state‌ای که اپت بهش وابسته‌ست رو از دست می‌ده، `reattach: 'required'` بذار:
+
+```typescript
+const sandbox = new RailwaySandbox({
+  sandboxId: 'existing-railway-sandbox-id',
+  reattach: 'required',
+})
+```
+
+با `reattach: 'required'`، سندباکس گمشده یا متوقف‌شده، `start()` رو با `SandboxError`‌ای رد می‌کنه که `code`ـش `SANDBOX_REATTACH_FAILED`ـه و سندباکس جدیدی ساخته نمی‌شه. `details` خطا شامل `provider`، `sandboxId` و `logicalId` (آیدی منطقی `id` سندباکس)ـه. خطا‌های دیگه، مثل fail شدن شبکه یا احراز هویت، دست‌نخورده منتقل می‌شن. برای شروع تازه، `sandboxId` ذخیره‌شده‌ت رو پاک کن و سندباکس رو بدون اون بساز. کلون‌ها تنظیم `reattach` رو به ارث می‌برن.
+
+## بررسی تنظیمات
+
+یه دستور توی سندباکس از طریق ورک‌اسپیس ایجنت ثبت‌شده اجرا کن.
+
+یه اسکریپت کنار دایرکتوری `src/mastra` بساز:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+اجراش کن:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+اسکریپت `Sandbox works` رو چاپ می‌کنه. `workspace.init()` سندباکس رو استارت می‌کنه و `workspace.destroy()` بعدش حذفش می‌کنه.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | خودکار تولید می‌شه | شناسه‌ی یونیک این نمونه‌ی سندباکس. اختیاری |
+| `token` | `string` | — | توکن API ریلی‌وی برای احراز هویت. به متغیر محیطی `RAILWAY_API_TOKEN` برمی‌گرده. اختیاری |
+| `environmentId` | `string` | — | آیدی محیط Railway. به متغیر محیطی `RAILWAY_ENVIRONMENT_ID` برمی‌گرده. اختیاری |
+| `sandboxId` | `string` | — | به‌جای ساخت جدید، با آیدی Railway به سندباکس موجود وصل شو. وقتی تنظیم بشه، `start()`، `Sandbox.connect()` رو صدا می‌زنه. اختیاری |
+| `reattach` | `'best-effort' \| 'required'` | `'best-effort'` | وقتی `sandboxId` تنظیمه ولی اون سندباکس دیگه وجود نداره یا در حال اجرا نیست، `start()` چی کار می‌کنه. `'best-effort'` یه جایگزین می‌سازه. `'required'` به‌جاش `SandboxError` با کد `SANDBOX_REATTACH_FAILED` پرتاب می‌کنه. اختیاری |
+| `checkpointName` | `string` | — | چک‌پوینت نام‌دار Railway که برای seed‌کردن سندباکس‌های جدید و حفظ فایل‌سیستم قبل از teardown به خاطر idle استفاده می‌شه. برای هر فایل‌سیستم مستقل یه اسم پایدار یونیک استفاده کن. اختیاری |
+| `seedCheckpointName` | `string` | — | چک‌پوینت fallback فقط برای بوت، وقتی `checkpointName` state ذخیره‌شده نداشته باشه. اسنپ‌شات‌های بعدی به نوشتن توی `checkpointName` ادامه می‌دن. اختیاری |
+| `idleTimeoutMinutes` | `number` | — | چقدر سندباکس می‌تونه idle بشینه (بدون تعامل exec) قبل از اینکه Railway خودکار نابودش کنه. بازه‌ی معتبر و پیش‌فرض به پلن Railway‌ت بستگی داره. اختیاری |
+| `networkIsolation` | `'ISOLATED' \| 'PRIVATE'` | `'ISOLATED'` | حالت دسترسی به شبکه. `'ISOLATED'` فقط اینترنت خروجی می‌ده؛ `'PRIVATE'` به شبکه‌ی خصوصی محیط وصل می‌شه. اختیاری |
+| `env` | `Record<string, string>` | `{}` | متغیر‌های محیطی که توی سندباکس پخته می‌شن و برای هر دستور در دسترسن. اختیاری |
+| `workingDirectory` | `string` | — | دایرکتوری پیش‌فرض اجرای دستور وقتی `cwd` جداگانه برای هر دستور داده نشده. `cwd` جداگانه همیشه می‌بره. یه مسیر مطلق استفاده کن. اختیاری |
+| `template` | `SandboxTemplate \| (base: SandboxTemplate) => SandboxTemplate` | — | توسط `clone()` قبول و منتقل می‌شه، ولی فعلاً وقتی سندباکس ساخته می‌شه اعمال نمی‌شه. اختیاری |
+| `timeout` | `number` | — | تایم‌اوت پیش‌فرض اجرا به میلی‌ثانیه برای دستور‌هایی که تایم‌اوت خودشون رو مشخص نکردن. وقتی حذف بشه، دستور‌ها تا خروجشون اجرا می‌شن. اختیاری |
+| `instructions` | `string \| (opts) => string` | — | دستور‌العمل‌های پیش‌فرض ایجنت رو اور‌راید کن. رشته کاملاً جایگزین‌شون می‌کنه؛ تابع، دستور‌العمل‌های پیش‌فرض رو می‌گیره و متن نهایی رو برمی‌گردونه. اختیاری |
+
+## ویژگی‌ها
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی نمونه‌ی سندباکس. |
+| `name` | `string` | اسم provider (`'RailwaySandbox'`). |
+| `provider` | `string` | شناسه‌ی provider (`'railway'`). |
+| `status` | `ProviderStatus` | `'pending' \| 'initializing' \| 'ready' \| 'starting' \| 'running' \| 'stopping' \| 'stopped' \| 'destroying' \| 'destroyed' \| 'error'` |
+| `railway` | `Sandbox` | نمونه‌ی زیربنایی Railway Sandbox برای دسترسی مستقیم به SDK. اگه سندباکس استارت نشده باشه `SandboxNotReadyError` پرتاب می‌کنه. |
+| `processes` | `RailwayProcessManager` | مدیر پروسس‌های پس‌زمینه. [مرجع SandboxProcessManager](/mastra/reference/workspace/process-manager) رو ببین. |
+
+## متد‌ها
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `fork` | `(options?) => Promise<RailwaySandbox>` | از Railway می‌خواد این سندباکس در حال اجرا رو فورک کنه، بعد یه `RailwaySandbox` جدید و از قبل استارت‌شده برمی‌گردونه که token، آیدی محیط، تایم‌اوت idle، ایزوله‌سازی شبکه، `env` و تایم‌اوت رو از این سندباکس دوباره استفاده می‌کنه. تنظیمات دیگه، مثل دایرکتوری کاری، چک‌پوینت، template و instructions منتقل نمی‌شن. سندباکس برگشتی به فورک Railway وصل نیست و فایل‌سیستم کپی‌شده رو نداره. اور‌راید‌های اختیاری `id`، `idleTimeoutMinutes`، `networkIsolation` و `env` رو قبول می‌کنه. اگه این سندباکس استارت نشده باشه `SandboxNotReadyError` پرتاب می‌کنه. |
+| `clone` | `(options?) => RailwaySandbox` | یه سندباکس خواهر استارت‌نشده می‌سازه که اعتبارنامه‌ها و پیش‌فرض‌ها رو به ارث می‌بره. اور‌راید‌های اختیاری `id`، `sandboxId`، `env`، `idleTimeoutMinutes` و `checkpointName` رو قبول می‌کنه. سندباکس کلون‌شده وقتی تنظیم شده باشه از `options.checkpointName` استفاده می‌کنه، وگرنه `checkpointName` الگو رو به ارث می‌بره. |
+| `snapshot` | `() => Promise<void>` | چک‌پوینت بازیابی تنظیم‌شده رو همون لحظه می‌گیره. وقتی `checkpointName` تنظیم نشده یا سندباکس در حال اجرا نیست، بدون کار resolve می‌شه. |
+
+## پروسس‌های پس‌زمینه
+
+`RailwaySandbox` یه مدیر پروسس داخلی برای spawn و مدیریت پروسس‌های پس‌زمینه داره. هر پروسس spawn‌شده به‌عنوان یه سشن `exec` ریلی‌وی اجرا می‌شه:
+
+```typescript
+const sandbox = new RailwaySandbox()
+await sandbox.start()
+
+// Spawn a background process
+const handle = await sandbox.processes.spawn('node server.js', {
+  env: { PORT: '3000' },
+  onStdout: data => console.log(data),
+})
+
+// Interact with the process
+console.log(handle.stdout)
+await handle.kill()
+```
+
+API `exec` ریلی‌وی stdin رو استریم نمی‌کنه، پس `sendStdin()` پشتیبانی نمی‌شه.
+
+برای API کامل، [مرجع `SandboxProcessManager`](/mastra/reference/workspace/process-manager) رو ببین.
+
+## Provider ادیتور
+
+provider رو با `MastraEditor` ثبت کن تا کانفیگ‌های ذخیره‌شده‌ی سندباکس به نمونه‌های ران‌تایم hydrate بشن:
+
+```typescript
+import { railwaySandboxProvider } from '@mastra/railway'
+
+const editor = new MastraEditor({
+  sandboxes: { [railwaySandboxProvider.id]: railwaySandboxProvider },
+})
+```
+
+جزئیات ثبت provider‌های سفارشی سندباکس رو توی [مرجع provider سندباکس](/mastra/reference/editor/sandbox-provider) ببین.

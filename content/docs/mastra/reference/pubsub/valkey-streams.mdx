@@ -1,0 +1,85 @@
+---
+title: استریم‌های Valkey — ValkeyStreamsPubSub
+description: ValkeyStreamsPubSub یه پیاده‌سازی PubSub و LeaseProviderه که روی Valkey Streams با Valkey GLIDE کار می‌کنه.
+---
+
+`ValkeyStreamsPubSub` یه پیاده‌سازی از [`PubSub`](/mastra/reference/pubsub/base) و [`LeaseProvider`](/mastra/reference/pubsub/lease-provider)ه که روی Valkey Streams و [Valkey GLIDE](https://github.com/valkey-io/valkey-glide) سواره. تحویل ماندگار بین‌پروسه‌ای، گروه‌های مصرف‌کننده، تحویل دوباره، پاک‌سازی تاپیک و leasing توزیع‌شده رو می‌ده.
+
+برای استقرار‌های Valkey از همین استفاده کن. برای Redis با کلاینت رسمی `redis` از [`RedisStreamsPubSub`](/mastra/reference/pubsub/redis-streams) استفاده کن. هر دو رفتار Mastra یک‌شکلی دارن و تست‌های مستقل روی Valkey و Redis دارن.
+
+## نصب
+
+```bash
+npm install @mastra/valkey-streams @mastra/valkey @valkey/valkey-glide@2.5.2
+```
+
+`@mastra/valkey` و `@valkey/valkey-glide` کش سروری مشترک رو توی مثال پایین می‌دن. نسخه‌ی GLIDE باید با نسخه‌ای که `@mastra/valkey` استفاده می‌کنه یکی باشه، وگرنه تایپ‌های کلاینت به هم نمی‌خورن.
+
+## مثال استفاده
+
+یه کش سروری بذار که همه‌ی پروسه‌ها با هم به اشتراک بذارن، کنار pubsub: اجرا‌های ایجنت رویداد‌های استریم شماره‌دار و رکورد مالکیت‌شون رو توش نگه می‌دارن، پس مشاهده و ازسرگیری یه اجرا از یه offset از هر پروسه‌ای کار می‌کنه. رپلیکا‌های یه استقرار از یه `keyPrefix` استفاده می‌کنن و یه استقرار دیگه روی همون Valkey روی pubsub و کش به `keyPrefix` خودش نیاز داره.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { ValkeyServerCache } from '@mastra/valkey'
+import { ValkeyStreamsPubSub } from '@mastra/valkey-streams'
+import { GlideClient } from '@valkey/valkey-glide'
+
+// One GLIDE configuration for the pubsub and the cache, so both reach the same Valkey.
+// The top-level await below needs an ES module entry point, as in projects created with create-mastra.
+const valkey = {
+  addresses: [
+    { host: process.env.VALKEY_HOST ?? 'localhost', port: Number(process.env.VALKEY_PORT ?? 6379) },
+  ],
+}
+
+export const mastra = new Mastra({
+  pubsub: new ValkeyStreamsPubSub({ valkeyOptions: valkey, keyPrefix: 'mastra:my-app' }),
+  cache: new ValkeyServerCache(
+    { client: await GlideClient.createClient(valkey) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
+})
+```
+
+اگه سرور لازم داره، `credentials` یا `useTLS` رو به همون کانفیگ اضافه کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `url` | `string` | `valkey://localhost:6379` | آدرس اتصال Valkey. اگه نباشه، از `valkeyOptions.url` می‌گیره. اگه آدرس `rediss://` یا `valkeys://` باشه، TLS فعال می‌شه مگر این‌که `valkeyOptions.useTLS` ست شده باشه. اختیاریه. |
+| `valkeyOptions` | `ValkeyClientOptions` | — | آپشن‌های اتصال GLIDE، شامل کانفیگ کلاینت نیتیو. اختیاریه. |
+| `keyPrefix` | `string` | `mastra:topic` | پیشوند کلید‌های استریم. اختیاریه. |
+| `blockMs` | `number` | `1000` | هر خواندن چقدر منتظر رویداد‌ها می‌مونه. اختیاریه. |
+| `maxStreamLength` | `number` | `10000` | حداکثر تقریبی ورودی نگه‌داشته‌شده در هر استریم. `0` یعنی trimming غیرفعاله. اختیاریه. |
+| `streamIdleTtlMs` | `number` | `604800000 (7 days)` | انقضای idle لغزان برحسب میلی‌ثانیه که با هر نوشتن روی استریم تازه می‌شه. استریمی که به اندازه‌ی کاملش idle بمونه، با ورودی‌ها و گروه‌های مصرف‌کننده‌اش حذف می‌شه. بذارش بالاتر از طولانی‌ترین زمان آفلاین‌بودن یه ورکر گروهی که هنوز انتظار replay بک‌لاگش رو داره. تاپیک‌های یه اجرای ایجنت یا ترد (`agent.stream.*`، `agent.control.*`، `agent.thread-stream.*`) پیش‌فرض‌های کوتاه‌تری می‌گیرن: یه روز برای تاپیک‌های اجرا (هم‌اندازه‌ی رکورد اجرایی که خواندنشون رو مجاز می‌کنه) و یه ساعت برای استریم‌های ترد. سابسکرایبر‌های بدون گروه که از `earliest` شروع می‌کنن می‌تونن ورودی‌های نگه‌داشته‌شده‌ی این تاپیک‌ها رو بخونن؛ بعد از انقضای استریم، اون ورودی‌ها در دسترس نیستن. `streamIdleTtlMs` سقف TTL انتقالشونه، پس کم‌کردنش این‌ها رو هم کم می‌کنه. عوض‌کردن `runLogTtlMs` یا `threadStreamLogTtlMs` در `CachingPubSub` درخواست نگه‌داری کش رو عوض می‌کنه، نه این پیش‌فرض‌های انتقال رو. `0` یعنی انقضا برای همه‌ی تاپیک‌ها غیرفعاله؛ استریم‌هایی که هیچ‌وقت به `clearTopic` نمی‌رسن برای همیشه توی Valkey می‌مونن. اختیاریه. |
+| `reclaimIntervalMs` | `number` | `30000` | فاصله‌ی reclaim رویداد‌های تأییدنشده. `0` یعنی غیرفعاله. وقتی فعاله، بازیابی ورک‌فلو اجرا‌های evented رو به همین reclaim می‌سپاره و ری‌استارت‌شون نمی‌کنه. با `0`، pubsub دیگه رویداد‌های یه ورکر متوقف‌شده رو دوباره تحویل نمی‌ده، پس بازیابی ورک‌فلو موقع بوت‌شدن یه اینستنس، اجرا‌های evented رو ری‌استارت می‌کنه، مثل وقتی که بروکری نیست. اختیاریه. |
+| `reclaimIdleMs` | `number` | `60000` | حداقل زمان idle قبل از این‌که یه رویداد reclaim بشه. بذارش خیلی بالاتر از زمان پردازش معمول تا تحویل دوباره نگیری. هارت‌بیت ورکر ارکستراسیون هر `leaseRenewIntervalMs` (پیش‌فرض ۱۰ ثانیه) زمان idle یه رویداد رو ریست می‌کنه. `reclaimIdleMs` رو بالاتر از اون فاصله نگه دار، وگرنه یه قدم ورک‌فلو‌ی evented که هنوز در حال اجراست ممکنه دوباره تحویل داده بشه. اختیاریه. |
+| `maxDeliveryAttempts` | `number` | `5` | حداکثر تحویل‌های دوباره بعد از nack. `Infinity` یعنی سقف غیرفعاله. اختیاریه. |
+| `inFlightTimeoutMs` | `number` | `0` | یه هندلر چقدر می‌تونه یه رویداد رو بدون ack یا nack نگه داره تا حلقه‌ی reclaim به‌جاش nack کنه. رویداد با یه `deliveryAttempt` بیشتر دوباره منتشر می‌شه، پس `maxDeliveryAttempts` هنوز اعمال می‌شه. برای بازیابی هندلر‌های هنگ‌کرده توی گروه‌های تک‌مصرف‌کننده بذار. حلقه‌ی reclaim توی هر پاس تایم‌اوت رو چک می‌کنه و هارت‌بیت ورکر ارکستراسیون هر `leaseRenewIntervalMs` (پیش‌فرض ۱۰ ثانیه) ریستش می‌کنه. بالاتر از اون نگهش دار، وگرنه یه قدم evented در حال اجرا ممکنه دوباره تحویل داده بشه. `0` غیرفعالش می‌کنه. اختیاریه. |
+| `logger` | `{ debug?: Function; warn?: Function }` | — | لاگر تشخیصی اختیاری. |
+
+## رفتار تحویل
+
+`ValkeyStreamsPubSub` تحویل pull رو پشتیبانی می‌کنه و از offset‌های عددی replay پشتیبانی نمی‌کنه. سابسکرایبر‌های گروهی از طریق یه گروه مصرف‌کننده‌ی مشترک برای رویداد‌ها رقابت می‌کنن. سابسکرایبر‌های بدون گروه از طریق گروه‌های مصرف‌کننده‌ی خصوصی، تحویل fan-out می‌گیرن.
+
+از `startFrom: "latest"` استفاده کن تا وقتی گروه اولین بار ساخته می‌شه، ورودی‌های نگه‌داشته‌شده رد بشن. پیش‌فرض، یعنی `"earliest"`، اول ورودی‌های نگه‌داشته‌شده رو می‌خونه.
+
+وقتی یه سابسکرایبر `nack` می‌کنه، رویداد با یه `deliveryAttempt` بیشتر دوباره منتشر می‌شه و اصلش ack می‌شه. وقتی یه رویداد به `maxDeliveryAttempts` برسه، به‌جای تحویل دوباره حذف می‌شه. جدا از این، هر سابسکرایپشن دوره‌ای رویداد‌هایی رو reclaim می‌کنه که یه مصرف‌کننده‌ی قبلی توی گروه خونده ولی ack نکرده؛ این با `reclaimIntervalMs` و `reclaimIdleMs` کنترل می‌شه.
+
+یه سابسکرایپشن هیچ‌وقت رویدادی رو که هندلر خودش هنوز داره پردازش می‌کنه reclaim نمی‌کنه، پس یه هندلر کند برای یه رویداد دو بار صدا زده نمی‌شه. اگه یه هندلر هنگ کنه، یه مصرف‌کننده‌ی دیگه توی گروه رویداد رو وقتی reclaim می‌کنه که به‌اندازه‌ی `reclaimIdleMs` idle مونده باشه. توی گروه تک‌مصرف‌کننده همتایی نیست که این کار رو بکنه، پس `inFlightTimeoutMs` رو بذار تا سابسکرایپشن خودش بعد از اون مدت رویداد رو nack کنه.
+
+## کانفیگ سرور
+
+`maxmemory-policy` رو بذار روی `noeviction`. گروه‌های مصرف‌کننده، ورودی‌های تأییدنشده و کلید‌های lease وضعیت زنده‌ان و هر policy حذف‌کننده وقتی سرور به `maxmemory` برسه حذف‌شون می‌کنه و رویداد‌ها و lease‌ها می‌ریزن. وقتی `maxmemory` ست شده و policy روی `noeviction` نیست، `ValkeyStreamsPubSub` بعد از اولین اتصال یه بار هشدار لاگ می‌کنه. برای reclaim استریم‌هایی که بدون TTL ساخته شدن، [ران‌بوک Redis Streams](/mastra/reference/pubsub/redis-streams#reclaim-streams-created-without-a-ttl) رو با `valkey-cli` دنبال کن.
+
+## پاک‌سازی و خاموش‌کردن
+
+`clearTopic(topic)` یه استریم تاپیک و گروه‌های مصرف‌کننده‌اش رو حذف می‌کنه؛ چرخه‌های عمر اجرای Mastra وقتی یه اجرا تموم می‌شه صداش می‌کنن و استریمی که هیچ‌وقت به این صدا نمی‌رسه، به‌جاش با TTL لغزان idleش reclaim می‌شه. `flush()` منتظر publish‌های در حال پرواز می‌مونه و `close()` سابسکرایپشن‌ها رو متوقف می‌کنه و اتصال‌های GLIDE رو می‌بنده.
+
+```typescript
+await pubsub.clearTopic('workflow.events.run-123')
+await pubsub.flush()
+await pubsub.close()
+```

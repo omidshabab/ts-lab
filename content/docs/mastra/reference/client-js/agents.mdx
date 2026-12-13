@@ -1,0 +1,1111 @@
+---
+title: ای‌پی‌آی ایجنت‌ها — Agents API
+description: با Agents API می‌تونی با ایجنت‌های Mastra حرف بزنی، پاسخ بسازی، استریم کنی و toolهاش رو مدیریت کنی.
+---
+
+Agents API متدهایی می‌ده تا با ایجنت‌های Mastra کار کنی، از جمله ساختن پاسخ و تعامل‌های استریمی. متدهایی هم برای مدیریت toolهای ایجنت داره.
+
+## گرفتن همهٔ ایجنت‌ها
+
+لیست همهٔ ایجنت‌های در دسترس رو بگیر:
+
+```typescript
+const agents = await mastraClient.listAgents()
+```
+
+یه رکورد از آیدی ایجنت‌ها به پیکربندی سریالایز‌شده‌شون برمی‌گردونه.
+
+## کار با یه ایجنت مشخص
+
+یه نمونه از ایجنت مشخص رو با آیدیش بگیر:
+
+```typescript title="src/mastra/agents/my-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
+export const myAgent = new Agent({
+  id: 'my-agent',
+})
+```
+
+```typescript
+const agent = mastraClient.getAgent('my-agent')
+```
+
+## متد‌های ایجنت
+
+### `details()`
+
+اطلاعات کامل یه ایجنت رو بگیر:
+
+```typescript
+const details = await agent.details()
+```
+
+### `generate()`
+
+از ایجنت یه پاسخ بساز:
+
+```typescript
+const response = await agent.generate(
+  [
+    {
+      role: 'user',
+      content: 'Hello, how are you?',
+    },
+  ],
+  {
+    memory: {
+      thread: 'thread-abc', // Optional: Thread ID for conversation context
+      resource: 'user-123', // Optional: Resource ID
+    },
+    structuredOutput: {}, // Optional: Structured Output configuration
+  },
+)
+```
+
+می‌تونی از فرم سادهٔ رشته‌ای با آپشن‌های memory هم استفاده کنی:
+
+```typescript
+const response = await agent.generate('Hello, how are you?', {
+  memory: {
+    thread: 'thread-1',
+    resource: 'resource-1',
+  },
+})
+```
+
+### `stream()`
+
+پاسخ‌ها رو برای تعامل بلادرنگ استریم کن:
+
+```typescript
+const response = await agent.stream('Tell me a story')
+
+// Process data stream with the processDataStream util
+response.processDataStream({
+  onChunk: async chunk => {
+    console.log(chunk)
+  },
+})
+```
+
+فرم سادهٔ رشته‌ای با آپشن‌های memory:
+
+```typescript
+const response = await agent.stream('Tell me a story', {
+  memory: {
+    thread: 'thread-1',
+    resource: 'resource-1',
+  },
+  clientTools: { colorChangeTool },
+})
+
+response.processDataStream({
+  onChunk: async chunk => {
+    if (chunk.type === 'text-delta') {
+      console.log(chunk.payload.text)
+    }
+  },
+})
+```
+
+می‌تونی مستقیم از بدنهٔ پاسخ هم بخونی:
+
+```typescript
+const reader = response.body.getReader()
+while (true) {
+  const { done, value } = await reader.read()
+  if (done) break
+  console.log(new TextDecoder().decode(value))
+}
+```
+
+#### لغو‌کردن یه استریم
+
+لغو‌کردن بدنهٔ پاسخ، درخواست HTTP زیرین رو abort می‌کنه و هر اجرای در انتظار tool کلاینتی و درخواست‌های follow-up رو متوقف می‌کنه:
+
+```typescript
+const response = await agent.stream('Tell me a story')
+const reader = response.body.getReader()
+
+const { value } = await reader.read()
+await reader.cancel('user navigated away')
+```
+
+می‌تونی یه `abortSignal` هم بفرستی تا از بیرون استریم لغو کنی. همین آپشن روی `streamUntilIdle()`، `resumeStream()`، `resumeStreamUntilIdle()`، `approveToolCall()`، `declineToolCall()`، `generate()` و `generateLegacy()` هم هست:
+
+```typescript
+const controller = new AbortController()
+
+const response = await agent.stream('Tell me a story', {
+  abortSignal: controller.signal,
+})
+
+// Later
+controller.abort()
+```
+
+#### فرمت سازگار با AI SDK
+
+برای اینکه partهای فرمت AI SDK رو روی کلاینت از پاسخ `agent.stream(...)` بگیری، `response.processDataStream` رو توی یه `ReadableStream<ChunkType>` بپیچ و از `toAISdkStream` استفاده کن:
+
+```typescript title="client-ai-sdk-transform.ts"
+import { createUIMessageStream } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+import type { ChunkType, MastraModelOutput } from '@mastra/core/stream'
+
+const response = await agent.stream('Tell me a story')
+
+const chunkStream: ReadableStream<ChunkType> = new ReadableStream<ChunkType>({
+  start(controller) {
+    response
+      .processDataStream({
+        onChunk: async chunk => controller.enqueue(chunk as ChunkType),
+      })
+      .finally(() => controller.close())
+  },
+})
+
+const uiMessageStream = createUIMessageStream({
+  execute: async ({ writer }) => {
+    for await (const part of toAISdkStream(chunkStream as unknown as MastraModelOutput, {
+      from: 'agent',
+    })) {
+      writer.write(part)
+    }
+  },
+})
+
+for await (const part of uiMessageStream) {
+  console.log(part)
+}
+```
+
+### `sendMessage()`
+
+ورودی نوشته‌شده توسط کاربر رو به یه اجرای فعال ایجنت یا یه ترد حافظهٔ بیکار بفرست. با `subscribeToThread()` استفاده‌اش کن تا کلاینت بتونه استریمی رو رندر کنه که از پیام بیدار می‌شه یا پیام رو دریافت می‌کنه.
+
+```typescript
+const agent = mastraClient.getAgent('support-agent')
+
+const result = await agent.sendMessage({
+  message: {
+    contents: 'Also consider the customer note I just added.',
+    attributes: { sentFrom: 'web' },
+  },
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+})
+
+console.log(result.runId)
+```
+
+`message` یه رشته، آرایه‌ای از partهای text/file یا آبجکتی با `contents`، `attributes`، `metadata` و `providerOptions` رو می‌گیره.
+
+### `queueMessage()`
+
+ورودی نوشته‌شده توسط کاربر رو برای نوبت بعدی ترد توی صف بذار. اگه ترد فعاله، Mastra بعد از تموم‌شدن اجرای فعلی یه اجرای جدید شروع می‌کنه. اگه ترد بیکاره، Mastra فوراً یه اجرا شروع می‌کنه.
+
+```typescript
+await agent.queueMessage({
+  message: 'Also check whether the tests need updates.',
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+})
+```
+
+### `queueSignal()`
+
+یه سیگنال تایپ‌دار رو برای نوبت بعدی ترد توی صف بذار. ترتیبش مثل `queueMessage()` ـه، ولی `type`، `tagName` و `attributes` سیگنال رو نگه می‌داره.
+
+```typescript
+await agent.queueSignal({
+  signal: {
+    type: 'reactive',
+    tagName: 'skill',
+    attributes: { name: 'triage' },
+    contents: 'Triage the new issue.',
+  },
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+})
+```
+
+### `sendSignal()`
+
+یه سیگنال سطح‌پایین‌تر رو به یه اجرای فعال ایجنت یا ترد حافظه بفرست. برای کانتکست تولید‌شده توسط سیستم استفاده‌اش کن، مثل یادآوری‌های reactive یا کانتکست notification‌شکل که نیاز به ذخیره‌سازی inbox نداره. برای رکورد‌های notification ماندگار از ای‌پی‌آی سمت سرور [`Agent.sendNotificationSignal()`](/mastra/reference/agents/agent#sendnotificationsignalnotification-options) استفاده کن. برای ورودی کاربر `sendMessage()` یا `queueMessage()` رو ترجیح بده.
+
+```typescript
+const agent = mastraClient.getAgent('support-agent')
+
+const result = await agent.sendSignal({
+  signal: {
+    type: 'reactive',
+    tagName: 'system-reminder',
+    contents: 'Also consider the latest customer note.',
+  },
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+})
+
+console.log(result.runId)
+```
+
+با `ifActive.behavior` و `ifIdle.behavior` کنترل کن Mastra سیگنال رو تحویل بده، ذخیره کنه، دور بریزه یا ازش بیدار بشه:
+
+```typescript
+await agent.sendSignal({
+  signal: { type: 'reactive', tagName: 'system-reminder', contents: 'Store this for later.' },
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+  ifIdle: {
+    behavior: 'persist',
+  },
+})
+```
+
+وقتی استریم بیدارشدن موقع بیکاری به آپشن‌هایی مثل تنظیمات مدل، toolها یا runtime context نیاز داره، `ifIdle.streamOptions` رو بفرست:
+
+```typescript
+await agent.sendSignal({
+  signal: { type: 'reactive', tagName: 'system-reminder', contents: 'Start from this signal.' },
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+  ifIdle: {
+    behavior: 'wake',
+    streamOptions: {
+      maxSteps: 3,
+    },
+  },
+})
+```
+
+برمی‌گردونه `{ accepted: true, runId: string }`.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `signal` | `{ type: 'user' \| 'reactive' \| 'notification' \| string; tagName?: string; contents: string \| Array<TextPart \| FilePart>; attributes?: Record<string, JSONValue>; metadata?: Record<string, unknown>; providerOptions?: ProviderMetadata }` | payload سطح‌پایین سیگنال. از `type` برای دستهٔ معنایی سیگنال و از `tagName` برای تگ XML نشون‌داده‌شده به مدل استفاده کن. `providerOptions` به نوبت prompt نتیجه ضمیمه می‌شه و روی پیام سیگنال ذخیره‌شده persist می‌شه. |
+| `runId` | `string` | اختیاری. آیدی اجرا برای هدف‌گیری مستقیم. |
+| `resourceId` | `string` | اختیاری. آیدی resource ترد حافظه. با `threadId` برای سیگنال‌های ترد‌هدف استفاده کن. |
+| `threadId` | `string` | اختیاری. آیدی ترد هدف. با `resourceId` برای سیگنال‌های ترد‌هدف استفاده کن. |
+| `ifActive.behavior` | `'deliver' \| 'persist' \| 'discard'` | اختیاری. وقتی ترد هدف فعاله چی بشه. پیش‌فرض `deliver` ـه. |
+| `ifActive.attributes` | `Record<string, string \| number \| boolean>` | اختیاری. attributeهایی که وقتی Mastra سیگنال رو موقع فعال‌بودن ترد هدف می‌گیره توش ادغام می‌شن. |
+| `ifIdle.behavior` | `'wake' \| 'persist' \| 'discard'` | اختیاری. وقتی ترد هدف بیکاره چی بشه. پیش‌فرض `wake` ـه. |
+| `ifIdle.streamOptions` | `Omit<AgentExecutionOptions, 'messages'>` | اختیاری. آپشن‌های استریمی که وقتی `ifIdle.behavior` برابر `wake` ـه شروع می‌شه. |
+| `ifIdle.attributes` | `Record<string, string \| number \| boolean>` | اختیاری. attributeهایی که وقتی Mastra سیگنال رو موقع بیکار‌بودن ترد هدف می‌گیره توش ادغام می‌شن. |
+
+### `subscribeToThread()`
+
+به chunkهای خام استریم یه ترد حافظه وصل شو. برای رندر‌کردن خروجی یه تردی استفاده‌اش کن که ممکنه با `sendMessage()`، `queueMessage()`، `sendSignal()` یا dispatch سمت سرور notification شروع یا ادامه پیدا کنه.
+
+```typescript
+const agent = mastraClient.getAgent('support-agent')
+
+const subscription = await agent.subscribeToThread({
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+})
+
+await subscription.processDataStream({
+  onChunk: chunk => {
+    console.log(chunk)
+  },
+  reconnect: true,
+})
+```
+
+`withInitialHistory: true` (یا `{ perPage }`) رو بفرست تا پیام‌های ذخیره‌شده رو به‌صورت اولین chunk از نوع `thread-history` بگیری، به‌جای اینکه history رو جدا بگیری. اجرا‌های تموم‌شده بعدش replay نمی‌شن، پس پاسخ‌های کامل موقع reconnect دوباره استریم نمی‌شن.
+
+توی React SDK، هوک `useChat()` فلگ `hasMore` از اون صفحهٔ اول رو به‌صورت `initialHistoryPagination` در معرض دید می‌ذاره، پس می‌تونی تصمیم بگیری لاود‌کردن پیام‌های قدیمی‌تر رو بدون یه درخواست history دیگه پیشنهاد بدی یا نه:
+
+```typescript
+import { useChat } from '@mastra/react'
+
+const { messages, initialHistoryPagination } = useChat({
+  agentId: 'support-agent',
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+  enableThreadSignals: true,
+  withInitialHistory: { perPage: 20 },
+})
+
+// { hasMore: true }: older messages exist
+// { hasMore: false }: the page reaches the start of the thread
+// undefined: history is disabled, still loading, or the subscription ended
+```
+
+`initialHistoryPagination` فقط صفحهٔ اشتراک اولیه برای ایجنت، resource، ترد و مقدار فعلی `withInitialHistory` رو توصیف می‌کنه. با خروجی زنده یا `setMessages()` عوض نمی‌شه. بعد از اینکه خودت صفحه‌های قدیمی‌تر رو لود کردی، از مقدار `hasMore` توی همون پاسخ‌ها استفاده کن.
+
+`subscribeToThread()` خودِ `Response` زیرین رو به‌علاوهٔ یه helper به اسم `processDataStream()` برمی‌گردونه. این helper استریم اشتراک رو می‌خونه تا اتصال بسته بشه یا درخواست abort بشه. `reconnect: true` بفرست تا وقتی transport بسته می‌شه یا یه درخواست reconnect fail می‌شه، مثلاً بعد از تایم‌اوت بیکاری پروکسی، دوباره وصل بشی. اگه یه درخواست reconnect با وضعیت 4xx (مثلاً `401` یا `403`) یا `501` fail بشه، `processDataStream()` تلاش برای وصل‌شدن دوباره رو متوقف می‌کنه و با همون `MastraClientError` اصلی reject می‌شه. `408` و `429` هنوز retry می‌شن.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `resourceId` | `string` | اختیاری. آیدی resource ترد حافظه. |
+| `threadId` | `string` | آیدی تردی که بهش وصل می‌شی. |
+| `withRunStatus` | `boolean` | اختیاری، پیش‌فرض `false`. نتیجه‌های زنده و نگه‌داشته‌شدهٔ وضعیت اجرای ترد رو emit می‌کنه. تایپ‌های callback فقط وقتی این chunkها رو می‌گیرن که درخواست شده باشن. useChat این رو برای اشتراک تردش فعال می‌کنه. |
+| `processDataStream().reconnect` | `boolean \| { maxRetries?: number; delayMs?: number }` | اختیاری. استریم اشتراک رو بعد از بسته‌شدنش یا fail‌شدن یه درخواست reconnect دوباره وصل می‌کنه. `true` به‌صورت نامحدود با یه ثانیه تأخیر retry می‌کنه. یه پاسخ 4xx (به‌جز `408` و `429`) یا `501` تلاش رو متوقف می‌کنه و با همون خطا reject می‌شه. |
+| `processDataStream().idleTimeoutMs` | `number` | اختیاری. اگه استریم اشتراک این‌همه میلی‌ثانیه هیچ‌چیزی نفرسته، با heartbeatها هم، استریم رو می‌بنده. بعدش `processDataStream()` یا reject می‌شه یا با `reconnect` دوباره وصل می‌شه. سرور Mastra روی یه استریم ترد بیکار هر ۲۵ ثانیه heartbeat می‌فرسته، پس `60_000` یه اتصالی رو تشخیص می‌ده که بدون بسته‌شدن متوقف شده. بدونش، `processDataStream()` هرچقدر استریم ساکت بمونه صبر می‌کنه. |
+
+اشتراک `abort(options?)` و `unsubscribe()` رو هم در معرض دید می‌ذاره. `await subscription.abort({ clearPendingSignals: true })` یه abort درخواست می‌کنه و سیگنال‌های در انتظار رو بدون بستن اشتراک پاک می‌کنه. اگه فلگ رو نذاری، ورودی در انتظار حفظ می‌شه. `unsubscribe()` اشتراک رو بدون abort‌کردن اجرا می‌بنده.
+
+### `abortRun(runId)`
+
+لغو یه اجرای ماندگار رو با آیدیش درخواست کن، حتی اجرایی که ترد حافظه نداره. لغو‌کردن بدنهٔ پاسخ یا abort‌کردن `abortSignal` سراسری کلاینت فقط ناظر رو از اجرای ماندگار قطع می‌کنه. یه `abortSignal` per-call که به یه متد استریمینگ بدی برات لغو رو درخواست می‌کنه. برای متوقف‌کردن یه اجرا بدون اون سیگنال از `abortRun()` استفاده کن.
+
+```typescript
+const runId = crypto.randomUUID()
+const response = await agent.stream('Research this topic', { runId })
+
+// When the user chooses Stop:
+const { aborted } = await agent.abortRun(runId)
+```
+
+برمی‌گردونه `{ aborted: boolean; reason?: 'finished' }`. یه درخواست abort از راه دور async ـه، پس `true` تأیید نمی‌کنه که worker متوقف شده. یه اجرای ناشناخته یا منقضی‌شده روی یه ایجنت غیرماندگار که لغو per-run رو پشتیبانی می‌کنه HTTP 404 برمی‌گردونه. یه اجرای ماندگار که رکورد گمشده یا منقضیش نتونه تموم‌شده‌بودنش رو تأیید کنه روی `{ aborted: false }` می‌مونه. وقتی سرور بتونه رکورد اجرای هدف رو بخونه و تأیید کنه که قبلاً تموم شده، پاسخ `reason: 'finished'` میاره تا فراخواننده‌ها به‌جای صبر‌کردن تا تایم‌اوت لغوشون retry رو متوقف کنن. وقتی رکورد تموم‌شدهٔ یه اجرای ماندگار نتونه تأیید بشه، پاسخ روی `{ aborted: false }` می‌مونه و فراخواننده‌ها باید retry محدود خودشون رو نگه دارن. این متد به یه ایجنت ماندگار و مجوز اجرای ایجنت نیاز داره. چک‌های مالکیت اجرا اعمال می‌شن. اجراهایی که ترد حافظه دارن وقتی احراز هویت fine-grained فعاله مجوز `memory:write` هم می‌خوان. ایجنت‌های غیرماندگار که لغو per-run رو پشتیبانی نمی‌کنن HTTP 501 برمی‌گردونن.
+
+### `abortThread()`
+
+لغو اجرای فعال ترد رو درخواست کن. `clearPendingSignals: true` بذار تا قبل از abort سیگنال‌های در انتظار پاک بشن. `expectedRunId` رو بفرست تا یه اجرای مشخص رو هدف بگیری و بذاری سرور تأیید کنه که همون اجرای نام‌برده‌شده قبلاً تموم شده.
+
+```typescript
+const { aborted } = await agent.abortThread({
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+  clearPendingSignals: true,
+  expectedRunId: 'run-xyz',
+})
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `resourceId` | `string` | اختیاری. آیدی resource ترد حافظه. |
+| `threadId` | `string` | تردی که abort می‌شه. |
+| `clearPendingSignals` | `boolean` | اختیاری، پیش‌فرض `false`. سیگنال‌های در انتظار رو توی همهٔ ایجنت‌هایی که ترد رو share می‌کنن قبل از abort پاک می‌کنه. ادامه‌هایی از `continueWithMessages()` مستثنا هستن. |
+| `expectedRunId` | `string` | اجرایی که فراخواننده نیت داره abortش کنه. سرور فقط وقتی یه اجرای تموم‌شده رو گزارش می‌ده که رکورد اجرا مال همین ترد باشه (و وقتی رکورد resource داره، مال resource فراخواننده باشه). |
+
+برمی‌گردونه `{ aborted: boolean; reason?: 'finished' }`. برای یه مالک فعال از راه دور، `aborted: true` یعنی درخواست فرستاده شده، نه اینکه تأیید شده باشه. وقتی `expectedRunId` ست شده و سرور بتونه رکورد همون اجرای مشخص رو بخونه و تأیید کنه که روی همین ترد قبلاً تموم شده ( `threadId` رکورد جور باشه و `resourceId` اش، اگه باشه، با فراخواننده جور باشه)، پاسخ `reason: 'finished'` میاره تا فراخواننده‌ها به‌جای صبر تا تایم‌اوت لغوشون retry رو متوقف کنن. یه رکورد روی ترد یا resource دیگه، یه اجرایی که هنوز تموم نشده یا یه رکورد ناخوانا روی `{ aborted: false }` می‌مونه و فراخواننده‌ها باید retry محدود خودشون رو نگه دارن. clear-on-abort صف‌های لوکال سرور گیرنده رو تحت تأثیر قرار می‌ده و به مالک فعال forward می‌شه و پروسه‌ای که اجرا رو نگه می‌داره [سیگنال‌های ذخیره‌شده](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent) اش رو هم که اجرا هنوز نگرفته‌شون حذف می‌کنه. این یه پاک‌کردن سراسری صف نیست و پاسخ منتظر حذف‌ها توی استوریج نمی‌مونه. اگه اجرای فعالی پیدا نشه و `aborted` برابر `false` باشه، سیگنال‌های در انتظار لوکال هنوز پاک می‌شن.
+
+### `cancelQueuedMessages()`
+
+سیگنال‌های در انتظار منتخب رو بدون متوقف‌کردن اجرای فعال لغو کن. عملیات ورودی در انتظار رو توی همهٔ ایجنت‌هایی پوشش می‌ده که همون ترد حافظه رو روی پروسهٔ سروری که این درخواست رو هندل می‌کنه share می‌کنن. برخلاف متد core، SDK فقط آیدی سیگنال‌ها رو می‌گیره، نه `queueOwnerId`.
+
+```typescript
+const { cancelledSignalIds } = await agent.cancelQueuedMessages({
+  resourceId: 'user-123',
+  threadId: 'thread-abc',
+  signalIds: ['signal-123', 'signal-456'],
+})
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `resourceId` | `string` | اختیاری. آیدی resource ترد حافظه. |
+| `threadId` | `string` | ترد حاوی سیگنال‌های در انتظار. |
+| `signalIds` | `string[]` | بین ۱ تا ۱٬۰۰۰ آیدی سیگنال غیرخالی. آیدی‌های تکراری و ناشناخته نادیده گرفته می‌شن. |
+
+برمی‌گردونه `{ cancelledSignalIds: string[] }` با هر آیدی‌ای که روی پروسهٔ سرور گیرنده یه بار لغو شده. برای یه ایجنت evented که اجراش سیگنال‌ها رو توی [استوریجی که سیگنال‌های در انتظار رو نگه می‌داره](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent) نگه می‌داره، لیست سیگنال‌هایی رو هم شامل می‌شه که پروسهٔ سرور توی استوریج لغو کرده، توی مواردی که [`Agent.cancelQueuedMessages()`](/mastra/reference/agents/agent#cancelqueuedmessagesoptions) لیستشون می‌کنه. تأییدیه‌های از راه دور جزئی از پاسخ نیستن. سیگنال‌هایی که قبلاً به اجرا یا یه مالک دیگه داده شدن شامل نمی‌شن. لیست‌های آیدی گمشده، خالی یا بیش‌ازحد بزرگ HTTP 400 برمی‌گردونن. محدودیت‌های مالکیت ترد روی هر دو مسیر لغو اعمال می‌شن.
+
+سرور همهٔ آیدی‌های درخواستی رو از طریق backend مشترک PubSub خودش publish می‌کنه، حتی وقتی هیچ‌کدوم روی پروسهٔ گیرنده در انتظار نباشن. نمونه‌های مشترک دیگه می‌تونن ورودی در انتظار جور رو حذف کنن، ولی این انتشار best-effort و async لغو از راه دور رو تأیید نمی‌کنه. لغو پیام‌های ذخیره‌شده، آپدیت‌های state، رکورد‌های notification یا تأییدیه‌های acceptance رو برنمی‌گردونه. ادامه‌های `continueWithMessages()` رو هم لغو نمی‌کنه.
+
+سرور باید از نسخهٔ coreای استفاده کنه که لغو سراسری ترد و clear-on-abort رو پشتیبانی کنه. `@mastra/core` رو کنار `@mastra/server` آپگرید کن. درخواست‌های پشتیبانی‌نشده HTTP 501 برمی‌گردونن، به‌جای اینکه از رفتار لغو قدیمی‌تر استفاده کنن. وقتی احراز هویت fine-grained فعاله، هر دو مسیر لغو به‌علاوهٔ مجوز اجرای ایجنت به مجوز `memory:write` روی ترد نیاز دارن.
+
+### `streamUntilIdle()`
+
+منسوخ شده. به‌جاش از `stream(messages, { untilIdle: true })` استفاده کن.
+
+یه پاسخ رو استریم کن و استریم رو باز نگه دار تا هر [تسک پس‌زمینه‌ای](/mastra/harness/background-tasks) که موقع اجرا dispatch شده تموم بشه. سرور با تموم‌شدن هر تسک دوباره وارد حلقهٔ ایجنت می‌شه تا LLM بتونه توی همون فراخوانی به نتایج واکنش نشون بده. نیاز داره background taskها روی [نمونهٔ Mastra فعال باشن](/mastra/reference/configuration#backgroundtasks) و یه ترد حافظه باشه؛ وگرنه فراخوانی از یه `stream()` ساده استفاده می‌کنه.
+
+```typescript
+const response = await agent.streamUntilIdle('Research solana for me', {
+  memory: {
+    thread: 'thread-1',
+    resource: 'resource-1',
+  },
+  maxIdleMs: 5 * 60_000, //optional
+})
+
+response.processDataStream({
+  onChunk: async chunk => {
+    if (chunk.type === 'background-task-completed') {
+      console.log('task complete:', chunk.payload.taskId)
+    }
+  },
+})
+```
+
+### `resumeStreamUntilIdle()`
+
+منسوخ شده. به‌جاش از `resumeStream(resumeData, { untilIdle: true, ... })` استفاده کن.
+
+یه استریم suspend‌شدهٔ ایجنت رو با دادهٔ سفارشی از سر بگیر و استریم رو باز نگه دار تا هر [تسک پس‌زمینه‌ای](/mastra/harness/background-tasks) که موقع اجرا dispatch شده تموم بشه. برای ادامه‌دادن اجرا بعد از یه نقطهٔ suspension استفاده‌اش کن، مثل suspend ورک‌فلو داخل یه ایجنت. نیاز داره background taskها روی [نمونهٔ Mastra فعال باشن](/mastra/reference/configuration#backgroundtasks) و یه ترد حافظه باشه؛ وگرنه فراخوانی از یه `resumeStream()` ساده استفاده می‌کنه:
+
+```typescript
+const response = await agent.resumeStreamUntilIdle(
+  { approved: true, selectedOption: 'plan-b' },
+  {
+    memory: {
+      thread: 'thread-1',
+      resource: 'resource-1',
+    },
+    runId: 'run-123',
+    toolCallId: 'tool-call-456', // optional
+    maxIdleMs: 5 * 60_000, //optional
+  },
+)
+
+await response.processDataStream({
+  onChunk: chunk => {
+    console.log(chunk)
+  },
+})
+```
+
+استریم همون تایپ‌های chunkِ `stream()` رو emit می‌کنه، به‌علاوهٔ chunkهای `background-task-*` برای رویداد‌های چرخهٔ حیات تسک. برای ای‌پی‌آی کامل سمت سرور [`Agent.streamUntilIdle()`](/mastra/reference/streaming/agents/streamUntilIdle) و برای شکل‌های payload، [chunkهای background task](/mastra/reference/streaming/ChunkType#background-task-chunks) رو ببین.
+
+### `getTool()`
+
+اطلاعات یه tool مشخص در دسترس ایجنت رو بگیر:
+
+```typescript
+const tool = await agent.getTool('tool-id')
+```
+
+### `executeTool()`
+
+یه tool مشخص رو برای ایجنت اجرا کن:
+
+```typescript
+const result = await agent.executeTool('tool-id', {
+  data: { input: 'value' },
+})
+```
+
+این `POST /agents/:agentId/tools/:toolId/execute` رو صدا می‌زنه که tool رو فوراً اجرا می‌کنه. toolهایی با [`requireApproval`](/mastra/reference/tools/create-tool) برای تأیید pause نمی‌شن، چون تأیید فقط برای فراخوانی‌هایی اعمال می‌شه که ایجنت انجام می‌ده. برای کنترل اینکه کی می‌تونه یه tool رو اجرا کنه از [RBAC](/mastra/auth) و [FGA](/mastra/auth/fga) استفاده کن.
+
+### `network()`
+
+پاسخ‌ها رو از یه شبکهٔ ایجنت برای تعامل‌های چند‌ایجنتی استریم کن:
+
+```typescript
+const response = await agent.network('Research this topic and write a summary')
+
+response.processDataStream({
+  onChunk: async chunk => {
+    console.log(chunk)
+  },
+})
+```
+
+### `listSuspendedRuns()`
+
+اجرا‌های suspend‌شدهٔ ایجنت رو از استوریج لیست کن: اجراهایی که منتظر تأیید یه tool-call هستن یا منتظر یه tool که suspend شده. کشفشون پشتش استوریجه، پس بعد از ری‌استارت سرور و توی نمونه‌های مختلف سرور هم کار می‌کنه. `runId` برگشتی رو به `approveToolCall()`، `declineToolCall()` یا `resumeStream()` بفرست.
+
+```typescript
+const { runs, total } = await agent.listSuspendedRuns({
+  threadId: 'thread-456',
+  resourceId: 'user-123',
+})
+
+if (runs[0]) {
+  console.log(runs[0].toolCalls) // [{ toolCallId, toolName, args, requiresApproval }]
+  await agent.approveToolCall({
+    runId: runs[0].runId,
+    toolCallId: runs[0].toolCalls[0].toolCallId,
+  })
+}
+```
+
+فیلتر‌های اختیاری (`threadId`، `resourceId`، `fromDate`، `toDate`) و صفحه‌بندی (`perPage`، `page`) رو می‌گیره. `{ runs, total }` برمی‌گردونه، که `total` تعداد اجرا‌های جورشده قبل از صفحه‌بندیه. برای جزئیات شکل اجرای برگشتی [`Agent.listSuspendedRuns()`](/mastra/reference/agents/listSuspendedRuns) رو ببین.
+
+### `approveToolCall()`
+
+یه tool-call در انتظار رو تأیید کن و یه استریم ادامه برمی‌گردونه. وقتی داری chunkهای ازسرگرفته‌شده از پاسخ تأیید رو رندر می‌کنی ازش استفاده کن.
+
+```typescript
+const response = await agent.approveToolCall({
+  runId: 'run-123',
+  toolCallId: 'tool-call-456',
+})
+
+response.processDataStream({
+  onChunk: async chunk => {
+    console.log(chunk)
+  },
+})
+```
+
+### `sendToolApproval()`
+
+یه tool-call در انتظار رو برای یه ترد اشتراک‌گرفته‌شده تأیید یا رد کن. با `subscribeToThread()` استفاده‌اش کن وقتی chunkهای ازسرگرفته‌شده باید از طریق همون اشتراک ترد موجود بیان، نه یه استریم ادامهٔ جدا.
+
+```typescript
+const result = await agent.sendToolApproval({
+  resourceId: 'user-123',
+  threadId: 'thread-456',
+  toolCallId: 'tool-call-456',
+  approved: true,
+})
+
+console.log(result.accepted)
+```
+
+برمی‌گردونه `{ accepted: true, runId: string, toolCallId?: string }`.
+
+### `declineToolCall()`
+
+یه tool-call در انتظار رو رد کن و یه استریم ادامه برمی‌گردونه. وقتی داری chunkهای ازسرگرفته‌شده از پاسخ رد رو رندر می‌کنی ازش استفاده کن. یه `reason` اختیاری بفرست تا به مدل بگی چرا فراخوانی رد شده. پیش‌فرضش `Tool call was not approved by the user` ـه.
+
+```typescript
+const response = await agent.declineToolCall({
+  runId: 'run-123',
+  toolCallId: 'tool-call-456',
+  reason: 'This file is outside the allowed directory', // optional
+})
+
+response.processDataStream({
+  onChunk: async chunk => {
+    console.log(chunk)
+  },
+})
+```
+
+### `resumeStream()`
+
+یه استریم suspend‌شدهٔ ایجنت رو با دادهٔ سفارشی از سر بگیر. برای ادامه‌دادن اجرا بعد از یه نقطهٔ suspension استفاده‌اش کن، مثل suspend ورک‌فلو داخل یه ایجنت:
+
+```typescript
+const response = await agent.resumeStream(
+  { approved: true, selectedOption: 'plan-b' },
+  {
+    runId: 'run-123',
+    toolCallId: 'tool-call-456', // optional
+  },
+)
+
+await response.processDataStream({
+  onChunk: chunk => {
+    console.log(chunk)
+  },
+})
+```
+
+### `approveToolCallGenerate()`
+
+وقتی از `generate()` (بدون استریم) استفاده می‌کنی یه tool-call در انتظار رو تأیید کن. پاسخ کامل رو برمی‌گردونه:
+
+```typescript
+const output = await agent.generate('Find user John', {
+  requireToolApproval: true,
+})
+
+if (output.finishReason === 'suspended') {
+  const result = await agent.approveToolCallGenerate({
+    runId: output.runId,
+    toolCallId: output.suspendPayload.toolCallId,
+  })
+
+  console.log(result.text)
+}
+```
+
+### `declineToolCallGenerate()`
+
+وقتی از `generate()` (بدون استریم) استفاده می‌کنی یه tool-call در انتظار رو رد کن. پاسخ کامل رو برمی‌گردونه:
+
+```typescript
+const output = await agent.generate('Find user John', {
+  requireToolApproval: true,
+})
+
+if (output.finishReason === 'suspended') {
+  const result = await agent.declineToolCallGenerate({
+    runId: output.runId,
+    toolCallId: output.suspendPayload.toolCallId,
+  })
+
+  console.log(result.text)
+}
+```
+
+## زمان‌بند‌های ایجنت
+
+با متد‌های زمان‌بند SDK کلاینت، زمان‌بند‌های persist‌شدهٔ ایجنت رو از طریق روت‌های `/api/schedules` مدیریت کن. برای مفاهیم و مثال‌های سمت سرور، [زمان‌بند‌ها](/mastra/harness/schedules) و مرجع [`mastra.schedules`](/mastra/reference/schedules) رو ببین.
+
+### `createSchedule()`
+
+با فرستادن `agentId` یه زمان‌بند ایجنت بساز.
+
+```typescript
+const schedule = await mastraClient.createSchedule({
+  agentId: 'pinger',
+  cron: '0 * * * *',
+  prompt: 'Give me a status update.',
+})
+```
+
+### `listSchedules()`
+
+زمان‌بند‌های ایجنت رو لیست کن. با فیلدهایی مثل `agentId`، `threadId`، `resourceId`، `name` یا `status` فیلتر کن.
+
+```typescript
+const schedules = await mastraClient.listSchedules({
+  agentId: 'pinger',
+  status: 'active',
+})
+```
+
+### `getSchedule()`
+
+یه زمان‌بند ایجنت رو با آیدی بگیر.
+
+```typescript
+const schedule = await mastraClient.getSchedule('agent_pinger')
+```
+
+### `updateSchedule()`
+
+یه زمان‌بند ایجنت رو آپدیت کن. زمان‌بند‌های ایجنت می‌تونن فیلدهایی مثل `cron`، `timezone`، `prompt`، `name`، آپشن‌های تحویل سیگنال، متادیتا و `status` رو آپدیت کنن.
+
+```typescript
+const updated = await mastraClient.updateSchedule('agent_pinger', {
+  cron: '*/30 * * * *',
+  prompt: 'Give me a status update every 30 minutes.',
+})
+```
+
+### `deleteSchedule()`
+
+یه زمان‌بند ایجنت رو حذف کن.
+
+```typescript
+await mastraClient.deleteSchedule('agent_pinger')
+```
+
+### `runSchedule()`
+
+یه زمان‌بند ایجنت رو یه بار فوراً بدون تغییر در ریتم cronش اجرا کن.
+
+```typescript
+const run = await mastraClient.runSchedule('agent_pinger')
+```
+
+### `pauseSchedule()`
+
+یه زمان‌بند ایجنت رو pause کن تا زمان‌بند دیگه اجراش نکنه. زمان‌بند آپدیت‌شده رو برمی‌گردونه.
+
+```typescript
+await mastraClient.pauseSchedule('agent_pinger')
+```
+
+### `resumeSchedule()`
+
+یه زمان‌بند pause‌شدهٔ ایجنت رو از سر بگیر. زمان اجرای بعدی از الان دوباره حساب می‌شه، پس یه زمان‌بند بلندمدت-pause‌شده یه انباشت اجرا نمی‌کنه. زمان‌بند آپدیت‌شده رو برمی‌گردونه.
+
+```typescript
+await mastraClient.resumeSchedule('agent_pinger')
+```
+
+### `listScheduleTriggers()`
+
+تاریخچهٔ triggerهای یه زمان‌بند ایجنت رو لیست کن، با خلاصهٔ اجرای پیوسته برای هر اجرا.
+
+```typescript
+const { triggers } = await mastraClient.listScheduleTriggers('agent_pinger', {
+  limit: 50,
+})
+```
+
+## toolهای کلاینتی
+
+toolهای سمت کلاینت بهت اجازه می‌دن وقتی ایجنت درخواستشون می‌کنه، توابع سفارشی رو سمت کلاینت اجرا کنی.
+
+```typescript
+import { createTool } from '@mastra/client-js'
+import { z } from 'zod'
+
+const colorChangeTool = createTool({
+  id: 'changeColor',
+  description: 'Changes the background color',
+  inputSchema: z.object({
+    color: z.string(),
+  }),
+  execute: async inputData => {
+    document.body.style.backgroundColor = inputData.color
+    return { success: true }
+  },
+})
+
+// Use with generate
+const response = await agent.generate('Change the background to blue', {
+  clientTools: { colorChangeTool },
+})
+
+// Use with stream
+const response = await agent.stream('Tell me a story', {
+  memory: {
+    thread: 'thread-1',
+    resource: 'resource-1',
+  },
+  clientTools: { colorChangeTool },
+})
+
+response.processDataStream({
+  onChunk: async chunk => {
+    if (chunk.type === 'text-delta') {
+      console.log(chunk.payload.text)
+    } else if (chunk.type === 'tool-call') {
+      console.log(
+        `calling tool ${chunk.payload.toolName} with args ${JSON.stringify(
+          chunk.payload.args,
+          null,
+          2,
+        )}`,
+      )
+    }
+  },
+})
+```
+
+### شکل‌دادن خروجی tool کلاینتی برای مدل
+
+toolهای کلاینتی از `toModelOutput` پشتیبانی می‌کنن تا کنترل کنی مدل چی دریافت می‌کنه، از جمله محتوای چندرسانه‌ای مثل عکس. چون toolهای کلاینتی لوکال اجرا می‌شن، نگاشت هم بعد از تموم‌شدن `execute` روی کلاینت اجرا می‌شه. کلاینت هم خروجی تبدیل‌شده و هم نتیجهٔ خام رو برمی‌گردونه به سرور، تا نتیجهٔ خام برای استوریج و لاجیک اپلیکیشن در دسترس بمونه.
+
+```typescript
+const screenshotTool = createTool({
+  id: 'takeScreenshot',
+  description: 'Takes a screenshot of the current page',
+  inputSchema: z.object({}),
+  execute: async () => {
+    const base64 = await captureScreenshot()
+    return { ok: true, data: base64 }
+  },
+  toModelOutput: output => ({
+    type: 'content',
+    value: [{ type: 'media', data: output.data, mediaType: 'image/jpeg' }],
+  }),
+})
+```
+
+### ردیابی toolهای کلاینتی
+
+وقتی `@mastra/observability` روی سرور نصب و پیکربندی شده باشه، یه tool سمت کلاینت یه span از نوع `CLIENT_TOOL_CALL` به‌عنوان فرزند span فعلی `AGENT_RUN` ثبت می‌کنه. سرور اون span رو وقتی مدل tool-call کلاینتی رو emit می‌کنه می‌سازه و یه trace carrier از نوع W3C رو توی chunk خروجی tool-call تزریق می‌کنه. وقتی آرگومان‌های tool در دسترس شدن span رو تموم می‌کنه. بدون پیکربندی observability سمت سرور، ردیابی tool کلاینتی no-op ـه.
+
+SDK کلاینت مدت wall-clock تابع `execute` هر tool کلاینتی رو هم اندازه می‌گیره و برمی‌گردونه به سرور، جایی که به‌صورت یه متریک `mastra_tool_duration_ms` با `toolType: "client"` emit می‌شه.
+
+برای telemetry غنی‌تر از داخل تابع `execute` toolت، از helperِ `observe` روی کانتکست اجرا استفاده کن تا spanهای فرزند و لاگ‌های ساخت‌یافته اضافه کنی:
+
+```typescript
+import { createTool } from '@mastra/client-js'
+import { z } from 'zod'
+
+const fetchUserTool = createTool({
+  id: 'fetchUser',
+  description: 'Fetches the current user profile',
+  inputSchema: z.object({ userId: z.string() }),
+  execute: async ({ userId }, { observe }) => {
+    observe.log('info', 'fetching user', { userId })
+    const user = await observe.span('http GET /users', async () => {
+      const res = await fetch(`/api/users/${userId}`)
+      return res.json()
+    })
+    return user
+  },
+})
+```
+
+`observe` همیشه در دسترسه: وقتی هیچ کانتکست ردیابی فعالی نیست (مثلاً وقتی بیرون از یه ایجنت ردیابی‌شده اجرا می‌شی)، `span` تابع رو مستقیم اجرا می‌کنه و `log` یه no-op ـه. نیازی به null-check نداری.
+
+SDK همه‌چیزی رو که collector بافر کرده به‌صورت OTLP/JSON سریالایز می‌کنه و توی بدنهٔ درخواست بعدی می‌فرسته. پکیج `@mastra/observability` سرور اعتبارسنجی می‌کنه که spanها مال trace درسته باشن (که از تزریق بین trace جلوگیری می‌کنه) و هر span/log رو به همون bus observabilityای forward می‌کنه که telemetry سمت سرور استفاده می‌کنه. exporterهای موجودت بعد از پیکربندی observability خودشون برشون می‌دارن.
+
+## ایجنت‌های ذخیره‌شده
+
+ایجنت‌های ذخیره‌شده پیکربندی ایجنت‌هایی هستن که توی دیتابیس ذخیره می‌شن و می‌تونن موقع اجرا ساخته، آپدیت و حذف بشن. اون‌ها primitiveها (toolها، ورک‌فلو‌ها، ایجنت‌های دیگه، اسکورر‌ها) رو با کلید ارجاع می‌دن، که وقتی ایجنت نمونه‌سازی می‌شه از رجیستری Mastra resolve می‌شن. حافظه به‌صورت inline به‌عنوان آبجکت `SerializedMemoryConfig` پیکربندی می‌شه، با آپشن‌هایی مثل `lastMessages` و `semanticRecall`.
+
+### `listStoredAgents()`
+
+یه لیست صفحه‌بندی‌شده از همهٔ ایجنت‌های ذخیره‌شده بگیر:
+
+```typescript
+const result = await mastraClient.listStoredAgents()
+console.log(result.agents) // Array of stored agents
+console.log(result.total) // Total count
+```
+
+با صفحه‌بندی و مرتب‌سازی:
+
+```typescript
+const result = await mastraClient.listStoredAgents({
+  page: 0,
+  perPage: 20,
+  orderBy: {
+    field: 'createdAt',
+    direction: 'DESC',
+  },
+})
+```
+
+### `createStoredAgent()`
+
+یه ایجنت ذخیره‌شدهٔ جدید بساز:
+
+```typescript
+const agent = await mastraClient.createStoredAgent({
+  id: 'my-agent',
+  name: 'My Assistant',
+  instructions: 'You are a helpful assistant.',
+  model: {
+    provider: 'openai',
+    name: 'gpt-5.4',
+  },
+})
+```
+
+به‌صورت پیش‌فرض، `createStoredAgent()` نسخهٔ اولیه رو فوراً publish می‌کنه. `autoPublish` رو روی `false` بذار تا یه draft منتشر‌نشده بسازی که می‌تونی قبل از صدا زدن [`activateVersion()`](#activateversion) بررسی‌اش کنی:
+
+```typescript
+const draft = await mastraClient.createStoredAgent({
+  id: 'draft-agent',
+  name: 'Draft Assistant',
+  instructions: 'You are a helpful assistant.',
+  model: {
+    provider: 'openai',
+    name: '__AI_SDK_OPENAI_MODEL_BASE__',
+  },
+  autoPublish: false,
+})
+```
+
+ادیتورهایی که با منبع `code` پیکربندی شدن همیشه نسخهٔ اولیه رو publish می‌کنن چون سیو‌کردن پیکربندی ایجنت رو توی فایل‌سیستم می‌نویسه.
+
+با همهٔ آپشن‌ها:
+
+```typescript
+const agent = await mastraClient.createStoredAgent({
+  id: 'full-agent',
+  name: 'Full Agent',
+  description: 'A fully configured agent',
+  instructions: 'You are a helpful assistant.',
+  model: {
+    provider: 'openai',
+    name: 'gpt-5.4',
+  },
+  tools: { calculator: {}, weather: {} },
+  workflows: { 'data-processing': {} },
+  agents: { 'subagent-1': {} },
+  memory: {
+    options: {
+      lastMessages: 20,
+      semanticRecall: false,
+    },
+  },
+  scorers: {
+    'quality-scorer': {
+      sampling: { type: 'ratio', rate: 0.1 },
+    },
+  },
+  defaultOptions: {
+    maxSteps: 10,
+  },
+  metadata: {
+    version: '1.0',
+    team: 'engineering',
+  },
+  durable: true,
+})
+```
+
+#### استریم‌های resumable برای ایجنت‌های ذخیره‌شده
+
+`durable` رو بذار تا [استریم‌های resumable](/mastra/agents/resumable-streams) رو برای ایجنت ذخیره‌شده پیکربندی کنی. `true` بفرست تا استریم‌ها فعال بشن، `false` تا غیرفعال بشن، یا یه آبجکت تا پاک‌سازی استریم رو تنظیم کنی:
+
+```typescript
+const agent = await mastraClient.createStoredAgent({
+  id: 'durable-agent',
+  name: 'Durable Agent',
+  instructions: 'You are a helpful assistant.',
+  model: {
+    provider: 'openai',
+    name: 'gpt-5.4',
+  },
+  durable: { cleanupTimeoutMs: 0 },
+})
+```
+
+ایجنت‌های ذخیره‌شده فقط آپشن‌های سریالایزپذیر رو می‌گیرن و تنظیمات cache و PubSub سرور رو به ارث می‌برن. نمی‌تونی موتور اجرا رو از طریق `createStoredAgent()` انتخاب کنی، ولی ایجنت‌های ذخیره‌شده می‌تونن [پیش‌فرض موتور سرور](/mastra/harness/durable-agents#resumable-streams-for-stored-agents) رو به ارث ببرن.
+
+### `getStoredAgent()`
+
+یه نمونه از یه ایجنت ذخیره‌شدهٔ مشخص بگیر:
+
+```typescript
+const storedAgent = mastraClient.getStoredAgent('my-agent')
+```
+
+## متد‌های ایجنت ذخیره‌شده
+
+### `details()`
+
+پیکربندی ایجنت ذخیره‌شده رو بگیر:
+
+```typescript
+const details = await storedAgent.details()
+console.log(details.name)
+console.log(details.instructions)
+console.log(details.model)
+```
+
+### `update()`
+
+فیلد‌های مشخص یه ایجنت ذخیره‌شده رو آپدیت کن. همهٔ فیلد‌ها اختیاری‌ان:
+
+```typescript
+const updated = await storedAgent.update({
+  name: 'Updated Agent Name',
+  instructions: 'New instructions for the agent.',
+})
+```
+
+```typescript
+// Update just the tools
+await storedAgent.update({
+  tools: { 'new-tool-1': {}, 'new-tool-2': {} },
+})
+
+// Update metadata
+await storedAgent.update({
+  metadata: {
+    version: '2.0',
+    lastModifiedBy: 'admin',
+  },
+})
+```
+
+### `delete()`
+
+یه ایجنت ذخیره‌شده رو حذف کن:
+
+```typescript
+const result = await storedAgent.delete()
+console.log(result.success) // true
+```
+
+## مدیریت نسخه‌ها
+
+هم نمونه‌های `Agent` (تعریف‌شده با کد) و هم `StoredAgent` متدهایی برای مدیریت نسخه‌های پیکربندی دارن. برای رفتار چرخهٔ حیات و انتخاب، [نسخه‌بندی ادیتور](/mastra/studio/editor#versioning) رو ببین.
+
+### گرفتن ایجنت با یه نسخهٔ مشخص
+
+وقتی ایجنت رو می‌گیری یه شناسهٔ نسخه بفرست:
+
+```typescript
+// Load the published version (default)
+const agent = mastraClient.getAgent('support-agent')
+
+// Load the latest draft
+const draftAgent = mastraClient.getAgent('support-agent', { status: 'draft' })
+
+// Load a specific version
+const versionedAgent = mastraClient.getAgent('support-agent', { versionId: 'abc-123' })
+```
+
+برای ایجنت‌های ذخیره‌شده، یه آپشن status به `details()` بفرست:
+
+```typescript
+const storedAgent = mastraClient.getStoredAgent('my-agent')
+const draft = await storedAgent.details(undefined, { status: 'draft' })
+```
+
+### `listVersions()`
+
+همهٔ نسخه‌های یه ایجنت رو لیست کن:
+
+```typescript
+const versions = await agent.listVersions()
+console.log(versions.versions) // Array of version snapshots
+console.log(versions.total)
+```
+
+با صفحه‌بندی و مرتب‌سازی:
+
+```typescript
+const versions = await agent.listVersions({
+  page: 0,
+  perPage: 10,
+  orderBy: {
+    field: 'createdAt',
+    direction: 'DESC',
+  },
+})
+```
+
+### `createVersion()`
+
+یه اسنپ‌شات نسخهٔ جدید بساز:
+
+```typescript
+const version = await agent.createVersion({
+  changeMessage: 'Updated tone to be more friendly',
+})
+```
+
+### `getVersion()`
+
+یه نسخهٔ مشخص رو با آیدی بگیر:
+
+```typescript
+const version = await agent.getVersion('version-123')
+console.log(version.versionNumber)
+console.log(version.changedFields)
+console.log(version.createdAt)
+```
+
+### `activateVersion()`
+
+یه نسخه رو به‌عنوان نسخهٔ منتشرشدهٔ فعال بذار:
+
+```typescript
+await agent.activateVersion('version-123')
+```
+
+### `restoreVersion()`
+
+یه نسخهٔ قبلی رو با ساختن یه نسخهٔ جدید با همون پیکربندی برگردون:
+
+```typescript
+await agent.restoreVersion('version-456')
+```
+
+### `deleteVersion()`
+
+یه نسخه رو حذف کن:
+
+```typescript
+await agent.deleteVersion('version-789')
+```
+
+### `compareVersions()`
+
+دو نسخه رو مقایسه کن و تفاوت‌هاشون رو برگردون:
+
+```typescript
+const diff = await agent.compareVersions('version-123', 'version-456')
+console.log(diff.diffs) // Fields that changed between versions
+```
+
+### React SDK
+
+توی React SDK، وقتی از هوک `useChat` استفاده می‌کنی یه `agentVersionId` رو از طریق `requestContext` بفرست:
+
+```typescript title="Version targeting with React SDK"
+import { useChat } from '@mastra/react/chat'
+
+function Chat() {
+  const { messages, input, handleInputChange, handleSubmit } = useChat({
+    agentId: 'support-agent',
+    requestContext: {
+      agentVersionId: 'abc-123',
+    },
+  })
+
+  // ... render chat UI
+}
+```

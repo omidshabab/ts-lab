@@ -1,0 +1,214 @@
+---
+title: قرارداد ساخت Sandbox برای Factory — FactorySandbox
+description: FactorySandbox قراردادیه که Mastra Factory باهاش sandbox سشن رو می‌سازه، قالب ریپو رو می‌سازه و تنظیمات محیط رو اعتبارسنجی می‌کنه.
+packages:
+  - "@mastra/core"
+  - "@mastra/factory"
+---
+
+یه `FactorySandbox` همون آبجکتیه که یه هاست به `MastraFactory` می‌ده تا توضیح بده سشن‌ها کجا اجرا می‌شن. مالک سازندهٔ sandbox سشن، قالب ریپویی که برای یه سشن ساخته می‌شه، اسکیمای تنظیماتی که کاربر می‌تونه به‌ازای هر پروژه تنظیم کنه و — به‌صورت آپشنال — امکان ساختن اون قالب جلوتره.
+
+Factory تنظیمات هر پروژه رو ذخیره می‌کنه و هر بار که سشن بوت می‌شه به `create` پاس می‌ده. تنظیمی که پروژه خالی بذاره به پیش‌فرض provider برمی‌گرده. `factory.sandboxDescription`، provider، اسکیمای تنظیمات به‌صورت JSON Schema و capabilityهای در دسترس رو گزارش می‌ده. هرچی مخصوص providerه داخل آبجکت می‌مونه: Factory فقط قرارداد رو صدا می‌زنه و `provider` رو برای نمایش می‌خونه.
+
+## استفاده
+
+یه اینستنس از یکی از کلاس‌های provider رو به‌عنوان آپشن `sandbox` بده:
+
+```typescript title="src/mastra/index.ts"
+import { MastraFactory } from '@mastra/factory'
+import { PlatformFactorySandbox } from '@mastra/platform-workspace'
+
+export const factory = new MastraFactory({
+  sandbox: new PlatformFactorySandbox({
+    // Provider defaults for an environment that sets nothing.
+    defaults: { cpuCount: 4, memoryMb: 8192 },
+  }),
+})
+```
+
+## کلاس‌های provider
+
+| کلاس | پکیج | تنظیمات | بیلد‌ها |
+|---|---|---|---|
+| `PlatformFactorySandbox` | `@mastra/platform-workspace` | `cpuCount`، `memoryMb`، `docker`، `idleTimeoutMinutes`، `publicPorts` | `start`، `get` |
+| `E2BFactorySandbox` | `@mastra/e2b` | `cpuCount`، `memoryMb`، `idleTimeoutMinutes` | `start`، `get`، `list` |
+| `DockerFactorySandbox` | `@mastra/docker` | `baseImage`، `owner` | `start`، `get` |
+| `LocalFactorySandbox` | `@mastra/factory` | هیچ | خیر |
+
+هر کلاس provider همون آپشن‌های runtime کلاس sandboxـش رو می‌گیره — به‌جز `id`، `sandboxId` و `template` که کلاس به‌ازای هر سشن پرشون می‌کنه — به‌علاوهٔ آپشن‌های `template` برای قالب ریپو و `defaults` برای تنظیماتی که محیط خالی می‌ذاره.
+
+```typescript
+import { PlatformFactorySandbox } from '@mastra/platform-workspace'
+import { E2BFactorySandbox } from '@mastra/e2b'
+import { DockerFactorySandbox } from '@mastra/docker'
+import { LocalFactorySandbox } from '@mastra/factory'
+
+new PlatformFactorySandbox() // reads MASTRA_PLATFORM_ACCESS_TOKEN and MASTRA_ENVIRONMENT_ID
+new E2BFactorySandbox() // reads E2B_API_KEY
+new DockerFactorySandbox({ defaults: { baseImage: 'node:22-slim' } })
+new LocalFactorySandbox() // reads MASTRACODE_LOCAL_SANDBOX_ROOT, defaults to ~/.mastracode/web/sandboxes
+```
+
+`LocalFactorySandbox` هر سشن رو روی ماشین هاست زیر `join(root, sessionId)` اجرا می‌کنه. بدون `env`، کامند‌ها فقط یه allow-list از متغیر‌های هاست رو می‌بینن که git و TLS لازم دارن — مثل `HOME`، `USER`، `SHELL` و `SSL_CERT_FILE`، به‌علاوهٔ `PATH`. سکرت‌های اپ بیرون از کامند‌هایی که توی checkoutهای ریپو اجرا می‌شن می‌مونن.
+
+### محدودکردن env به یه factory
+
+آپشن `env` هر provider یه رکورد یا یه فانکشن از `FactorySandboxContext` سشن می‌گیره. وقتی یه دیپلوی چند factory رو میزبانی می‌کنه و یه credential فقط مال یکیشونه، از فرم فانکشن استفاده کن:
+
+```typescript
+new PlatformFactorySandbox({
+  env: ctx => (ctx.factoryId === PLATFORM_FACTORY_ID ? { PLATFORM_TOKEN } : {}),
+})
+```
+
+`factoryId` رو مقایسه کن، نه `factoryName` رو: نام‌ها قابل ویرایشن و یکتا نیستن.
+
+Platform و Docker، `env` رو فقط وقتی اعمال می‌کنن که sandbox رو provision کنن. sandboxی که resume می‌شه، محیطی که باهاش شروع کرده رو نگه می‌داره. اگه یه credential رو از بعضی factoryها حذف می‌کنی، sandboxهای در حال اجراشون رو از نو بساز تا credential توشون نمونه.
+
+## sandbox پیش‌فرض
+
+وقتی آپشن `sandbox` رو حذف می‌کنی و credentialهای Platform — ‏`MASTRA_PLATFORM_ACCESS_TOKEN` یا `MASTRA_PLATFORM_SECRET_KEY` — ست شده باشن، `MastraFactory` خودش یه sandbox نصب می‌کنه:
+
+- زیر `mastra dev` یا با `NODE_ENV=development`، ‏`LocalFactorySandbox` نصب می‌شه، تا توسعه ماشین ریموت استارت نکنه
+- توی دیپلوی‌های بیلدشده، ‏`PlatformFactorySandbox` نصب می‌شه. این نیاز داره `MASTRA_PROJECT_ID` و `MASTRA_ENVIRONMENT_ID` ست شده باشن. اگه یکیشون نباشه، Factory یه وارنینگ لاگ می‌کنه و sandboxهای ریپو رو خاموش می‌کنه
+
+یه آپشن `sandbox` صریح همیشه اولویت داره. بدون credentialهای Platform و بدون آپشن `sandbox`، sandboxهای ریپو خاموشن.
+
+برای یه تنظیم ست‌نشده، provider پیش‌فرض خودش رو اعمال می‌کنه: روی Platform و E2B، دو CPU و 1024 مگابایت حافظه و تایم‌اوت idle پنج‌دقیقه‌ای، که با `defaults` قابل اورراید شدنن. روی Platform، آپشن‌های سطح بالای `idleTimeoutMinutes` و `publicPorts` هم وقتی اعمال می‌شن که `defaults` ست نکنه. `publicPorts` به‌صورت پیش‌فرض خاموشه: وقتی روشنه، هرکی URL یه پورت رو داشته باشه می‌تونه بدون ساین‌این بازش کنه. روی sandboxهایی اعمال می‌شه که بعد از تغییرش ساخته می‌شن. مقدار‌های `default` اسکیما، پیش‌فرض‌های مؤثر رو نشون می‌دن.
+
+Platform یه بیلد رو از طریق builderی که شروعش کرده poll می‌کنه. بعد از restart هاست، یه بیلد قبلی به‌صورت `unknown` خونده می‌شه.
+
+تغییرات اسکیما رو additive نگه دار: فیلد اضافه کن و وقتی یه فیلد رو rename می‌کنی، توی یه ریلیز هر دو نام رو بخون. داکیومنت ذخیره‌شده از اسکیمایی که نوشتتش بیشتر عمر می‌کنه، پس یه کلید که اسکیمای فعلی دیگه اعلامش نمی‌کنه می‌تونه توش ظاهر بشه — مثلاً بعد از اینکه هاست provider رو عوض می‌کنه. وقتی همچین کلیدی باعث می‌شه یه آپدیت validation رو رد کنه، Factory کلید‌های اعلام‌نشده رو حذف می‌کنه و قبل از ردکردن آپدیت دوباره تلاش می‌کنه. کلید‌هایی که خود آپدیت ست می‌کنه هرگز حذف نمی‌شن.
+
+### فرم callback
+
+فرم callback خالی `sandbox: ctx => new E2BSandbox({ id: ctx.sessionId })` هم پشتیبانی می‌شه. Factory اون رو به‌صورت یه sandbox با `provider: 'custom'` wrap می‌کنه. همه‌چیز دربارهٔ sandbox داخل callback می‌مونه و محیط چیزی برای تنظیم‌کردن نشون نمی‌ده.
+
+## کلاس
+
+```typescript
+abstract class FactorySandbox<TSettings extends Record<string, unknown> = Record<string, unknown>> {
+  readonly provider: string
+  readonly settings: PublicSchema<TSettings>
+  create(ctx: FactorySandboxContext, settings: TSettings): MastraSandbox
+  template?(ctx: FactorySandboxContext, settings: TSettings): unknown
+  builds?: FactorySandboxBuilds<TSettings>
+}
+```
+
+| عضو | تایپ | توضیح |
+|---|---|---|
+| `provider` | `string` | شناسهٔ کوتاه نشون‌داده‌شده به کاربر‌ها، مثل `"platform"`، `"e2b"`، `"docker"`، `"local"` یا `"custom"` |
+| `settings` | `PublicSchema<TSettings>` | اسکیمای تنظیماتی که کاربر می‌تونه به‌ازای هر پروژه تنظیم کنه: یه اسکیمای Zod، یه JSON Schema یا یه Standard Schema که بتونه JSON Schema emit کنه. `factory.sandboxDescription` سمت ورودی رو به‌صورت JSON Schema گزارش می‌ده. یه آبجکت از فیلد‌های primitive بنویس؛ آبجکت‌های توکار رندر نمی‌شن. پیش‌فرضش بدون تنظیمه |
+| `create` | `(ctx, settings) => MastraSandbox` | sandbox یه سشن رو می‌سازه. سینکرون و بدون side effect: VM موقع `start()` provision می‌شه، نه اینجا. Factory تنظیمات ذخیره‌شدهٔ پروژه رو پاس می‌ده |
+| `template` | `(ctx, settings) => unknown` | اختیاری؛ قالب ریپویی که sandbox سشن از روش بوت می‌شه می‌سازه. برای سشنی بدون ریپو، `undefined` برمی‌گردونه |
+| `builds` | `FactorySandboxBuilds<TSettings>` | اختیاری؛ قالب رو جلوتر از یه سشن می‌سازه. بودنش یعنی capability: ‏`start(ctx, settings)` یه بیلد رو شروع یا پیدا می‌کنه، ‏`get(ctx, settings, buildId, { logsOffset })` وضعیت، ارور و `failedStep`ـش رو می‌خونه — یعنی قدم بیلدی که fail شده، وقتی provider گزارشش کنه — و فقط وقتی `logsOffset` پاس داده بشه، یه صفحه از لاگش رو از اون خط به‌بعد می‌ده، صفحهٔ بعدی رو در `logsOffset` به‌علاوهٔ خط‌های برگشته بخون، لاگ خالی یا گمشده یعنی لاگ جلو رسیده — و آپشنال `list(ctx, settings)` تاریخچه رو برمی‌گردونه. Platform و Docker، ‏`start` و `get` رو پیاده می‌کنن؛ E2B، ‏`list` رو هم پیاده می‌کنه |
+
+برای نوشتن provider خودت، ‏`FactorySandbox` رو از `@mastra/core/workspace` اکستند کن. Factory ساب‌کلاس‌ها رو با یه brand که کلاس پایه ست می‌کنه می‌شناسه، پس یه آبجکت ساده با همون شکل قبول نمی‌شه.
+
+```typescript
+import { FactorySandbox } from '@mastra/core/workspace'
+import type { FactorySandboxContext } from '@mastra/core/workspace'
+import type { PublicSchema } from '@mastra/core/schema'
+
+interface Settings {
+  region?: 'us' | 'eu'
+}
+
+class MyFactorySandbox extends FactorySandbox<Settings> {
+  readonly provider = 'my-cloud'
+  readonly settings: PublicSchema<Settings> = {
+    type: 'object',
+    properties: { region: { type: 'string', enum: ['us', 'eu'], default: 'us' } },
+    additionalProperties: false,
+  }
+
+  create(ctx: FactorySandboxContext, settings: Settings) {
+    return new MyCloudSandbox({
+      id: ctx.sessionId,
+      sandboxId: ctx.sandboxId,
+      template: this.template(ctx, settings),
+      workingDirectory: ctx.workingDirectory,
+      region: settings.region ?? 'us',
+    })
+  }
+
+  // Optional: the sandbox template image Factory can build ahead of time
+  template(ctx: FactorySandboxContext, settings: Settings) {
+    return myCloudTemplate(ctx, settings)
+  }
+
+  // Optional: build that template ahead of time and report on it
+  readonly builds = {
+    start: async (ctx: FactorySandboxContext, settings: Settings) =>
+      myCloud.startBuild(this.template(ctx, settings)),
+    get: async (ctx: FactorySandboxContext, settings: Settings, buildId: string) =>
+      myCloud.buildStatus(buildId),
+    list: async (ctx: FactorySandboxContext, settings: Settings) =>
+      myCloud.builds(this.template(ctx, settings).name),
+  }
+}
+```
+
+وقتی کاربر sandbox یه سشن گیرکرده رو از نو می‌سازه، Factory ممکنه `create` رو فقط با `sessionId` و `sandboxId` ذخیره‌شده صدا بزنه — بدون دسترسی ریپو و با تنظیمات خالی — و بعد `destroy()` sandbox برگشتی رو بدون start‌کردنش صدا بزنه. این وقتی اتفاق می‌فته که سرور restart شده باشه یا سشن روی یه replica دیگه باز شده باشه. برای اینکه recreate کار کنه، ‏`destroy()` باید VM سشن رو از `sandboxId` یا فقط از آی‌دی سشن پیدا کنه و حذف کنه. Factory برای `LocalFactorySandbox` گزینهٔ recreate نمی‌ده، چون `destroy()`ـش دایرکتوری سشن رو نگه می‌داره.
+
+## FactorySandboxContext
+
+هرچی Factory دربارهٔ سشن می‌دونه، که به `create`، ‏`template` و متد‌های بیلد پاس داده می‌شه.
+
+| فیلد | تایپ | توضیح |
+|---|---|---|
+| `sessionId` | `string` | آی‌دی پایدار سشن و هویت sandbox |
+| `threadId` | `string` | اختیاری؛ آی‌دی تردی که سشن روش اجرا می‌شه، همونی که توی URL سشن نشون داده می‌شه. providerها می‌تونن sandbox رو باهاش تگ کنن تا از ترد پیدا بشه. هرگز ازش به‌عنوان هویت sandbox استفاده نکن |
+| `sandboxId` | `string` | اختیاری؛ آی‌دی sandbox provider که از یه start قبلی ذخیره شده. فورواردش کن تا resume به VM اصلی reattach بشه |
+| `factoryId` | `string` | اختیاری؛ آی‌دی factoryی که سشن بهش تعلق داره. برای سشن‌هایی که قبل از factoryها ساخته شدن غایبه |
+| `factoryName` | `string` | اختیاری؛ نام نمایشی factory، برای لاگ‌ها و کانفیگ خوانا. نام‌ها قابل ویرایشن و دو factory می‌تونن یه نام داشته باشن، پس سکرت‌ها رو بر اساس factoryId اسکوپ کن |
+| `repoFullName` | `string` | اختیاری؛ ‏owner/name ریپوی سشن |
+| `setupCommand` | `string` | اختیاری؛ کامند ستاپ ریپو، بخشی از هویت قالب |
+| `getRepositoryAccess` | `(() => Promise<FactoryRepositoryAccess>) \| undefined` | کلون URL و یه credential کوتاه‌مدت برای ریپوی سشن رو resolve می‌کنه. وقتی سشن ریپو نداره، `undefined`ـه |
+| `repos` | `Array<{ getRepositoryAccess, setupCommand? }>` | اختیاری؛ همهٔ ریپو‌های محیط سشن به ترتیب موقعیت، هرکدوم با resolver دسترسی و کامند ستاپ خودش. وقتی محیط ریپو داره، به‌جای getRepositoryAccess ست می‌شه |
+| `workspaceSetupCommand` | `string \| string[]` | اختیاری؛ کامندی که یه بار توی root ورک‌اسپیس بعد از ستاپ همهٔ ریپو‌ها اجرا می‌شه. فقط با repos |
+| `continueOnSetupFailure` | `boolean` | اختیاری؛ fail ستاپ یه ریپو رو ثبت می‌کنه و به‌جای fail‌کردن بیلد ادامه می‌ده. فقط با repos |
+| `workingDirectory` | `string` | اختیاری؛ root مطلق ورک‌اسپیس که ریپو‌ها زیرش checkout می‌شن. وقتی غایبه، پیش‌فرض provider |
+| `resolveHead` | `(cloneUrl, token?) => Promise<string \| undefined>` | اختیاری؛ کامیتی که یه قالب ریپو pin می‌کنه رو، با clone URL و credential ساخته‌شده براش resolve می‌کنه. وقتی غایبه، provider head برنچ پیش‌فرض رو خودش resolve می‌کنه |
+| `buildEnv` | `Record<string, string>` | اختیاری؛ محیط فقط برای بیلد‌های قالب و قدم‌های ستاپ، هرگز برای کامند‌های runtime. خارج از هویت قالب و ایمیج نگهش دار. یه provider که builderش نتونه این کار رو بکنه ممکنه نادیده‌ش بگیره. اگه کانتکست رو توی یه قالب ریپو spread می‌کنی، این فیلد رو از spread بیرون بیار تا به `buildEnv` خود قالب نرسه. Factory اون رو از Build variables فکتوری ست می‌کنه |
+| `buildEnvRevision` | `string` | اختیاری؛ آی‌دی opaque که هر وقت buildEnv عوض بشه عوض می‌شه. توی هویت قالب بذارش تا یه ویرایش قالب رو دوباره بسازه. یه آی‌دی رندومه، هرگز از مقدار‌ها مشتق نمی‌شه |
+
+## وضعیت بیلد
+
+`FactorySandboxBuild.status` یکی از `pending`، `building`، `ready`، `failed` یا `unknown`ـه. `unknown` یعنی provider نمی‌تونه وضعیت یه بیلدی که توی این پروسس شروع نکرده رو بخونه.
+
+## بیلد‌های محیط
+
+وقتی sandbox، ‏`builds` رو اعلام می‌کنه، factory قالب محیط رو جلوتر از سشن‌ها می‌سازه و یه ورک‌فلوی `factory-environment-build` رو از طریق `prepare()` رجیستر می‌کنه. یه بیلد اجرا می‌شه:
+
+- روی `POST /web/factory/projects/:id/environment/build` — دکمهٔ Build now صفحهٔ Environment، یا `mastra api factory project environment build <project-id>`
+- روی یه زمان‌بندی cron که توی `Schedules` هسته نگه داشته می‌شه و با `PATCH { buildTriggers: { schedule: { enabled: true, cron, timezone } } }` فعال می‌شه؛ نیاز داره یه آداپتر ذخیره‌سازی با دامین schedules داشته باشه، وگرنه روت `scheduleAvailable: false` گزارش می‌ده
+- بعد از یه push به برنچ پیش‌فرض یه ریپوی لینک‌شده، وقتی `buildTriggers.push.enabled` ست شده، حداکثر یه بار توی هر `debounceMinutes`
+- وقتی یه سشن از قالب ساخته‌شده یه sandbox جدید می‌سازه و head یه ریپو از اون بیلد جابه‌جا شده، با پنجرهٔ `debounceMinutes` تریگر push share می‌کنه — reattach به یه sandbox موجود حساب نمی‌شه
+- بعد از ذخیرهٔ یه تغییر توی ورودی قالب، وقتی پروژه قالب داره؛ تغییری که موقع اجرای یه بیلد ذخیره بشه وقتی اون بیلد تموم می‌شه ساخته می‌شه
+
+یه ذخیره که همهٔ ورودی‌های قالب رو بدون تغییر بذاره بیلد شروع نمی‌کنه. بیلد‌های زمان‌بندی‌شده، push و سشن وقتی skip می‌شن که آخرین بیلد `ready` باشه، هیچ head ریپویی جابه‌جا نشده باشه و هیچ ورودی قالبی عوض نشده باشه — تنظیمات، ریپو‌ها و ترتیب‌شون، کامند‌های ستاپ، دایرکتوری کاری یا Build variables فکتوری. Factory فقط آخرین آی‌دی بیلد و قالب فعال رو ذخیره می‌کنه. وضعیت و تاریخچه از provider میان، از طریق `GET …/environment/builds/:buildId` و `GET …/environment/builds` — با 404 ‏`no_history` وقتی provider هیچ تاریخچه‌ای نگه نمی‌داره. ‏`?logsOffset=N` رو به اولی اضافه کن تا یه صفحه از لاگ بیلد از خط `N` به‌بعد رو هم بگیری. صفحهٔ بعدی رو در `N` به‌علاوهٔ خط‌های برگشته بخون.
+
+وقتی sandbox، ‏`builds` رو اعلام می‌کنه، کامند‌های ستاپ فقط توی بیلد‌های محیط اجرا می‌شن و یه سشن فقط از بیلدی بوت می‌شه که محیط طبق ذخیره‌شده‌اش ساخته شده. sandboxی بدون `builds`، ستاپ رو توی سشن اجرا می‌کنه. قبل از اولین بیلد، یا بعد از یه تغییر ذخیره‌شده توی تنظیمات sandbox، ریپو‌ها، کامند‌های ستاپ یا Build variables، کامند‌های sandbox یه سشن با پیامی fail می‌شن که می‌گه محیط داره ساخته می‌شه، و Factory، اگه هیچ بیلدی در حال اجرا نباشه یه بیلد شروع می‌کنه و وقتی تموم بشه به هر سشن منتظر اطلاع می‌ده. بیلد‌های push و سشن، قالب رو به‌روز نگه می‌دارن، پس کامیت‌های جدید به‌تنهایی سشن رو منتظر نمی‌کنن. اگه بیلد یه تغییر ذخیره‌شده fail بشه، سشن‌ها بیلد قبلی رو بوت می‌کنن و به ایجنت گفته می‌شه تغییر fail شده. بدون بیلد قبلی، کامند‌ها با ارور بیلد fail می‌شن. Factory یه بیلد fail‌شده رو روی هر کامند retry نمی‌کنه. از تنظیمات محیط یه بیلد دیگه شروع کن. صفحهٔ ریپو‌ها نتیجهٔ ستاپ بیلدی رو نشون می‌ده که سشن‌ها ازش بوت می‌شن.
+
+وقتی شروع یه بیلد هرگز ثبت نشده و provider نمی‌تونه بیلد‌هاش رو لیست کنه، Factory نمی‌تونه بگه اون بیلد هنوز در حال اجراست یا نه. تریگر‌ها با دلیل `unresolved` تا ۳۰ دقیقه بعد از لپس‌شدن lease شروع skip می‌شن، بعد Factory شروع رو fail‌شده در نظر می‌گیره و تریگر بعدی می‌سازه.
+
+## متغیر‌های محیطی
+
+اعضای Factory برای هر sandbox یه factory توی **Settings › Manage Factory › Environment variables** متغیر محیطی اضافه می‌کنن. هر متغیر روی یکی از این‌ها اعمال می‌شه:
+
+- **Runtime**: هر کامند توی هر sandbox سشن. اضافه‌کردن، ویرایش یا حذف‌کردنش روی کامند بعدی توی یه sandbox در حال اجرا اثر می‌کنه، بدون restart. بقیهٔ سرور‌های Factory تغییر رو وقتی می‌بینن که `pubsub` فکتوری تحویلش بده، یا وقتی هیچ `pubsub` کراس‌پروسیسی کانفیگ نشده باشه ظرف یه ثانیه. یه پروسس که در حال اجراست محیطی که باهاش شروع کرده رو نگه می‌داره
+- **Build**: بیلد قالب و کامند‌های ستاپی که Factory خودش اجرا می‌کنه، هرگز کامند‌های runtime. Factory اون‌ها رو به‌صورت `buildEnv` و `buildEnvRevision` به provider پاس می‌ده. یه ویرایش، قالب رو توی بیلد بعدی دوباره می‌سازه. sandbox در حال اجرا ستاپ رو دوباره اجرا نمی‌کنه. sandboxهای جدید از قالب بازسازی‌شده شروع می‌کنن، که هرچی ستاپ با مقدار‌های جدید تولید کرده رو داره، درحالی‌که کامند‌های خودشون هرگز مقدار‌ها رو نمی‌بینن. روی Docker، بیلد‌های قالب هنوز Build variables رو نمی‌گیرن و یه ویرایش ایمیج رو بازسازی نمی‌کنه، پس فقط یه ستاپ که Factory خودش اجرا می‌کنه اون‌ها رو می‌بینه
+- **Both**: هم runtime و هم بیلد
+
+یه متغیر runtime با همون نام یه کلید از آپشن `env` provider، جای اون رو می‌گیره و حذف متغیر مقدار هاست رو برمی‌گردونه. نام‌هایی که Factory خودش ست می‌کنه، مثل `GH_TOKEN`، رزرو شده‌ان
+
+مقدار‌ها با کلید رمزنگاری credential فکتوری در حال استراحت رمزنگاری می‌شن و از طریق API یا UI قابل خواندن برنمی‌گردن. هرچی توی sandbox اجرا می‌شه می‌تونه بخونتشون. وقتی ساین‌این روشنه و هیچ کلید رمزنگاری کانفیگ نشده، Factory از ذخیرهٔ متغیر‌ها رد می‌کنه و صفحهٔ تنظیمات توضیح می‌ده چرا. روت‌ها `GET /web/factory/projects/:id/sandbox-envs` و `PUT`، ‏`PATCH` و `DELETE /web/factory/projects/:id/sandbox-envs/:name` هستن.
+
+## مرتبط
+
+- [PlatformSandbox](/mastra/reference/workspace/platform-sandbox)
+- [LocalSandbox](/mastra/reference/workspace/local-sandbox)
+- [اینتیگریشن sandbox در E2B](/mastra/integrations/sandboxes/e2b)
+- [اینتیگریشن sandbox در Docker](/mastra/integrations/sandboxes/docker)

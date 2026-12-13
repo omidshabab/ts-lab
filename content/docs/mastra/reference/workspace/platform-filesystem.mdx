@@ -1,0 +1,154 @@
+---
+title: فایل‌سیستم پلتفرم — PlatformFilesystem
+description: با PlatformFilesystem می‌تونی فایل‌ها رو توی باکت ورک‌اسپیس Mastra Platform بخونی، بنویسی، لیست کنی، حذف کنی و جابه‌جا کنی.
+---
+
+`PlatformFilesystem` فایل‌های تو رو توی باکت ورک‌اسپیس Mastra Platform ذخیره می‌کنه. هر محیط Mastra Platform یه باکت داره و ایجنتت با همین پرووایدر عملیات `read`، `write`، `list`، `delete` و `move` رو روش انجام می‌ده.
+
+پرووایدر‌های مرتبط: [`S3Filesystem`](/mastra/integrations/file-storage/amazon-s3) برای دسترسی مستقیم به S3، و [`LocalFilesystem`](/mastra/reference/workspace/local-filesystem) برای دایرکتوری‌های لوکال.
+
+> **نکته:** جزئیات اینترفیس رو توی [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem) ببین.
+
+## نصب
+
+```bash
+npm install @mastra/platform-workspace
+```
+
+کردنشیال‌های پلتفرم رو کانفیگ کن. اکسس توکن، پراجکت آیدی و اسم باکت به متغیر‌های محیطی فال‌بک می‌کنن، پس روی دیپلویمنت Mastra Platform می‌تونی هیچ آپشنی به کانستراکتور ندی.
+
+### .env file
+
+```bash
+MASTRA_PLATFORM_ACCESS_TOKEN=your-platform-access-token
+MASTRA_PROJECT_ID=your-project-id
+MASTRA_PLATFORM_BUCKET_NAME=your-bucket-name
+```
+
+### Constructor
+
+```typescript
+new PlatformFilesystem({
+  accessToken: 'your-platform-access-token',
+  projectId: 'your-project-id',
+  bucketName: 'your-bucket-name',
+})
+```
+
+روی دیپلویمنت Mastra Platform، هر سه متغیر `MASTRA_PLATFORM_ACCESS_TOKEN`، `MASTRA_PROJECT_ID` و `MASTRA_PLATFORM_BUCKET_NAME` به‌صورت خودکار اینجکت می‌شن، پس کانستراکتور رو بدون آپشن صدا بزن. پلتفرم `MASTRA_PLATFORM_ACCESS_TOKEN` رو اینجکت می‌کنه مگر اینکه [observability](/mastra/mastra-platform/observability) برای پراجکت خاموش باشه؛ توی اون حالت یه اکسس توکن با اسم `MASTRA_PLATFORM_SECRET_KEY` به محیط اضافه کن — وقتی `MASTRA_PLATFORM_ACCESS_TOKEN` ست نباشه پرووایدر همین رو می‌خونه. برای دولاپ لوکال، می‌تونی توی `MASTRA_PLATFORM_ACCESS_TOKEN` یه توکن API با پیشوند `sk_` بذاری که از صفحهٔ تنظیمات سازمانت زیر **API Keys** می‌گیری.
+
+## استفاده
+
+یه `PlatformFilesystem` به ورک‌اسپیس اضافه کن و به ایجنتت بده:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { PlatformFilesystem } from '@mastra/platform-workspace'
+
+const workspace = new Workspace({
+  filesystem: new PlatformFilesystem({
+    // accessToken, projectId, bucketName all fall back to env vars
+  }),
+})
+
+const agent = new Agent({
+  id: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You are a research assistant that reads and writes reports.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+```
+
+### خوندن و نوشتن فایل
+
+کلید‌های آبجکت به‌ازای هر سگمنت percent-encode می‌شن، پس اسم فایل‌هایی که `?`، `#`، `%`، `&`، `+` یا فاصله دارن تا آخر سالم می‌مونن:
+
+```typescript
+const fs = new PlatformFilesystem()
+
+await fs.writeFile('/analyses/repo.md', markdown)
+const content = await fs.readFile('/analyses/repo.md')
+const entries = await fs.readdir('/analyses')
+await fs.moveFile('/analyses/repo.md', '/analyses/repo-final.md')
+```
+
+### حالت فقط-خواندنی
+
+با `readOnly: true` باکت رو فقط-خواندنی mount کن. هر فراخوانی تغییردهنده `WorkspaceReadOnlyError` پرتاب می‌کنه:
+
+```typescript
+const fs = new PlatformFilesystem({ readOnly: true })
+
+await fs.readFile('/analyses/repo.md') // ok
+await fs.writeFile('/analyses/repo.md', 'x') // throws WorkspaceReadOnlyError
+```
+
+### رفتار overwrite
+
+`writeFile` از `overwrite: false` پشتیبانی می‌کنه و وقتی مقصد از قبل هست `FileExistsError` پرتاب می‌کنه. `copyFile` و `moveFile` همیشه مقصد رو overwrite می‌کنن. اگه به هر کدوم `overwrite: false` بدی، به‌جای overwrite بی‌صدا خطا می‌گیری.
+
+### اپند کردن به فایل
+
+`appendFile` از جنس read-modify-write ـه و اتومیک نیست. اپند‌های هم‌زمان به یه مسیر می‌تونن همدیگه رو overwrite کنن. برای نویسنده‌های هم‌زمان، با `writeFile` و کلید‌های جدا بنویس.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `accessToken` | `string \| (() => string \| Promise<string>)` | — | اکسس توکن پلتفرم، یا تابعی که قبل از هر ریکوئست صدا زده می‌شه تا توکن رو resolve کنه. به `MASTRA_PLATFORM_ACCESS_TOKEN` فال‌بک می‌کنه. اختیاریه. |
+| `projectId` | `string` | — | آیدی پراجکت پلتفرم. به `MASTRA_PROJECT_ID` فال‌بک می‌کنه. اختیاریه. |
+| `bucketName` | `string` | — | اسم باکت پلتفرم برای ذخیرهٔ فایل‌ها. به `MASTRA_PLATFORM_BUCKET_NAME` فال‌بک می‌کنه. اختیاریه. |
+| `readOnly` | `boolean` | `false` | وقتی `true` ـه همهٔ فراخوانی‌های تغییردهنده `WorkspaceReadOnlyError` پرتاب می‌کنن. اختیاریه. |
+| `displayName` | `string` | — | اسم خوانا برای انسان که توی UIهای ورک‌اسپیس نشون داده می‌شه. اختیاریه. |
+| `description` | `string` | — | توضیح کوتاه که توی UIهای ورک‌اسپیس نشون داده می‌شه. اختیاریه. |
+| `icon` | `FilesystemIcon` | — | آیکونی که توی UIهای ورک‌اسپیس نشون داده می‌شه. اختیاریه. |
+| `instructions` | `string \| ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)` | — | دستور‌های دلخواهی که `getInstructions()` برمی‌گردونه. رشته کامل جای پیش‌فرض‌ها رو می‌گیره؛ تابع پیش‌فرض‌ها رو می‌گیره و می‌تونه به‌ازای هر ریکوئست گسترششون بده یا عوضشون کنه. اختیاریه. |
+| `id` | `string` | خودکار ساخته می‌شه | شناسهٔ یکتای این نمونهٔ فایل‌سیستم. اختیاریه. |
+| `fetch` | `typeof fetch` | — | پیاده‌سازی دلخواه `fetch`، عمدتاً برای تست. اختیاریه. |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسهٔ نمونهٔ فایل‌سیستم. |
+| `name` | `string` | اسم پرووایدر (`'PlatformFilesystem'`). |
+| `provider` | `string` | شناسهٔ پرووایدر (`'platform'`). |
+| `readOnly` | `boolean \| undefined` | اینکه فایل‌سیستم فقط-خواندنی mount شده یا نه. |
+
+## خطا‌ها
+
+خطا‌های مخصوص فایل‌سیستم با تایپ‌های استاندارد خطای ورک‌اسپیس یکین:
+
+- `FileNotFoundError`: مسیر وجود نداره. `readFile`، `stat` و `deleteFile` پرتابش می‌کنن (مگر اینکه `force: true` ست شده باشه).
+- `FileExistsError`: `writeFile` با `overwrite: false` صدا زده شده و مقصد از قبل هست.
+- `WorkspaceReadOnlyError`: روی فایل‌سیستم فقط-خواندنی یه فراخوانی تغییردهنده انجام دادی.
+
+بقیهٔ خطا‌های پلتفرم `PlatformApiError` می‌دن. پاسخ‌های ساخت‌یافتهٔ `{ error: { message, type } }` به `.code` (نوع ماشین‌خوانا) و `.proxyMessage` (رشتهٔ خوانا برای انسان) پارس می‌شن:
+
+```typescript
+import { FileNotFoundError } from '@mastra/core/workspace'
+import { PlatformApiError } from '@mastra/platform-workspace'
+
+try {
+  await fs.readFile('/missing.txt')
+} catch (err) {
+  if (err instanceof FileNotFoundError) {
+    // handle missing file
+  } else if (err instanceof PlatformApiError) {
+    if (err.code === 'authentication_error') {
+      // refresh token
+    }
+    console.error(err.status, err.code, err.proxyMessage)
+  }
+}
+```
+
+`FileNotFoundError`، `FileExistsError` و `WorkspaceReadOnlyError` ری‌اکسپورت تایپ‌های استاندارد خطای ورک‌اسپیس از `@mastra/core/workspace` هستن. `PlatformApiError` مخصوص `@mastra/platform-workspace` ـه. وقتی بدنهٔ پاسخ JSON نباشه — مثلاً یه HTML 502 از لودبالانسر — `code` و `proxyMessage` برابر `undefined` می‌شن.
+
+## مرتبط
+
+- [رفرنس PlatformSandbox](/mastra/reference/workspace/platform-sandbox)
+- [رفرنس S3Filesystem](/mastra/integrations/file-storage/amazon-s3)
+- [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem)

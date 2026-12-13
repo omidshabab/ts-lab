@@ -1,0 +1,67 @@
+---
+title: کپی‌کردن ترد — Memory.copyThread()
+description: با copyThread() یه ترد و پیام‌هاش رو داخل بک‌اند استوریج کپی می‌کنی بدون اینکه محتوای پیام‌ها بیاد توی حافظه.
+---
+
+`copyThread()` یه کپی مستقل از یه ترد و پیام‌هاش می‌سازه. مثل [`cloneThread()`](/mastra/reference/memory/cloneThread) رفتار می‌کنه — شامل حافظهٔ کاری، Observational Memory و ایمبدینگ‌های semantic recall — ولی پیام‌های کپی‌شده رو برنمی‌گردونه. روی `@mastra/libsql` و `@mastra/pg`، ردیف‌ها داخل دیتابیس کپی می‌شن، پس خودِ کپی هرگز محتوای پیام رو توی پروسهٔ Node.js لود نمی‌کنه. برای جاهایی که محتوا باز هم خونده می‌شه، بخش [مصرف حافظه](#memory-usage) رو ببین.
+
+اگه منبع یه برنچ با تاریخچهٔ اشتراکی باشه، `copyThread()` مسیر منطقی ریشه تا فعلیش رو با شناسه‌های پیام تازه و ایمبدینگ تازه ماتریالیز می‌کنه. اگه می‌خوای فرزند به پیام‌های به‌ارث‌رسیده رفرنس بده بدون اینکه کپی‌شون کنه، از [`branchThread()`](/mastra/reference/memory/branchThread) استفاده کن.
+
+وقتی فقط شناسهٔ ترد مستقل جدید رو لازم داری از `copyThread()` استفاده کن، مثلاً برای کپی‌کردن یه مکالمه برای یه ساب‌ایجنت. وقتی پیام‌های کپی‌شده رو توی ریپونز لازم داری، از `cloneThread()` استفاده کن.
+
+## مثال استفاده
+
+```typescript
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+
+const memory = new Memory({
+  storage: new LibSQLStore({ id: 'memory-store', url: 'file:./memory.db' }),
+})
+
+const { thread, messageIdMap } = await memory.copyThread({
+  sourceThreadId: 'original-thread-123',
+})
+```
+
+## پارامتر‌ها
+
+`copyThread()` همون پارامتر‌های `cloneThread()` رو می‌گیره.
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `sourceThreadId` | `string` | شناسهٔ تردی که قراره کپی بشه | بله |
+| `newThreadId` | `string` | شناسهٔ دلخواه برای ترد جدید. اگه ندی، یه شناسه ساخته می‌شه | نه |
+| `resourceId` | `string` | شناسهٔ ریسورس اختیاری برای ترد جدید. پیش‌فرضش `resourceId` ترد منبعه | نه |
+| `title` | `string` | عنوان اختیاری. اگه ندی و ترد منبع عنوان داشته باشه، کپی `Clone of ${sourceThread.title}` می‌گیره، وگرنه عنوان خالیه | نه |
+| `metadata` | `Record<string, unknown>` | متادیتای اختیاری ترد جدید. فقط همین متادیتا نگه داشته می‌شه، به‌علاوه یه رکورد خودکار `clone` با `sourceThreadId`، `clonedAt` و اگه باشه `lastMessageId`. متادیتای ترد منبع کپی نمی‌شه | نه |
+| `options` | `CloneOptions` | آپشن‌های فیلتر اختیاری. شکل کاملش رو توی cloneThread() ببین | نه |
+| `options.messageLimit` | `number` | حداکثر پیام برای کپی. وقتی ست بشه، جدیدترین N پیام کپی می‌شن | نه |
+| `options.contextWindowOnly` | `boolean` | فقط پیام‌های داخل context window کپی می‌شن. با Observational Memory پیکربندی‌شده و یه ترد منبع مشاهده‌شده، یعنی پیام‌های بعد از `lastObservedAt`. با `messageLimit` یا `messageFilter` نمی‌تونه ترکیب بشه | نه |
+| `options.messageFilter` | `MessageFilter` | معیار فیلتر برای انتخاب پیام‌ها، بر اساس بازهٔ تاریخ یا شناسهٔ پیام‌ها | نه |
+
+## خروجی
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `thread` | `StorageThreadType` | ترد تازه‌ساخته با متادیتای کلون |
+| `messageIdMap` | `Record<string, string>` | نگاشت از شناسهٔ پیام منبع به شناسهٔ پیام کپی‌شدهٔ متناظرش (اختیاری) |
+
+## مصرف حافظه
+
+`copyThread()` برای ترد‌های بزرگ طراحی شده:
+
+- `@mastra/libsql` و `@mastra/pg` پیام‌ها رو با استیتمنت‌های `INSERT … SELECT` کپی می‌کنن، پس مرحلۀ کپی محتوای پیام رو توی پروسه نمی‌خونه.
+- بقیهٔ اداپتر‌های استوریج پیام‌ها رو از طریق ایمپلمنتاسیون موجود `cloneThread()` اداپتر کپی می‌کنن که ممکنه هر پیام رو بخونه و دوباره بنویسه. `copyThread()` باز هم پیلود‌ها رو قبل از برگردوندن دور می‌ندازه.
+- وقتی semantic recall فعاله، پیام‌های کپی‌شده برای ساخت ایمبدینگ برمی‌گردن و خونده می‌شن. این کار توی بچ‌های ۱۰۰تایی بر اساس شناسهٔ پیام مقصد انجام می‌شه، پس هر بار فقط یه بچ توی حافظه نگه داشته می‌شه.
+
+`cloneThread()`، `copyThread()` رو صدا می‌زنه و بعد پیام‌های ترد جدید رو برمی‌گردونه تا `clonedMessages` رو پر کنه.
+
+## حافظهٔ مشتق‌شده
+
+`copyThread()` از همون قوانین حافظهٔ مشتق‌شدهٔ `cloneThread()` استفاده می‌کنه: حافظهٔ کاری و Observational Memory ترد-اسکوپ کپی می‌شن، حافظهٔ کاری ریسورس-اسکوپ برای همون ریسورس به اشتراک گذاشته‌شده می‌مونه و فقط جنریشن فعال Observational Memory در نظر گرفته می‌شه. یه کپی هم‌ریسورسی از رکورد نرمال به‌اشتراک‌گذاشته‌شدهٔ OM ریسورس استفاده می‌کنه، نه از یه رکورد متعلق به برنچ. یه کپی با تغییر ریسورس، OM فعال برنچ منبع رو توی ریسورس مقصد اسنپ‌شات می‌کنه.
+
+## مرتبط
+
+- [cloneThread](/mastra/reference/memory/cloneThread)
+- [متد‌های کمکی کلون](/mastra/reference/memory/clone-utilities)

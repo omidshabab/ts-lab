@@ -1,0 +1,314 @@
+---
+title: Pinecone — Pinecone Vector Store
+description: امبدینگ‌ها رو توی Pinecone ذخیره کن و از Mastra کوئری‌شون بزن، با جست‌وجوی هیبریدی، فیلتر متادیتا و مدیریت نیم‌اسپیس.
+---
+
+`PineconeVector` امبدینگ‌ها رو توی [Pinecone](https://www.pinecone.io/)، یه دیتابیس وکتوری مدیریت‌شده، ذخیره می‌کنه. ثبتش کن با Mastra تا داکیومنت‌های خودت رو سرچ کنی، یا بده به `Memory` تا به‌ایجنتت semantic recall بدی. جزئی از پکیج `@mastra/pinecone` است و فیلتر متادیتا، نیم‌اسپیس‌ها و جست‌وجوی هیبریدی رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/pinecone@latest
+```
+
+## استفاده
+
+### کانفیگ اتصال
+
+توی [کنسول Pinecone](https://app.pinecone.io/) یه API key بساز. `PineconeVector` اون رو به‌عنوان آپشن سازنده می‌گیره. این راهنما از `.env` می‌خونتش:
+
+```bash title=".env"
+PINECONE_API_KEY=your-api-key
+```
+
+### ثبت وکتور استور
+
+استور رو بساز و زیر `vectors` روی نمونهٔ `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PineconeVector } from '@mastra/pinecone'
+
+export const mastra = new Mastra({
+  vectors: {
+    pineconeVector: new PineconeVector({
+      id: 'pinecone-vector',
+      apiKey: process.env.PINECONE_API_KEY!,
+    }),
+  },
+})
+```
+
+استور رو هرجا نمونهٔ `Mastra` رو داری با `mastra.getVector('pineconeVector')` بگیر.
+
+### ذخیره و کوئری وکتور‌ها
+
+یه ایندکس بساز که بعدش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا آپسرت کن و بر حسب شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('pineconeVector')
+
+await store.createIndex({
+  indexName: 'my-index',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my-index',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-index',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+اسم ایندکس‌های Pinecone فقط می‌تونن حروف کوچیک، عدد و `-` داشته باشن. `createIndex()` یه ایندکس serverless توی `cloud` و `region` می‌سازه که پیش‌فرض‌شون `aws` و `us-east-1` است. Pinecone ممکنه کمی طول بکشه تا یه ایندکس جدید و وکتور‌های جدید کوئری‌پذیر بشن.
+
+### استفاده برای semantic recall
+
+برای این‌که یه ایجنت پیام‌های قبلی رو بر حسب معنا ریکال کنه، استور رو همراه یه embedder به `Memory` بده. Memory همچنین به یه آداپتور استوریج نیاز داره. بدون آپشن `storage`، از استوریج نمونهٔ `Mastra` استفاده می‌کنه وقتی ایجنت رو زیر `agents` روی اون نمونه ثبت کردی. اگه نمونه `storage` نداره، اونجا یه دونه مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن، یا `storage` رو به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/pinecone-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { PineconeVector } from '@mastra/pinecone'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new PineconeVector({
+      id: 'pinecone-vector',
+      apiKey: process.env.PINECONE_API_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## تست تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه وکتور آپسرت می‌کنه، برمی‌گردونتش و ایندکس رو حذف می‌کنه. از یه وکتور سه‌بعدی استفاده می‌کنه، پس به مدل امبدینگ نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('pineconeVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+
+  // Pinecone creates the index in the background, so retry the first write for up to 2 minutes
+  let id: string | undefined
+  let lastError: unknown
+  for (let attempt = 0; attempt < 60 && !id; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 2000))
+    try {
+      const ids = await store.upsert({
+        indexName,
+        vectors: [[0.1, 0.2, 0.3]],
+        metadata: [{ text: 'hello' }],
+      })
+      id = ids[0]
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!id) throw lastError
+
+  // New vectors become searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (results.length === 0 && lastError) throw lastError
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` و نتیجهٔ مچ‌شده رو چاپ می‌کنه. اگه ارور داد، `PINECONE_API_KEY` رو چک کن و این‌که پلن Pineconeت اجازهٔ یه ایندکس دیگه رو می‌ده یا نه.
+
+## پارامتر‌های سازنده
+
+سازنده همهٔ [آپشن‌های کانفیگ Pinecone](https://docs.pinecone.io/reference/typescript-sdk) رو به‌علاوهٔ فیلد‌های مخصوص Mastra قبول می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | شناسهٔ یکتای این نمونهٔ وکتور استور |
+| `apiKey` | `string` | API key ‏Pinecone |
+| `controllerHostUrl` | `string` | URL سفارشی هاست کنترلر Pinecone. اختیاری |
+| `additionalHeaders` | `Record<string, string>` | هدر‌های HTTP اضافه که توی ریکوئست‌ها گنجونده می‌شن. اختیاری |
+| `sourceTag` | `string` | تگ منبع برای ترکینگ ریکوئست. اختیاری |
+| `cloud` | `'aws' \| 'gcp' \| 'azure'` | پروایدر ابری برای ساخت ایندکس جدید. اختیاری، پیش‌فرض: `aws` |
+| `region` | `string` | ریجن برای ساخت ایندکس جدید. اختیاری، پیش‌فرض: `us-east-1` |
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید بسازی |
+| `dimension` | `number` | بعد وکتور (باید با مدل امبدینگت مچ بشه) |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | متریک فاصله برای جست‌وجوی شباهت. اگه می‌خوای جست‌وجوی هیبریدی استفاده کنی از `'dotproduct'` استفاده کن. اختیاری، پیش‌فرض: `cosine` |
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکس Pineconeت |
+| `vectors` | `number[][]` | آرایه‌ای از وکتور‌های امبدینگ متراکم |
+| `sparseVectors` | `{ indices: number[], values: number[] }[]` | آرایه‌ای از وکتور‌های خلوت برای جست‌وجوی هیبریدی. هر وکتور باید آرایه‌های `indices` و `values` مچ‌شده داشته باشه. اختیاری |
+| `metadata` | `Record<string, any>[]` | متادیتا برای هر وکتور. اختیاری |
+| `ids` | `string[]` | آیدی‌های اختیاری وکتور (اگه داده نشن خودکار ساخته می‌شن) |
+| `namespace` | `string` | نیم‌اسپیس اختیاری برای ذخیرهٔ وکتور‌ها. وکتور‌های توی نیم‌اسپیس‌های مختلف از هم جدا هستن. اختیاری |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید کوئری بزنی |
+| `queryVector` | `number[]` | وکتور کوئری متراکم برای پیدا‌کردن وکتور‌های مشابه |
+| `sparseVector` | `{ indices: number[], values: number[] }` | وکتور خلوت اختیاری برای جست‌وجوی هیبریدی. باید آرایه‌های `indices` و `values` مچ‌شده داشته باشه. اختیاری |
+| `topK` | `number` | تعداد نتایجی که برمی‌گردن. اختیاری، پیش‌فرض: `10` |
+| `filter` | `Record<string, any>` | فیلتر‌های متادیتا برای کوئری. اختیاری |
+| `includeVector` | `boolean` | این‌که وکتور توی نتیجه بیاد یا نه. اختیاری، پیش‌فرض: `false` |
+| `namespace` | `string` | نیم‌اسپیس اختیاری برای کوئری وکتور‌ها. فقط نتایج همون نیم‌اسپیس مشخص‌شده رو برمی‌گردونه. اختیاری |
+
+### `listIndexes()`
+
+یه آرایه از اسم ایندکس‌ها به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید توصیفش کنی |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که باید حذفش کنی |
+
+### `updateVector()`
+
+یه وکتور تکی رو با آیدی یا با فیلتر متادیتا آپدیت کن. یا `id` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که وکتور توش هست |
+| `id` | `string` | آیدی وکتوری که باید آپدیت بشه (با `filter` ناسازگار). اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای شناسایی وکتور(های) آپدیت‌شدنی (با `id` ناسازگار). اختیاری |
+| `namespace` | `string` | نیم‌اسپیس اختیاری برای عملیات آپدیت. اختیاری |
+| `update` | `object` | پارامتر‌های آپدیت. الزامی |
+| `update.vector` | `number[]` | مقادیر جدید وکتور برای آپدیت. اختیاری |
+| `update.metadata` | `Record<string, any>` | متادیتای جدید برای آپدیت. اختیاری |
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که وکتور توش هست |
+| `id` | `string` | آیدی وکتوری که باید حذف بشه |
+
+### `deleteVectors()`
+
+چندتا وکتور رو با آیدی یا با فیلتر متادیتا حذف کن. یا `ids` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | `string` | اسم ایندکسی که وکتور‌های حذفی توشن |
+| `ids` | `string[]` | آرایه‌ای از آیدی‌های وکتوری که باید حذف بشن (با `filter` ناسازگار). اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای شناسایی وکتور‌های حذفی (با `ids` ناسازگار). اختیاری |
+| `namespace` | `string` | نیم‌اسپیس اختیاری برای عملیات حذف. اختیاری |
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## هندلینگ ارور
+
+استور نمونه‌های `MastraError` از `@mastra/core/error` پرتاب می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_PINECONE_QUERY_FAILED'
+    console.log(error.domain) // 'STORAGE'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## جست‌وجوی هیبریدی
+
+Pinecone جست‌وجوی هیبریدی رو با ترکیب وکتور‌های متراکم و خلوت پشتیبانی می‌کنه. برای استفاده:
+
+1. یه ایندکس با `metric: 'dotproduct'` بساز
+2. موقع آپسرت، وکتور‌های خلوت رو با پارامتر `sparseVectors` بده
+3. موقع کوئری، یه وکتور خلوت رو با پارامتر `sparseVector` بده
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

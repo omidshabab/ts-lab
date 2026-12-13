@@ -1,0 +1,264 @@
+---
+title: مهاجرت از .network() به ایجنت ناظر — Migrate from .network() to supervisor agents
+description: ایجنت‌های ناظر با Agent.stream() و Agent.generate() روش پیشنهادی هماهنگی چند ایجنت‌ان و جای API قدیمی .network() رو گرفتن.
+---
+
+ایجنت‌های ناظر با `Agent.stream()` و `Agent.generate()` روش پیشنهادی برای هماهنگی چند ایجنت‌ان و جای `.network()` قدیمی رو گرفتن. توی این راهنما قدم‌به‌قدم مهاجرت می‌کنی و در آخر هم همون کار قبلی رو با API استاندارد انجام می‌دی.
+
+> **هشدار:** `.network()` منسوخ شده و توی یه ریلیز آینده حذف می‌شه. کد‌های فعلی تا اون موقع کار می‌کنن، ولی توسعه الان روی ایجنت‌های ناظر متمرکزه. هرچه زودتر به ایجنت ناظر مهاجرت کن.
+
+## جایگزینی .network() با .stream() یا .generate()
+
+تغییر اصلی اینه که فراخوانی‌های `.network()` رو با `.stream()` (برای استریم) یا `.generate()` (بدون استریم) جایگزین می‌کنی. تنظیمات ایجنت همون می‌مونه: هنوز `agents`، `workflows`، `tools` و `memory` رو روی ایجنت تعریف می‌کنی. فرقش توی نحوهٔ صدازدن و پردازش نتیجه‌هاست.
+
+با `.network()` روی ایونت‌های سفارشی مثل `network-execution-event-step-finish` تکرار می‌کردی. با `.stream()` از ایتراتور‌های استاندارد `textStream` یا `fullStream` استفاده می‌کنی.
+
+**قبل:**
+
+```typescript
+const result = await routingAgent.network('Research AI in education')
+
+for await (const chunk of result) {
+  if (chunk.type === 'network-execution-event-step-finish') {
+    console.log(chunk.payload.result)
+  }
+}
+```
+
+**بعد:**
+
+```typescript
+const stream = await supervisorAgent.stream('Research AI in education', {
+  maxSteps: 10,
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+آپشن `maxSteps` تعداد تکرارهایی که ناظر می‌تونه انجام بده رو محدود می‌کنه و جای سقف ضمنی تکرار توی `.network()` رو می‌گیره.
+
+برای حالت بدون استریم، با همون آپشن‌ها از `generate()` استفاده کن:
+
+```typescript
+const result = await supervisorAgent.generate('Research AI in education', {
+  maxSteps: 10,
+})
+
+console.log(result.text)
+```
+
+## instructions واضح برای ناظر بنویس
+
+با `.network()`، ایجنت روتینگ با instructions عمومی و توضیحات ابتدایی ابزار‌ها تصمیم می‌گرفت چی رو صدا بزنه. ایجنت ناظر هم همین‌طوری کار می‌کنه، ولی instructions واضح و مشخص دقت تفویض رو بهتر می‌کنه.
+
+`instructions` ناظرت باید ریسورس‌های در دسترس و اینکه هرکدوم کی استفاده بشن رو مشخص کنه. همچنین باید توضیح بده چطور اون ریسورس‌ها رو هماهنگ کنی و کی بفهمی تسک تموم شده.
+
+**قبل:**
+
+```typescript
+const routingAgent = new Agent({
+  id: 'routing-agent',
+  instructions: 'You are a network of researchers and writers...',
+  agents: { researchAgent, writingAgent },
+  memory: new Memory(),
+})
+```
+
+**بعد:**
+
+```typescript
+const supervisorAgent = new Agent({
+  id: 'supervisor-agent',
+  instructions: `You coordinate research and writing tasks using specialized agents.
+
+Available resources:
+- researchAgent: Gathers factual data and sources (returns bullet points)
+- writingAgent: Transforms research into narrative content (returns full paragraphs)
+
+Delegation strategy:
+1. For research requests: Delegate to researchAgent first
+2. For writing requests: Delegate to writingAgent (provide research if available)
+3. For complex requests: Delegate to researchAgent first, then writingAgent
+
+Success criteria:
+- All user questions are fully answered
+- Response is well-formatted and complete
+- If information is incomplete, continue iterating`,
+  agents: { researchAgent, writingAgent },
+  memory: new Memory(),
+})
+```
+
+## به زیرایجنت‌ها description اضافه کن
+
+هر زیرایجنت باید یه فیلد `description` داشته باشه که هدف و فرمت خروجی‌ش رو توضیح بده. این توضیح باید بگه کی از زیرایجنت استفاده بشه. ناظر با همین description‌ها تصمیم می‌گیره به کدوم ایجنت تفویض کنه.
+
+```typescript
+const researchAgent = new Agent({
+  id: 'research-agent',
+  description: `Specializes in gathering factual information and data on any topic.
+    Returns concise bullet-point summaries with key facts and sources.
+    Does not write full articles or narrative content.`,
+})
+
+const writingAgent = new Agent({
+  id: 'writing-agent',
+  description: `Transforms research material into well-structured written content.
+    Produces full paragraphs and complete articles.
+    Best used after research has been gathered.`,
+})
+```
+
+## هندل‌کردن ایونت‌ها رو آپدیت کن
+
+اگه ایونت‌های مشخص `.network()` رو هندل می‌کردی، آپدیتشون کن تا از تایپ‌های استاندارد چانک استریم استفاده کنن:
+
+| ایونت `.network()` | چانک ایجنت ناظر |
+| --- | --- |
+| `routing-agent-start` | `step-start` |
+| `routing-agent-end` | `step-finish` |
+| `agent-execution-start` | `step-start` (وقتی تفویض می‌کنه) |
+| `agent-execution-event-text-delta` | `text-delta` |
+| `agent-execution-event-finish` | `step-finish` |
+| `network-execution-event-step-finish` | `step-finish` + `finishReason: 'stop'` |
+| `network-object` | `object-delta` (با structuredOutput) |
+| `network-object-result` | `object` (با structuredOutput) |
+
+## هوک تفویض اضافه کن
+
+ایجنت‌های ناظر می‌ذارن به چرخهٔ حیات تفویض هوک بزنی؛ تفویض رو مانیتور، ویرایش یا رد کنی. این هوک‌ها رو می‌تونی توی `defaultOptions` ایجنت تنظیم کنی یا برای هر فراخوانی بدی.
+
+`onDelegationStart` قبل از تفویض ناظر به یه زیرایجنت صدا زده می‌شه. می‌تونی پرامپت رو ویرایش کنی یا قدم‌های زیرایجنت رو محدود کنی. هوک می‌تونه تفویض رو کاملاً هم رد کنه:
+
+```typescript
+const stream = await supervisorAgent.stream('Research AI in education', {
+  maxSteps: 10,
+  delegation: {
+    onDelegationStart: async context => {
+      console.log(`Delegating to: ${context.primitiveId}`)
+
+      if (context.primitiveId === 'research-agent') {
+        return {
+          proceed: true,
+          modifiedPrompt: `${context.prompt}\n\nFocus on 2024-2025 data.`,
+          modifiedMaxSteps: 5,
+        }
+      }
+
+      if (context.iteration > 8) {
+        return {
+          proceed: false,
+          rejectionReason: 'Max iterations reached. Synthesize current findings.',
+        }
+      }
+
+      return { proceed: true }
+    },
+  },
+})
+```
+
+`onDelegationComplete` بعد از تموم‌شدن یه تفویض صدا زده می‌شه. نتیجه رو بررسی کن و وقتی حلقهٔ ناظر باید وایسه، `context.bail()` رو صدا بزن. می‌تونی فیدبکی هم برگردونی که توی حافظهٔ ناظر ذخیره می‌شه:
+
+```typescript
+const stream = await supervisorAgent.stream('Research AI in education', {
+  maxSteps: 10,
+  delegation: {
+    onDelegationComplete: async context => {
+      if (context.error) {
+        context.bail() // Stop further delegations
+        return {
+          feedback: `Delegation to ${context.primitiveId} failed: ${context.error}. Try a different approach.`,
+        }
+      }
+    },
+  },
+})
+```
+
+## فیلتر پیام اضافه کن
+
+به‌صورت پیش‌فرض، زیرایجنت‌ها کانتکست کامل مکالمه رو از ناظر می‌گیرن. با `messageFilter` کنترل کن چه پیام‌هایی share بشن. مثلاً دیتای حساس رو حذف کن یا تعداد پیام‌ها رو محدود کن:
+
+```typescript
+const stream = await supervisorAgent.stream('Research AI in education', {
+  maxSteps: 10,
+  delegation: {
+    messageFilter: ({ messages, primitiveId, prompt }) => {
+      return messages
+        .filter(msg => {
+          const content =
+            typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content)
+          return !content.includes('confidential')
+        })
+        .slice(-10)
+    },
+  },
+})
+```
+
+## مانیتورینگ تکرار اضافه کن
+
+`onIterationComplete` بعد از هر تکرار حلقهٔ ناظر صدا زده می‌شه. ازش برای لاگ‌گرفتن از پیشرفت یا دادن فیدبکی که ایجنت رو راهنمایی می‌کنه استفاده کن. هوک می‌تونه اجرا رو زودتر هم متوقف کنه:
+
+```typescript
+const stream = await supervisorAgent.stream('Research AI in education', {
+  maxSteps: 10,
+  onIterationComplete: async context => {
+    console.log(`Iteration ${context.iteration}/${context.maxIterations}`)
+
+    if (!context.text.includes('recommendations')) {
+      return {
+        continue: true,
+        feedback: 'Please include specific recommendations in your analysis.',
+      }
+    }
+
+    if (context.text.length > 1000 && context.finishReason === 'stop') {
+      return { continue: false }
+    }
+
+    return { continue: true }
+  },
+})
+```
+
+## اسکورینگ تکمیل تسک اضافه کن
+
+اسکورر‌های تکمیل تسک به‌صورت خودکار چک می‌کنن که تسک تموم شده یا نه. اگه اعتبارسنجی fail بشه، ناظر به تکرار ادامه می‌ده. فیدبک اسکورر‌های failشده توی کانتکست مکالمه میاد تا زیرایجنت‌ها ببینن چی کم بوده:
+
+```typescript
+import { createScorer } from '@mastra/core/evals'
+
+const taskCompleteScorer = createScorer({
+  id: 'task-complete',
+  name: 'Task Completeness',
+}).generateScore(async context => {
+  const text = (context.run.output || '').toString()
+  const hasAnalysis = text.includes('analysis')
+  const hasRecommendations = text.includes('recommendation')
+  return hasAnalysis && hasRecommendations ? 1 : 0
+})
+
+const stream = await supervisorAgent.stream('Research AI in education', {
+  maxSteps: 10,
+  isTaskComplete: {
+    scorers: [taskCompleteScorer],
+    strategy: 'all',
+    onComplete: async result => {
+      console.log('Task complete:', result.complete)
+    },
+  },
+})
+```
+
+## ببین هم
+
+- [ایجنت‌های ناظر](/mastra/subagents)
+- [Agent Networks](/mastra/agents/networks)
+- [رفرنس Agent.stream()](/mastra/reference/streaming/agents/stream)
+- [رفرنس Agent.generate()](/mastra/reference/agents/generate)
+- [تأیید ایجنت](/mastra/agents/human-in-the-loop)
+- [راهنما: Research Coordinator](https://mastra.ai/blog/build-a-research-coordinator-with-supervisor-agents)

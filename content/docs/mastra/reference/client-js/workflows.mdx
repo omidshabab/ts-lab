@@ -1,0 +1,418 @@
+---
+title: مدیریت ورک‌فلو‌ها با کلاینت — Workflows API
+description: با کلاینت Mastra می‌تونی ورک‌فلو‌ها رو اجرا کنی، نتیجه‌ها رو دنبال کنی و زمان‌بندی‌ها رو مدیریت کنی.
+---
+
+API ورک‌فلو‌ها بهت متد می‌ده تا باهاشون تعامل کنی و ورک‌فلو‌های خودکار Mastra رو اجرا کنی. این‌جا همه‌ی متد‌های اصلی کلاینت رو می‌بینی؛ از گرفتن لیست ورک‌فلو‌ها تا اجرای داینامیک و زمان‌بندی.
+
+## گرفتن همه‌ی ورک‌فلو‌ها
+
+لیست همه‌ی ورک‌فلو‌های موجود رو می‌تونی این‌طوری بگیری:
+
+```typescript
+const workflows = await mastraClient.listWorkflows()
+```
+
+## گرفتن تعداد اجرا‌های هر ورک‌فلو
+
+با یه درخواست، تعداد اجرا‌های `running` و [suspended](/mastra/workflows/suspend-and-resume) رو برای هر ورک‌فلو جدا می‌تونی بگیری. سرور این تعداد‌ها رو حساب می‌کنه و کلیدش کلید رجیستری ورک‌فلوه؛ یعنی همون کلیدی که موقع رجیستر کردن تو کانفیگ Mastra می‌دی و ممکنه با `id` خود ورک‌فلو فرق کنه:
+
+```typescript
+const runCounts = await mastraClient.listWorkflowRunCounts()
+// { "cityWorkflow": { running: 2, suspended: 1 }, ... }
+```
+
+برمی‌گردونه: `Record<string, { running: number; suspended: number }>`
+
+> **نکته:** ممکنه سرور این تعداد‌ها رو چند ثانیه بین درخواست‌ها کش کنه. سرورهایی که قدیمی‌ترن و این endpoint رو ندارن، با `404 Not Found` برمی‌گردن. وقتی کلاینتت ممکنه با نسخه‌های قدیمی حرف بزنه، این خطا رو هندل کن.
+
+## کار با یه ورک‌فلو‌ی مشخص
+
+یه ورک‌فلو‌ی مشخص رو با `id`ش این‌طوری می‌گیری:
+
+```typescript title="src/mastra/workflows/test-workflow.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+
+export const testWorkflow = createWorkflow({
+  id: 'city-workflow',
+})
+```
+
+```typescript
+const workflow = mastraClient.getWorkflow('city-workflow')
+```
+
+## متد‌های ورک‌فلو
+
+### `details()`
+
+اطلاعات کامل یه ورک‌فلو رو می‌گیری:
+
+```typescript
+const details = await workflow.details()
+```
+
+### `createRun()`
+
+یه نمونه‌ی اجرای جدید می‌سازی:
+
+```typescript
+const run = await workflow.createRun()
+
+// Or with an existing runId
+const run = await workflow.createRun({ runId: 'existing-run-id' })
+
+// Or with a resourceId to associate the run with a specific resource
+const run = await workflow.createRun({
+  runId: 'my-run-id',
+  resourceId: 'user-123',
+})
+```
+
+پارامتر `resourceId` اجرا رو به یه resource مشخص وصل می‌کنه (مثلاً user ID یا tenant ID). این مقدار همراه اجرا ذخیره می‌شه و بعداً می‌تونی برای فیلتر و کوئری اجرا‌ها ازش استفاده کنی.
+
+### `startAsync()`
+
+یه اجرای ورک‌فلو رو شروع می‌کنه و تا تموم شدنش صبر می‌کنه و نتیجه‌ی کامل رو به‌عنوان خروجی برمی‌گردونه:
+
+```typescript
+const run = await workflow.createRun()
+
+const result = await run.startAsync({
+  inputData: {
+    city: 'New York',
+  },
+})
+```
+
+می‌تونی `initialState` هم بدی تا مقدار‌های شروع state ورک‌فلو رو تنظیم کنی:
+
+```typescript
+const result = await run.startAsync({
+  inputData: {
+    city: 'New York',
+  },
+  initialState: {
+    count: 0,
+    items: [],
+  },
+})
+```
+
+ساختار `initialState` باید با `stateSchema` ورک‌فلو یکی باشه. جزئیات بیشتر رو ببین تو [Workflow State](/mastra/workflows/workflow-state).
+
+برای اینکه اجرا به یه resource مشخص وصل بشه، `resourceId` رو به `createRun()` بده:
+
+```typescript
+const run = await workflow.createRun({ resourceId: 'user-123' })
+
+const result = await run.startAsync({
+  inputData: {
+    city: 'New York',
+  },
+})
+```
+
+### `start()`
+
+یه اجرا رو بدون صبر کردن برای کامل شدنش شروع می‌کنه (fire-and-forget) و سریع با یه پیام موفقیت برمی‌گرده. بعداً با `runById()` روی نمونه‌ی ورک‌فلو می‌تونی نتیجه رو چک کنی:
+
+```typescript
+const run = await workflow.createRun()
+
+await run.start({
+  inputData: {
+    city: 'New York',
+  },
+})
+
+// Poll for results later
+const result = await workflow.runById(run.runId)
+```
+
+این کار برای ورک‌فلو‌های طولانی خوبه؛ اجرا رو شروع می‌کنی و نتیجه رو بعداً چک می‌کنی.
+
+### `resumeAsync()`
+
+یه گام suspend‌شده رو resume می‌کنه و صبر می‌کنه تا نتیجه‌ی کامل بیاد:
+
+```typescript
+const run = await workflow.createRun({ runId: prevRunId })
+
+const result = await run.resumeAsync({
+  step: 'step-id',
+  resumeData: { key: 'value' },
+})
+```
+
+### `resume()`
+
+یه گام suspend‌شده رو بدون صبر کردن resume می‌کنه:
+
+```typescript
+const run = await workflow.createRun({ runId: prevRunId })
+
+await run.resume({
+  step: 'step-id',
+  resumeData: { key: 'value' },
+})
+```
+
+وقتی یه گام [`.foreach()`](/mastra/reference/workflows/workflow-methods/foreach) تو چند iteration suspend شده، `forEachIndex` رو بده (صفرمبنا؛ `0` یعنی iteration اول) تا هر بار یه iteration رو resume کنی. iterationهایی که هدفشون نکردی، suspend می‌مونن:
+
+```typescript
+await run.resume({
+  step: 'approve',
+  resumeData: { ok: true },
+  forEachIndex: 1, // resumes the second iteration
+})
+```
+
+از `forEachIndex` تو `resumeAsync()` و `resumeStream()` هم پشتیبانی می‌شه.
+
+### `cancel()`
+
+یه اجرای در حال اجرا رو cancel می‌کنه:
+
+```typescript
+const run = await workflow.createRun({ runId: existingRunId })
+
+const result = await run.cancel()
+// Returns: { message: 'Workflow run canceled' }
+```
+
+این متد هر گامی که در حال اجراس رو متوقف می‌کنه و نمی‌ذاره گام‌های بعدی اجرا بشن. گام‌هایی که پارامتر `abortSignal` رو چک می‌کنن، می‌تونن به cancel واکنش نشون بدن و resourceهایی مثل timeout و درخواست شبکه رو پاک کنن.
+
+جزئیات کامل cancel و اینکه گام‌ها چطور بهش واکنش نشون بدن رو ببین تو [Run.cancel()](/mastra/reference/workflows/run-methods/cancel).
+
+### `stream()`
+
+اجرای ورک‌فلو رو برای آپدیت لحظه‌ای stream می‌کنه:
+
+```typescript
+const run = await workflow.createRun()
+
+const stream = await run.stream({
+  inputData: {
+    city: 'New York',
+  },
+})
+
+for await (const chunk of stream) {
+  console.log(JSON.stringify(chunk, null, 2))
+}
+```
+
+### `runById()`
+
+نتیجه‌ی اجرای یه ورک‌فلو رو می‌گیری:
+
+```typescript
+const result = await workflow.runById(runId)
+
+// Or with options for performance optimization:
+const result = await workflow.runById(runId, {
+  fields: ['status', 'result'], // Only fetch specific fields
+  withNestedWorkflows: false, // Skip expensive nested workflow data
+  requestContext: { userId: 'user-123' }, // Optional request context
+})
+```
+
+#### فرمت نتیجه‌ی اجرا
+
+نتیجه‌ی یه اجرای ورک‌فلو این فیلد‌ها رو داره:
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | شناسه‌ی یکتای این نمونه‌ی اجرا |
+| `workflowName` | `string` | اسم ورک‌فلویی که این اجرا بهش تعلق داره |
+| `resourceId` | `string` | (اختیاری) آیدی resource وصل‌شده به اجرا، اگه ست شده باشه |
+| `createdAt` | `string` | تایم‌استمپ ISO 8601 زمان ساخت اجرا |
+| `updatedAt` | `string` | تایم‌استمپ ISO 8601 آخرین آپدیت اجرا |
+| `status` | `WorkflowRunStatus` | وضعیت فعلی اجرا؛ مثل `'running'`، `'success'`، `'failed'`، `'suspended'`، `'waiting'` یا `'canceled'` |
+| `payload` | `Record<string, any>` | (اختیاری) داده‌ی ورودی‌ای که اجرا باهاش شروع شده |
+| `result` | `Record<string, any>` | (اختیاری) خروجی نهایی ورک‌فلو وقتی اجرا موفق بوده |
+| `error` | `SerializedError` | (اختیاری) جزئیات خطا وقتی اجرا fail شده |
+| `steps` | `Record<string, WorkflowStateStepResult>` | (اختیاری) نتیجه‌ی هر گام، شامل status، output، payload و timing |
+
+با گزینه‌ی `fields` می‌تونی مشخص کنی کدوم فیلد‌های اختیاری برگردن. فیلد‌های metadata و `status` همیشه میان.
+
+## ورک‌فلو‌های داینامیک
+
+> **هشدار:** تا وقتی API پایدار بشه، ممکنه تغییرات breaking بدون bump نسخه‌ی major اتفاق بیفته.
+
+ورک‌فلو‌های داینامیک تعریف ورک‌فلو به‌صورت JSON هستن. سرور هر تعریف رو ذخیره می‌کنه و به‌عنوان یه ورک‌فلو‌ی قابل اجرا رجیسترش می‌کنه. فرمت تعریف رو ببین تو [Dynamic workflows](/mastra/workflows/dynamic-workflows).
+
+### `listDynamicWorkflows()`
+
+تعریف‌های ورک‌فلو‌های داینامیک رو لیست می‌کنه و می‌تونی با `status` (`'active' | 'archived'`) و `authorId` فیلترشون کنی:
+
+```typescript
+const { definitions, total } = await mastraClient.listDynamicWorkflows({
+  status: 'active',
+})
+```
+
+### `upsertDynamicWorkflow()`
+
+یه تعریف ورک‌فلو‌ی داینامیک می‌سازی یا جایگزین می‌کنی. سرور تعریف رو validate می‌کنه، ذخیره‌ش می‌کنه و برای اجرا به‌صورت زنده رجیسترش می‌کنه:
+
+```typescript
+const stored = await mastraClient.upsertDynamicWorkflow({
+  id: 'greeting-workflow',
+  description: 'Returns a greeting for the supplied name',
+  inputSchema: {
+    type: 'object',
+    properties: { name: { type: 'string' } },
+    required: ['name'],
+  },
+  outputSchema: {
+    type: 'object',
+    properties: { message: { type: 'string' } },
+    required: ['message'],
+  },
+  graph: [
+    {
+      type: 'mapping',
+      id: 'create-greeting',
+      mapConfig: JSON.stringify({
+        message: { template: 'Hello, ${initData.name}!' },
+      }),
+    },
+  ],
+})
+```
+
+وقتی تعریف اصلی ورک‌فلو‌های helper رو nest کرده که هنوز وجود ندارن، اون‌ها رو تو همون درخواست با `dependencies` بده. سرور bundle رو به‌عنوان یه واحد validate و رجیستر می‌کنه و آیدی helperها رو به‌عنوان `dependencyIds` برمی‌گردونه:
+
+```typescript
+const stored = await mastraClient.upsertDynamicWorkflow({
+  id: 'root-workflow',
+  // ...schemas and graph referencing 'helper-workflow'...
+  dependencies: [helperDefinition],
+})
+
+console.log(stored.dependencyIds) // ['helper-workflow']
+```
+
+### `getDynamicWorkflow()`
+
+یه نمونه‌ی ورک‌فلو‌ی داینامیک برای مدیریت تعریف می‌گیری. برای اجرای یه ورک‌فلو‌ی داینامیک، مثل بقیه‌ی ورک‌فلو‌ها از `getWorkflow(id).createRun()` استفاده کن:
+
+```typescript
+const dynamicWorkflow = mastraClient.getDynamicWorkflow('greeting-workflow')
+```
+
+### `dynamicWorkflow.details()`
+
+تعریف ذخیره‌شده رو می‌گیری؛ شامل schemaها، graph، status و timestampها:
+
+```typescript
+const definition = await dynamicWorkflow.details()
+```
+
+### `dynamicWorkflow.delete()`
+
+تعریف ذخیره‌شده رو پاک می‌کنه و ورک‌فلو‌ی زنده رو unregister می‌کنه:
+
+```typescript
+await dynamicWorkflow.delete()
+```
+
+### اجرای یه ورک‌فلو‌ی داینامیک
+
+وقتی رجیستر شد، ورک‌فلو‌ی داینامیک با همون API معمولی ورک‌فلو اجرا می‌شه:
+
+```typescript
+const workflow = mastraClient.getWorkflow('greeting-workflow')
+const run = await workflow.createRun()
+const result = await run.startAsync({ inputData: { name: 'Ada' } })
+```
+
+## زمان‌بندی‌ها
+
+زمان‌بندی‌ها رو تو کد با فیلد `schedule` روی `createWorkflow` تعریف می‌کنی. کلاینت SDK هم متد‌های خواندن و عملیاتی برای مدیریت زمان‌بندی ورک‌فلو‌ها در runtime داره. ببین [Scheduled workflows](/mastra/workflows/scheduled-workflows).
+
+### `createSchedule()`
+
+با دادن `workflowId` یه زمان‌بندی ورک‌فلو می‌سازی:
+
+```typescript
+const schedule = await mastraClient.createSchedule({
+  workflowId: 'daily-report',
+  cron: '0 9 * * *',
+  inputData: { reportType: 'summary' },
+})
+```
+
+### `listSchedules()`
+
+زمان‌بندی‌های ورک‌فلو‌ها رو لیست می‌کنه؛ می‌تونی با workflow ID یا status فیلترشون کنی:
+
+```typescript
+const schedules = await mastraClient.listSchedules({
+  workflowId: 'daily-report',
+  status: 'active',
+})
+```
+
+### `getSchedule()`
+
+یه زمان‌بندی ورک‌فلو رو با IDش می‌گیری:
+
+```typescript
+const schedule = await mastraClient.getSchedule('daily-report')
+```
+
+### `updateSchedule()`
+
+یه زمان‌بندی ورک‌فلو رو آپدیت می‌کنی:
+
+```typescript
+const updated = await mastraClient.updateSchedule('daily-report', {
+  cron: '0 10 * * *',
+  inputData: { reportType: 'summary' },
+})
+```
+
+### `deleteSchedule()`
+
+یه زمان‌بندی ورک‌فلو رو پاک می‌کنی:
+
+```typescript
+await mastraClient.deleteSchedule('daily-report')
+```
+
+### `runSchedule()`
+
+یه زمان‌بندی ورک‌فلو رو یه بار بلافاصله اجرا می‌کنه، بدون اینکه ریتم cronش عوض بشه:
+
+```typescript
+const run = await mastraClient.runSchedule('daily-report')
+```
+
+### `pauseSchedule()`
+
+یه زمان‌بندی رو pause می‌کنه تا scheduler دیگه اجراش نکنه. زمان‌بندی آپدیت‌شده رو برمی‌گردونه:
+
+```typescript
+await mastraClient.pauseSchedule('daily-report')
+```
+
+### `resumeSchedule()`
+
+یه زمان‌بندی pause‌شده رو resume می‌کنه. زمان اجرای بعدی از الان دوباره حساب می‌شه، پس یه زمان‌بندی که مدت طولانی pause بوده، backlog اجرا نمی‌کنه. زمان‌بندی آپدیت‌شده رو برمی‌گردونه:
+
+```typescript
+await mastraClient.resumeSchedule('daily-report')
+```
+
+### `listScheduleTriggers()`
+
+تاریخچه‌ی triggerهای یه زمان‌بندی ورک‌فلو رو لیست می‌کنه؛ شامل خلاصه‌ی اجرای وصل‌شده به هر fire:
+
+```typescript
+const { triggers } = await mastraClient.listScheduleTriggers('daily-report', {
+  limit: 50,
+})
+```

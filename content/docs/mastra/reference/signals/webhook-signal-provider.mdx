@@ -1,0 +1,138 @@
+---
+title: ارائه‌دهندهٔ سیگنال وبهوک — WebhookSignalProvider
+description: با WebhookSignalProvider سیگنال‌های پوش‌محور می‌گیری و پیلود وبهوک ورودی رو به ترد‌های مشترک و هندلر‌های سیگنال در انتظار مسیردهی می‌کنی.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.42.0`
+
+Provider مشخصِ سیگنال برای تحویل رویداد پوش‌محور. پیلود‌های وبهوک ورودی رو با تطبیق پیلود با یه استخراج‌کنندهٔ آی‌دی resource قابل‌تنظیم، به ترد‌های ایجنتِ مشترک مسیردهی می‌کنه.
+
+از [`SignalProvider`](/mastra/reference/signals/signal-provider) ارث می‌بره و مدیریت اشتراک عمومی و یه پیاده‌سازی داخلی `handleWebhook()` داره.
+
+## مثال استفاده
+
+رویداد‌های وبهوک GitHub رو به ترد‌های مشترک مسیردهی کن:
+
+```typescript title="src/signals/webhook.ts"
+import { WebhookSignalProvider } from '@mastra/core/signals'
+
+const webhookProvider = new WebhookSignalProvider({
+  extractResourceId: payload => `${payload.repository?.full_name}`,
+  buildNotification: (payload, subscription) => ({
+    source: 'github-webhook',
+    kind: payload.action ?? 'event',
+    summary: `${payload.action} on ${subscription.externalResourceId}`,
+    payload,
+  }),
+})
+```
+
+با یه ایجنت ثبتش کن و یه ترد رو مشترک کن:
+
+```typescript title="src/mastra/index.ts"
+import { Agent } from '@mastra/core/agent'
+
+const agent = new Agent({
+  id: 'agent',
+  signals: [webhookProvider],
+})
+
+// subscribe a thread to a specific repo
+webhookProvider.subscribeThread({ threadId: 'thread-1', resourceId: 'user-1' }, 'mastra-ai/mastra')
+
+// handle an incoming webhook
+const result = await webhookProvider.handleWebhook({
+  body: { repository: { full_name: 'mastra-ai/mastra' }, action: 'push' },
+  headers: {},
+})
+// result.matched === 1
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | اجباری؟ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | نه | `'webhook-signals'` | شناسهٔ یکتا برای نمونهٔ provider |
+| `name` | `string` | نه | `'Webhook Signals'` | نام خوانا برای انسان |
+| `extractResourceId` | `(payload: unknown) => string \| string[] \| undefined` | نه | `payload.resource` یا `payload.externalResourceId` رو برمی‌گردونه اگه باشن | آی‌دی resource خارجی رو از پیلود وبهوک استخراج می‌کنه. `undefined` برگردون تا رویداد رو رد کنی. می‌تونه آرایه برگردونه تا چند resource رو match کنه |
+| `buildNotification` | `(payload: unknown, subscription: SignalSubscription) => SendNotificationSignalInput` | نه | `{ source: id, kind: 'webhook-event', summary, payload }` رو برمی‌گردونه | از پیلود وبهوک و اشتراک match‌شده، شیء نوتیفیکیشن رو می‌سازه |
+
+## متد‌ها
+
+### مدیریت اشتراک
+
+#### `subscribeThread(target, externalResourceId, metadata?)`
+
+یه ترد رو مشترک کن تا رویداد‌های وبهوک یه resource خارجی مشخص رو بگیره.
+
+```typescript
+webhookProvider.subscribeThread(
+  { threadId: 'thread-1', resourceId: 'user-1' },
+  'mastra-ai/mastra',
+  { watchType: 'push' },
+)
+```
+
+برمی‌گردونه: `SignalSubscription`
+
+| پارامتر | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `target` | `SignalProviderTarget` | بله | تردی که مشترک می‌کنی؛ باید `threadId` و `resourceId` داشته باشه |
+| `externalResourceId` | `string` | بله | resource خارجی‌ای که مانیتور می‌کنی (مثلاً نام کامل یه ریپو) |
+| `metadata` | `Record<string, unknown>` | نه | دادهٔ اضافه‌ای که با اشتراک ذخیره می‌کنی |
+
+#### `unsubscribeThread(target, externalResourceId)`
+
+یه ترد رو از یه resource خارجی مشخص لغو اشتراک کن.
+
+```typescript
+const removed = webhookProvider.unsubscribeThread(
+  { threadId: 'thread-1', resourceId: 'user-1' },
+  'mastra-ai/mastra',
+)
+```
+
+برمی‌گردونه: `boolean`
+
+### هندل‌کردن وبهوک
+
+#### `handleWebhook(request)`
+
+یه درخواست وبهوک ورودی رو پردازش می‌کنه. آی‌دی resource رو از پیلود استخراج می‌کنه و اشتراک‌های منطبق رو پیدا می‌کنه. برای هر اشتراک یه نوتیفیکیشن می‌سازه و `notify()` رو صدا می‌زنه.
+
+```typescript
+const result = await webhookProvider.handleWebhook({
+  body: { repository: { full_name: 'mastra-ai/mastra' }, action: 'push' },
+  headers: { 'x-github-event': 'push' },
+})
+```
+
+برمی‌گردونه: `Promise<{ status: number; body: { matched: number } }>`
+
+`{ status: 200, body: { matched: N } }` رو برمی‌گردونه، که `N` تعداد اشتراک‌هایی‌ـه که نوتیفیکیشن گرفتن. وقتی هیچ آی‌دی resource‌ای نتونه استخراج بشه یا هیچ اشتراکی match نکنه، `matched: 0` برمی‌گردونه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `request` | `object` | درخواست وبهوک ورودی؛ `body` پیلود وبهوکِ پارس‌شده‌ست (`unknown`) و `headers` هدر‌های HTTP درخواست‌ان (`Record<string, string>`) |
+
+### فکتوری‌های استاتیک سیگنال
+
+#### `WebhookSignalProvider.signals.subscribe(externalResourceId)`
+
+یه ورودی سیگنال ری‌اکتیو می‌سازه که ترد فعلی رو به یه resource خارجی مشترک می‌کنه.
+
+```typescript
+const signal = WebhookSignalProvider.signals.subscribe('mastra-ai/mastra')
+```
+
+برمی‌گردونه: `{ type: 'reactive'; tagName: string; contents: string; attributes: { resource: string } }`
+
+#### `WebhookSignalProvider.signals.unsubscribe(externalResourceId)`
+
+یه ورودی سیگنال ری‌اکتیو می‌سازه که ترد فعلی رو از یه resource خارجی لغو اشتراک می‌کنه.
+
+```typescript
+const signal = WebhookSignalProvider.signals.unsubscribe('mastra-ai/mastra')
+```
+
+برمی‌گردونه: `{ type: 'reactive'; tagName: string; contents: string; attributes: { resource: string } }`

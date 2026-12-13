@@ -1,0 +1,266 @@
+---
+title: ساخت روت سفارشی — registerApiRoute()
+description: با `registerApiRoute()` می‌تونی روت‌های HTTP سفارشی بسازی که با سرور Mastra یکپارچه‌ان و توی Swagger UI هم دیده می‌شن.
+---
+
+تابع `registerApiRoute()` روت‌های HTTP سفارشی می‌سازه که با سرور Mastra یکپارچه‌ان. می‌تونی به روت‌ها متادیتای OpenAPI بدی تا توی مستندات Swagger UI بیان.
+
+## ایمپورت
+
+```typescript
+import { registerApiRoute } from '@mastra/core/server'
+```
+
+## پارامتر‌ها
+
+### `path`
+
+مسیر URL روت. با سینتکس `:param` از پارامتر مسیر پشتیبانی می‌کنه.
+
+```typescript oxfmt:false
+registerApiRoute("/items/:itemId", { ... })
+```
+
+مسیر روت‌های سفارشی نمی‌تونن با `apiPrefix` تنظیم‌شدهٔ سرور شروع بشن (پیش‌فرض: `/api`)، چون اون پیشوند برای روت‌های داخلی Mastra رزرو شده. اگه `apiPrefix` سفارشی ست کنی، فقط همون پیشوند رزرو می‌شه. مثلاً با `apiPrefix: '/mastra/api'`، مسیر‌هایی مثل `/api/my-endpoint` مجازن.
+
+> **هشدار:** کانفیگ پیش‌فرض auth از `/api/*` محافظت می‌کنه و `/api` و `/api/auth/*` رو public می‌دونه. وقتی `apiPrefix` رو عوض می‌کنی، این پیش‌فرض‌ها دیگه مچ نمی‌شن و روت‌های داخلی بیرون از پترن محافظت‌شده می‌افتن. `server.auth.protected` و `server.auth.public` رو آپدیت کن تا به پیشوند جدید اشاره کنن، و هر کد کلاینتی (از جمله `apiPrefix` توی `MastraClient`) که به `/api/*` می‌زنه رو هم آپدیت کن.
+
+### `options`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `method` | `'GET' \| 'POST' \| 'PUT' \| 'DELETE' \| 'PATCH' \| 'ALL'` | — | متد HTTP روت؛ اجباری |
+| `handler` | `Handler` | — | تابع هندلر روت که Contextـِ Hono رو می‌گیره. یا `handler` یا `createHandler` رو استفاده کن، نه هر دو رو |
+| `createHandler` | `({ mastra }: { mastra: Mastra }) => Promise<ApiRouteHandler>` | — | فکتوری async که نمونهٔ Mastra رو می‌گیره و هندلر روت رو برمی‌گردونه. موقع استارت سرور یه‌بار اجرا می‌شه، پس می‌تونه ستاپ یک‌باره انجام بده. یا `handler` یا `createHandler`، نه هر دو |
+| `middleware` | `MiddlewareHandler \| MiddlewareHandler[]` | — | توابع میدلور مخصوص روت |
+| `cors` | `CorsOptions` | — | کانفیگ CORS مخصوص روت. وقتی استفاده‌ش کن که یه روت سفارشی به پالیسی cross-origin متفاوتی از `server.cors` نیاز داره |
+| `openapi` | `DescribeRouteOptions` | — | متادیتای OpenAPI برای مستندات Swagger UI |
+
+## آپشن‌های OpenAPI
+
+پراپرتی `openapi` فیلد‌های استاندارد عملیات OpenAPI 3.1 رو از [hono-openapi](https://github.com/honojs/middleware/tree/main/packages/openapi) می‌پذیره. روت‌هایی که پراپرتی `openapi` ندارن، توی Swagger UI نمیان.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `summary` | `string` | — | خلاصهٔ کوتاه عملیات |
+| `description` | `string` | — | توضیح مفصل عملیات |
+| `tags` | `string[]` | `['custom']` | تگ‌ها برای گروه‌بندی توی Swagger UI. اگه مشخص نشه، پیش‌فرض `['custom']`ـه |
+| `deprecated` | `boolean` | — | عملیات رو deprecated علامت بزن |
+| `parameters` | `ParameterObject[]` | — | پارامتر‌های مسیر، کوئری و هدر |
+| `requestBody` | `RequestBodyObject` | — | مشخصات بادی ریکوئست |
+| `responses` | `ResponsesObject` | — | مشخصات ریسپانس بر اساس کد وضعیت |
+| `security` | `SecurityRequirementObject[]` | — | نیازمندی‌های امنیتی عملیات |
+
+## مقدار برگشتی
+
+یه آبجکت `ApiRoute` برمی‌گرده که باید به `server.apiRoutes` توی کانفیگ Mastra بدیش.
+
+## کانتکست هندلر
+
+هندلر یه آبجکت `Context` از Hono می‌گیره که به این‌ها دسترسی داره:
+
+```typescript
+handler: async c => {
+  // Get the Mastra instance
+  const mastra = c.get('mastra')
+
+  // Get request context
+  const requestContext = c.get('requestContext')
+
+  // Access path parameters
+  const itemId = c.req.param('itemId')
+
+  // Access query parameters
+  const filter = c.req.query('filter')
+
+  // Access request body
+  const body = await c.req.json()
+
+  // Return JSON response
+  return c.json({ data: 'value' })
+}
+```
+
+## مثال‌ها
+
+### روت GET پایه
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [
+      registerApiRoute('/health-check', {
+        method: 'GET',
+        handler: async c => {
+          return c.json({ status: 'ok' })
+        },
+      }),
+    ],
+  },
+})
+```
+
+### روت با پارامتر مسیر
+
+```typescript
+registerApiRoute('/users/:userId/posts/:postId', {
+  method: 'GET',
+  handler: async c => {
+    const userId = c.req.param('userId')
+    const postId = c.req.param('postId')
+
+    return c.json({ userId, postId })
+  },
+})
+```
+
+### روت POST با بادی
+
+```typescript
+registerApiRoute('/items', {
+  method: 'POST',
+  handler: async c => {
+    const body = await c.req.json()
+    const mastra = c.get('mastra')
+
+    // Process the request...
+
+    return c.json({ id: 'new-id', ...body }, 201)
+  },
+})
+```
+
+### روت با میدلور
+
+```typescript
+registerApiRoute('/protected', {
+  method: 'GET',
+  middleware: [
+    async (c, next) => {
+      const token = c.req.header('Authorization')
+      if (!token) {
+        return c.json({ error: 'Unauthorized' }, 401)
+      }
+      await next()
+    },
+  ],
+  handler: async c => {
+    return c.json({ data: 'protected content' })
+  },
+})
+```
+
+### روت با CORS
+
+وقتی یه روت سفارشی به credential‌های cross-origin نیاز داره ولی بقیهٔ سرور باید پالیسی سراسری CORS رو نگه داره، CORS مخصوص روت رو استفاده کن:
+
+```typescript
+registerApiRoute('/customer-webhook', {
+  method: 'POST',
+  cors: {
+    origin: ['https://customer-saas.example'],
+    credentials: true,
+  },
+  handler: async c => {
+    return c.json({ ok: true })
+  },
+})
+```
+
+### روت با مستندات OpenAPI
+
+```typescript
+import { z } from 'zod'
+
+const ItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  price: z.number(),
+})
+
+registerApiRoute('/items/:itemId', {
+  method: 'GET',
+  openapi: {
+    summary: 'Get item by ID',
+    description: 'Retrieves a single item by its unique identifier',
+    tags: ['Items'],
+    parameters: [
+      {
+        name: 'itemId',
+        in: 'path',
+        required: true,
+        description: 'The item ID',
+        schema: { type: 'string' },
+      },
+    ],
+    responses: {
+      200: {
+        description: 'Item found',
+        content: {
+          'application/json': {
+            schema: ItemSchema, // Zod schemas are converted to JSON Schema during OpenAPI generation
+          },
+        },
+      },
+      404: {
+        description: 'Item not found',
+      },
+    },
+  },
+  handler: async c => {
+    const itemId = c.req.param('itemId')
+    return c.json({ id: itemId, name: 'Example', price: 9.99 })
+  },
+})
+```
+
+### استفاده از `createHandler()`
+
+برای روت‌هایی که مقداردهی async می‌خوان:
+
+```typescript
+registerApiRoute('/dynamic', {
+  method: 'GET',
+  createHandler: async ({ mastra }) => {
+    // Perform one-time async setup
+    const config = await loadConfig()
+    const agent = mastra.getAgent('weatherAgent')
+
+    return async c => {
+      return c.json({ config, agent: agent.name })
+    }
+  },
+})
+```
+
+## هندل‌کردن خطا
+
+با `HTTPException` از Hono خطا رو با کد وضعیت پرت کن:
+
+```typescript
+import { HTTPException } from 'hono/http-exception'
+
+registerApiRoute('/items/:itemId', {
+  method: 'GET',
+  handler: async c => {
+    const itemId = c.req.param('itemId')
+    const item = await findItem(itemId)
+
+    if (!item) {
+      throw new HTTPException(404, { message: 'Item not found' })
+    }
+
+    return c.json(item)
+  },
+})
+```
+
+## مرتبط
+
+- [راهنمای روت‌های سفارشی API](/mastra/server/custom-api-routes): راهنما و مثال‌های استفاده
+- [میدلور سرور](/mastra/server/middleware): کانفیگ سراسری میدلور
+- [createRoute()](/mastra/reference/server/create-route): ساخت روت type-safe برای اداپتور‌های سرور
+- [روت‌های سرور](/mastra/reference/server/routes): روت‌های داخلی سرور Mastra

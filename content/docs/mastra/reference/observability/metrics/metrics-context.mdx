@@ -1,0 +1,172 @@
+---
+title: کانتکست متریک‌ها — MetricsContext
+description: رفرنس API برای MetricsContext، شامل پارامتر‌های emit()، فیلتر cardinality لیبل‌ها، و اینکه متریک‌های سفارشی چطور با تریس‌ها correlation پیدا می‌کنن.
+---
+
+`MetricsContext` از کد خودت متریک سفارشی emit می‌کنه. toolها، قدم‌های ورک‌فلو، پردازشگر‌ها و قدم‌های اسکورر اون رو به‌صورت `metrics` می‌گیرن که به اسپن عملیات فعلی scope شده. برای کد بیرون از یه عملیات تریس‌شده، `mastra.metrics` یه `MetricsContext` برمی‌گردونه که به اسپنی وصل نیست. متریک‌های سفارشی کنار [متریک‌های خودکار](/mastra/reference/observability/metrics/automatic-metrics) ذخیره و اکسپورت می‌شن و با اسمشون با [APIهای کوئری متریک](/mastra/reference/observability/metrics/queries) خونده می‌شن. متریک‌های سفارشی برای دیدن توی پلتفرم Mastra در دسترس‌ان، نه Studio.
+
+برای شروع، [Emit custom metrics](/mastra/observability/metrics#emit-custom-metrics) رو ببین.
+
+## مثال استفاده
+
+`metrics` روی کانتکست‌های tool، step، processor و scorer اختیاری تایپ شده، پس از آپشنال چاینینگ استفاده کن. `mastra.metrics` همیشه تعریف‌شده‌ست. وقتی observability تنظیم نشده باشه، `metrics` یه کانتکست no-op هست و `emit()` هیچ کاری نمی‌کنه.
+
+### Tool
+
+توی یه tool، `metrics` خاصیت کانتکست اجراست:
+
+```typescript title="src/mastra/tools/search-docs.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const searchDocs = createTool({
+  id: 'search-docs',
+  description: 'Searches the documentation index',
+  inputSchema: z.object({ query: z.string() }),
+  execute: async ({ query }, context) => {
+    const results = await searchIndex(query)
+
+    context.metrics?.emit('docs_search_results', results.length, {
+      empty: results.length === 0 ? 'true' : 'false',
+    })
+
+    return { results }
+  },
+})
+```
+
+### قدم ورک‌فلو
+
+توی یه قدم ورک‌فلو، `metrics` خاصیت پارامتر‌های `execute` هست:
+
+```typescript title="src/mastra/workflows/index-docs.ts"
+import { createStep } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const indexDocuments = createStep({
+  id: 'index-documents',
+  inputSchema: z.object({ documents: z.array(z.string()) }),
+  outputSchema: z.object({ indexed: z.number() }),
+  execute: async ({ inputData, metrics }) => {
+    metrics?.emit('documents_indexed', inputData.documents.length, { source: 'upload' })
+
+    return { indexed: inputData.documents.length }
+  },
+})
+```
+
+### Processor
+
+توی یه پردازشگر، `metrics` خاصیت آرگومان‌های هر متد پردازشگره:
+
+```typescript title="src/mastra/processors/output-size.ts"
+import type { Processor, ProcessOutputResultArgs } from '@mastra/core/processors'
+
+export class OutputSizeProcessor implements Processor {
+  id = 'output-size'
+
+  processOutputResult({ messages, metrics }: ProcessOutputResultArgs) {
+    metrics?.emit('agent_output_messages', messages.length, { processor: 'output-size' })
+
+    return messages
+  }
+}
+```
+
+### Scorer
+
+توی یه اسکورر، `metrics` خاصیت کانتکستیه که به توابع قدم `preprocess`، `analyze`، `generateScore` و `generateReason` پاس داده می‌شه:
+
+```typescript title="src/mastra/scorers/tool-usage.ts"
+import { createScorer } from '@mastra/core/evals'
+
+export const toolUsageScorer = createScorer({
+  id: 'tool-usage',
+  description: 'Scores 1 when the agent called at least one tool',
+  type: 'agent',
+}).generateScore(({ run, metrics }) => {
+  const toolCalls = run.output
+    .flatMap(message => message.content.parts)
+    .filter(part => part.type === 'tool-invocation').length
+
+  metrics?.emit('scored_tool_calls', toolCalls, { scorer: 'tool-usage' })
+
+  return toolCalls > 0 ? 1 : 0
+})
+```
+
+### بیرون از یه عملیات تریس‌شده
+
+بیرون از tool، step، processor یا scorer، از خاصیت `metrics` روی نمونهٔ `Mastra`ت استفاده کن. این متریک‌ها با تریس correlation ندارن، همون‌طور که توی [correlation با تریس](#trace-correlation) توضیح داده شده:
+
+```typescript title="src/jobs/sync-catalog.ts"
+import { mastra } from '../mastra'
+
+const synced = await syncCatalog()
+
+mastra.metrics.emit('catalog_items_synced', synced.length, { source: 'erp' })
+```
+
+## متد‌ها
+
+### `emit(name, value, labels?, options?)`
+
+یه مشاهده از یه متریک ثبت می‌کنه. هر فراخوانی یه ردیف جدا ذخیره می‌کنه و تجمیع‌هایی مثل جمع، میانگین یا درصد‌ها موقع کوئری اتفاق می‌افتن. `void` برمی‌گردونه.
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `name` | `string` | نام متریک. هر بار که همون اندازه‌گیری رو ثبت می‌کنی از یه نام استفاده کن و همون رو به APIهای کوئری بده تا متریک رو برگردونی. اسنیک‌کیس کوچک استفاده کن و از پیشوند `mastra_` که متریک‌های خودکار استفاده می‌کنن اجتناب کن | بله |
+| `value` | `number` | مقدار مشاهده‌شده، مثل `1` برای شمارش یا یه مدت به میلی‌ثانیه. ماستری مشاهده رو حذف می‌کنه اگه مقدار منفی، `NaN` یا بی‌نهایت باشه | بله |
+| `labels` | `Record<string, string>` | ابعادی برای فیلتر و گروه‌بندی متریک. ماستری لیبل‌هایی رو که [تنظیمات cardinality](#cardinality-protection) بلاک می‌کنه قبل از ذخیرهٔ متریک حذف می‌کنه | نه |
+| `options` | `MetricEmitOptions` | انتساب هزینه برای مشاهده. بیشتر متریک‌های سفارشی حذفش می‌کنن. زیرفیلد‌ها: `costContext` با تایپ `CostContext` (دیتای هزینه ذخیره‌شده با مشاهده: `provider`، `model`، `estimatedCost`، `costUnit` و `costMetadata`، همه اختیاری) و `usageId` با تایپ `string` (مشاهده‌هایی که از یه مصرف مدل میان رو گروه‌بندی می‌کنه تا ردیف‌های توکن و هزینه برای یه تماس مدل با هم منطبق بشن)؛ هر دو اختیاری‌ان | نه |
+
+### متد‌های منسوخ
+
+متد‌های `counter(name)`، `gauge(name)` و `histogram(name)` آبجکت‌هایی برمی‌گردونن که متد‌های `add()`، `set()` و `record()`شون `emit()` رو صدا می‌زنن. به‌جاش مستقیم از `emit()` استفاده کن.
+
+## correlation با تریس
+
+مشاهده‌هایی که از مسیر کانتکست `metrics` یه tool، قدم ورک‌فلو، پردازشگر یا قدم اسکورر emit می‌شن، trace و span ID همون عملیات رو ثبت می‌کنن، به‌علاوهٔ همون کانتکست correlation متریک‌های خودکار، مثل entity، محیط و نام سرویس. از این فیلد‌ها برای رفتن از یه متریک به تریس تولیدکننده‌ش استفاده کن. اینا جدا از لیبل‌ها ذخیره می‌شن، پس فیلتر cardinality حذفشون نمی‌کنه.
+
+مشاهده‌هایی که از مسیر `mastra.metrics` emit می‌شن اسپن ندارن. trace یا span ID ثبت نمی‌کنن و کانتکست correlation یا هزینه از اسپن به ارث نمی‌برن. ماستری فقط محیط و نام سرویس نمونهٔ پیش‌فرض observability رو باهاشون ذخیره می‌کنه. برای انتساب هزینه، `costContext` رو توی آرگومان `options` متد `emit()` بده.
+
+## محافظت cardinality
+
+هر ترکیب متمایز از مقدار‌های لیبل یه سری جدا می‌سازه و مقدار‌های بدون سقف مثل IDها می‌تونن ذخیره‌سازی و کوئری متریک رو گرون کنن. قبل از اینکه ماستری یه متریک رو ذخیره کنه، این‌ها رو حذف می‌کنه:
+
+- لیبل‌هایی که اسمشون توی لیست بلاک‌شده هست، با مقایسهٔ case-insensitive. لیست پیش‌فرض `trace_id`، `span_id`، `run_id`، `request_id`، `user_id`، `resource_id`، `session_id` و `thread_id` هست.
+- لیبل‌هایی که مقدارشون یه UUID هست، مگه اینکه `blockUUIDs` برابر `false` باشه.
+
+همین فیلتر روی متریک‌های خودکار هم اعمال می‌شه. با آپشن `cardinality` یه [نمونهٔ observability](/mastra/reference/observability/tracing/configuration#observabilityinstanceconfig) تنظیمش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { DEFAULT_BLOCKED_LABELS } from '@mastra/core/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'mastra',
+        exporters: [new MastraStorageExporter()],
+        cardinality: {
+          blockedLabels: [...DEFAULT_BLOCKED_LABELS, 'order_id'],
+        },
+      },
+    },
+  }),
+})
+```
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `blockedLabels` | `string[]` | نام لیبل‌هایی برای حذف. ست‌کردنش لیست پیش‌فرض رو جایگزین می‌کنه. برای نگه‌داشتن پیش‌فرض‌ها، `DEFAULT_BLOCKED_LABELS` رو از `@mastra/core/observability` توی لیستت اسپرد کن. با `[]` هر نام لیبلی رو مجاز می‌کنی. پیش‌فرض: `DEFAULT_BLOCKED_LABELS` | نه |
+| `blockUUIDs` | `boolean` | لیبل‌هایی که مقدارشون UUID هست رو حذف می‌کنه. پیش‌فرض: `true` | نه |
+
+## مرتبط
+
+- [نمای کلی متریک‌ها](/mastra/observability/metrics)
+- [متریک‌های خودکار](/mastra/reference/observability/metrics/automatic-metrics)
+- [کوئری‌های متریک](/mastra/reference/observability/metrics/queries)
+- [کانفیگ observability](/mastra/reference/observability/tracing/configuration)

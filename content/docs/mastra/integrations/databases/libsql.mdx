@@ -1,0 +1,189 @@
+---
+title: لیب‌اس‌کیوال — libSQL
+description: پیام‌های Mastra، اسنپ‌شات‌های ورک‌فلو، تریس‌ها و اسکور‌های eval رو توی libSQL لوکال یا ریموت با جدول‌های مدیریت‌شده و آپشن‌های مقداردهی ذخیره کن.
+---
+
+[libSQL](https://docs.turso.tech/libsql) یه دیتابیس متن‌باز سازگار با SQLite ـه که هم دیپلوی لوکال رو پشتیبانی می‌کنه هم ریموت رو. می‌تونی ازش برای ذخیرهٔ تاریخچهٔ پیام‌ها، اسنپ‌شات‌های ورک‌فلو، تریس‌ها و اسکور‌های eval استفاده کنی.
+
+برای وکتور‌ها مثل semantic recall یا RAG سنتی، از [libSQL Vector](/mastra/integrations/vectors/libsql) استفاده کن که امبدینگ‌ها و جست‌وجوی وکتوری رو پوشش می‌ده.
+
+## نصب
+
+پرووایدر‌های استوریج باید به‌صورت پکیج‌های جدا نصب بشن:
+
+```bash npm2yarn
+npm install @mastra/libsql@latest
+```
+
+## استفاده
+
+استور رو به‌عنوان `storage` روی نمونهٔ Mastra ثبت کن. ایجنت‌هایی که حافظه دارن، ورک‌فلو‌ها و Studio به‌صورت پیش‌فرض ازش استفاده می‌کنن:
+
+```typescript title="src/mastra/index.ts"
+import { LibSQLStore } from '@mastra/libsql'
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  storage: new LibSQLStore({
+    id: 'libsql-storage',
+    url: 'file:./storage.db',
+  }),
+})
+```
+
+یه دیتابیس لوکال `file:` به کریدنشیال نیاز نداره. برای یه دیتابیس ریموت مثل [Turso](https://turso.tech)، URL و توکن احراز هویتش رو به `.env` اضافه کن و توی سازنده بخونشون:
+
+```bash title=".env"
+TURSO_DATABASE_URL=libsql://your-db-name.aws-ap-northeast-1.turso.io
+TURSO_AUTH_TOKEN=your-auth-token
+```
+
+```typescript title="src/mastra/index.ts"
+storage: new LibSQLStore({
+  id: 'libsql-storage',
+  url: process.env.TURSO_DATABASE_URL!,
+  authToken: process.env.TURSO_AUTH_TOKEN,
+})
+```
+
+`LibSQLStore` فقط آپشن‌هایی رو می‌خونه که پاس می‌دی. خودش متغیر‌های محیطی رو نمی‌خونه.
+
+استوریج برای حافظهٔ یه ایجنت تکی:
+
+```typescript
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { LibSQLStore } from '@mastra/libsql'
+
+export const agent = new Agent({
+  id: 'example-agent',
+  memory: new Memory({
+    storage: new LibSQLStore({
+      id: 'libsql-storage',
+      url: 'file:./agent.db',
+    }),
+  }),
+})
+```
+
+> **هشدار:** استوریج فایلی با پلتفرم‌های سرورلسی که فایل‌سیستم گذرا دارن کار نمی‌کنه. برای دیپلوی‌های سرورلس، از [Turso](https://turso.tech) یا یه موتور دیتابیس دیگه استفاده کن.
+
+برای دولوپمنت و تست لوکال می‌تونی داده رو توی حافظه ذخیره کنی:
+
+```typescript
+storage: new LibSQLStore({
+  id: 'libsql-storage',
+  url: ':memory:',
+})
+```
+
+> **هشدار:** استوریج این‌مموری وقتی پروسس عوض بشه ریست می‌شه. فقط برای دولوپمنت مناسبه.
+
+رپلیکای جاسازی‌شده‌ای که با یه پرایمری ریموت سینک می‌شه (مثلاً Turso):
+
+```typescript
+storage: new LibSQLStore({
+  id: 'libsql-storage',
+  url: 'file:./replica.db',
+  syncUrl: 'libsql://your-db-name.aws-ap-northeast-1.turso.io',
+  authToken: process.env.TURSO_AUTH_TOKEN,
+  syncInterval: 60,
+})
+```
+
+## وریفای تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `url` رو چک کن و برای دیتابیس ریموت `TURSO_AUTH_TOKEN` رو.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `url` | `string` | URL دیتابیس. برای دیتابیس این‌مموری از `:memory:`، برای دیتابیس فایلی از `file:filename.db` یا برای استوریج ریموت از یه کانکشن استرینگ libSQL (مثلاً `libsql://your-database.turso.io`) استفاده کن. لازم |
+| `authToken` | `string` | توکن احراز هویت برای دیتابیس‌های ریموت libSQL. اختیاری |
+| `syncUrl` | `string` | URL دیتابیس پرایمری ریموتی که ازش سینک می‌کنی و یه رپلیکای جاسازی‌شده فعال می‌کنه. یه `url` لوکال `file:` لازم داره. اختیاری |
+| `syncInterval` | `number` | بازه به ثانیه برای سینک خودکار با پرایمری ریموت. فقط وقتی `syncUrl` ست بشه اعمال می‌شه. اختیاری |
+
+## جدول‌های مدیریت‌شده
+
+پیاده‌سازی استوریج جدول‌های اصلی استوریج رو خودکار می‌سازه، از جمله `mastra_notifications` برای رکورد‌های اینباکس نوتیفیکیشن و متادیتای تحویل.
+
+`LibSQLStore` استوریج نوتیفیکیشن رو از طریق `getStore('notifications')` در دسترس می‌ذاره.
+
+### سیگنال‌های پندینگ
+
+دامنهٔ حافظه، [سیگنال‌های پندینگ](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent) ایجنت‌های ایوندت‌شده رو به‌صورت ردیف‌هایی از `mastra_messages` زیر آی‌دی ترد رزروی `mastra-queue:pending:<threadId>` نگه می‌داره و وقتی یه ران برشون می‌داره زیر `mastra-queue:taken:<threadId>`، بدون resource ID. وقتی ران پیام‌هاش رو ذخیره می‌کنه، ردیف به تردش منتقل می‌شه و یه پیام نرمال می‌شه. رید پیام‌ها با ترد یا ریسورس، `updateMessages`، `deleteMessages` و کلون‌کردن ترد هیچ‌وقت روی یه سیگنال صف‌شده عمل نمی‌کنن و حذف یه ترد، سیگنال‌های صف‌شده‌اش رو هم با پیام‌هاش حذف می‌کنه. آی‌دی ترد‌هایی که با `mastra-queue:` شروع می‌شن رزروان: ذخیره‌کردن چنین تردی، کلون به سمتش، یا ذخیره یا لیست‌کردن پیام‌هاش فیل می‌شه. پروسس‌ها وقتی استور یه فایل یا دیتابیس ریموت رو باز کنه، سیگنال‌های پندینگ رو شیر می‌کنن. دیتابیس این‌مموری (`:memory:`)، رپلیکای جاسازی‌شده (`syncUrl`) و یه `client` لوکالی که پاس می‌دی این سیگنال‌ها رو به یه پروسس محدود می‌کنن. یه URL از نوع `file:` فقط توسط پروسس‌های روی همون ماشین شیر می‌شه.
+
+`init()` یه ستون nullable برای سیگنال‌های پندینگ اضافه می‌کنه، `signalRunId` روی `mastra_threads`. پیام‌ها و ترد‌های موجود بدون تغییر می‌مونن. استوری که با `disableInit: true` ساخته شده، قبل از مهاجرت‌ش پیام‌ها رو می‌خونه و ذخیره می‌کنه، چون اون متد‌ها از ستون جدید استفاده نمی‌کنن، ولی برای فرستادن یا کلیم‌کردن سیگنال‌های پندینگ به `init()` یا مهاجرت خودت روی دیتابیس نیاز داره.
+
+## مقداردهی
+
+وقتی استوریج رو به کلاس Mastra پاس می‌دی، `init()` به‌صورت خودکار صدا زده می‌شه تا [اسکیمای اصلی](/mastra/reference/storage#core-schema) ساخته بشه:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+
+const storage = new LibSQLStore({
+  id: 'libsql-storage',
+  url: 'file:./storage.db',
+})
+
+const mastra = new Mastra({
+  storage, // init() called automatically
+})
+```
+
+اگه استوریج رو مستقیم بدون Mastra استفاده می‌کنی، `init()` رو صریح صدا بزن:
+
+```typescript
+import { LibSQLStore } from '@mastra/libsql'
+
+const storage = new LibSQLStore({
+  id: 'libsql-storage',
+  url: 'file:./storage.db',
+})
+
+await storage.init()
+
+// Access domain-specific stores via getStore()
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
+```
+
+## observability
+
+libSQL از observability پشتیبانی می‌کنه و برای دولوپمنت لوکال ایده‌آله. به‌صورت پیش‌فرض، اکسپورتر از [استراتژی تریسینگ](/mastra/observability/integrations/exporters/mastra-storage#tracing-strategies) ـ `batch-with-updates` استفاده می‌کنه که تریس‌های در حال انجام رو حین دیباگ نشون می‌ده.
+
+برای محیط‌های پروداکشن با حجم تریس بالاتر، [PostgreSQL](/mastra/integrations/databases/postgresql) یا [ClickHouse از طریق استوریج ترکیبی](/mastra/reference/storage/composite#specialized-storage-for-observability) رو در نظر بگیر.

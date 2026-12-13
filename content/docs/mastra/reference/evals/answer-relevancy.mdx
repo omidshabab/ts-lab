@@ -1,0 +1,97 @@
+---
+title: اسکورر مرتبط‌بودن پاسخ — Answer relevancy scorer
+description: با createAnswerRelevancyScorer() می‌تونی بسنجی جواب LLM چقدر مستقیم به کوئری ورودی جواب می‌ده، با مدل و آپشن‌های امتیازدهی قابل‌کانفیگ.
+---
+
+تابع `createAnswerRelevancyScorer()` یه آبجکت آپشن واحد می‌گیره:
+
+## پارامتر‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | کانفیگ مدل استفاده‌شده برای ارزیابی مرتبط‌بودن |
+| `options` | `Record<'uncertaintyWeight' \| 'scale', number>` | نه | کانفیگ اسکورر. پیش‌فرض: `{ uncertaintyWeight: 0.3, scale: 1 }` |
+| `options.uncertaintyWeight` | `number` | نه | وزنی که به حکم‌های `'unsure'` توی امتیازدهی داده می‌شه (۰ تا ۱). پیش‌فرض: `0.3` |
+| `options.scale` | `number` | نه | بیشترین مقدار امتیاز. پیش‌فرض: `1` |
+
+این تابع یه نمونه از کلاس `MastraScorer` برمی‌گردونه. متد `.run()` همون ورودی بقیه اسکورر‌ها رو قبول می‌کنه (مرجع [MastraScorer](/mastra/reference/evals/mastra-scorer) رو ببین)، ولی مقدار برگشتیش فیلد‌های مخصوص LLM داره که پایین اومده.
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | آی‌دی اجرا (اختیاری) |
+| `score` | `number` | امتیاز مرتبط‌بودن (۰ تا `scale`، پیش‌فرض ۰ تا ۱) |
+| `preprocessPrompt` | `string` | پرامپتی که برای گام preprocess به LLM فرستاده می‌شه (اختیاری) |
+| `preprocessStepResult` | `object` | آبجکتی با statement‌های استخراج‌شده: `{ statements: string[] }` |
+| `analyzePrompt` | `string` | پرامپتی که برای گام analyze به LLM فرستاده می‌شه (اختیاری) |
+| `analyzeStepResult` | `object` | آبجکتی با نتیجه‌ها: `{ results: Array<{ result: 'yes' \| 'unsure' \| 'no', reason: string }> }` |
+| `generateReasonPrompt` | `string` | پرامپتی که برای گام reason به LLM فرستاده می‌شه (اختیاری) |
+| `reason` | `string` | توضیح امتیاز |
+
+## جزئیات امتیازدهی
+
+اسکورر مرتبط‌بودن رو از طریق هم‌خوانی کوئری و جواب ارزیابی می‌کنه؛ کامل‌بودن و سطح جزئیات رو در نظر می‌گیره، ولی درستی واقعی رو نه.
+
+### روند امتیازدهی
+
+1. **پیش‌پردازش statement‌ها:** خروجی رو به statement‌های مفید می‌شکنه و کانتکست رو نگه می‌داره.
+2. **تحلیل مرتبط‌بودن:** هر statement این‌طوری ارزیابی می‌شه:
+   - `"yes"`: وزن کامل برای match‌های مستقیم
+   - `"unsure"`: وزن جزئی (پیش‌فرض: ۰٫۳) برای match‌های تقریبی
+   - `"no"`: وزن صفر برای محتوای نامرتبط
+3. **محاسبه‌ی امتیاز:** `((direct + uncertainty * partial) / total_statements) * scale`
+
+### تفسیر امتیاز
+
+امتیاز مرتبط‌بودن بین ۰ و `scale`ـه (با مقیاس پیش‌فرض، ۰ تا ۱). بازه‌های پایین با مقیاس پیش‌فرضن:
+
+- **۱٫۰**: جواب کاملاً به کوئری جواب می‌ده و اطلاعات مرتبط و متمرکز داره.
+- **۰٫۷ تا ۰٫۹**: جواب بیشتر طبق کوئریه، ولی ممکنه محتوای نامرتبط کوچیکی هم داشته باشه.
+- **۰٫۴ تا ۰٫۶**: جواب جزئی به کوئری جواب می‌ده و اطلاعات مرتبط و نامرتبط رو قاطی کرده.
+- **۰٫۱ تا ۰٫۳**: جواب محتوای مرتبط کمی داره و بیشتر قصد کوئری رو از دست می‌ده.
+- **۰٫۰**: جواب کاملاً نامرتبطه و به کوئری جواب نمی‌ده.
+
+## مثال
+
+جواب‌های ایجنت رو توی سناریو‌های مختلف از نظر مرتبط‌بودن ارزیابی کن:
+
+```typescript title="src/example-answer-relevancy.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createAnswerRelevancyScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agent'
+
+const scorer = createAnswerRelevancyScorer({ model: '__GATEWAY_OPENAI_MODEL__' })
+
+const result = await runEvals({
+  data: [
+    {
+      input: 'What are the health benefits of regular exercise?',
+    },
+    {
+      input: 'What should a healthy breakfast include?',
+    },
+    {
+      input: 'What are the benefits of meditation?',
+    },
+  ],
+  scorers: [scorer],
+  target: myAgent,
+  onItemComplete: ({ scorerResults }) => {
+    console.log({
+      score: scorerResults[scorer.id].score,
+      reason: scorerResults[scorer.id].reason,
+    })
+  },
+})
+
+console.log(result.scores)
+```
+
+برای جزئیات بیشتر `runEvals`، [مرجع runEvals](/mastra/reference/evals/run-evals) رو ببین.
+
+برای اضافه‌کردن این اسکورر به یه ایجنت، راهنمای [مروری بر اسکورر‌ها](/mastra/evals) رو ببین.
+
+## موارد مرتبط
+
+- [اسکورر وفاداری](/mastra/reference/evals/faithfulness)

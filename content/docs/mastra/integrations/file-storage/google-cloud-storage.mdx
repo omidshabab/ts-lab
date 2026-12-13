@@ -1,0 +1,218 @@
+---
+title: ذخیره‌سازی فایل در Google Cloud Storage — Google Cloud Storage
+description: با GCSFilesystem می‌تونی فایل‌های ورک‌اسپیس Mastra رو توی Google Cloud Storage ذخیره کنی و باکت‌ها رو توی sandbox ایجنت ماونت کنی.
+packages:
+  - "@mastra/gcs"
+---
+
+فایل‌ها رو توی Google Cloud Storage ذخیره کن. جزئیات اینترفیس رو توی [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem) ببین.
+
+## نصب
+
+```bash
+npm install @mastra/gcs@latest
+```
+
+## استفاده
+
+نام باکت و مسیر یه فایل کلید service account رو به `.env` اضافه کن. service account باید اجازهٔ خواندن، نوشتن و حذف آبجکت‌ها رو توی باکت داشته باشه. `GOOGLE_APPLICATION_CREDENTIALS` رو [Application Default Credentials](#using-application-default-credentials) می‌خونه:
+
+```bash title=".env"
+GCS_BUCKET=my-gcs-bucket
+GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account-key.json
+```
+
+ورک‌اسپیس رو توی فایل خودش بساز تا ایجنت‌ها و اسکریپت‌ها بتونن shareش کنن:
+
+```typescript title="src/mastra/workspace.ts"
+import { Workspace } from '@mastra/core/workspace'
+import { GCSFilesystem } from '@mastra/gcs'
+
+export const workspace = new Workspace({
+  filesystem: new GCSFilesystem({
+    bucket: process.env.GCS_BUCKET!,
+  }),
+})
+```
+
+ورک‌اسپیس رو به یه ایجنت assign کن:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
+  id: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  workspace,
+})
+```
+
+ایجنت رو روی اینستنس Mastra رجیستر کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
+})
+```
+
+### استفاده از Application Default Credentials
+
+اگه روی Google Cloud اجرا می‌شی یا CLI ‏`gcloud` کانفیگ شده، می‌تونی credential ندی:
+
+```typescript
+import { GCSFilesystem } from '@mastra/gcs'
+
+const filesystem = new GCSFilesystem({
+  bucket: 'my-gcs-bucket',
+  // Uses Application Default Credentials automatically
+})
+```
+
+[Application Default Credentials (ADC)](https://cloud.google.com/docs/authentication/application-default-credentials) credentialها رو به این ترتیب پیدا می‌کنه:
+
+1. متغیر محیطی `GOOGLE_APPLICATION_CREDENTIALS` — مسیر یه فایل کلید service account
+2. service account پیش‌فرض وقتی روی GCP اجرا می‌شی، مثل Compute Engine و Cloud Run و GKE
+3. credential کاربر از `gcloud auth application-default login` — برای توسعهٔ لوکال
+
+### استفاده از مسیر فایل کلید
+
+می‌تونی مسیر یه فایل کلید service account رو هم پاس بدی:
+
+```typescript
+import { GCSFilesystem } from '@mastra/gcs'
+
+const filesystem = new GCSFilesystem({
+  bucket: 'my-gcs-bucket',
+  projectId: 'my-project-id',
+  credentials: '/path/to/service-account-key.json',
+})
+```
+
+## تست ستاپ
+
+یه اسکریپت کوتاه اجرا کن که از طریق ورک‌اسپیس یه فایل بنویسه، بخونش و حذفش کنه:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+اسکریپت `Filesystem works` رو چاپ می‌کنه. اگه throw کرد، `GCS_BUCKET`، مسیر فایل کلید و اینکه service account می‌تونه آبجکت‌ها رو توی باکت بخونه، بنویسه و حذف کنه رو چک کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `bucket` | `string` | — | نام باکت GCS |
+| `projectId` | `string` | — | اختیاری؛ آی‌دی پروژهٔ GCS. وقتی از credential service account استفاده می‌کنی لازمه |
+| `credentials` | `object \| string` | — | اختیاری؛ آبجکت JSON کلید service account یا مسیر فایل کلید. اگه ندی، از Application Default Credentials استفاده می‌شه |
+| `prefix` | `string` | — | اختیاری؛ prefix برای همهٔ keyها — مثل یه ساب‌دایرکتوری عمل می‌کنه |
+| `id` | `string` | Auto-generated | اختیاری؛ شناسهٔ یکتای این اینستنس فایل‌سیستم |
+| `displayName` | `string` | — | اختیاری؛ نام نمایشی خوانا برای UI |
+| `icon` | `FilesystemIcon` | — | اختیاری؛ شناسهٔ آیکون برای UI |
+| `description` | `string` | — | اختیاری؛ توضیح کوتاه این فایل‌سیستم برای UI |
+| `readOnly` | `boolean` | `false` | اختیاری؛ وقتی `true`ـه، اگه همهٔ فایل‌سیستم‌های ماونت‌شده فقط‌خواندنی باشن ابزار‌های نوشتن ورک‌اسپیس disable می‌شن. وقتی این فایل‌سیستم یکی از چند `mounts` باشه و بقیه قابل نوشتن باشن، ابزار‌ها در دسترس می‌مونن ولی نوشتن روی این ماونت fail می‌شه. ماونت‌های sandbox با `credentials` به‌صورت آبجکت کلید، توسط gcsfuse فقط‌خواندنی ماونت نمی‌شن، پس اینکه بتونن بنویسن یا نه به مجوز‌های باکت service account بستگی داره. مسیر‌های فایل کلید به ماونت‌های sandbox پاس داده نمی‌شن، پس اون ماونت‌ها از دسترسی anonymous استفاده می‌کنن و اینکه چی رو بتونن بخونن یا بنویسن به مجوز‌های باکت برای کاربر‌های احراز‌نشده بستگی داره. کال‌های مستقیم مثل `writeFile()` روی فایل‌سیستم block نمی‌شن |
+| `owner` | `{ uid: number; gid: number }` | — | اختیاری؛ صاحب فایل‌های داخل یه ماونت FUSE وقتی این فایل‌سیستم توی یه sandbox ماونت می‌شه، با uid و gid عددی. وقتی کامند‌های sandbox با یه کاربر غیر از کاربری که ماونت می‌کنه اجرا می‌شن ست کن، تا اون کاربر بتونه فایل‌های ماونت‌شده رو بخونه و بنویسه. وقتی ست نشه، sandbox uid و gid کاربر پیش‌فرض رو probe می‌کنه |
+| `endpoint` | `string` | — | اختیاری؛ آدرس endpoint کاستوم API. برای توسعهٔ لوکال با emulator استفاده می‌شه |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+|---|---|---|
+| `id` | `string` | شناسهٔ اینستنس فایل‌سیستم |
+| `name` | `string` | نام provider — `'GCSFilesystem'` |
+| `provider` | `string` | شناسهٔ provider — `'gcs'` |
+| `bucket` | `string` | نام باکت GCS |
+| `readOnly` | `boolean \| undefined` | اینکه فایل‌سیستم توی حالت فقط‌خواندنی هست یا نه |
+
+## متد‌ها
+
+`GCSFilesystem` اینترفیس [WorkspaceFilesystem](/mastra/reference/workspace/filesystem) رو پیاده می‌کنه و همهٔ متد‌های استاندارد فایل‌سیستم رو داره:
+
+- `readFile(path, options?)` — خواندن محتوای فایل
+- `writeFile(path, content, options?)` — نوشتن محتوا توی یه فایل
+- `appendFile(path, content)` — اضافه‌کردن محتوا به یه فایل
+- `deleteFile(path, options?)` — حذف یه فایل
+- `copyFile(src, dest, options?)` — کپی یه فایل
+- `moveFile(src, dest, options?)` — جابه‌جایی یا rename یه فایل
+- `mkdir(path, options?)` — ساختن یه دایرکتوری
+- `rmdir(path, options?)` — حذف یه دایرکتوری
+- `readdir(path, options?)` — لیست‌کردن محتوای دایرکتوری
+- `exists(path)` — چک‌کردن وجود یه مسیر
+- `stat(path)` — گرفتن متادیتای فایل یا دایرکتوری
+
+### `init()`
+
+فایل‌سیستم رو initialize می‌کنه. دسترسی به باکت و credentialها رو verify می‌کنه:
+
+```typescript
+await filesystem.init()
+```
+
+### `getInfo()`
+
+متادیتا دربارهٔ این اینستنس فایل‌سیستم برمی‌گردونه:
+
+```typescript
+const info = filesystem.getInfo()
+// { id: '...', name: 'GCSFilesystem', provider: 'gcs', status: 'ready' }
+```
+
+### `getMountConfig()`
+
+کانفیگ ماونت برای sandboxهایی که از ماونت این تایپ فایل‌سیستم پشتیبانی می‌کنن رو برمی‌گردونه:
+
+```typescript
+const config = filesystem.getMountConfig()
+// { type: 'gcs', bucket: 'my-bucket', ... }
+```
+
+## ماونت‌کردن توی sandboxهای E2B
+
+`GCSFilesystem` رو می‌تونی توی sandboxهای E2B ماونت کنی تا باکت مثل یه دایرکتوری لوکال در دسترس باشه:
+
+```typescript
+import { Workspace } from '@mastra/core/workspace'
+import { GCSFilesystem } from '@mastra/gcs'
+import { E2BSandbox } from '@mastra/e2b'
+
+const workspace = new Workspace({
+  mounts: {
+    '/data': new GCSFilesystem({
+      bucket: 'my-gcs-bucket',
+      projectId: 'my-project-id',
+      credentials: JSON.parse(process.env.GCS_SERVICE_ACCOUNT_KEY),
+    }),
+  },
+  sandbox: new E2BSandbox({ id: 'dev-sandbox' }),
+})
+```
+
+جزئیات بیشتر دربارهٔ ماونت‌کردن رو توی [رجوع E2BSandbox](/mastra/integrations/sandboxes/e2b) ببین.
+
+## مرتبط
+
+- [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem)
+- [رجوع ArchilFilesystem](/mastra/integrations/file-storage/archil)
+- [رجوع S3Filesystem](/mastra/integrations/file-storage/amazon-s3)
+- [رجوع AzureBlobFilesystem](/mastra/integrations/file-storage/azure-blob)
+- [رجوع E2BSandbox](/mastra/integrations/sandboxes/e2b)
+- [Filesystem](/mastra/sandbox/filesystem)

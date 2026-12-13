@@ -1,0 +1,298 @@
+---
+title: ذخیره‌سازی فایل در Amazon S3 — Amazon S3
+description: با S3Filesystem می‌تونی فایل‌های ورک‌اسپیس Mastra رو توی Amazon S3 یا سرویس‌های سازگار مثل Cloudflare R2 و MinIO ذخیره کنی.
+packages:
+  - "@mastra/s3"
+---
+
+فایل‌ها رو توی Amazon S3 یا سرویس‌های ذخیره‌سازی سازگار با S3 مثل Cloudflare R2، Neon Object Storage، MinIO، DigitalOcean Spaces و Tigris ذخیره کن. جزئیات اینترفیس رو توی [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem) ببین.
+
+## نصب
+
+```bash
+npm install @mastra/s3@latest
+```
+
+## استفاده
+
+نام باکت، ریجن و یه access key با دسترسی خواندن و نوشتن روی باکت رو به `.env` اضافه کن:
+
+```bash title=".env"
+S3_BUCKET=my-bucket
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+`S3Filesystem` فقط آپشن‌هایی رو می‌خونه که بهش پاس می‌دی، پس متغیر‌ها رو توی سازنده بخون. ورک‌اسپیس رو توی فایل خودش بساز تا ایجنت‌ها و اسکریپت‌ها بتونن shareش کنن:
+
+```typescript title="src/mastra/workspace.ts"
+import { Workspace } from '@mastra/core/workspace'
+import { S3Filesystem } from '@mastra/s3'
+
+export const workspace = new Workspace({
+  filesystem: new S3Filesystem({
+    bucket: process.env.S3_BUCKET!,
+    region: process.env.AWS_REGION!,
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+  }),
+})
+```
+
+ورک‌اسپیس رو به یه ایجنت assign کن:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
+  id: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  workspace,
+})
+```
+
+ایجنت رو روی اینستنس Mastra رجیستر کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
+})
+```
+
+### زنجیرهٔ credential provider در AWS
+
+وقتی credential ندی، `S3Filesystem` از زنجیرهٔ پیش‌فرض credential provider در AWS SDK استفاده می‌کنه. این زنجیره credentialها رو به‌صورت خودکار از متغیر‌های محیطی، فایل‌های کانفیگ `~/.aws`، credential‌های کانتینر ECS، پروفایل‌های اینستنس EC2 و منابع استاندارد دیگه پیدا می‌کنه:
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+// SDK discovers credentials from the environment automatically
+const filesystem = new S3Filesystem({
+  bucket: 'my-bucket',
+  region: 'us-east-1',
+})
+```
+
+برای credentialهای auto-refreshشونده، یه فانکشن credential provider بده. این کار برای دیپلوی روی ECS و Lambda یا وقتی از SSO/AssumeRole استفاده می‌کنی مفیده، چون credentialهای موقت منقضی می‌شن و باید refresh بشن.
+
+وقتی مستقیم `fromNodeProviderChain()` رو صدا می‌زنی، پکیج credential providerهای AWS SDK رو نصب کن:
+
+```bash
+npm install @aws-sdk/credential-providers
+```
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
+
+const filesystem = new S3Filesystem({
+  bucket: 'my-bucket',
+  region: 'us-east-1',
+  credentials: fromNodeProviderChain(),
+})
+```
+
+فانکشن‌های provider فقط روی کال‌های API در `S3Filesystem` اعمال می‌شن. وقتی فایل‌سیستم رو توی یه sandbox در E2B یا Daytona ماونت می‌کنی، کانفیگ ماونت فقط مقادیر استاتیک `accessKeyId`، `secretAccessKey` و `sessionToken` رو پشتیبانی می‌کنه، پس refresh credential باید بیرون از ماونت هندل بشه. برای lifetime ماونت و نیاز ایزولیشن، [credentialهای موقت در Daytona](/mastra/integrations/sandboxes/daytona#temporary-s3-credentials) رو ببین.
+
+### دسترسی‌های محدود به prefix
+
+وقتی `prefix` ست شده، موقع initialize شدن، `ListObjectsV2` با prefix نرمال‌شده — با `/` پایانی‌ش — و `MaxKeys: 1` صدا زده می‌شه. credentialها باید اجازهٔ لیست‌کردن اون prefix رو داشته باشن. بدون prefix، موقع initialize شدن از `HeadBucket` استفاده می‌شه. این چک‌ها دسترسی رو verify می‌کنن، نه اینکه یه دایرکتوری وجود داره یا نه.
+
+prefix مشخص می‌کنه فایل‌سیستم به کدوم keyها آدرس بده. مرز authorization نیست. برای ایزولیشن، از credentialهایی استفاده کن که پالیسی provider ذخیره‌سازی‌شون دسترسی رو به اون prefix محدود می‌کنه. credentialهای parent رو نگه دار روی بک‌اندت. دسترسی خواندن و نوشتن به‌تنهایی برای initialize‌کردن فایل‌سیستم prefixدار کافی نیست.
+
+### Cloudflare R2
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+const filesystem = new S3Filesystem({
+  bucket: 'my-r2-bucket',
+  region: 'auto',
+  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  accessKeyId: process.env.R2_ACCESS_KEY_ID,
+  secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+})
+```
+
+### Neon Object Storage
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+const filesystem = new S3Filesystem({
+  bucket: 'agent-files',
+  region: process.env.AWS_REGION!,
+  endpoint: process.env.AWS_ENDPOINT_URL_S3,
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+})
+```
+
+کامند‌های `neon deploy` و `neon env pull` این متغیر‌ها رو برای branch فعلی Neon می‌نویسن. آدرس‌دهی پیش‌فرض path-style رو نگه دار. هر branch اندپوینت خودش و یه کپی خودش از فایل‌ها رو داره. برای ستاپ باکت و branching، [Neon Object Storage](/mastra/integrations/file-storage/neon) رو ببین.
+
+### MinIO
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+const filesystem = new S3Filesystem({
+  bucket: 'my-bucket',
+  region: 'us-east-1',
+  endpoint: 'http://localhost:9000',
+  accessKeyId: 'minioadmin',
+  secretAccessKey: 'minioadmin',
+})
+```
+
+### Tigris
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+const filesystem = new S3Filesystem({
+  bucket: 'my-bucket',
+  region: 'auto',
+  endpoint: 'https://t3.storage.dev',
+  accessKeyId: process.env.TIGRIS_ACCESS_KEY_ID,
+  secretAccessKey: process.env.TIGRIS_SECRET_ACCESS_KEY,
+  forcePathStyle: false,
+})
+```
+
+Tigris از آدرس‌دهی virtual-hosted-style استفاده می‌کنه، پس `forcePathStyle` باید روی `false` ست بشه — پیش‌فرضش وقتی یه endpoint کاستوم می‌دی `true`ـه. credentialها رو از [داشبورد Tigris](https://console.tigris.dev/) بساز. access keyها با `tid_` شروع می‌شن و secretها با `tsec_`.
+
+## تست ستاپ
+
+یه اسکریپت کوتاه اجرا کن که از طریق ورک‌اسپیس یه فایل بنویسه، بخونش و حذفش کنه:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+اسکریپت `Filesystem works` رو چاپ می‌کنه. اگه throw کرد، نام باکت، ریجن و اینکه access key می‌تونه آبجکت‌ها رو توی باکت بخونه، بنویسه و حذف کنه رو چک کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `bucket` | `string` | — | نام باکت S3 |
+| `region` | `string` | — | ریجن AWS — برای R2 از `'auto'` استفاده کن |
+| `credentials` | `AwsCredentialIdentity \| AwsCredentialIdentityProvider` | — | اختیاری؛ credentialهای AWS یا فانکشن credential provider. credential استاتیک یا یه provider برای auto-refresh رو قبول می‌کنه، مثل `fromNodeProviderChain()` از `@aws-sdk/credential-providers`. روی `accessKeyId`/`secretAccessKey`/`sessionToken` اولویت داره. وقتی همهٔ آپشن‌های credential حذف بشن، از زنجیرهٔ پیش‌فرض credential provider در SDK استفاده می‌شه |
+| `accessKeyId` | `string` | — | اختیاری؛ آی‌دی access key در AWS. وقتی همراه `secretAccessKey` و `credentials` حذف بشه، از زنجیرهٔ پیش‌فرض credential provider در SDK استفاده می‌شه |
+| `secretAccessKey` | `string` | — | اختیاری؛ secret access key در AWS. وقتی همراه `accessKeyId` و `credentials` حذف بشه، از زنجیرهٔ پیش‌فرض credential provider در SDK استفاده می‌شه |
+| `sessionToken` | `string` | — | اختیاری؛ توکن سشن AWS برای credentialهای موقت استاتیک. فقط وقتی یه ست کامل credential موقت رو دستی پاس می‌دی همراه `accessKeyId`/`secretAccessKey` استفاده کن. برای SSO، AssumeRole یا credential کانتینر به‌صورت auto-refresh، از پارامتر provider در `credentials` یا زنجیرهٔ پیش‌فرض credential provider در SDK استفاده کن |
+| `endpoint` | `string` | — | اختیاری؛ آدرس endpoint کاستوم برای ذخیره‌سازی سازگار با S3، مثل R2، Neon، MinIO و Tigris |
+| `forcePathStyle` | `boolean` | `true` وقتی endpoint ست شده | اختیاری؛ به‌جای virtual-hosted-style از URL‌های path-style استفاده می‌کنه. برای بعضی سرویس‌های سازگار با S3 مثل MinIO لازمه. وقتی endpoint کاستوم می‌دی پیش‌فرضش `true`ـه |
+| `prefix` | `string` | — | اختیاری؛ prefix برای همهٔ keyها — مثل یه ساب‌دایرکتوری عمل می‌کنه |
+| `id` | `string` | Auto-generated | اختیاری؛ شناسهٔ یکتای این اینستنس فایل‌سیستم |
+| `displayName` | `string` | — | اختیاری؛ نام نمایشی خوانا برای UI |
+| `icon` | `FilesystemIcon` | — | اختیاری؛ شناسهٔ آیکون برای UI |
+| `description` | `string` | — | اختیاری؛ توضیح کوتاه این فایل‌سیستم برای UI |
+| `readOnly` | `boolean` | `false` | اختیاری؛ وقتی `true`ـه، ابزار‌های نوشتن ورک‌اسپیس disable می‌شن و ماونت‌های sandbox فقط‌خواندنی می‌شن. کال‌های مستقیم مثل `writeFile()` روی فایل‌سیستم block نمی‌شن |
+| `owner` | `{ uid: number; gid: number }` | — | اختیاری؛ صاحب فایل‌های داخل یه ماونت FUSE وقتی این فایل‌سیستم توی یه sandbox ماونت می‌شه، با uid و gid عددی. وقتی کامند‌های sandbox با یه کاربر غیر از کاربری که ماونت می‌کنه اجرا می‌شن ست کن، تا اون کاربر بتونه فایل‌های ماونت‌شده رو بخونه و بنویسه. وقتی ست نشه، sandbox uid و gid کاربر پیش‌فرض رو probe می‌کنه |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+|---|---|---|
+| `id` | `string` | شناسهٔ اینستنس فایل‌سیستم |
+| `name` | `string` | نام provider — `'S3Filesystem'` |
+| `provider` | `string` | شناسهٔ provider — `'s3'` |
+| `bucket` | `string` | نام باکت S3 |
+| `readOnly` | `boolean \| undefined` | اینکه فایل‌سیستم توی حالت فقط‌خواندنی هست یا نه |
+
+## متد‌ها
+
+`S3Filesystem` اینترفیس [WorkspaceFilesystem](/mastra/reference/workspace/filesystem) رو پیاده می‌کنه و همهٔ متد‌های استاندارد فایل‌سیستم رو داره:
+
+- `readFile(path, options?)` — خواندن محتوای فایل
+- `writeFile(path, content, options?)` — نوشتن محتوا توی یه فایل
+- `appendFile(path, content)` — اضافه‌کردن محتوا به یه فایل
+- `deleteFile(path, options?)` — حذف یه فایل
+- `copyFile(src, dest, options?)` — کپی یه فایل
+- `moveFile(src, dest, options?)` — جابه‌جایی یا rename یه فایل
+- `mkdir(path, options?)` — ساختن یه دایرکتوری
+- `rmdir(path, options?)` — حذف یه دایرکتوری
+- `readdir(path, options?)` — لیست‌کردن محتوای دایرکتوری
+- `exists(path)` — چک‌کردن وجود یه مسیر
+- `stat(path)` — گرفتن متادیتای فایل یا دایرکتوری
+
+### `init()`
+
+فایل‌سیستم رو initialize می‌کنه. دسترسی به باکت و credentialها رو verify می‌کنه:
+
+```typescript
+await filesystem.init()
+```
+
+### `getInfo()`
+
+متادیتا دربارهٔ این اینستنس فایل‌سیستم برمی‌گردونه:
+
+```typescript
+const info = filesystem.getInfo()
+// { id: '...', name: 'S3Filesystem', provider: 's3', status: 'ready' }
+```
+
+### `getMountConfig()`
+
+کانفیگ ماونت برای sandboxهایی که از ماونت این تایپ فایل‌سیستم پشتیبانی می‌کنن رو برمی‌گردونه:
+
+```typescript
+const config = filesystem.getMountConfig()
+// { type: 's3', bucket: 'my-bucket', region: 'us-east-1', ... }
+```
+
+## ماونت‌کردن توی sandboxهای E2B
+
+`S3Filesystem` رو می‌تونی توی sandboxهای E2B ماونت کنی تا باکت مثل یه دایرکتوری لوکال در دسترس باشه:
+
+```typescript
+import { Workspace } from '@mastra/core/workspace'
+import { S3Filesystem } from '@mastra/s3'
+import { E2BSandbox } from '@mastra/e2b'
+
+const workspace = new Workspace({
+  mounts: {
+    '/data': new S3Filesystem({
+      bucket: 'my-bucket',
+      region: 'us-east-1',
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+    }),
+  },
+  sandbox: new E2BSandbox({ id: 'dev-sandbox' }),
+})
+```
+
+جزئیات بیشتر دربارهٔ ماونت‌کردن رو توی [رجوع E2BSandbox](/mastra/integrations/sandboxes/e2b) ببین.
+
+## مرتبط
+
+- [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem)
+- [Neon Object Storage](/mastra/integrations/file-storage/neon)
+- [رجوع ArchilFilesystem](/mastra/integrations/file-storage/archil)
+- [رجوع GCSFilesystem](/mastra/integrations/file-storage/google-cloud-storage)
+- [رجوع AzureBlobFilesystem](/mastra/integrations/file-storage/azure-blob)
+- [رجوع E2BSandbox](/mastra/integrations/sandboxes/e2b)
+- [Filesystem](/mastra/sandbox/filesystem)

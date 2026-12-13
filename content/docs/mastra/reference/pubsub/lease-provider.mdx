@@ -1,0 +1,142 @@
+---
+title: پروایدر لیس — LeaseProvider
+description: LeaseProvider قرارداد لیسینگ توزیع‌شده‌ست، جدا از تحویل رویداد (PubSub).
+---
+
+`LeaseProvider` قرارداد لیسینگ توزیع‌شده‌ست، جدا از تحویل رویداد ([`PubSub`](/mastra/reference/pubsub/base)). [لایه‌ی سیگنال‌ها](/mastra/signals) ازش استفاده می‌کنه تا بین چند پروسه (مثلاً اینوکیشن‌های سرورلس) برای یه منبع، معمولاً کلید ترد، یه مالک واحد انتخاب کنه. مالک پروسه‌ایه که بیدار می‌شه و استریم ایجنت رو اجرا می‌کنه، پس پروسه‌های دیگه کار‌های ادامه‌دار رو به اون روت می‌کنن به‌جای این‌که اجرای رقیب شروع کنن.
+
+[ایجنت‌های ماندگار](/mastra/harness/durable-agents#run-ownership) هم هر اجرا رو با یه لیس کلیم می‌کنن وقتی استوریج ورک‌فلو‌ها از فنسیگ اجرا پشتیبانی نمی‌کنه، تا بازیابی کرش بتونه بگه آیا پروسه‌ی دیگه‌ای هنوز اجرا رو درایو می‌کنه یا نه.
+
+لیسینگ از pub/sub جداست. پیاده‌سازی `LeaseProvider` به هماهنگی قفل واقعی نیاز داره، چه با عملیات اتومیک ردیس مثل `SET` یا Lua، چه با مپ این‌حافظه‌ای برای تک‌پروسه. برای بک‌اندهایی که لیسینگ رو جا می‌ندازن، ران‌تایم سیگنال‌ها رفتار تک‌پروسه‌ای رو با یه پروایدر ناپ‌اپ حفظ می‌کنه.
+
+[`RedisStreamsPubSub`](/mastra/reference/pubsub/redis-streams) داخلی، `LeaseProvider` رو پیاده می‌کنه و همین سیگنال‌ها رو قادر می‌کنه بین اینستنس‌ها توی استقرار‌های توزیع‌شده و سرورلس هماهنگ بشن.
+
+## مثال استفاده
+
+`LeaseProvider` رو مستقیم نمی‌سازی. یه بک‌اند pub/sub که پیاده‌اش می‌کنه (مثل `RedisStreamsPubSub`) رو روی سازنده‌ی `Mastra` کانفیگ کن و ران‌تایم سیگنال‌ها خودکار برای هماهنگی بین‌پروسه‌ای ازش استفاده می‌کنه.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
+
+export const mastra = new Mastra({
+  // RedisStreamsPubSub implements both PubSub and LeaseProvider
+  pubsub: new RedisStreamsPubSub({
+    url: process.env.REDIS_URL,
+  }),
+  // Every process shares the agent run streams it holds
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+})
+```
+
+برای پیاده‌کردن لیسینگ توی یه بک‌اند سفارشی، متد‌های زیر رو پیاده کن. ران‌تایم سیگنال‌ها توانایی رو ساختاری تشخیص می‌ده (پس بین مرز پکیج‌ها کار می‌کنه) و فقط وقتی همه‌ی متد‌ها حاضر باشن ازش استفاده می‌کنه.
+
+```typescript title="src/mastra/pubsub.ts"
+import { PubSub } from '@mastra/core/events'
+import type { LeaseProvider } from '@mastra/core/events'
+
+export class CustomPubSub extends PubSub implements LeaseProvider {
+  async acquireLease(key: string, owner: string, ttlMs: number) {
+    // Atomically claim the lease, or report the current holder.
+    return { acquired: true, owner }
+  }
+
+  // ...getLeaseOwner, releaseLease, renewLease, transferLease
+}
+```
+
+## متد‌ها
+
+### لیسینگ
+
+#### `acquireLease(key, owner, ttlMs)`
+
+اتومیک تلاش می‌کنه روی یه کلید لیس بگیره. اگه صدازننده لیس رو کلیم کرده باشه `{ acquired: true, owner }`، یا `{ acquired: false, owner }` برمی‌گردونه که `owner` نگهدارنده‌ی فعلیه، تا صدازننده بتونه کار‌های ادامه‌دار رو به اون روت کنه. اکتساب ناموفق می‌تونه `owner` رو جا بندازه وقتی نگهدارنده ناشناخته‌ست، مثلاً وقتی بک‌اند بسته‌ست یا لیس رقیب قبل از خونده‌شدن expire شده. قبل از روت‌کردن بهش، `owner` رو چک کن. همون مالک می‌تونه `acquireLease` رو آیدم‌پوتنت صدا بزنه تا تمدید یا دوباره‌کلیم کنه.
+
+```typescript
+const result = await pubsub.acquireLease('thread:abc', runId, 15000)
+
+if (result.acquired) {
+  // This process owns the thread, so wake and run the agent.
+} else if (result.owner) {
+  // result.owner holds the lease, so route the signal to them.
+} else {
+  // The holder is unknown, so retry acquisition or report the failure instead of dropping the work.
+}
+```
+
+برمی‌گردونه: `Promise<{ acquired: boolean; owner?: string }>`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `key` | `string` | کلید لیس، مثل کلید ترد. |
+| `owner` | `string` | آیدی مالک، مثل `runId`. همون مالک می‌تونه `acquireLease` رو آیدم‌پوتنت صدا بزنه تا تمدید یا آزاد کنه. |
+| `ttlMs` | `number` | مدت عمر لیس برحسب میلی‌ثانیه. |
+
+#### `getLeaseOwner(key)`
+
+مالک فعلی یه لیس رو می‌خونه، یا `undefined` اگه لیسی در کار نباشه.
+
+```typescript
+const owner = await pubsub.getLeaseOwner('thread:abc')
+```
+
+برمی‌گردونه: `Promise<string | undefined>`
+
+#### `releaseLease(key, owner)`
+
+یه لیس رو آزاد می‌کنه. اگه صدازننده مالک فعلی نباشه ناپ‌اپه: پیاده‌سازی‌ها مالکیت رو قبل از آزادکردن اتومیک چک می‌کنن، پس تمدید هم‌زمان از مالک دیگه هیچ‌وقت رونویسی نمی‌شه.
+
+```typescript
+await pubsub.releaseLease('thread:abc', runId)
+```
+
+برمی‌گردونه: `Promise<void>`
+
+#### `renewLease(key, owner, ttlMs)`
+
+یه لیس موجود متعلق به `owner` رو تمدید می‌کنه و TTLش رو کش می‌ده. `true` برمی‌گردونه اگه تمدید موفق بوده و صدازننده هنوز مالک لیسه، یا `false` اگه لیس از دست رفته (TTL expire شده یا مالک دیگه‌ای گرفته).
+
+```typescript
+const stillOwned = await pubsub.renewLease('thread:abc', runId, 15000)
+
+if (!stillOwned) {
+  // Lost the lease, so stop renewing and let the new owner take over.
+}
+```
+
+برمی‌گردونه: `Promise<boolean>`
+
+#### `transferLease(key, fromOwner, toOwner, ttlMs)`
+
+یه لیس در دست رو اتومیک از `fromOwner` به `toOwner` منتقل می‌کنه و TTLش رو تازه می‌کنه بدون این‌که وسط کلید رو آزاد کنه. این پریمیتیو بی‌گپ می‌ذاره مالک ادامه‌دار همون کلید رو فوراً بعد از تموم‌شدن مالک فعلی بگیره. مثلاً یه اجرای ادامه‌دار صف‌شده می‌تونه وقتی اجرای ترد تموم می‌شه بگیره. آزاد-بعد-گرفتن ساده کلید رو یه لحظه خالی می‌ذاره و پروسه‌ی رقیب می‌تونه اون لیس آزادشده رو ببره و اجرای رقیب شروع کنه.
+
+`true` برمی‌گردونه اگه `fromOwner` هنوز لیس رو داشته و مالکیت به `toOwner` منتقل شده، یا `false` اگه لیس از قبل از دست رفته، که در این حالت صدازننده باید به یه `acquireLease` تازه فال‌بک کنه.
+
+```typescript
+const transferred = await pubsub.transferLease('thread:abc', currentRunId, nextRunId, 15000)
+
+if (!transferred) {
+  // Lease was lost, so acquire fresh instead.
+  await pubsub.acquireLease('thread:abc', nextRunId, 15000)
+}
+```
+
+برمی‌گردونه: `Promise<boolean>`
+
+> **هشدار:** بک‌اندهایی که نمی‌تونن لیس رو اتومیک منتقل کنن باید از `releaseLease(fromOwner)` بست‌افورت و بعد `acquireLease(toOwner)` استفاده کنن. باید داکیومنت کنن که جابه‌جایی اتومیک نیست چون پروسه‌ی دیگه می‌تونه بین اون صدا‌ها کلید رو کلیم کنه. اجباری نگه‌داشتن متد به صدازننده‌ها یه مسیر کد واحد می‌ده و درعین‌حال اتومیک‌بودن رو یه تصمیم صریح به‌ازای هر بک‌اند می‌کنه.
+
+## تشخیص توانایی
+
+ران‌تایم سیگنال‌ها `LeaseProvider` رو ساختاری تشخیص می‌ده به‌جای `instanceof`، پس تشخیص حتی وقتی بک‌اند جدا‌منتشر‌شده کپی متفاوتی از `@mastra/core` resolve می‌کنه کار می‌کنه. مقدار وقتی `LeaseProvider` حساب می‌شه که هر پنج متد (`acquireLease`، `getLeaseOwner`، `releaseLease`، `renewLease`، `transferLease`) رو داشته باشه.
+
+وقتی بک‌اند pub/sub کانفیگ‌شده `LeaseProvider` رو پیاده نمی‌کنه، ران‌تایم به پروایدر ناپ‌اپ همیشه‌برنده فال‌بک می‌کنه. هر صدازننده‌ای مسابقه‌ی لیس خودش رو می‌بره و آزاد، تمدید و انتقال بی‌اثرن، که رفتار موردانتظار تک‌پروسه‌ای رو حفظ می‌کنه.
+
+## مرتبط
+
+- [PubSub](/mastra/reference/pubsub/base): قرارداد تحویل رویداد، جدا از لیسینگ
+- [RedisStreamsPubSub](/mastra/reference/pubsub/redis-streams): بک‌اند داخلی که `LeaseProvider` رو پیاده می‌کنه
+- [سیگنال‌ها](/mastra/signals): ران‌تایمی که از لیسینگ برای هماهنگی اجرای ترد بین پروسه‌ها استفاده می‌کنه
+- [کانال‌ها](/mastra/channels): از لیسینگ برای هماهنگی اجرا‌های ایجنت توی استقرار‌های سرورلس و چند‌اینستنسی استفاده می‌کنه

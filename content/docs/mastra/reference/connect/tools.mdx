@@ -1,0 +1,263 @@
+---
+title: ابزار‌ها — tools()
+description: با tools() از @mastra/connect می‌تونی یه toolset resolver زنده روی اتصال‌های پلتفرم پروژه بگیری که اتصال‌های تازه رو بدون restart برمی‌داره.
+packages:
+  - '@mastra/connect'
+---
+
+`tools()` یه resolver برای ابزار‌های همهٔ providerهایی برمی‌گردونه که به پروژهٔ پلتفرم Mastra وصلن. بدش به آپشن `tools` ایجنت؛ Mastra توی هر `generate()` و `stream()` صداش می‌زنه. resolver ابزار‌ها رو برای `ttlMs` کش می‌کنه و وقتی بعد از تموم شدن کش صدا بخوره، یه refresh پس‌زمینه شروع می‌کنه.
+
+```typescript title="src/mastra/agents/ops.ts"
+import { Agent } from '@mastra/core/agent'
+import { tools } from '@mastra/connect'
+
+export const opsAgent = new Agent({
+  id: 'ops',
+  name: 'ops',
+  instructions: 'You help the team track work in Linear and GitHub.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: tools(),
+})
+```
+
+برمی‌گردونه: `ToolsResolver`، یه resolver که یه رکورد تخت از ابزار‌ها می‌ده، با کلید tool key (مثلاً `linear_create_issue`). ببین [خودِ resolver](#the-resolver).
+
+برای شروع، [Connect](/mastra/mastra-platform/connect#add-tools-to-an-agent) رو ببین.
+
+## پارامتر‌ها
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `options` | `ToolsOptions \| ((ctx?: ToolsResolverContext) => ToolsOptions \| Promise<ToolsOptions>)` | اختیاری؛ تنظیم discovery و client، یا یه callback که برای هر request برش می‌گردونه. پایین‌تر ببین گزینه‌های هر request. |
+
+`ToolsOptions`:
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `projectId` | `string` | اختیاری؛ پروژهٔ پلتفرمی که اتصال‌هاش رو پیدا می‌کنه. اگه نباشه، برمی‌گرده به `MASTRA_PROJECT_ID`. |
+| `providers` | `string[] \| Record<string, boolean \| ToolsProviderOptions>` | اختیاری؛ providerهایی که resolve می‌شن، با کلید provider ID. فرم آرایه یعنی allowlist: فقط providerهای لیست‌شده با آپشن‌های پیش‌فرض resolve می‌شن. فرم record providerهای لیست‌نشده رو فعال می‌ذاره و لیست‌شده‌ها رو جدا تنظیم می‌کنه: `true` (یا `{}`) یعنی فعال با پیش‌فرض‌ها، `false` یعنی حذف حتی وقتی وصله، و یه آبجکت options یعنی تنظیم همون provider. ID فعال‌شده‌ای که با هیچ providerی جور نباشه، resolution رو با خطای `invalid_options` fail می‌کنه. پایین‌تر ببین گزینه‌های هر provider. |
+| `allowTools` | `string[]` | اختیاری؛ allowlist پیش‌فرض از tool keyها یا globهای `*` که به هر providerی بدون `allowTools` یا `disallowTools` خودش اعمال می‌شه. به‌صورت lenient به‌ازای هر provider اعمال می‌شه؛ entryای که هیچ‌جا جور نشه، warning log می‌شه. با `disallowTools` در سطح بالا ناسازگاره. |
+| `disallowTools` | `string[]` | اختیاری؛ denylist پیش‌فرض از tool keyها یا globهای `*` که به هر providerی بدون فیلتر خودش اعمال می‌شه. به‌صورت lenient به‌ازای هر provider اعمال می‌شه؛ entryای که هیچ‌جا جور نشه، warning log می‌شه. با `allowTools` در سطح بالا ناسازگاره. |
+| `requireApproval` | `boolean \| string[]` | اختیاری؛ سیاست پیش‌فرض تأیید ابزار برای هر providerی بدون `requireApproval` خودش. `true` همهٔ ابزار‌های provider رو gate می‌کنه، جز helper ساختگی `<provider>__list_connections`؛ آرایهٔ keyها یا globهای `*` ابزار‌های جور رو gate می‌کنه، با همون استثنا. provider با `requireApproval: false` opt out می‌کنه. |
+| `client` | `ConnectClientOptions` | اختیاری؛ overrideهای client پلتفرم. پایین‌تر ببین `ConnectClientOptions`. |
+| `ttlMs` | `number` | اختیاری؛ snapshot resolveشده چقدر تازه می‌مونه، برحسب میلی‌ثانیه. پیش‌فرض `30000`ه. `0` یعنی توی هر resolution دوباره اعتبارسنجی کن. |
+
+### گزینه‌های هر request
+
+به‌جای آبجکت options یه callback بده تا آپشن‌ها رو به‌ازای هر request عوض کنی؛ مثلاً فیلتر‌های نقش‌محور یا سیاست‌های تأیید. callback توی هر resolution اجرا می‌شه (sync یا async) و همون contextی رو می‌گیره که Mastra به resolver می‌ده (`requestContext` وقتی پره که resolver آپشن `tools` یه‌ایجنت باشه):
+
+```typescript
+const connected = tools(ctx => ({
+  providers: {
+    linear:
+      ctx?.requestContext?.get('role') === 'viewer'
+        ? { allowTools: ['linear_list_*'] }
+        : { requireApproval: ['linear_delete_*'] },
+  },
+}))
+```
+
+resolver snapshotها رو به‌ازای هر مقدار متمایز options memoize می‌کنه؛ پس requestهایی که آپشن یکسان تولید می‌کنن، یه snapshot کش‌شدهٔ مشترک دارن، با همون معنای `ttlMs` و stale-while-revalidate معمولی. آپشن‌های با ساختار برابر که از callهای مختلف میان، یه مقدار حساب می‌شن؛ جز مقدار‌های غیرقابل‌serialize مثل `client.fetch` سفارشی که با identity مقایسه می‌شن. resolver برای حداکثر ۳۲ مقدار متمایز options کش نگه می‌داره و بعد از اون کم‌کاربردترین (LRU) رو evict می‌کنه؛ پس آپشن‌ها رو از یه مجموعهٔ کوچیک و بسته مثل نقش‌ها بساز، نه از دادهٔ نامحدود هر request.
+
+با فرم callback، اعتبارسنجی آپشن‌ها موقع اولین resolutionی اجرا می‌شه که یه مقدار options تولید می‌کنه، نه موقع `tools()`. خطای اعتبارسنجی همون resolution رو fail می‌کنه. `refresh()` برای آپشن‌هایی fetch می‌کنه که callback بدون context برمی‌گردونه (همون واریانتی که `await connected()` مستقیم استفاده می‌کنه)، و `disconnect()` همهٔ واریانت‌های memoizeشده رو می‌بنده.
+
+### گزینه‌های هر provider
+
+هر مقدار توی فرم recordِ `providers` می‌تونه `true`، `false` یا یه `ToolsProviderOptions` باشه:
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `connectionId` | `string` | اختیاری؛ یه connection ID مشخص رو pin کن و از resolution «تک‌اتصال فعال» رد شو. |
+| `allowTools` | `string[]` | اختیاری؛ toolset برگشتی رو به این tool keyها یا globهای `*` محدود کن (مثلاً `linear_get_*`). کلید ناشناخته، یا globی که هیچ‌چیزی رو جور نمی‌کنه، resolution رو با `invalid_options` fail می‌کنه. با `disallowTools` ناسازگاره. ست کردنش provider رو از پیش‌فرض‌های بالا opt out می‌کنه. |
+| `disallowTools` | `string[]` | اختیاری؛ این tool keyها یا globهای `*` رو از toolset برگشتی حذف کن. کلید ناشناخته، یا globی که هیچ‌چیزی رو جور نمی‌کنه، resolution رو با `invalid_options` fail می‌کنه. با `allowTools` ناسازگاره. ست کردنش provider رو از پیش‌فرض‌های بالا opt out می‌کنه. |
+| `requireApproval` | `boolean \| string[]` | اختیاری؛ سیاست تأیید ابزار برای این provider، روی ابزار‌های MCP پیداشده و ابزار‌های HTTP ساخته‌شده هر دو. به‌صورت پیش‌فرض هیچ ابزاری نیاز به تأیید نداره. `true` بده تا برای همهٔ ابزار‌های provider تأیید بخوای جز helper ساختگی `<provider>__list_connections`، یا آرایه‌ای از tool keyها و globهای `*` بده تا فقط ابزار‌های جور نیاز به تأیید داشته باشن. اسم ناشناخته، یا globی که هیچ‌چیزی رو جور نمی‌کنه، resolution رو با `invalid_options` fail می‌کنه؛ پس غلط تایپی هیچ‌وقت بی‌صدا دسترسی رو باز نمی‌کنه. ست کردنش (از جمله `false`) provider رو از پیش‌فرض بالا برای `requireApproval` opt out می‌کنه. |
+
+### ConnectClientOptions
+
+همهٔ فیلد‌ها جز `fetch` و `resourceId` به یه متغیر محیطی برمی‌گردن. `fetch` پیش‌فرضش `globalThis.fetch`ه و `resourceId` هیچ fallbackای نداره؛ پس یه اپ کاملاً env-configured که callهاش رو به resource scope نکرده می‌تونه هیچ‌چی پاس نده.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `accessToken` | `string` | اختیاری؛ access token پلتفرم. برمی‌گرده به `MASTRA_PLATFORM_ACCESS_TOKEN`، بعد `MASTRA_PLATFORM_SECRET_KEY`. |
+| `orgId` | `string` | اختیاری؛ Organization ID. برمی‌گرده به `MASTRA_ORG_ID`؛ وقتی هست، به‌صورت هدر `x-organization-id` فرستاده می‌شه. |
+| `projectId` | `string` | اختیاری؛ Project ID که به‌صورت هدر `x-mastra-project-id` فرستاده می‌شه تا پلتفرم فعالیت proxy رو به پروژه نسبت بده. برمی‌گرده به `MASTRA_PROJECT_ID`؛ وقتی نباشه هدر حذف می‌شه. |
+| `resourceId` | `string` | اختیاری؛ کلید resource کاربر نهایی که client برایش عمل می‌کنه، فرستاده‌شده به‌صورت هدر `x-mastra-resource-id`. لیست اتصال‌ها به اتصال‌های global به‌علاوهٔ اتصال‌های همون resource scope می‌شن. هیچ fallback متغیر محیطی نداره. |
+| `baseUrl` | `string` | اختیاری؛ base URL مربوط به Connect API. برمی‌گرده به `MASTRA_INTEGRATIONS_API_URL`، بعد پیش‌فرض منطقه‌ای از `MASTRA_PLATFORM_REGION` (‏`us` یا `eu`)، بعد `https://integrations.mastra.ai`. |
+| `fetch` | `typeof globalThis.fetch` | اختیاری؛ پیاده‌سازی fetch، برای تست یا transport سفارشی. پیش‌فرض `globalThis.fetch`ه. |
+
+## خودِ resolver
+
+`ToolsResolver` برگشتی ابزارهاش رو کش می‌کنه. تا `ttlMs` بعد از آخرین fetch، کش رو برمی‌گردونه. اولین call بعد از انقضا باز هم فوراً کش رو برمی‌گردونه و یه fetch پس‌زمینه از پلتفرم شروع می‌کنه (stale-while-revalidate). callهای بعدی بعد از موفق شدن fetch از snapshot تازه استفاده می‌کنن، یا اگه refresh fail بشه، snapshot کش‌شده رو نگه می‌دارن. refreshها به callهای resolver وابستن، نه به polling بی‌کار. برای اینکه منتظر یه رکورد تازهٔ ابزار بمونی، از `await connected.refresh()` استفاده کن.
+
+وقتی یه رکورد ساده از ابزار‌ها لازم داری، resolver رو مستقیم صدا بزن؛ مثلاً برای آپشن `toolsets` موقع generate:
+
+```typescript
+import { tools } from '@mastra/connect'
+
+const connected = tools()
+
+const response = await agent.generate('Summarize my open issues.', {
+  toolsets: { connect: await connected() },
+})
+```
+
+resolver متدهایی برای کنترل دستی هم expose می‌کنه:
+
+- `refresh()`: فوراً از پلتفرم fetch می‌کنه، بعد کش رو آپدیت می‌کنه و رکورد ابزار رو برمی‌گردونه. اگه fetch پلتفرم fail بشه، reject می‌کنه.
+- `disconnect()`: snapshotهای کش‌شده رو پاک می‌کنه و transportهای MCP حالت پشت این resolver رو می‌بنده. resolverهایی که با آپشن‌های یکسان ساخته شدن، اون state رو share می‌کنن؛ پس اونا هم disconnect می‌شن. resolution بعدی state رو از نو می‌سازه و ابزار‌های MCP برگردونده‌شده موقع call بعدی reconnect می‌شن.
+- `with(extra)`: یه resolver تازه برمی‌گردونه که ابزار‌های اضافه رو به هر resolution merge می‌کنه و موقع برخورد کلید‌ها، اضافه‌ها رو مقدم می‌گیره. یه رکورد ایستا از ابزار‌ها یا یه تابع (sync یا async) قبول می‌کنه و callها chain می‌شن. برای همون merge با spread نتیجهٔ resolver توی callback `tools`، ببین [افزودن ابزار به ایجنت](/mastra/mastra-platform/connect#add-tools-to-an-agent).
+- `codeMode(options)`: ابزار‌ها رو از طریق [Code Mode](#code-mode) expose می‌کنه.
+
+برای اینکه روی چیزی جز tool keyها فیلتر کنی، یا روی داده‌ای که آپشن‌ها نمی‌تونن بیانش کنن، رکورد resolveشده رو توی تابع `tools` ایجنت post-process کن. resolver رو یه بار، بیرون تابع بساز تا کشش share بشه:
+
+```typescript title="src/mastra/agents/ops.ts"
+import { Agent } from '@mastra/core/agent'
+import { tools } from '@mastra/connect'
+
+const connectTools = tools({ providers: ['linear'] })
+const viewerTools = new Set(['linear_list_issues'])
+
+export const opsAgent = new Agent({
+  id: 'ops',
+  name: 'ops',
+  instructions: 'You help the team track work in Linear.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: async ctx => {
+    const all = await connectTools(ctx)
+
+    if (ctx.requestContext?.get('role') === 'admin') {
+      return all
+    }
+    return Object.fromEntries(Object.entries(all).filter(([key]) => viewerTools.has(key)))
+  },
+})
+```
+
+فقط نقش `admin` همهٔ ابزار‌ها رو می‌گیره. هر نقش دیگه یا ناموجود، زیرمجموعهٔ viewer رو می‌گیره. `role` رو توی کد قابل‌اعتماد سمت سرور و بر اساس کاربر احرازشده ست کن. [تغییر ابزار‌ها برحسب کانال](/mastra/reference/connect/channels#vary-tools-by-channel) همون الگو رو روی پیام‌های کانال اعمال می‌کنه.
+
+مدیریت خطا به علت بستگی داره:
+
+- خطا‌های پیکربندی (نبودن project ID یا توکن، provider ID بدفرم، هر دو `allowTools` و `disallowTools` توی یه سطح، `ttlMs` نامعتبر) موقع call کردن `tools()` پرتاب می‌شن. با [فرم callback](#per-request-options)، موقع اولین resolutionی fail می‌شن که آپشن نامعتبر رو تولید می‌کنه.
+- provider ID فعال‌شده‌ای که کاتالوگ پلتفرم تأیید کنه ناشناخته‌ست، resolution رو با `invalid_options` fail می‌کنه. کلید ناشناختهٔ ابزار یا glob صفر-جور توی فیلتر هر provider هم همین‌طوره. اگه به کاتالوگ نشه رسید، ID ناشناخته به warning تنزل پیدا می‌کنه و skip می‌شه.
+- اگه refresh پس‌زمینه وقتی snapshot کش شده fail بشه، resolver باز هم کش رو سرو می‌ده و warning می‌ده. فقط وقتی reject می‌کنه که هیچ‌وقت چیزی کش نشده باشه.
+- مشکل یه provider، مثل اتصالی که نیاز به reauthorization داره، warning log می‌شه و اون provider skip می‌شه. ابزار‌های بقیهٔ providerها باز هم load می‌شن.
+
+## Code Mode
+
+`codeMode()` ابزار‌های متصل رو از طریق [Code Mode](/mastra/agents/code-mode) به ایجنت می‌ده: ایجنت یه برنامهٔ TypeScript می‌نویسه که ابزار‌ها رو به‌صورت تابع‌های `external_*` صدا می‌زنه، به‌جای اینکه هر ابزار رو توی step خودش صدا بزنه. وقتی استفاده کن که کار‌ها روی چند call یا provider پخش‌ان؛ مثلاً لیست کردن آیتم‌ها توی یه provider و lookup هرکدوم توی یه provider دیگه.
+
+```typescript title="src/mastra/agents/ops.ts"
+import { Agent } from '@mastra/core/agent'
+import { LocalSandbox } from '@mastra/core/workspace'
+import { tools } from '@mastra/connect'
+
+const code = tools({ providers: ['linear', 'slack'] }).codeMode({ sandbox: new LocalSandbox() })
+
+export const opsAgent = new Agent({
+  id: 'ops',
+  name: 'ops',
+  instructions: async ctx => ['You help the team track work.', await code.instructions(ctx)],
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  tools: code.tools,
+})
+```
+
+> **هشدار:** `LocalSandbox` برنامهٔ نوشته‌شده توسط مدل رو به‌صورت پروسهٔ `node` روی هاست و با دسترسی هاست اجرا می‌کنه. ابزار‌های متصل دادهٔ شخص ثالث، مثل متن issue، برمی‌گردونن که می‌تونه روی کدی که مدل می‌نویسه اثر بذاره. `LocalSandbox` رو فقط برای توسعهٔ مطمئن یا لوکال استفاده کن. برای جایگزین‌های ایزوله، ببین [Code Mode چطوری کار می‌کنه](/mastra/agents/code-mode#how-it-works).
+
+`codeMode()` دو تابع برمی‌گردونه: `tools` و `instructions`. هر دو رو به ایجنت بده. مثل resolver، اونا توی هر request اتصال‌های فعلی رو resolve می‌کنن. تابع‌هایی که برنامه می‌تونه صدا بزنه وقتی provider وصل یا جدا می‌شه عوض می‌شن. توی یه request هر دو از یه resolution استفاده می‌کنن و instructions هیچ‌وقت تابع‌هایی رو اعلام نمی‌کنه که برنامه نتونه صداشون بزنه.
+
+این متد همهٔ آپشن‌های [`createCodeMode()`](/mastra/reference/tools/create-code-mode) رو قبول می‌کنه جز `tools` (یعنی `sandbox`، `timeout`، `id`)، به‌علاوهٔ `transport` برای یه [sandbox راه‌دور](/mastra/agents/code-mode#remote-sandboxes) یا [ایزولاسیون درون‌پروسه‌ای](/mastra/agents/code-mode#in-process-isolation)، و `toolSearch` برای [جست‌وجوی ابزار](#tool-search). هر resolverی این رو می‌ده، از جمله فرم callback و resolverهایی که `with()` برمی‌گردونه. ابزار‌های اضافهٔ `with()` به تابع‌های برنامه می‌پیوندن.
+
+بعضی ابزار‌ها به‌جای تابع برنامه، ابزار مستقیم ایجنت می‌مونن، چون اجرای ایجنت رو pause می‌کنن و call از توی برنامه نمی‌تونه:
+
+- ابزارهایی که نیاز به تأیید از طریق `requireApproval` دارن. ایجنت باز هم برای تأیید هر call منتظر کاربر می‌مونه.
+- ابزار `request_connection`، تا prompt اتصال باز هم بتونه اجرا رو تا وقتی کاربر وصل بشه pause کنه.
+
+برای [providerهای MCP](#mcp-providers)، لیست `requireApproval` **همهٔ** ابزار‌های اون provider رو مستقیم نگه می‌داره، از جمله اون‌هایی که لیست نام نبرده. Mastra ابزار‌های MCP رو موقع request پیدا می‌کنه و لیست رو توی هر call چک می‌کنه؛ پس Code Mode از قبل نمی‌دونه کدوم callها نیاز به تأیید دارن و همهٔ ابزار‌های اون provider رو بیرون برنامه نگه می‌داره. ابزار‌های HTTP ساخته‌شده فرق دارن، چون فقط ابزار‌های جور با لیست مستقیم می‌مونن.
+
+```typescript
+// Every neon-mcp tool stays direct, not just neon-mcp_run_sql
+const ops = tools({
+  providers: { 'neon-mcp': { requireApproval: ['neon-mcp_run_sql'] } },
+}).codeMode({ sandbox })
+```
+
+برای اینکه برنامه بتونه بقیهٔ ابزار‌های اون provider رو صدا بزنه، به‌جای gate کردن، ابزار‌های gateشده رو با `disallowTools` حذف کن. برای اینکه gateشده بمونن، قبول کن که ایجنت ابزار‌های provider رو یکی‌یکی صدا می‌زنه.
+
+وقتی چیزی برای orchestrate کردن نیست؛ مثلاً پروژه هنوز هیچ اتصالی نداره، `tools` فقط ابزار‌های مستقیم رو برمی‌گردونه و `instructions` رشتهٔ خالی برمی‌گردونه.
+
+### جست‌وجوی ابزار
+
+اعلام همهٔ تابع‌ها توی instructions توی هر request کانتکست مصرف می‌کنه: فقط برای Linear حدود ۴٬۰۰۰ توکن و برای Linear، GitHub و Stripe با هم بیش از ۲۰٬۰۰۰ توکن. با جست‌وجوی ابزار، instructions فقط اسم تابع‌ها رو لیست می‌کنه و ایجنت یه ابزار `search_functions` می‌گیره که declarationهای TypeScript تابع‌هایی پس می‌ده که لازم داره. ایجنت برحسب کاری که می‌خواد بکنه یا اسم‌های دقیق از لیست جست‌وجو می‌کنه، بعد برنامه رو می‌نویسه. برنامه باز هم می‌تونه همهٔ تابع‌ها رو صدا بزنه. فقط declarationها پشت جست‌وجو می‌رن.
+
+جست‌وجوی ابزار وقتی خودش روشن می‌شه که اعلام همهٔ تابع‌ها بیش از حدود ۱۰٬۰۰۰ توکن بگیره. `toolSearch` رو ست کن تا انتخاب کنی:
+
+```typescript title="src/mastra/agents/ops.ts"
+// Always list names only and search for declarations
+const searching = tools().codeMode({ sandbox: new LocalSandbox(), toolSearch: true })
+
+// Always declare every function up front
+const declared = tools().codeMode({ sandbox: new LocalSandbox(), toolSearch: false })
+```
+
+## انتخاب providerها
+
+فرم آرایه‌ای `providers` یه allowlistه: فقط providerهای لیست‌شده برگردونده می‌شن. بدون آپشن، هر provider متصلی که toolset پشتیبانی‌شده داره شامل می‌شه. provider لیست‌شده‌ای که هنوز توی پروژه اتصال نداره skip می‌شه و وقتی اتصال وصل بشه خودکار شامل می‌شه. توی فرم record، `false` provider رو حذف می‌کنه و هیچ‌وقت خطا نمی‌ده، حتی برای IDهایی که با هیچ‌چی جور نمی‌شن.
+
+با آرایه discovery رو به providerهای نام‌برده محدود کن. با record providerهای نام‌برده رو تنظیم می‌کنی بدون اینکه بقیه رو حذف کنی:
+
+```typescript
+const onlyLinear = tools({ providers: ['linear'] })
+const allWithLinearApproval = tools({
+  providers: { linear: { requireApproval: true } },
+})
+```
+
+tool keyهای `allowTools` و `disallowTools` به‌ازای هر provider توی [مرجع toolsetهای provider](/mastra/reference/connect/providers) لیست شدن.
+
+## حل اتصال
+
+برای هر providerی که توی اتصال‌های پروژه هست:
+
+1. آپشن صریح `connectionId` برنده‌ست.
+2. در غیر این صورت، یه اتصال فعال منفرد خودکار استفاده می‌شه.
+3. در غیر این صورت provider بدون pin می‌مونه و به‌ازای هر call مسیریابی می‌شه: toolset یه ابزار `<provider>__list_connections` به دست میاره، هر ابزار دیگه یه ورودی لازم به اسم `connection_name` می‌گیره، و ایجنت به‌ازای هر call با اسم‌های نمایشی که `list_connections` برمی‌گردونه یه اتصال انتخاب می‌کنه. `connection_name`ای که با هیچ اتصال فعالی جور نشه، اون call رو با `unknown_connection` fail می‌کنه.
+
+helper ساختگی `list_connections` نیاز به تأیید نداره و حتی وقتی فیلتر‌های بالا برای `allowTools` یا `disallowTools` حذفش می‌کردن هم در دسترس می‌مونه.
+
+اتصال‌هایی که وضعیت `needs_reauth` دارن با warning skip می‌شن تا یکی [جایگزینشون کنه](/mastra/reference/cli/mastra#replace-a-connection-that-needs-reauthorization).
+
+## providerهای MCP
+
+فراتر از toolsetهای ساخته‌شده، resolver هر provider متصلی رو پیدا می‌کنه که توی کاتالوگ پلتفرم قابلیت MCP رو advertise می‌کنه. ابزار‌های پیداشده همون قرارداد تخت رو دارن، با namespace به‌صورت `<provider-id>_<tool-name>`. اگه providerی هم toolset ساخته‌شده داشته باشه و هم قابلیت MCP، کاتالوگ MCP ترجیح داده می‌شه.
+
+اپ فقط توکن پلتفرمش رو می‌فرسته. قبل از proxy کردن هر request پروتکل به MCP server provider، پلتفرم احراز هویت caller رو حذف می‌کنه و credential provider رو تزریق می‌کنه. sessionهای MCP بین refreshها reuse می‌شن و وقتی اتصال عوض بشه، provider جدا بشه، یا `disconnect()` صدا بخوره بسته می‌شن.
+
+ابزار‌های MCP پیداشده همون سیاست تأیید ابزار‌های ساخته‌شده رو دارن: هیچ‌کدوم نیاز به تأیید ندارن مگر `requireApproval` بخواد؛ مثلاً `'neon-mcp': { requireApproval: ['neon-mcp_run_sql'] }`. پاس دادن کلید حذف‌شدهٔ `autoApproveTools` موقع call خطای `invalid_options` پرتاب می‌کنه.
+
+## متغیر‌های محیطی
+
+`tools()`، `channels()` و `credential()` این متغیر‌های محیطی رو می‌خونن. آپشن‌هایی که توی کد می‌دی مقدم‌ان.
+
+| متغیر | کاربرد |
+| --- | --- |
+| `MASTRA_PLATFORM_ACCESS_TOKEN` | access token پلتفرم برای احراز هویت هر request |
+| `MASTRA_PLATFORM_SECRET_KEY` | توکن fallback وقتی `MASTRA_PLATFORM_ACCESS_TOKEN` ست نشده |
+| `MASTRA_PROJECT_ID` | پروژه‌ای که اتصال‌هاش استفاده می‌شن |
+| `MASTRA_ORG_ID` | Organization ID، فرستاده‌شده به‌صورت هدر `x-organization-id` وقتی ست شده |
+| `MASTRA_PLATFORM_REGION` | ‏`us` یا `eu`. به‌جای پیش‌فرض `https://integrations.mastra.ai`، مقدار `https://integrations.us.mastra.ai` یا `https://integrations.eu.mastra.ai` رو انتخاب می‌کنه |
+| `MASTRA_INTEGRATIONS_API_URL` | base URL مربوط به Connect API. منطقه رو override می‌کنه |
+
+## خطا‌ها
+
+`MastraConnectError` با property به اسم `code` پرتاب می‌کنه:
+
+| کد | کی |
+| --- | --- |
+| `missing_project_id` | هیچ Project IDای تنظیم نشده |
+| `missing_access_token` | هیچ توکن پلتفرمی تنظیم نشده |
+| `invalid_options` | provider ID ناشناخته یا بدفرم، فیلتر‌های متناقض، tool keyها یا globهای تکراری یا بی‌جور، یا `ttlMs` نامعتبر |
+| `unauthorized` | پلتفرم توکن رو رد کرده (401/403) |
+| `proxy_error` | request پروکسی‌شده به provider fail شده، با `status` و `detail` که پاسخ provider رو حمل می‌کنن |
+| `unknown_connection` | call به ابزار یه `connection_name` داده که با هیچ اتصال فعالی جور نیست |
+| `platform_error` | هر fail دیگه‌ای توی request پلتفرم |

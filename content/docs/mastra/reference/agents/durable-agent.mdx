@@ -1,0 +1,551 @@
+---
+title: ایجنت پایدار — DurableAgent
+description: یه ایجنت موجود رو با اجرای پایدار و استریم‌های قابل‌ادامه بپیچ تا کلاینت بتونه قطع و وصل بشه و رویداد‌ها رو از دست نده.
+---
+
+> **هشدار:** تا وقتی API پایدار بشه، ممکنه تغییرات breaking بدون bump نسخهٔ major بیان.
+
+`DurableAgent` یه [`Agent`](/mastra/reference/agents/agent) موجود رو با اجرای پایدار (durable execution) و استریم‌های قابل‌ادامه می‌پیچه. لوپ ایجنتی رو طوری اجرا می‌کنه که کلاینت می‌تونه قطع و دوباره وصل بشه بدون اینکه رویداد‌ها رو از دست بده، و اون رویداد‌ها رو روی [PubSub](/mastra/server/pubsub) استریم می‌کنه. وقتی استفاده کن که یه اجرا باید بیشتر از یه ریکوئست زنده بمونه یا از قطع شدن اتصال جون سالم به در ببره.
+
+با فکتوری [`createDurableAgent`](#createdurableagentoptions) بسازش، یا برای اجرای fire-and-forget روی موتور ورک‌فلوی داخلی از [`createEventedAgent`](#createeventedagentoptions) استفاده کن. برای اجرای مبتنی بر Inngest، از [`createInngestAgent`](/mastra/reference/agents/inngest-agent) توی `@mastra/inngest` استفاده کن.
+
+## نمونهٔ استفاده
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Agent } from '@mastra/core/agent'
+import { createDurableAgent } from '@mastra/core/agent/durable'
+
+const agent = new Agent({
+  id: 'my-agent',
+  name: 'My Agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+const durableAgent = createDurableAgent({ agent })
+
+export const mastra = new Mastra({
+  agents: { myAgent: durableAgent },
+})
+```
+
+یه جواب رو استریم کن و نتیجه رو بخون. تابع `cleanup` وقتی کارت با اجرا تموم شد از PubSub آن‌سابسکرایب می‌کنه:
+
+```typescript
+const { output, runId, cleanup } = await durableAgent.stream('Hello!')
+
+const text = await output.text
+
+cleanup()
+```
+
+### اجرای نیتیو ایجنت
+
+`durable.executionEngine` رو روی یه `Agent` ست کن تا بدون پیچیدن، اجرای چک‌پوینت‌دار فعال بشه:
+
+```typescript
+import { Agent, type AgentStreamOutput } from '@mastra/core/agent'
+
+const agent = new Agent({
+  id: 'support',
+  name: 'Support agent',
+  instructions: 'Help customers with their orders.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  durable: { executionEngine: 'default', maxSteps: 8, storageVersion: 2 },
+})
+
+const output: AgentStreamOutput = await agent.stream('Where is my order?')
+console.log(await output.text)
+output.cleanup?.()
+```
+
+هر دو موتور می‌تونن اجرا رو چک‌پوینت کنن، ولی فرقشون توی [زمان ذخیرهٔ اسنپ‌شات‌ها](/mastra/harness/durable-agents#snapshot-persistence)ـه. `'default'` یعنی موتور پیش‌فرض داخل پروسس، `'evented'` یعنی اجرا روی ورکر‌ها روی pubsub، و `false` یعنی لوپ سادهٔ ایجنت که چک‌پوینت نمی‌کنه. اجرای evented وقتی ایجنت هاست Mastra نداره، یا وقتی استور ورک‌فلو‌ها‌ی هاست از آپدیت‌های هم‌زمان پشتیبانی نمی‌کنه، به اجرای پایدار داخل پروسس برمی‌گرده. هاستی که استور ورک‌فلو نداره، اجرای evented رو نگه می‌داره.
+
+`Mastra.durable.executionEngine` رو ست کن تا برای ایجنت‌هایی که با `agents` یا `addAgent()` ثبت شدن یه پیش‌فرض بدی. تنظیم صریح خود ایجنت اولویت داره. انتخاب موتور نیتیو وقتی نمونهٔ ایجنت ثبت می‌شه یا اولین اجرا رو داره، برای عمر اون نمونه فیکس می‌شه. فورک‌های ادیتور همون انتخاب رو نگه می‌دارن. فکتوری wrapper موتور رو برای کال‌هایی که از wrapper میرن انتخاب می‌کنه، بدون اینکه انتخاب زیرین ایجنت رو عوض کنه.
+
+`stream()` و `resumeStream()` نیتیو، `MastraModelOutput` برمی‌گردونن. وقتی اجرای پایدار انتخاب شده، خروجی `abort()`، `cleanup()`، `threadId` و `resourceId` هم داره. برای دسترسی به اون فیلد‌های اختیاری از `AgentStreamOutput` استفاده کن. سیگنچر‌های عمومی `stream()`، `resumeStream()` و هلپر‌های تأیید/رد ابزار همچنان `MastraModelOutput` تایپ شدن. `getFullOutput()` همون `FullOutput` معمولی رو برمی‌گردونه، بدون کنترل‌های لایف‌سایکل. `generate()` شکل نتیجهٔ معمولیش رو نگه می‌داره. فکتوری‌های wrapper همچنان `DurableAgentStreamResult` برمی‌گردونن که خروجی مدلش توی `.output`ـه.
+
+`durable: true` انتشار استریم قابل‌ادامه رو فعال می‌کنه و هر پیش‌فرض اجرایی Mastra رو به ارث می‌بره. `durable: false` از هر دو، یعنی انتشار و پیش‌فرض‌های اجرایی به‌ارث‌رسیده، آپت‌اوت می‌کنه. بدون پیش‌فرض اجرایی Mastra، هیچ‌کدوم از فرم‌های بولی اجرای چک‌پوینتی رو فعال نمی‌کنن. برای انتخاب بک‌اند اجرا، `executionEngine` رو صریح ست کن.
+
+- `durable.maxSteps` سقف قدم‌های پایدار ایجنت رو تعیین می‌کنه. `maxSteps` کال بر `defaultOptions.maxSteps` و اون هم بر `durable.maxSteps` اولویت داره. اگه هیچ‌کدوم ست نشده باشن، سقف پنج قدمه.
+- `durable.storageVersion` آزمایشیـه و پیش‌فرضش `1`ـه که اسنپ‌شات کامل ذخیره می‌کنه. نسخهٔ `2` فقط تغییر‌ها رو با ران ژورنال ذخیره می‌کنه. روی استور ورک‌فلویی بدون پشتیبانی ژورنال، Mastra هشدار لاگ می‌کنه و اجرا‌های جدید رو با نسخهٔ `1` شروع می‌کنه. اجرا‌های موجود نسخه‌ای رو نگه می‌دارن که باهاش شروع شدن.
+- `durable.shouldPersistSnapshot` کنترل می‌کنه [کدوم چک‌پوینت‌ها ذخیره بشن](/mastra/harness/durable-agents#snapshot-persistence). روی `Mastra` مقدار `recovery.durableAgents: 'auto'` رو ست کن تا چک‌پوینت‌های در حال اجرا زیر سیاست پیش‌فرض ذخیره بشن و اجرا‌های یتیم موقع ری‌استارت ریکاور بشن.
+
+قبل از سوییچ موتور، قبول‌کردن اجرا‌های جدید رو متوقف کن و بذار اجرا‌های موجود روی موتور اصلیشون تموم بشن. اجرا‌های suspend شده رو هم همون‌جا resolve کن. به موتور جدید اتکا نکن که اجرا‌های شروع‌شده با موتور قبلی رو resume یا ریکاور کنه.
+
+## ‏`createDurableAgent(options)`
+
+یه `Agent` رو با اجرای پایدار و استریم‌های قابل‌ادامه می‌پیچه. این راه پیشنهادی برای ساختن `DurableAgent`ـه.
+
+```typescript
+import { createDurableAgent } from '@mastra/core/agent/durable'
+
+const durableAgent = createDurableAgent({ agent })
+```
+
+برمی‌گردونه: `DurableAgent`
+
+### پارامتر‌ها
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `agent` | `Agent` | ایجنتی که باید با قابلیت‌های اجرای پایدار پیچیده بشه. متد‌های ایجنت به این ایجنت دلیگیت می‌کنن. |
+| `id` | `string` | آورراید آی‌دی. پیش‌فرض: `agent.id` |
+| `name` | `string` | آورراید نام. پیش‌فرض: `agent.name` |
+| `cache` | `MastraServerCache \| false` | کش رویداد‌های استریم ذخیره‌شده که استریم‌های قابل‌ادامه رو فعال می‌کنه. اگه نگذاشتی، ایجنت کش رو از نمونهٔ Mastra به ارث می‌بره یا از `InMemoryServerCache` استفاده می‌کنه. `false` یعنی کش رو خاموش کن، که استریم‌ها رو غیرقابل‌ادامه می‌کنه. |
+| `pubsub` | `PubSub` | نمونهٔ PubSub برای استریم رویداد‌ها. بر `mastra.pubsub` اولویت داره. پیش‌فرض: `mastra.pubsub`، یا وقتی ثبت نشده `EventEmitterPubSub`. ایجنت ثبت‌شده روی `mastra.pubsub` پابلیش می‌کنه و ایجنت ثبت‌نشده از `EventEmitterPubSub` داخل پروسس استفاده می‌کنه. |
+| `maxSteps` | `number` | حداکثر تعداد قدم‌های لوپ ایجنتی. |
+| `shouldCache` | `(topic: string) => boolean` | آپت‌اوت به‌ازای هر تاپیک از کش replay. `false` برگردون تا یه تاپیک مستقیم روی PubSub زیرین پابلیش بشه بدون اینکه ضبط بشه؛ سابسکرایبر‌های اون تاپیک فقط رویداد‌های لایو رو می‌گیرن و نمی‌تونن از یه offset ادامه بدن. وقتی کش ریموته (مثلاً Redis بین‌ریجن) و می‌خوای replay رو با حداقل تأخیر پابلیش عوض کنی، برای تاپیک‌های داغ مفیده. تاپیک‌های run-local همیشه کنار گذاشته می‌شن، فارغ از این آپشن. |
+| `shouldPersistSnapshot` | `(params: { stepResults, workflowStatus }) => boolean` | پری‌دیکت کنترل‌کنندهٔ اینکه کدوم اسنپ‌شات‌های ورک‌فلو ذخیره بشن. پیش‌فرض همیشه `pending`، `paused` و `suspended` رو ذخیره می‌کنه (که برای resume انسانی لازمه) و چک‌پوینت‌های `running` رو فقط وقتی ذخیره می‌کنه که نمونهٔ Mastra با `recovery.durableAgents: 'auto'` کانفیگ شده باشه. یه پری‌دیکت بفرست که `running` رو هم شامل بشه تا چک‌پوینت‌های کرش‌ریکاوری برای `listActiveRuns()` / `recoverActiveRuns()` دستی نگه داشته بشن، بدون فعال‌کردن ریکاوری خودکار. وقتی پری‌دیکت `suspended` یا `paused` رو حذف کنه، یا وقتی `recovery.durableAgents` روی `'auto'`ـه و `running` رو حذف کنه، Mastra هشدار لاگ می‌کنه. |
+| `storageVersion` | `1 \| 2` | آزمایشی. نحوهٔ ذخیرهٔ اجرا‌های جدید. `1` کل اجرا رو هر بار بازنویسی می‌کنه. `2` فقط تغییر‌های هر قدم رو ذخیره می‌کنه که نوشته‌های استوریج رو برای اجرا‌های بلند کم می‌کنه. نسخهٔ ۲ به آداپتر استوریجی نیاز داره که پشتیبانیش کنه: in-memory، `@mastra/pg` یا `@mastra/libsql`. روی آداپتر دیگه، ایجنت هشدار لاگ می‌کنه و اجرا‌های جدید رو نسخهٔ ۱ ذخیره می‌کنه. پیش‌فرض: `1`. یه اجرا نسخه‌ای رو نگه می‌داره که باهاش ذخیره شده، پس اگه بعد از عوض‌کردن این آپشن resume بشه، توی همون نسخه ادامه می‌ده. |
+
+## ‏`createEventedAgent(options)`
+
+یه `Agent` رو با اجرای پایدار fire-and-forget روی موتور ورک‌فلوی evented داخلی می‌پیچه. مثل `createDurableAgent` نتیجه‌ای برمی‌گردونه که ازش استریم می‌کنی، ولی اجرا بدون await شروع می‌شه: رویداد‌های PubSub نمونهٔ Mastra اجرا رو مستقل از کالر جلو می‌برن. ایجنت رو روی یه نمونهٔ `Mastra` با استوریج ثبت کن تا اجرای evented بگیری؛ بدون اون، ایجنت به موتور پیش‌فرض داخل پروسس برمی‌گرده و هشدار لاگ می‌کنه. آورراید‌های `id` یا `name` رو قبول نمی‌کنه.
+
+یه ایجنت evented روی هر بک‌اند PubSub توی یه پروسس اجرا می‌شه. اجرای قدم‌هاش روی چند پروسس به بک‌اندی نیاز داره که رویداد‌های تأییدنشده رو دوباره تحویل بده، یه آداپتر استوریج با گارد‌های قدم ورک‌فلو، و یه سرور کش روی `Mastra` که همهٔ پروسس‌ها به اشتراک بذارن. [ورک‌فلو‌ها و ایجنت‌های evented](/mastra/server/pubsub#evented-workflows-and-agents) رو ببین.
+
+```typescript
+import { createEventedAgent } from '@mastra/core/agent/durable'
+
+const eventedAgent = createEventedAgent({ agent })
+```
+
+برمی‌گردونه: `EventedAgent` (ساب‌کلاس `DurableAgent`)
+
+### پارامتر‌ها
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `agent` | `Agent` | ایجنتی که باید با قابلیت‌های اجرای پایدار evented پیچیده بشه. |
+| `cache` | `MastraServerCache \| false` | کش رویداد‌های استریم ذخیره‌شده که استریم‌های قابل‌ادامه رو فعال می‌کنه. اگه نگذاشتی، از نمونهٔ Mastra به ارث می‌بره یا `InMemoryServerCache` می‌گیره. وقتی ایجنت ثبت شد، فریم‌های اجرای evented به‌جاش از کش Mastra استفاده می‌کنن چون قدم‌های evented اون‌جا append می‌کنن. `false` یعنی کش رو خاموش کن. |
+| `pubsub` | `PubSub` | نمونهٔ PubSub برای استریم رویداد‌ها. وقتی ایجنت ثبت شد، فریم‌های اجرای evented به‌جاش از `mastra.pubsub` استفاده می‌کنن چون قدم‌های evented اون‌جا پابلیش می‌کنن. پیش‌فرض: `mastra.pubsub`، یا وقتی ثبت نشده `EventEmitterPubSub`. |
+| `maxSteps` | `number` | حداکثر تعداد قدم‌های لوپ ایجنتی. |
+| `shouldCache` | `(topic: string) => boolean` | آپت‌اوت به‌ازای هر تاپیک از کش replay؛ مثل `createDurableAgent`. |
+| `shouldPersistSnapshot` | `(params: { stepResults, workflowStatus }) => boolean` | برای تقارن API با `createDurableAgent` قبول می‌شه ولی نادیده گرفته می‌شه: موتور evented به ست کامل اسنپ‌شات‌ها (`pending`، `paused`، `suspended`، `running`) نیاز داره چون نوشتن اولیهٔ `running` ردیف پایه‌ای رو می‌سازه که merge های suspend و هماهنگی چندورکری روش سوار می‌شن. اگه ست بشه هشدار لاگ می‌شه. |
+| `storageVersion` | `1 \| 2` | آزمایشی، مثل `createDurableAgent`. پیش‌فرض: `1`. |
+
+## پارامتر‌های کانستراکتور
+
+کلاس `DurableAgent` همون آپشن‌های `createDurableAgent` رو قبول می‌کنه، به‌علاوهٔ `cleanupTimeoutMs`. مگر اینکه نیاز به ساب‌کلاس داشته باشی، فکتوری رو ترجیح بده.
+
+پارامتر‌های مشترک همان‌های جدول `createDurableAgent`ـن (`agent`، `id`، `name`، `cache`، `pubsub`، `maxSteps`، `shouldCache`، `shouldPersistSnapshot`، `storageVersion`)، با این اضافه:
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `cleanupTimeoutMs` | `number` | مهلت (به میلی‌ثانیه) قبل از پاک‌سازی خودکار ورودی‌های رجیستری بعد از تموم‌شدن یا خطای استریم. پیش‌فرض: `30000`. `0` یعنی پاک‌سازی خودکار رو خاموش کن و کال دستی `cleanup()` لازم بشه. پاک‌سازی خودکار روی رویداد‌های suspended فایر نمی‌کنه. |
+
+## متد‌ها
+
+### اجرا
+
+#### ‏`stream(messages, options?)`
+
+با اجرای پایدار یه جواب رو استریم می‌کنه. فوراً با نتیجه‌ای برمی‌گرده که `output`ـش هم‌زمان با پیشرفت اجرا رویداد تولید می‌کنه.
+
+```typescript
+const { output, runId, cleanup } = await durableAgent.stream('Hello!', {
+  onChunk: chunk => console.log(chunk),
+  onFinish: result => console.log('done', result),
+})
+
+const text = await output.text
+cleanup()
+```
+
+برمی‌گردونه: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
+
+#### ‏`resume(runId, resumeData, options?)`
+
+یه اجرای suspend شده رو ادامه می‌ده، مثلاً بعد از تأیید ابزار. `runId` استریم اصلی و دیتایی رو بده که اجرا منتظرش بوده. اگه ورودی رجیستری برای اجرا نباشه پرتاب می‌کنه. اگه یه اجرای دیگه اجرا رو نگه داشته باشه، `resume()` تا ۵ ثانیه صبر می‌کنه تموم بشه، بعد `DURABLE_AGENT_EXECUTION_CONFLICT` پرتاب می‌کنه. [مالکیت اجرا](/mastra/harness/durable-agents#run-ownership) رو ببین.
+
+```typescript
+const { output, cleanup } = await durableAgent.resume(runId, {
+  approved: true,
+})
+
+await output.text
+cleanup()
+```
+
+برمی‌گردونه: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
+
+#### ‏`observe(runId, options?)`
+
+به یه اجرای موجود دوباره وصل می‌شه. بعد از قطع شبکه استفاده کن. برای فلو عمومی پشتیبانی‌شدهٔ reconnect، `offset` رو نذار تا همهٔ رویداد‌های کش‌شدهٔ موجود replay بشن قبل از اینکه رویداد‌های لایو رو بگیری.
+
+ایجنت ناظر باید همون `id` مؤثر ایجنتی رو داشته باشه که اجرا رو شروع کرده، هم برای مشاهدهٔ لایو توی همون پروسس و هم برای مشاهدهٔ پایدارشده از یه پروسس دیگه. آی‌دی مؤثر، `id` خود DurableAgentـه (با هر آورراید آی‌دی)، نه آی‌دی اصلی ایجنت پیچیده‌شده. نمونه‌های مختلف DurableAgent با آی‌دی مؤثر یکسان می‌تونن همون اجرا رو observe کنن.
+
+اگه اجرای لایو یا پایدارشده آی‌دی مالک متفاوتی نشون بده، `observe()` خطای `DURABLE_AGENT_OBSERVE_AGENT_MISMATCH` پرتاب می‌کنه. ورودی‌های لایو لگسی بدون متادیتای مالک، رفتار فعلیشون رو نگه می‌دارن.
+
+برای اجراهایی که با `structuredOutput` کانفیگ شدن، یه ناظر توی پروسس دیگه `output.object` رو از اسکیمای پایدارشده و متن replay شده بازسازی می‌کنه.
+
+```typescript
+const { output } = await durableAgent.observe(runId, {
+  onChunk: chunk => console.log(chunk),
+})
+
+await output.text
+```
+
+آپشن `offset` یه ایندکس شامل رویداد PubSubـه. ایندکس‌ها کرسر‌های مات، کاملاً افزایشی‌ان که به‌ازای هر رویداد کش‌شده روی تاپیک اجرا اختصاص داده می‌شن، شامل رویداد‌های لایف‌سایکل. این‌ها پوزیشن یا شمارش نیستن و یه لاگ اجرای تازه از یه مقدار مشتق‌شده از ساعت شروع می‌کنه نه صفر. یه چانکی که از لاگ اجرا خونده بشه ایندکس رویدادش رو به‌صورت `chunk.index` حمل می‌کنه، روی `stream()`، `observe()` و اندپوینت‌های HTTP ‏`/stream` و `/observe`. برای ادامه بعد از قطع اتصال، `index + 1` آخرین چانکی رو بده که ایندکس داره، یا اگه چیزی نرسیده `offset` رو نذار. رویداد‌های لایف‌سایکل ایندکس می‌گیرن ولی چانک تولید نمی‌کنن، پس ایندکس‌ها گپ دارن و شمارش چانک‌ها offset معتبر نیست.
+
+بعضی چانک‌ها `index` ندارن. کلاینت چانک‌های `object` رو خودش می‌سازه نه اینکه از لاگ بخونه. یه چانک `abort` کنار `finish` همون ورودی لاگ اجرا فرستاده می‌شه و فقط `finish` ایندکس داره، پس کلاینتی که بین این دو reconnect کنه `abort` رو دوباره می‌گیره.
+
+اجرایی که از مدل structuring استفاده کرده `object-result`ـش رو روی لاگ اجرا پابلیش می‌کنه، پس اون چانک `index` داره و مثل بقیه replay می‌شه. کالر `observe()` در کور که اسکیما رو داره هم می‌تونه خروجی ساخت‌یافته رو از متن replay شده بازسازی کنه، ولی `object-result` رو فقط وقتی می‌گیره که متنی رو replay کنه که اون رو تولید کرده. HTTP ‏`/observe` لاگ رو replay می‌کنه ولی بازسازی نمی‌کنه. برای بازسازی بعد از reconnect، بدون `offset` observe کن و چانک‌هایی رو رد کن که `index`ـشون رو پردازش کردی. اون replay چانک‌های `object`ـی رو هم بازسازی می‌کنه که قبلاً گرفتی و اونا برای ردکردن `index` ندارن. هر چانک `object` اسنپ‌شات شئ تا اینجاست، پس آخریش رو نگه دار. ایندکس‌ها از کش replay میان، پس چانکی که نوشتن کشش فیل شده، یا هر چانکی وقتی کش خاموشه، `index` نداره و هیچ offsetـی نمی‌تونه ازش ادامه بده. حذف `offset` هرچی ترنسپورت خودش نگه داشته رو replay می‌کنه، مثل Redis stream، و می‌تونه چانک‌های قبلاًگرفته‌شده رو تکرار کنه.
+
+کدی که از قبل `index + 1` واقعی از یه چانک دریافتی می‌ده، یا از `0` برای «همهٔ موجود» استفاده می‌کنه، نیاز به تغییر نداره. کدی که شمارش چانک‌های دریافتی یا هر پوزیشن محاسبه‌شدهٔ دیگه‌ای می‌داد باید به آخرین `index + 1` سوییچ کنه: پوزیشن‌های محاسبه‌شده خیلی پایین‌تر از ایندکس‌های واقعی یه لاگ ساعت‌-seed شده می‌شینن و کل هیستوری رو replay می‌کنن.
+
+مثال زیر offset ادامه رو حین استریم ضبط می‌کنه و بعد از reconnect به `observe()` می‌ده:
+
+```typescript
+let offset: number | undefined
+const { output } = await durableAgent.stream(messages, { runId })
+for await (const chunk of output.fullStream) {
+  if (chunk.index === undefined) continue
+  offset = chunk.index + 1
+}
+
+// After a dropped connection:
+const { output: resumed } = await durableAgent.observe(runId, { offset })
+```
+
+یه offset غیرصفر می‌تونه رویداد‌های قبلی رو رد کنه. مقادیر تجمیعی فقط از چانک‌هایی ساخته می‌شن که به اون ناظر تحویل داده شدن. اگه offset دلتا‌های متن قبلی رو رد کنه، `output.text` جزئیه و خروجی ساخت‌یافته ممکنه ناقص بشه یا توی ولیدیشن/پارسینگ فیل بشه.
+
+وقتی ترنسپورت PubSub از offset‌های عددی پشتیبانی می‌کنه، ناظر رویداد‌های شماره‌دار رو فقط وقتی می‌گیره که ایندکس پابلیش‌شده به offset درخواستی برسه. offsetی فراتر از بالاترین ایندکس نگه‌داشته‌شده هیچی replay نمی‌کنه و رویداد‌های لایو با ایندکس پایین‌تر رو هم رد می‌کنه.
+
+یه رویداد بدون `index`، مثل رویدادی که نوشتن کشش فیل شده، هرچقدر offset باشه همون‌جور که می‌رسه تحویل داده می‌شه.
+
+اگه لاگ نگه‌داشته‌شده منقضی یا پاک بشه و شماره‌گذاری از `0` ری‌استارت کنه درحالی‌که یه ناظر وصله، اون ناظر با لاگ جدید سینک می‌شه و رویداد‌هاش رو می‌گیره، شامل اون‌هایی که پایین‌تر از offset درخواستی‌ان. این تشخیص best-effortـه. اگه کش اون لحظه خونده نشه، یا لاگ جدید قبل از رسیدن اولین رویدادش از پوزیشن ناظر رد بشه، ناظر می‌تونه ری‌استارت رو گم کنه و به‌جاش اون رویداد‌ها رو رد کنه. ناظری که بعد از ری‌استارت با offsetی از لاگ قبلی reconnect کنه نمی‌تونه لاگ‌ها رو از هم تشخیص بده و رویداد‌های لاگ جدید پایین‌تر از اون offset رو رد می‌کنه، پس `offset` رو نذار تا لاگ جدید replay بشه.
+
+روی ترنسپورتی بدون پشتیبانی offset عددی، مثل `RedisStreamsPubSub` با کش خاموش، `observe()` با هر offsetی، شامل `0`، با رویداد‌های لایو جدید شروع می‌کنه و رویداد‌های نگه‌داشته‌شده رو replay نمی‌کنه. این توی کور و روی HTTP ‏`/observe` یکیه. برای replay اونا `offset` رو نذار. (HTTP ‏`/observe` روی یه `Agent` ساده به‌جاش رویداد‌های نگه‌داشته‌شده رو replay می‌کنه که می‌تونه رویداد‌های قبلاًگرفته‌شده رو تکرار کنه.)
+
+replay ایندکس‌دار به رویداد‌هایی محدوده که هنوز توی کش کانفیگ‌شده موجودن. وقتی کش خاموشه، `shouldCache` تاپیک اجرا رو حذف می‌کنه، یا رویداد‌های نگه‌داشته‌شده پاک شدن، کش هیچی برای replay نداره. حذف `offset` اون‌موقع فقط هرچی ترنسپورت خودش نگه داشته رو replay می‌کنه، اگه چیزی نگه داشته باشه.
+
+یه نوشتن کش فیل‌شده فقط همون رویداد رو از کش گم می‌کنه. اون `index` نداره و رویداد‌های قبل و بعدش وقتی کش توی یه قدم شماره‌دار و append می‌کنه هنوز replay می‌شن. کش‌های in-memory و Valkey همیشه این‌طوری‌ان. `RedisServerCache` هم تا وقتی اسکریپتینگ Redis کار می‌کنه این‌طوریه و وقتی کلاینت `eval` نداره یا Redis Cluster اسکریپت رو با `CROSSSLOT` رد می‌کنه به دو قدم سوییچ می‌کنه. یه کش کاستوم که `listPushIndexed()` پیش‌فرض رو نگه می‌داره هم دو قدم برمی‌داره. یه کش دو‌قدمه می‌تونه گپی بذاره که replay با offset رویداد‌های بعدی رو رد کنه، پس چنین لاگی رو بدون `offset` replay کن و ایندکس‌های پردازش‌شده رو رد کن. replay کش نمی‌تونه رویدادی رو ریکاور کنه که کش هیچ‌وقت ذخیرهش نکرده. یه ترنسپورت نگه‌دارندهٔ اون، مثل `RedisStreamsPubSub`، هنوز می‌تونه بدون `index` تحویلش بده.
+
+با PubSubی که به پروسس‌های دیگه می‌رسه، مثل Redis Streams، یه سرور کش بذار که همهٔ پروسس‌ها به اشتراک بذارن، مثل `RedisServerCache`، روی نمونهٔ `Mastra`. با کش پیش‌فرض in-memory، یه قدم از ایجنت evented (`createEventedAgent()`) که بیرون پروسس شروع‌کنندهٔ اجرا اجرا می‌شه، مثل روی یه ورکر اختصاصی، رویداد‌هاش رو بدون ایندکس پابلیش می‌کنه، پس offset نمی‌تونه ردشون کنه. ناظری که از پروسس دیگه‌ای reconnect کنه، مثل یه رپلیکای سرور دیگه، از کش پروسس شروع‌کننده هم نمی‌تونه replay کنه. وقتی ایجنت evented روی این ستاپ اجرا می‌شه، Mastra موقع استارتاپ هشدار لاگ می‌کنه. [ورک‌فلو‌ها و ایجنت‌های evented](/mastra/server/pubsub#evented-workflows-and-agents) رو ببین.
+
+به‌صورت پیش‌فرض `observe()` نامحدود برای رویداد‌ها صبر می‌کنه. اگه پروسسی که اجرا رو داره بمیره، اجرا تولید رویداد متوقف می‌کنه ولی هیچ‌وقت رویداد تکمیل صادر نمی‌کنه، پس استریم مشاهده‌شده تا ابد صبر می‌کنه. `idleTimeoutMs` رو بده تا استریم بعد از یه دورهٔ سکوت محدود تموم بشه. قبل از تایم‌اوت، `observe()` می‌تونه یه چک اختیاری `isAlive` رو صدا بزنه. وقتی کار ادامه داره `true` برگردون، مثل حین یه کال ابزار بلندمدت یا مکث برای ورودی انسانی. نتیجهٔ `false` استریم رو با خطا تموم می‌کنه، مثل حذف `isAlive`. یه پرتاب گذرای `isAlive` «هنوز زنده‌ام» حساب می‌شه، پس فیل شدن لحظه‌ای چک هیچ‌وقت یه استریم زنده رو تموم نمی‌کنه.
+
+```typescript
+const { output } = await durableAgent.observe(runId, {
+  idleTimeoutMs: 30_000,
+  isAlive: () => runHeartbeat.isFresh(runId),
+})
+```
+
+تموم‌کردن یه اجرا با تایم‌اوت idle همون cleanupـی رو اجرا می‌کنه که یه اجرای خطادار داره (هشدار پایین رو ببین)، پس حالت کش‌شدش آزاد می‌شه نه اینکه نگه داشته بشه. هر دو آپشن opt-inـن. برای رفتار قبلی صبر نامحدود، حذفشون کن.
+
+به‌صورت پیش‌فرض استریم مشاهده‌شده وقتی اجرا suspend می‌شه باز می‌مونه، مثلاً سر گیت تأیید ابزار، پس یه resume بعدی می‌تونه روی همون ریدر ادامه بده. `closeOnSuspend: true` رو بده تا استریم مشاهده‌شده سر مرز suspension تموم بشه تا `fullStream`، `text` و `getFullOutput()` به‌جای هنگ، resolve بشن، مثل `stream()` با همون آپشن. بستن فقط به این ناظر محدوده: ورودی رجیستری اجرا و رویداد‌های کش‌شده نگه داشته می‌شن و با `resume()` یا `resumeStream()` ادامه‌ش می‌دی که یه استریم تازه برمی‌گردونن.
+
+بستن نیاز داره ناظر رویداد `SUSPENDED` اون اجرا رو بگیره، پس ناظری که بعد از suspend شدن اجرا وصل می‌شه به replay وابسته‌ست: `offset` رو نذار، یا قبل از suspension شروع کن، و از ترنسپورتی استفاده کن که رویداد‌ها رو نگه می‌داره. ناظری که بعد از suspension شروع کنه، یا روی ترنسپورتی که رویداد‌ها رو replay نمی‌کنه، هیچ‌وقت اون رویداد رو نمی‌بینه و تا detach شدن یا تموم‌شدن با `idleTimeoutMs` باز می‌مونه. توی اون حالت به‌جای صبر روی استریم، حالت اجرا رو بخون. یه suspension replay شده که اجرا ازش رد شده هنوز تحویل داده می‌شه و `onSuspended` رو فایر می‌کنه، ولی استریم رو تموم نمی‌کنه، پس replay اجرای از ابتدا سر تأییدی که خیلی وقت پیش داده شده متوقف نمی‌کنه.
+
+```typescript
+const { output } = await durableAgent.observe(runId, {
+  closeOnSuspend: true,
+})
+
+let pendingToolCallId: string | undefined
+for await (const chunk of output.fullStream) {
+  if (chunk.type === 'tool-call-approval') pendingToolCallId = chunk.payload.toolCallId
+  send(chunk)
+}
+// Stream ended at the suspension boundary; approve and resume when ready:
+await durableAgent.resume(runId, { approved: true }, { toolCallId: pendingToolCallId })
+```
+
+برمی‌گردونه: `Promise<DurableAgentStreamResult>`
+
+> **هشدار:** `cleanup()` برگشتی از `observe()` ورودی‌های رجیستری و رویداد‌های کش‌شدهٔ اجرا رو نابود می‌کنه. فقط وقتی کالش کن که کارت با اجرا تموم شده. اگه اجرا suspend شده و قصد داری بعداً ادامه‌ش بدی، `cleanup()` رو صدا نزن. بذار تایمر پاک‌سازی خودکار بعد از تموم‌شدن یا خطای اجرا هندلش کنه. پاک‌سازی خودکار روی رویداد‌های suspended فایر نمی‌کنه.
+
+#### ‏`prepare(messages, options?)`
+
+یه اجرا رو برای اجرای پایدار آماده می‌کنه بدون شروعش. اجرا رو توی رجیستری داخلی ثبت می‌کنه و ورودی سریال‌شدهٔ ورک‌فلو رو برمی‌گردونه. وقتی استفاده کن که نیاز داری کنترل کنی ورک‌فلو کی و چطوری تریگر بشه.
+
+```typescript
+const { runId, messageId, workflowInput, threadId, resourceId } = await durableAgent.prepare(
+  'Summarize the document',
+  {
+    memory: { threadId: 'thread-1', resourceId: 'user-1' },
+  },
+)
+```
+
+برمی‌گردونه:
+
+```typescript
+interface PrepareResult {
+  runId: string
+  messageId: string
+  workflowInput: any
+  registryEntry: object
+  threadId?: string
+  resourceId?: string
+}
+```
+
+### لغو
+
+#### ‏`abortRunStream(runId)`
+
+یه اجرا رو با آی‌دی از هر پروسسی که PubSub ایجنت رو به اشتراک می‌ذاره متوقف می‌کنه. فقط `runId` از `stream()` یا `prepare()` لازمه، پس یه ریکوئست بعدی می‌تونه اجرایی رو متوقف کنه که خودش شروع نکرده. اجرا همون‌طوری تموم می‌شه که `abort()` روی نتیجهٔ استریم تموم می‌شه: استریم یه چانک `abort` صادر می‌کنه، `onAbort` فایر می‌شه و مصرف‌کننده‌های `observe()` پایان استریم رو می‌بینن.
+
+```typescript
+const { runId } = await durableAgent.stream('Summarize the document')
+
+// later, from a different request handler
+durableAgent.abortRunStream(runId)
+```
+
+پابلیش‌کردن ریکوئست abort روی PubSub توی دیپلوی چندپروسسه به یه بک‌اند اشتراکی نیاز داره، مثل [`RedisStreamsPubSub`](/mastra/reference/pubsub/redis-streams). پیش‌فرض `EventEmitterPubSub` فقط به اجرا‌های همون پروسس می‌رسه. اجرایی که سر تأیید ابزار پارک کرده فقط توی همین پروسس لغو می‌شه: پروسس دیگه‌ای که استوریج رو به اشتراک می‌ذاره هنوز می‌تونه تأییدش کنه. برای لغو یه اجرای پارک‌شده روی همهٔ سرور‌ها، روت سرور `POST /agents/:agentId/runs/:runId/abort` رو کال کن که لغو رو توی استوریج ضبط می‌کنه تا تأیید یا resume بعدی با `409 Conflict` (`AGENT_RESUME_ABORTED_RUN`) رد بشه.
+
+`InngestAgent` این متد رو پیاده نمی‌کنه. یه اجرای Inngest رو با `abort()` برگشتی از `stream()`ـش لغو کن.
+
+متوقف‌کردن یه اجرای پایدار با `abortRunStream()` یا `abortThreadStream()` به `@mastra/core@1.62.0` یا بالاتر نیاز داره. نسخه‌های قدیمی‌تر abort رو ضبط می‌کنن بدون اینکه اجرا رو متوقف کنن.
+
+برمی‌گردونه: `boolean`. `true` وقتی این پروسس اجرا رو لوکالی abort کرده یا می‌تونه ببینش داره اجرا می‌شه. ریکوئست abort در هر حال پابلیش می‌شه.
+
+#### ‏`abortThreadStream({ threadId, resourceId?, expectedRunId? })`
+
+اجرای فعال روی یه ترد حافظه رو با همون ریکوئست abortـه `abortRunStream()` abort می‌کنه. وقتی این پروسس اجرای فعال ترد رو داره، abort این‌جا اعمال می‌شه. وقتی این پروسس اجرا رو با `subscribeToThread()` مشاهده کرده، ریکوئست abort به پروسس اجراکننده پابلیش می‌شه و هیچی توی این پروسس متوقف نمی‌شه. وقتی پروسس هیچ‌وقت اجرا رو ندیده، توی پس‌زمینه با لیس ترد دنبالش می‌گرده و از پروسس اجراکننده می‌خواد متوقف بشه و ریکوئست رو روی PubSub اشتراکی پابلیش می‌کنه. اون سرچ async اجرا می‌شه. متد قبل از تموم‌شدن سرچ برمی‌گرده. روت سرور [`POST /agents/:agentId/threads/abort`](/mastra/reference/server/routes#thread-cancellation-routes) وقتی abort توی این پروسس resolve نشده باشه منتظر سرچ می‌مونه، و این‌طوری گزارش می‌ده که آیا از یه پروسس دیگه خواسته شده اجرایی رو متوقف کنه یا نه.
+
+`expectedRunId` رو بده وقتی ریکوئست باید فقط یه اجرای مشخص رو متوقف کنه. اگه یه اجرای صف‌شدهٔ دیگه قبل از هندل‌شدن ریکوئست فعال بشه، متد بدون abort جانشین `false` برمی‌گردونه. برای abort هر اجرایی که موقع هندل‌شدن ریکوئست فعاله، `expectedRunId` رو نذار.
+
+```typescript
+const aborted = durableAgent.abortThreadStream({
+  resourceId: 'user-1',
+  threadId: 'thread-1',
+  expectedRunId: runId,
+})
+```
+
+برمی‌گردونه: `boolean`. `true` وقتی این پروسس اجرا رو abort کرده، یا وقتی ریکوئست abort به پروسس اجراکننده پابلیش شده. یه ریکوئست پابلیش‌شده تأیید نمی‌کنه که پروسس دیگه اجرا رو متوقف کرده. `false` نتیجهٔ خود این پروسسه: اجرا‌یی از ترد برای متوقف‌کردن نداشته، اجرای فعال با `expectedRunId` مچ نبوده، یا `localOnly: true` abort رو لوکال نگه داشته و اجرای پروسس دیگه رو تنها گذاشته. عدم تطابق `expectedRunId` و `localOnly: true` عمدی اجرا رو روشن می‌ذارن. وگرنه `false` یه abort فورواردشده رو رد نمی‌کنه: سرچ پس‌زمینه وقتی تموم بشه به پروسس دارندهٔ لیس یه ریکوئست abort پابلیش می‌کنه، یا هیچی برای پابلیش پیدا نمی‌کنه. یه سرچ یا پابلیش فیل‌شده با لاگر Mastra به‌صورت هشدار لاگ می‌شه. وقتی نیاز داری نتیجهٔ فورواردشده گزارش بشه از روت ترد-abort بالا استفاده کن.
+
+### ریکاوری
+
+> **هشدار:** ریکاوری یه اجرا رو از آخرین اسنپ‌شات پایدارشده دوباره جلو می‌بره. Mastra یه دلیگیشن زیر‌ایجنت رو یه قدم ابزار تولیدشدهٔ `agent-<name>` حساب می‌کنه و کال‌های داخلی LLM یا ابزارهاش رو مستقل چک‌پوینت نمی‌کنه. اگه ریکاوری اون قدم رو replay کنه، کل اجرای زیر‌ایجنت می‌تونه دوباره اجرا بشه، شامل افکت‌های جانبی ابزار‌هایی که قبلاً تموم شدن. ابزار‌هایی رو که زیر‌ایجنت‌ها استفاده می‌کنن idempotent کن، یا افکت‌های جانبی خارجیشون رو deduplicate کن. برای راهنمای عملیاتی [کرش‌ریکاوری](/mastra/harness/durable-agents#crash-recovery) رو ببین.
+
+#### ‏`listActiveRuns(options?)`
+
+اجرا‌های این ایجنت رو لیست می‌کنه که اسنپ‌شات پایدارشده‌شون وضعیت `running` داره: اجراهایی که لوپ ایجنتیشون موقع آخرین ذخیرهٔ موتور ورک‌فلو وسط اجرا بوده. روی یه پروسس زنده به `suspended` یا یه وضعیت پایانی ترنزیشن می‌کنن. بعد از کرش یا ری‌استارت با `running` می‌مونن بدون چیزی که جلو ببرتشون، و این همون چیزیـه که `recoverActiveRuns()` دوباره جلو می‌بره. اجراهایی که ایجنت‌های پایدار دیگه روی همون استوریج شروع کردن شامل نمی‌شن.
+
+اسنپ‌شات‌های `running` فقط وقتی نوشته می‌شن که `recovery.durableAgents` روی `'auto'` باشه یا یه `shouldPersistSnapshot` کاستوم `running` رو شامل بشه. بدون یکی از این‌ها، این متد هیچ اجرایی برنمی‌گردونه. [ماندگاری اسنپ‌شات](/mastra/harness/durable-agents#snapshot-persistence) رو ببین.
+
+```typescript
+const { runs, total } = await durableAgent.listActiveRuns({ resourceId: 'user-1' })
+
+for (const run of runs) {
+  await durableAgent.recoverActiveRuns({ runId: run.runId })
+}
+```
+
+استوریج اسنپ‌شات ورک‌فلو روی نمونهٔ Mastraـی رو می‌خونه که ایجنت باهاش ثبت شده و اگه ایجنت باهاش ثبت نشده باشه پرتاب می‌کنه. از استوریج پایدار استفاده کن: استور پیش‌فرض in-memory این ردیف‌ها رو موقع ری‌استارتی که یتیمشون می‌کنه از دست می‌ده.
+
+فقط اجرا‌های با وضعیت `running` برگردونده می‌شن. اجرا‌های suspend شده اسنپ‌شات‌هاشون رو نگه می‌دارن ولی شامل نمی‌شن و اجرا‌های تموم‌شده نگه داشته نمی‌شن. با `resourceId` فیلتر کن تا لیست به یه کاربر محدود بشه.
+
+برمی‌گردونه:
+
+```typescript
+interface DurableAgentListActiveRunsResult {
+  runs: Array<{
+    runId: string
+    status: 'running'
+    threadId?: string
+    resourceId?: string
+    updatedAt: Date
+  }>
+  total: number
+}
+```
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `options.threadId` | `string` | فقط اجراهایی رو برگردون که به این ترد حافظه تعلق دارن. |
+| `options.resourceId` | `string` | فقط اجراهایی رو برگردون که به این ریسورس حافظه تعلق دارن. |
+| `options.fromDate` | `Date` | فقط اجراهایی که در این تاریخ یا بعدش ساخته شدن. |
+| `options.toDate` | `Date` | فقط اجراهایی که در این تاریخ یا قبلش ساخته شدن. |
+| `options.perPage` | `number` | اجرا به‌ازای هر صفحه. فقط وقتی `page` هم ست باشه اعمال می‌شه. باید عدد صحیح مثبت باشه. |
+| `options.page` | `number` | شمارهٔ صفحه zero-indexed. فقط وقتی `perPage` هم ست باشه اعمال می‌شه. باید عدد صحیح نامنفی باشه. |
+
+#### ‏`recoverActiveRuns(options?)`
+
+اجرا‌های گیرکرده توی وضعیت `running` برای این ایجنت رو پیدا می‌کنه و از آخرین اسنپ‌شات پایدارشده دوباره جلو می‌برتشون. همون فیلتر‌ها و صفحه‌بندی `listActiveRuns()` رو قبول می‌کنه، به‌علاوهٔ `runId`. نتیجهٔ هر اجرا رو برمی‌گردونه.
+
+تا پنج تا انتظار اجرا هم‌زمان جلو می‌ره، با نتایج به ترتیب کشف. هر تلاش یه بودجهٔ انتظار تکی ۳۰ ثانیه‌ای داره که هم ستاپ `recover()` و هم settle ورک‌فلوی ریکاورشده رو پوشش می‌ده. وقتی بودجه تموم بشه، یه اجرای دیگه می‌تونه اسلات رو استفاده کنه. تایم‌اوت `status: 'skipped'` با `reason: 'recovery-timeout'` و `retryAt` ست‌شده ۳۰ ثانیه جلوتر برمی‌گردونه، بدون لغو ستاپ یا اجرا، آزادکردن یه کلیم زنده، یا حساب‌شدن به‌عنوان موفقیت یا شکست. تلاش توی پس‌زمینه ادامه می‌ده و نتیجهٔ نهاییش نتایج برگشتی رو عوض نمی‌کنه. سقف هم‌زمانی انتظار رو محدود می‌کنه، نه اجرا‌های زنده رو.
+
+[`mastra.recoverAllDurableAgents()`](/mastra/reference/core/mastra-class#recoveralldurableagents) چک‌های مجدد تایم‌اوت رو خودکار زمان‌بندی می‌کنه. کالر‌های مستقیم `recoverActiveRuns()` باید کال‌های خودشون رو بعد از `retryAt` زمان‌بندی کنن. تا وقتی تلاش بالک اصلی pendingـه، چک‌های مجدد با یه `recovery-timeout` دیگه و `retryAt` آینده defer می‌شن، بدون اینکه دوباره `recover()` رو صدا بزنن. وقتی settle بشه، ریکاوری قبل از retry اسنپ‌شات پایدارشده و مالکیت رو چک می‌کنه. اجرا‌های تموم‌شده یا suspend شده ری‌استارت نمی‌شن.
+
+بودجه فقط برای هر تلاش اجرا توی `recoverActiveRuns()` اعمال می‌شه، نه کشف، یه کال مستقیم `recover()`، یا متد‌های ریکاوری کاستوم آوررایدشده. وقتی شات‌داون شروع بشه، ریکاوری دیسپچ اجرا‌های جدید رو متوقف می‌کنه. تلاش اصلی حتی بعد از تایم‌اوت انتظار برای درین اشتراکی شات‌داون Mastra ترک می‌شه.
+
+```typescript
+const result = await durableAgent.recoverActiveRuns()
+// {
+//   recovered: [
+//     { runId: 'run-1', status: 'success' },
+//     { runId: 'run-2', status: 'skipped', reason: 'run-active', retryAt: 1760123456789 },
+//   ],
+//   succeeded: 1,
+//   failed: 0,
+// }
+```
+
+`runId` بده تا یه اجرای مشخص معلوم رو ریکاور کنی:
+
+```typescript
+await durableAgent.recoverActiveRuns({ runId: 'run-abc-123' })
+```
+
+برای اجرایی که یه اجرای دیگه هنوز داره جلو می‌بره، `recoverActiveRuns()` مقدار `status: 'skipped'` و یه `reason` برمی‌گردونه و اون اجرا رو در کنترل می‌ذاره. چک‌کردن دوبارهٔ اجرا به یه کال جداگانه نیاز داره. برای اجرایی که پروسس دیگه‌ای نگه داشته، `retryAt` وقتیـه که بعدش اون کلیم منقضی می‌شه مگر تمدید بشه. بعدش `recoverActiveRuns({ runId })` رو کال کن تا اگه پروسسش کرش کرده اجرا رو ریکاور کنی. [`mastra.recoverAllDurableAgents()`](/mastra/reference/core/mastra-class#recoveralldurableagents) این چک‌های مجدد رو خودش زمان‌بندی می‌کنه.
+
+| `reason` | معنی |
+| --- | --- |
+| `run-active` | یه اجرای دیگه، شاید توی پروسس دیگه، اجرا رو نگه داشته. `retryAt` ست می‌کنه. |
+| `run-active-locally` | این پروسس داره اجرا رو اجرا می‌کنه. |
+| `already-in-progress` | این پروسس از قبل داره اجرا رو ریکاور می‌کنه. |
+| `recovery-timeout` | انتظار تموم شده یا یه تلاش ریکاوری بالک قبلی هنوز pendingـه. `retryAt` ست می‌کنه بدون تکرار تلاش pending موقع چک‌های مجدد. |
+
+برمی‌گردونه:
+
+```typescript
+interface DurableAgentRecoverActiveRunsResult {
+  recovered: Array<{
+    runId: string
+    status: 'success' | 'failed' | 'skipped'
+    error?: Error
+    reason?: 'run-active' | 'run-active-locally' | 'already-in-progress' | 'recovery-timeout'
+    // Epoch milliseconds
+    retryAt?: number
+  }>
+  succeeded: number
+  failed: number
+}
+```
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `options.runId` | `string` | ریکاور یه اجرای مشخص با آی‌دی. وقتی ست بشه، فیلتر‌های کشف و صفحه‌بندی نادیده گرفته می‌شن. |
+
+#### ‏`recover(runId, options?)`
+
+یه اجرای تکی رو با آی‌دی ریکاور می‌کنه. نتیجهٔ قابل‌استریم با همون شکل `stream()` برمی‌گردونه. وقتی استفاده کن که نیاز داری استریم ریکاوری رو ریل‌تایم مشاهده کنی.
+
+```typescript
+const { output, cleanup } = await durableAgent.recover('run-abc-123', {
+  onChunk: chunk => console.log(chunk),
+  onError: ({ error }) => console.error(error),
+})
+
+await output.text
+cleanup()
+```
+
+ریکاوری از چک‌پوینت پایدارشدهٔ `durable-agentic-loop` ری‌استارت می‌کنه. ردیف اجرای تو‌در‌تو به‌تنهایی کافی نیست. قبل از شروع یه اجرا، روی `Mastra` مقدار `recovery: { durableAgents: 'auto' }` رو فعال کن، یا یه سیاست `shouldPersistSnapshot` بده که برای `workflowStatus: 'running'` مقدار `true` برگردونه، شامل وقتی `stepResults`ـه `{}`. روی یه `DurableAgent` ساده، یه سیاست کاستوم `shouldPersistSnapshot` جای پیش‌فرض رو می‌گیره، پس نتیجهٔ `'running'`ـش تعیین می‌کنه چک‌پوینت‌های running ذخیره بشن، شامل وقتی `recovery: { durableAgents: 'auto' }` فعاله. ریکاوری تا ذخیره‌شدن اولین چک‌پوینت running در دسترس نیست، حتی با ماندگاری فعال. قبل از اینکه یه اجرای با حافظه پیام کاربر رو ذخیره کنه، سیاست رو با `{ workflowStatus: 'running', stepResults: {} }` کال می‌کنه. اگه اون کال `true` برگردونه، اجرا اول یه چک‌پوینت قابل‌ری‌استارت ذخیره می‌کنه، پس یه کرش بعد از ذخیرهٔ پیام می‌تونه ریکاور بشه. فعال‌کردن ماندگاری بعد از کرش نمی‌تونه یه چک‌پوینت گمشده رو بازسازی کنه.
+
+کال‌های مدل و ابزار بعد از چک‌پوینت ممکنه دوباره اجرا بشن. افکت‌های جانبی ابزار‌ها رو idempotent کن. ریکاوری اجرای exactly-once رو تضمین نمی‌کنه.
+
+وقتی یه ورکر evented اشتراکی تشخیص می‌ده اجرای دیگه لیس ترد رو گرفته، به ابزار‌های در حال اجرا سیگنال لغو می‌ده. ابزاری که از سیگنال abortش رد بشه می‌تونه ادامه بده درحالی‌که مالک جدید کار رو شروع می‌کنه. لغو افکت‌های جانبی‌ای رو که از قبل اتفاق افتادن برنمی‌گردونه.
+
+`recover()` برای چک‌پوینت‌های در دسترس نبودن و اجراهایی که یتیم نیستن پرتاب می‌کنه:
+
+| آی‌دی خطا | کی پرتاب می‌شه |
+| --- | --- |
+| `DURABLE_AGENT_RECOVER_CHECKPOINT_NOT_AVAILABLE` | ردیف لوپ هنوز `pending`ـه بدون ورودی ورک‌فلو. چک‌پوینت قابل‌ری‌استارت در دسترس نیست. اجرای ریکاورشده‌ای شروع نمی‌شه و هر کلیم ریکاوری گرفته‌شده آزاد می‌شه. |
+| `DURABLE_AGENT_RUN_ACTIVE` | یه اجرای دیگه اجرا رو نگه داشته و `force` ست نشده. |
+| `DURABLE_AGENT_RECOVER_RUN_ACTIVE_LOCALLY` | این پروسس داره اجرا رو اجرا می‌کنه. `force` این رو آورراید نمی‌کنه. |
+| `DURABLE_AGENT_RECOVER_ALREADY_IN_PROGRESS` | این پروسس از قبل داره اجرا رو ریکاور می‌کنه. |
+| `DURABLE_AGENT_RECOVER_RUN_SUSPENDED` | اجرا suspend شده. با `resume()` ادامه‌ش بده. |
+| `DURABLE_AGENT_RECOVER_RUN_NOT_ACTIVE` | اسنپ‌شات قابل‌ری‌استارت نیست و suspend هم نیست. |
+| `DURABLE_AGENT_EXECUTION_CONFLICT` | با `force`، یه اجرای دیگه حین takeover اجرا رو کلیم کرده. |
+
+روت سرور `POST /agents/:agentId/recover` کانفلیکت‌های مالکیت، in-progress، اجرای suspend شده و اجرای غیرفعال رو به‌صورت `409 Conflict` برمی‌گردونه. چک‌پوینت در دسترس نبودن `500 Internal Server Error` برمی‌گردونه.
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `options.force` | `boolean` | پیش‌فرض: `false`. حتی وقتی یه اجرای دیگه نگهش داشته اجرا رو بگیر. اون اجرا، اجرا رو از دست می‌ده و متوقف می‌شه و استریم‌های اجرا رویداد‌هایی رو که هنوز پابلیش می‌کنه دراپ می‌کنن. وقتی آداپتر استوریج از [run fencing](/mastra/harness/durable-agents#run-ownership) پشتیبانی کنه نوشته‌هاش رد می‌شن. ابزار‌های هنوز در حال اجرای اون اجرا می‌تونن تموم بشن، پس همون کال ابزار ممکنه دو بار اجرا بشه. [ابزار‌ها رو امن برای تکرار کن](/mastra/harness/durable-agents#make-tools-safe-to-repeat) رو ببین. |
+
+برمی‌گردونه: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
+
+## آپشن‌های استریم
+
+`stream()` یه شئ `DurableAgentStreamOptions` قبول می‌کنه. از آپشن‌های اجرایی ایجنت پایین، به‌علاوهٔ کال‌بک‌های لایف‌سایکل پشتیبانی می‌کنه.
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | آی‌دی یکتای این اجرا. بعداً با `resume()`، `observe()` یا `abortRunStream()` استفاده کن. |
+| `instructions` | `AgentExecutionOptions['instructions']` | دستور‌های پیش‌فرض ایجنت رو برای این اجرا آورراید می‌کنه. رشتهٔ استاتیک یا همون مقدار داینامیک دستور‌هایی رو قبول می‌کنه که ایجنت پشتیبانی می‌کنه. |
+| `context` | `ModelMessage[]` | پیام‌های کانتکست اضافی برای ایجنت. |
+| `memory` | `object` | کانفیگ حافظه برای ماندگاری و بازیابی مکالمه. |
+| `requestContext` | `RequestContext` | ریکوئست کانتکست حامل کانفیگ داینامیک و حالت این اجرا. |
+| `maxSteps` | `number` | حداکثر قدم‌های این استریم. |
+| `toolsets` | `object` | ست‌های ابزار اضافی در دسترس این اجرا. |
+| `clientTools` | `object` | ابزار‌های سمت کلاینت در دسترس حین اجرا. |
+| `toolChoice` | `'auto' \| 'none' \| 'required' \| { type: 'tool'; toolName: string }` | استراتژی انتخاب ابزار. |
+| `activeTools` | `string[]` | اجرا رو به زیرمجموعهٔ نام‌بردهٔ ابزار‌های ایجنت محدود می‌کنه. |
+| `modelSettings` | `object` | تنظیمات مخصوص مدل مثل دما. هدر‌های دارای کریدنشال (`Authorization`، `X-Api-Key` و مشابه) قبل از ردشدن از مرز پروسس‌ها از اسنپ‌شات سریال‌شده حذف می‌شن. |
+| `stopWhen` | `AgentExecutionOptions['stopWhen']` | پری‌دیکت یا ترکیبی که لوپ ایجنتی رو زود تموم می‌کنه. اگه پرتاب کنه، `fullStream` بدون صادرکردن چانک `step-finish` یا `error` ریجکت می‌شه. ترنسپورت‌های پایدار نام و پیام خطا رو حفظ می‌کنن ولی استک، cause یا هویت ساب‌کلاسش رو نه. کلوزر روی رجیستری اجرای داخل پروسس می‌مونه؛ resume‌های بین‌پروسسه به فقط `maxSteps` تنزل پیدا می‌کنن. |
+| `system` | `string \| string[]` | پیام سیستم اضافی که بعد از دستور‌های ایجنت و قبل از پیام‌های کاربر append می‌شه. |
+| `requireToolApproval` | `boolean \| ((args: { toolName: string; args: unknown; requestContext: RequestContext; workspace?: string }) => boolean \| Promise<boolean>)` | برای کال‌های ابزار تأیید لازم کن. `true` یا `false` بده تا همه یا هیچ‌کدوم گیت بشن، یا یه تابع برای سیاست به‌ازای هر کال. سیاست‌های تابعی روی رجیستری اجرای داخل پروسس زندگی می‌کنن؛ resume‌های بین‌پروسسه به یه سایهٔ `true` برمی‌گردن. |
+| `autoResumeSuspendedTools` | `boolean` | ابزار‌هایی رو که suspend شدن خودکار resume کن، به‌جای صبر برای کال خارجی `resume()`. |
+| `closeOnSuspend` | `boolean` | پیش‌فرض: `false`. وقتی `true`ـه، وقتی اجرا suspend می‌شه (مثلاً برای تأیید ابزار) استریم رو ببند تا `fullStream`، `text` و `getFullOutput()` سر مرز suspension resolve بشن به‌جای باز موندن، مثل `Agent.stream()` غیرپایدار. برای کالر‌هایی مثل AG-UI یا A2A که نیاز دارن استریم تموم بشه مفیده. پیش‌فرض `false` استریم رو روی suspension باز نگه می‌داره تا resume بعدی روی همون ریدر ادامه بده. `resume()`/`resumeStream()` همیشه یه استریم تازه برمی‌گردونن. |
+| `toolCallConcurrency` | `number` | حداکثر تعداد کال ابزار هم‌زمان. |
+| `includeRawChunks` | `boolean` | چانک‌های خام پرووایدر رو توی خروجی استریم بیار. |
+| `maxProcessorRetries` | `number` | حداکثر retry پردازشگر به‌ازای هر جنریشن. |
+| `structuredOutput` | `object` | کانفیگ خروجی ساخت‌یافته. |
+| `untilIdle` | `boolean \| { maxIdleMs?: number }` | وقتی ست بشه، استریم رو روی ادامه‌های تسک پس‌زمینه باز نگه می‌داره تا ایجنت idle بشه. `true` بده برای تایم‌اوت idle پیش‌فرض ۵ دقیقه، یا `{ maxIdleMs }` برای کاستوم. معادل متد منسوخ `streamUntilIdle()`. روی `resume()` هم پشتیبانی می‌شه. |
+| `disableBackgroundTasks` | `boolean` | دیسپچ تسک پس‌زمینه رو برای این اجرا خاموش کن. ابزار‌های واجد شرایط پس‌زمینه به‌جاش اینلاین اجرا می‌شن. |
+| `tracingOptions` | `AgentExecutionOptions['tracingOptions']` | متادیتای تریسینگ، تگ‌ها، trace ID، parent span ID و `requestContextKeys` فورواردشده به اسپن‌های ایجنت و مدل. کاملاً JSON-serializable. |
+| `actor` | `AgentExecutionOptions['actor']` | سیگنال actor به‌ازای کال فورواردشده به چک‌های FGA و اجرای ابزار. |
+| `transform` | `AgentExecutionOptions['transform']` | سیاست ترانسفورم payload ابزار به‌ازای هر صدا. کلوزر `transformToolPayload` روی رجیستری اجرای داخل پروسس زندگی می‌کنه؛ فقط سایهٔ JSON-safe ‏`targets` سریال می‌شه. ریکاوری بعد از ری‌استارت پروسس نمی‌تونه کلوزر رو برگردونه. برای ترانسفورم‌های ترنسکریپت قابل‌جون‌به‌در از کرش، `transform.transcript` رو روی ابزار با `createTool()` کانفیگ کن تا ورکر پایدار بتونه از ابزار ثبت‌شده دوباره resolveش کنه. |
+| `prepareStep` | `AgentExecutionOptions['prepareStep']` | هوک آماده‌سازی به‌ازای هر قدم که به‌صورت `PrepareStepProcessor` سر هر تکرار صدا زده می‌شه. فقط-کلوزر — روی رجیستری اجرای داخل پروسس ذخیره می‌شه. resume‌های بین‌پروسسه هوک رو از دست می‌دن. |
+| `isTaskComplete` | `AgentExecutionOptions['isTaskComplete']` | سیاست تکمیل به‌ازای هر کال. نمونه‌های scorer و `onComplete` روی رجیستری اجرای داخل پروسس زندگی می‌کنن؛ پرایمتیو‌های JSON-safe ‏(`strategy`، `timeout`، `parallel`، `suppressFeedback`، `scorerNames`) برای دیده‌بانی بین‌پروسسه سریال می‌شن. |
+| `delegation` | `AgentExecutionOptions['delegation']` | هوک‌های دلیگیشن زیر‌ایجنت (`onDelegationStart`، `onDelegationComplete`، `messageFilter`). کال‌بک‌های پاس‌شده به‌ازای هر کال سر prepare توی wrapper‌های ابزار زیر‌ایجنت پخته می‌شن و resume‌های بین‌پروسسه از دستشون می‌دن، پس یه ورکر تازه به رفتار پیش‌فرض دلیگیشن برمی‌گرده. هوک‌های کانفیگ‌شده توی `defaultOptions.delegation` ایجنت وقتی ریکاوری ابزار‌ها رو بازسازی می‌کنه دوباره merge می‌شن، پس هوک‌هایی رو که باید از ری‌استارت جون سالم ببرن اون‌جا بذار. |
+| `versions` | `object` | آورراید‌های نسخه برای دلیگیشن زیر‌ایجنت. |
+| `abortSignal` | `AbortSignal` | سیگنال abort خارجی. به `AbortController` داخلی اجرای پایدار فوروارد می‌شه، پس هر کدوم از منبع‌ها می‌تونن اجرا رو لغو کنن. resume‌های بین‌پروسسه نمی‌تونن سیگنال رو ریکاور کنن — اگه قابلیت abort بعد از resume لازم داری یه دونهٔ تازه به `resume()` بده. |
+| `onChunk` | `(chunk: ChunkType) => void \| Promise<void>` | برای هر چانک استریم‌شده کال می‌شه. |
+| `onStepFinish` | `(result: AgentStepFinishEventData) => void \| Promise<void>` | وقتی یه قدم توی لوپ ایجنتی تموم می‌شه کال می‌شه. |
+| `onFinish` | `(result: AgentFinishEventData) => void \| Promise<void>` | وقتی اجرا با موفقیت تموم می‌شه کال می‌شه. اجرا‌های abort شده `onAbort` رو کال می‌کنن؛ اجرا‌های فیل‌شده `onError` رو. |
+| `onError` | `(error: Error) => void \| Promise<void>` | وقتی اجرا خطا می‌ده کال می‌شه. |
+| `onSuspended` | `(data: AgentSuspendedEventData) => void \| Promise<void>` | وقتی اجرا suspend می‌شه کال می‌شه، مثلاً برای تأیید ابزار. |
+| `onAbort` | `AgentExecutionOptions['onAbort']` | وقتی اجرا با `abortSignal`، `result.abort()`، `abortRunStream()` یا `abortThreadStream()` abort می‌شه کال می‌شه. قدم‌های قبل از abort و، توی `text`، متن اسیستنت تا اون لحظه رو می‌گیره. |
+| `onIterationComplete` | `AgentExecutionOptions['onIterationComplete']` | بعد از هر تکرار لوپ ایجنتی با آخرین `messageList`، `finishReason` و پرچم `isFinal` کال می‌شه. `continue: true` برگردون تا تکرار دیگه‌ای درخواست کنی یا `continue: false` تا متوقف بشی. فیدبک وقتی لوپ تکرار دیگه‌ای اجرا کنه به‌صورت پیام اسیستنت مصنوعی اضافه می‌شه. اگه مدل متوقف شده باشه، فیدبک به‌تنهایی یا `continue: false` با فیدبک تکرار دیگه‌ای شروع نمی‌کنه. وقتی لوپ از قبل قرار بوده ادامه بده، `continue: false` با فیدبک قبل از توقف یه تکرار نهایی هدایت‌شده با فیدبک اجرا می‌کنه. |
+
+`resume()`، `observe()` و `recover()` همون کال‌بک‌های لایف‌سایکل رو قبول می‌کنن (`onChunk`، `onStepFinish`، `onFinish`، `onError`، `onAbort`، `onSuspended`). `observe()` همچنین یه `offset` قبول می‌کنه تا کنترل کنی replay از کجا شروع بشه.
+
+## نتیجهٔ استریم DurableAgent
+
+شئ برگشتی از `stream()`، `resume()`، `observe()` و `recover()`.
+
+```typescript
+interface DurableAgentStreamResult<OUTPUT = undefined> {
+  output: MastraModelOutput<OUTPUT>
+  readonly fullStream: ReadableStream<any>
+  runId: string
+  threadId?: string
+  resourceId?: string
+  traceId?: string
+  spanId?: string
+  cleanup: () => void
+  abort: () => void
+}
+```
+
+| نام | نوع | توضیح |
+| --- | --- | --- |
+| `output` | `MastraModelOutput` | خروجی استریمی. برای متن کامل `output.text` رو await کن، یا `output.fullStream` رو consume کن. |
+| `fullStream` | `ReadableStream` | استریم کامل رویداد‌ها، دلیگیت‌شده به `output.fullStream`. |
+| `runId` | `string` | آی‌دی یکتای اجرا. برای reconnect به `resume()` یا `observe()` بده. |
+| `threadId` | `string` | آی‌دی ترد وقتی از حافظه استفاده می‌کنی. |
+| `resourceId` | `string` | آی‌دی ریسورس وقتی از حافظه استفاده می‌کنی. |
+| `traceId` | `string` | trace ID اجرا وقتی اجرا trace شده. برای لینک‌کردن یه اسکور، فیدبک یا خط لاگ به تریس استفاده کن. |
+| `spanId` | `string` | آی‌دی اسپن اجرای ایجنت وقتی اجرا trace شده. |
+| `cleanup` | `() => void` | از PubSub آن‌سابسکرایب می‌کنه و ورودی‌های رجیستری اجرا رو پاک می‌کنه. وقتی کارت با اجرا تموم شد کالش کن. |
+| `abort` | `() => void` | با فلیپ‌کردن `AbortController` داخلی اجرا رو abort می‌کنه. به‌صورت `AbortError` توی قدم اجرای پایدار LLM ظاهر می‌شه و کال‌بک `onAbort` رو فایر می‌کنه. بعد از تموم‌شدن اجرا هم امنـه که کالش کنی — اون‌موقع no-opـه. |
+
+## مطالب مرتبط
+
+- [`createInngestAgent()`](/mastra/reference/agents/inngest-agent)
+- [کلاس Agent](/mastra/reference/agents/agent)
+- [PubSub](/mastra/server/pubsub)
+- [`.getMemory()`](/mastra/reference/agents/getMemory)

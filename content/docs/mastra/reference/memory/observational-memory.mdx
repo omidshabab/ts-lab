@@ -1,0 +1,1085 @@
+---
+title: حافظهٔ مشاهده‌ای — Observational Memory
+description: Observational Memory (OM) سیستم حافظهٔ Mastra برای کانتکست‌های طولانی ایجنتیکه؛ Observer مکالمه‌ها رو می‌بینه، مشاهده می‌سازه و Reflector اون‌ها رو بازسازی و خلاصه می‌کنه.
+---
+
+**اضافه‌شده در:** `@mastra/memory@1.1.0`
+
+Observational Memory (OM) سیستم حافظهٔ Mastra برای حافظهٔ ایجنتیک با کانتکست طولانیه. یه **Observer** مکالمه‌ها رو زیر نظر می‌گیره و مشاهده می‌سازه، و یه **Reflector** اون مشاهده‌ها رو با ترکیب آیتم‌های مرتبط و خلاصه‌کردن الگو‌های کلی بازسازی می‌کنه. این دو با هم یه لاگ مشاهده نگه می‌دارن که وقتی تاریخچهٔ خام پیام‌ها بزرگ می‌شه، جاش رو می‌گیره.
+
+## استفاده
+
+```typescript title="src/mastra/agents/agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+
+export const agent = new Agent({
+  id: 'my-agent',
+  name: 'my-agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  memory: new Memory({
+    options: {
+      observationalMemory: true,
+    },
+  }),
+})
+```
+
+## پیکربندی
+
+آپشن `observationalMemory` می‌تونه `true`، یه آبجکت پیکربندی، یا `false` باشه. `true` یعنی OM با انتخاب خودکار مدل روشن می‌شه. وقتی آبجکت می‌دی، `model` رو توی سطح بالا یا روی `observation.model` و/یا `reflection.model` ست کن. وقتی همهٔ فیلد‌های مدل خالی باشن، هر نقش پیش‌فرض `'auto'` می‌گیره.
+
+ورودی Observer چندوجهی‌محوره. OM placeholderهای متنی مثل `[Image #1: screenshot.png]` رو توی ترنسکریپتی که برای Observer می‌سازه نگه می‌داره و وقتی بشه، خود بخش‌های تصویر رو هم می‌فرسته. این هم برای مشاهدهٔ تک‌تردی صدق می‌کنه هم برای مشاهدهٔ دسته‌ای چند‌تردی. فایل‌های غیرتصویری فقط به‌صورت placeholder دیده می‌شن.
+
+OM برای آستانه‌ها از تخمین سریع و محلی توکن استفاده می‌کنه. متن با `tokenx` شمرده می‌شه و ورودی‌های شبیه تصویر از heuristicهای آگاه از پرووایدر، به‌علاوهٔ fallbackهای قطعی وقتی متادیتا ناقصه، استفاده می‌کنن.
+
+به‌صورت پیش‌فرض، hintهای زندهٔ تاریخ نزدیک بلاک مشاهده رو دنبال می‌کنن، نه اینکه پیشوند تاریخ مطلقش رو عوض کنن. کل suffix این hintها حداکثر ۸٬۰۰۰ کاراکتر و ۶۴ نشانهٔ تاریخه، شامل تگ‌هاش، توضیح روز جاری و هر اطلاعیهٔ حذفی. با `observationalMemory: { liveDateHints: false }` می‌تونی این suffix رو حذف کنی؛ اون‌وقت مشاهده‌هایی که تغییری نکردن توی روز‌های مختلف همون کانتکست OM رو می‌دن. بخش‌های دیگهٔ کانتکست یا پیام‌ها هنوز می‌تونن عوض بشن.
+
+### آپشن‌های سطح بالا
+
+| نام | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `enabled` | `boolean` | `true` | Observational Memory رو روشن/خاموش می‌کنه. وقتی توی آبجکت پیکربندی نباشه، پیش‌فرض `true`ـه. فقط `enabled: false` صراحتاً خاموشش می‌کنه |
+| `liveDateHints` | `boolean` | `true` | بعد از مشاهده‌ها نشانه‌های روز جاری و تاریخ نسبی رو با timezone ثبت‌شده‌شون اضافه می‌کنه. `false` بذار تا hintهای تاریخ از کانتکست Actor حذف بشن. تاریخ‌های مطلق و فاصله‌های ثابت تاریخ تغییری نمی‌کنن |
+| `model` | `'auto' \| string \| LanguageModel \| DynamicModel \| ModelByInputTokens \| ModelWithRetries[]` | `'auto'` | مدل برای هر دو ایجنت Observer و Reflector. نمی‌تونه هم‌زمان با `observation.model` یا `reflection.model` استفاده بشه. وقتی همهٔ فیلد‌های مدل نباشن، هر نقش پیش‌فرض `"auto"` می‌گیره. انتخاب خودکار اول `google/gemini-3.5-flash-lite` رو ترجیح می‌ده وقتی `GOOGLE_GENERATIVE_AI_API_KEY` پیکربندی شده باشه، بعد یه مدل کم‌هزینه برای پرووایدر فعال، بعد مدل اصلی فعال. برای پیش‌فرض ثابت قدیمی از `"default"` استفاده کن |
+| `autoModels` | `Record<string, string>` | — | مدلی که انتخاب خودکار برای یه پرووایدر برمی‌گزینه رو override می‌کنه، بر اساس provider ID. مثلاً `{ openai: "__GATEWAY_OPENAI_MODEL_LUNA__" }`. پرووایدرهایی که لیست نشده‌ن از انتخاب داخلی استفاده می‌کنن |
+| `canUseProvider` | `(providerId: string, context: { requestContext?: RequestContext }) => boolean` | — | به انتخاب خودکار می‌گه ریکوئست جاری می‌تونه از یه پرووایدر استفاده کنه یا نه. `'auto'` فقط وقتی Gemini رو ترجیح می‌ده که این برای `'google'` مقدار `true` برگردونه. وقتی استفاده کن که credentialها به‌ازای هر ریکوئست اسکوپ شدن، مثلاً به‌ازای هر tenant. وقتی نباشه، انتخاب خودکار `GOOGLE_GENERATIVE_AI_API_KEY` رو چک می‌کنه |
+| `resolveModel` | `(modelId: string, context: { requestContext?: RequestContext }) => MastraModelConfig \| Promise<MastraModelConfig>` | — | مدلی که انتخاب خودکار برگزیده رو می‌سازه تا با credentialها و routing تو هماهنگ بشه. فقط آی‌دی‌های مشخص مدل رو می‌گیره، هرگز `"auto"` رو نه. وقتی نباشه، آی‌دی انتخاب‌شده از routing مدل Mastra رد می‌شه |
+| `scope` | `'resource' \| 'thread'` | `'thread'` | اسکوپ حافظه برای مشاهده‌ها. `'thread'` مشاهده‌ها رو به‌ازای هر ترد جدا نگه می‌داره. `'resource'` منسوخ شده و توی نسخهٔ آینده حذف می‌شه؛ مشاهده‌ها رو بین همهٔ ترد‌های یه resource به اشتراک می‌ذاره و برای prompt caching و فهم ایجنت خیلی بدتر از اسکوپ thread کار می‌کنه. برای پیوستگی بین‌تردی از اسکوپ thread با `retrieval` استفاده کن. [اسکوپ resource (منسوخ)](/mastra/memory/observational-memory#resource-scope-deprecated) رو ببین |
+| `activateAfterIdle` | `number \| string \| false \| "auto" \| Record<string, number \| string \| false \| "auto">` | — | مدت زمانی که بعدش مشاهده‌های بافرشده بعد از بی‌کاری اجباراً فعال می‌شن، حتی قبل از رسیدن به `observation.messageTokens`. مقادیر میلی‌ثانیه‌ای مثل `300_000`، رشته‌های مدت مثل `"5m"` یا `"1hr"`، `"auto"` برای TTL کش پرامپت آگاه از پرووایدر، `false` برای خاموش‌کردن activation بی‌کاری به‌ارث‌رسیده، یا آبجکتی از TTLهای به‌ازای هر پرووایدر مثل `{ default: "auto", anthropic: "1h" }` قبول می‌کنه. کلید‌های آبجکت با پرووایدر مدل actor قبل از اولین `.` مچ می‌شن، بدون حساسیت به بزرگی/کوچکی، پس `anthropic` پرووایدر مستقیم Anthropic رو پوشش می‌ده ولی Claude از طریق پرووایدر دیگه‌ای مثل `amazon-bedrock` رو نه؛ `default` همهٔ پرووایدر‌های دیگه رو پوشش می‌ده. Reflectionها این تنظیم رو به ارث نمی‌برن؛ برای فعال‌کردن reflectionها از `reflection.activateAfterIdle` استفاده کن |
+| `activateOnProviderChange` | `boolean` | `false` | مشاهده‌های بافرشده رو وقتی پرووایدر یا مدل actor عوض می‌شه اجباراً فعال می‌کنه. Reflectionها این رو به ارث نمی‌برن؛ از `reflection.activateOnProviderChange` استفاده کن |
+| `shareTokenBudget` | `boolean` | `false` | بودجهٔ توکن رو بین پیام‌ها و مشاهده‌ها به اشتراک می‌ذاره. وقتی فعاله، بودجهٔ کل `observation.messageTokens + reflection.observationTokens`ـه. پیام‌ها وقتی مشاهده‌ها کوچیک‌ن می‌تونن فضای بیشتری بگیرن و برعکس. اینطوری با تخصیص انعطاف‌پذیر از کانتکست حداکثر استفاده می‌شه. `shareTokenBudget` هنوز با بافرینگ async سازگار نیست؛ باید وقتی از این آپشن استفاده می‌کنی `observation: { bufferTokens: false }` ست کنی (محدودیت موقت) |
+| `temporalMarkers` | `boolean` | `false` | قبل از پیام‌های جدید کاربر، وقتی پیام قبلی ترد حداقل ۱۰ دقیقه قدیمی‌تره، مارکر یادآور فاصلهٔ زمانی درج می‌کنه. مارکر توی حافظه پایدار می‌شه، به‌صورت یه رویداد یادآور inline منتشر می‌شه تا کلاینت‌ها بتونن خاص رندرش کنن، و به Observer نشون داده می‌شه تا بتونه مشاهده‌ها رو به زمان وقوع رویداد‌ها گره بزنه |
+| `retrieval` | `boolean \| { vector?: boolean; scope?: 'thread' \| 'resource'; instructions?: string }` | `false` | می‌ذاره ایجنت تاریخچهٔ خام پیام‌ها پشت مشاهده‌هاش رو پیدا کنه. گروه‌های مشاهده اشاره‌گر‌های پایدار به پیام‌های اصلی نگه می‌دارن و یه tool به اسم `recall` ثبت می‌شه تا ایجنت بتونه اون‌ها رو مرور کنه. `true` به‌صورت پیش‌فرض مرور بین‌تردی رو فعال می‌کنه. `{ vector: true }` سرچ معنایی با وکتوراستور و embedder حافظه رو هم فعال می‌کنه. وکتوراستوری که خودش embedding می‌سازه نیازی به `embedder` نداره. `{ scope: 'thread' }` ابزار recall رو فقط به ترد جاری محدود می‌کنه. اسکوپ پیش‌فرض `'resource'`ـه. `{ instructions: '...' }` راهنمای recall مخصوص اپلیکیشن رو بعد از دستورات داخلی retrieval در Mastra اضافه می‌کنه |
+| `hooks` | `ObserveHooks` | — | هوک‌های lifecycle برای هر چرخهٔ مشاهده/reflection فایر می‌شن: APIهای دستی `observe()`/`reflect()`، مشاهدهٔ هم‌گامِ مبتنی بر ترن، و بافرینگ async از نوع fire-and-forget. کال‌بک‌ها کانتکست کال `threadId`/`resourceId`/`trigger` با مقادیر `'manual' \| 'turn-sync' \| 'async-buffer'` رو می‌گیرن و هوک‌های انتهایی (`onObservationEnd`/`onReflectionEnd`) علاوه بر اون، `usage` توکن کال مدل OM و `providerMetadata` رو هم می‌گیرن (جایی که پرووایدرهایی مثل AI Gateway هزینهٔ هر کال رو گزارش می‌دن)، تا اپ‌ها بتونن هزینهٔ مدل OM رو بدون wrap‌کردن مدل‌های observer/reflector توی middleware حساب کنن. هوک‌های lifecycle سطح کانفیگ به‌صورت پیش‌فرض non-blocking‌ان: خطاهاشون لاگ می‌شه بدون اینکه چرخه fail بشه. با `hookExecution: 'await'`، خطا‌های lifecycle سطح کانفیگ می‌تونن `observe()` یا `reflect()` رو reject کنن. هوک‌های lifecycle به‌ازای هر کال `observe({ hooks })` هم await می‌شن و می‌تونن `observe()` رو reject کنن. یه هوک start که fail بشه کال مدل رو skip می‌کنه؛ fail شدن هوک end می‌تونه بعد از تموم‌شدن کارش کال رو reject کنه. چرخه‌های async-buffered همیشه از هوک‌های lifecycle سطح کانفیگ non-blocking استفاده می‌کنن، فرقی نداره `hookExecution` چی باشه، و failهای چرخه‌شون از طریق `onObservationEnd.error` یا `onReflectionEnd.error` گزارش می‌شه، نه اینکه به caller پرتاب بشه. `ObserveHooks` هوک‌های transform رو هم قبول می‌کنه که دادهٔ چرخه رو intercept و جایگزین می‌کنن: `beforeObservation({ messages, ...context })` روی پیام‌هایی اجرا می‌شه که قراره observe بشن (با برگردوندن `{ messages }` می‌تونی فیلتر/redact کنی؛ آرایهٔ خالی کال Observer رو skip می‌کنه)، `afterObservation({ observations, ...context })` قبل از persist روی خروجی Observer اجرا می‌شه، `beforeReflection({ observations, ...context })` روی متنی اجرا می‌شه که به Reflector فرستاده می‌شه، و `afterReflection({ observations, ...context })` قبل از persist روی خروجی Reflector اجرا می‌شه. هوک‌های transform مقدار `void` برمی‌گردونن تا داده بدون تغییر رد بشه و توی همهٔ مسیر‌ها همیشه await می‌شن. خطایی که پرتاب بشه، چرخه رو قبل از commit متن transform‌شده fail می‌کنه؛ کال‌بک‌های extractor و side effectهایی که قبلاً اجرا شدن rollback نمی‌شن. `afterObservation` و `afterReflection` فقط متن مشاهده یا reflection رو جایگزین می‌کنن، به مقادیر structured extractor ذخیره‌شده توی متادیتای ترد دست نمی‌زنن، و استخراج reflection قبل از `afterReflection` اجرا می‌شه |
+
+### `observation`
+
+پیکربندی قدم مشاهده. کنترل می‌کنه ایجنت Observer کی اجرا بشه و چطوری رفتار کنه.
+
+| نام | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `model` | `'auto' \| string \| LanguageModel \| DynamicModel \| ModelByInputTokens \| ModelWithRetries[]` | — | مدل برای ایجنت Observer. با `'auto'`، هر مشاهده از پیش‌فرض Gemini استفاده می‌کنه وقتی `GOOGLE_GENERATIVE_AI_API_KEY` ست شده باشه، وگرنه یه مدل کم‌هزینه برای پرووایدر مؤثر ایجنت صدازننده، بعد مدل صدازننده یا نمونهٔ مدل پیکربندی‌شده. اگه `model` سطح بالا هم داده شده باشه نمی‌تونی این رو ست کنی. اگه نه این و نه `model` سطح بالا ست نشده باشن، به `reflection.model` برمی‌گرده |
+| `instruction` | `string` | — | دستور سفارشی که به system prompt مربوط به Observer اضافه می‌شه. برای سفارشی‌کردن تمرکز Observer ازش استفاده کن، مثل ترجیحات یا اولویت‌های دامنه‌ای |
+| `inputProcessors` | `InputProcessorOrWorkflow[]` | — | input processorهایی که روی کال‌های مدل ایجنت Observer اجرا می‌شن. به‌صورت پیش‌فرض هیچ‌کدوم. مثلاً `[new AnthropicCacheProcessor({ scope: 'system' })]` بده تا system prompt مربوط به Observer کش بشه |
+| `continuationHints` | `boolean \| { currentTask?: boolean; suggestedResponse?: boolean }` | `true` | اینکه Observer حین مشاهدهٔ هم‌گام کدوم بخش‌های continuation-hint رو منتشر می‌کنه. کال‌های Observer که async بافر شدن continuation hint نمی‌سازن. `false` بده تا هر دو خاموش بشن، یا آبجکت بده تا جدا جدا خاموششون کنی. ایجنت‌هایی که کنترل جریان خودشون رو دست می‌گیرن معمولاً `{ suggestedResponse: false }` می‌خوان تا حافظه با حرف بعدی ایجنت رقابت نکنه. یه hint ذخیره‌شدهٔ قبلی وقتی هر دو — observation و reflection — بخشش رو خاموش کنن، دیگه به کانتکست تزریق نمی‌شه |
+| `threadTitle` | `boolean` | `false` | وقتی `true`ـه، Observer عنوان‌های کوتاه ترد پیشنهاد می‌ده و وقتی موضوع مکالمه به‌طور معناداری عوض بشه عنوان ترد رو آپدیت می‌کنه. این opt-inـه و به‌صورت پیش‌فرض خاموشه |
+| `extract` | `Extractor[]` | — | مقادیر سفارشی برای استخراج بعد از مشاهده. extractorهای بدون schema به‌صورت inline توی خروجی Observer درخواست می‌شن. extractorهای schema‌دار به‌صورت یه کال follow-up با structured output اجرا می‌شن و توی متادیتای OM ترد ذخیره می‌شن |
+| `manageWorkingMemory` | `boolean` | `false` | می‌ذاره Observer حافظهٔ کاری رو از طریق استخراج OM مدیریت کنه. `WorkingMemoryExtractor` رو اضافه می‌کنه، `workingMemory.agentManaged` رو پیش‌فرض `false` و `workingMemory.useStateSignals` رو پیش‌فرض `true` می‌کنه. [بذار Observer حافظهٔ کاری رو مدیریت کنه](#let-the-observer-manage-working-memory) رو ببین |
+| `observeAttachments` | `'auto' \| boolean \| string[]` | `['image/*', 'application/pdf']` | کنترل می‌کنه کدوم attachmentهای تصویر/فایل همراه با خط‌های متن placeholder به مدل Observer فوروارد بشن. allowlist پیش‌فرض `['image/*', 'application/pdf']`ـه. `true` همهٔ attachmentها رو فوروارد می‌کنه. `false` همه رو حذف می‌کنه ولی placeholderها رو نشون می‌ده. `'auto'` از registry قابلیت‌های پرووایدر استفاده می‌کنه: وقتی مدل Observer ورودی چندوجهی رو پشتیبانی کنه attachmentها فوروارد می‌شن، وگرنه حذف می‌شن، و وقتی برای مدل دیتای قابلیتی در دسترس نباشه فوروارد می‌شن. آرایه یه allowlist از mimeTypeـه بدون حساسیت به بزرگی/کوچکی، با پشتیبانی از مچ دقیق (`'application/pdf'`)، زیروند wildcard (`'image/*'`) و `'*'` خالی برای همه‌چیز. وقتی مدل Observer فقط متنیه (مثلاً بعضی endpointهای DeepSeek) ولی ایجنت اصلی مدل چندوجهی داره، یا وقتی فقط می‌خوای تایپ‌های خاصی فوروارد بشن، به کارت میاد. attachmentهای tool-result هم با همون قاعده فیلتر می‌شن |
+| `tokenCounting` | `{ apiKeys?: { openai?: string; anthropic?: string; google?: string } }` | — | توکن‌های تصویر و PDF رو برای مدل‌های OpenAI، Anthropic و Google با endpoint شمارش توکن پرووایدر می‌شمره وقتی کلیدی در دسترس باشه. کلید از `apiKeys` میاد، وگرنه کلیدی که مدل اصلی باهاش پرووایدر رو صدا می‌زنه (مدل‌هایی که به‌صورت آی‌دی مدل Mastra داده شدن مثل `'openai/gpt-5'`)، وگرنه متغیر محیطی پرووایدر (`OPENAI_API_KEY`، `ANTHROPIC_API_KEY`، `GOOGLE_GENERATIVE_AI_API_KEY`). `apiKeys` رو فقط ست کن تا با کلید دیگه‌ای بشماری. بدون کلید، یا اگه کال fail بشه یا timeout کنه، attachmentها به‌صورت محلی تخمین زده می‌شن. مدل‌های پشت `mastra/` و `openrouter/` و مدل‌هایی با `url` سفارشی یا `<PROVIDER>_BASE_URL` همیشه از تخمین محلی استفاده می‌کنن |
+| `observeReasoning` | `boolean` | `true` | اینکه بخش‌های reasoning دستیار به مدل Observer فرستاده بشن یا نه. Observer، reasoning رو با برچسب `assistant private thought:` می‌بینه تا از حرف کاربر متمایز بشه. توی اجرا‌های طولانیِ tool-calling، reasoning می‌تونه بیشتر ورودی Observer هم باشه. `false` ست کن تا reasoning از ورودی Observer و از کانتکستی که ترد‌های دیگهٔ همون resource به ایجنت نشون می‌دن حذف بشه. توی v2 این آپشن حذف می‌شه و reasoning همیشه از ورودی Observer کنار گذاشته می‌شه |
+| `maxRetries` | `number` | `8` | retryها بعد از کال اولیهٔ مدل Observer روی خطا‌های گذرای پرووایدر. نردبون retry داخلی OM رو کنترل می‌کنه؛ خود کال مدل Observer بدون retry سطح پرووایدر پیکربندی می‌شه |
+| `failurePolicy` | `'abort' \| 'continue'` | `'abort'` | سیاست نهایی وقتی retryهای Observer توی یه مشاهدهٔ هم‌گام تموم می‌شن. failهای بافرینگ پس‌زمینه به‌صورت `om_buffering_failed` گزارش می‌شن و هرگز ترن رو متوقف نمی‌کنن. `'abort'` ترن ایجنت رو abort می‌کنه. `'continue'` دیگنوستیک fail موجود رو منتشر می‌کنه، ورودی failشده رو برای چرخهٔ بعدی pending نگه می‌داره و می‌ذاره ترن ایجنت اصلی ادامه پیدا کنه. failهای persistence، indexing، transform، locking، invariant و abort صریح کشنده می‌مونن. این تنظیم جلوی خطای زیربنایی پرووایدر رو نمی‌گیره، `blockAfter` یا هندلینگ attachment رو عوض نمی‌کنه، و برای یه قطعی پایدار هیچ backupـی نداره: پیام‌های pending توی کانتکست ایجنت اصلی انباشته می‌شن تا به حد کانتکست مدل برسن |
+| `messageTokens` | `number` | `30000` | تعداد توکن پیام‌های observe‌نشده که مشاهده رو تریگر می‌کنه. وقتی توکن پیام‌های observe‌نشده از این آستانه رد بشه، ایجنت Observer صدا زده می‌شه. متن به‌صورت محلی با `tokenx` تخمین زده می‌شه. بخش‌های تصویر وقتی بشه با heuristicهای آگاه از مدل شامل می‌شن، با fallbackهای قطعی وقتی متادیتای تصویر ناقصه. بخش‌های `file` شبیه تصویر هم همین‌طوری شمرده می‌شن وقتی آپلود‌ها به‌صورت فایل نرمالایز بشن |
+| `maxTokensPerBatch` | `number` | `10000` | حداکثر توکن به‌ازای هر بچ وقتی چند ترد توی اسکوپ resource (منسوخ) observe می‌شن. ترد‌ها به بچ‌هایی به این سایز تکه می‌شن و موازی پردازش می‌شن. مقادیر پایین‌تر یعنی موازی‌سازی بیشتر ولی کال‌های API بیشتر |
+| `modelSettings` | `ObservationalMemoryModelSettings` | `{ temperature: 0.3 (temperature-capable models), maxOutputTokens: 100_000 (default model selection only) }` | تنظیمات مدل برای ایجنت Observer. پیش‌فرض `temperature: 0.3` فقط وقتی اعمال می‌شه که مدل resolve‌شده معلوم باشه temperature رو پشتیبانی می‌کنه. پیش‌فرض `maxOutputTokens: 100_000` فقط با انتخاب پیش‌فرض مدل اعمال می‌شه (مدلی ست نشده، `"default"`، یا سلکتور `ModelByInputTokens`). مدل‌های سفارشی هیچ پیش‌فرض `maxOutputTokens` نمی‌گیرن. زیروند‌ها: `temperature` با پیش‌فرض `0.3` (فقط مدل‌هایی که temperature رو پشتیبانی می‌کنن) و `maxOutputTokens` با پیش‌فرض `100000` (فقط با انتخاب پیش‌فرض مدل) |
+| `providerOptions` | `ProviderOptions` | `{ google: { thinkingConfig: { thinkingLevel: 'low' } } }` | آپشن‌های مخصوص پرووایدر که به ایجنت Observer پاس داده می‌شن، مثل کانفیگ thinking گوگل. پیش‌فرض وقتی Observer روی مدل Gemini 2.x اجرا می‌شه به‌جاش `thinkingBudget: 215` می‌فرسته |
+| `bufferTokens` | `number \| false` | `0.2` | اینکه بافرینگ مشاهدهٔ پس‌زمینه هر چند وقت یه بار اجرا بشه. مقادیر بین `0` و `1` کسرهایی از `messageTokens`ـن: `0.25` یعنی هر ۲۵٪ آستانه بافر می‌کنه (با پیش‌فرض ۳۰k می‌شه ۷٫۵k توکن). مقادیر `1` یا بیشتر تعداد مطلق توکن‌ان: `5000` یعنی هر ۵k توکن بافر می‌کنه. مشاهده‌های بافرشده ذخیره می‌شن تا آستانهٔ `messageTokens` برسه، بعد بدون کال بلاک‌کنندهٔ LLM فوراً فعال می‌شن. باید کمتر از `messageTokens` resolve بشه. `false` ست کن تا همهٔ بافرینگ async خاموش بشه (هم observation هم reflection) |
+| `bufferOnIdle` | `boolean` | `false` | وقتی ترن ایجنت تموم می‌شه و ایجنت idle می‌شه، بافرینگ مشاهدهٔ پس‌زمینه رو اجرا می‌کنه. این از `bufferTokens` جداست که بافرینگ async زمان step رو کنترل می‌کنه. `true` ست کن تا ترن‌های کوتاه idle رو بدون صبر برای ترن بعدی یا آستانهٔ `messageTokens` بافر کنی |
+| `observeOnContextOverflow` | `boolean` | `true` | وقتی پرووایدر مدل ریکوئستی رو به خاطر ردشدن از پنجرهٔ کانتکستش reject می‌کنه، ریکاوری می‌کنه. شمارش توکن پرووایدر می‌تونه از تخمین محلی Observational Memory بالاتر باشه، مثلاً با attachmentها یا بعد از سوییچ به مدلی با پنجرهٔ کوچک‌تر، پس یه ریکوئست می‌تونه قبل از رسیدن به آستانهٔ `messageTokens` سرریز بشه. وقتی این اتفاق بیفته، Observational Memory مشاهده‌های بافرشده رو فعال می‌کنه، همهٔ پیام‌های pending رو فارغ از آستانه observe می‌کنه و ریکوئست رو یه بار با کانتکست کوچک‌تر retry می‌کنه. `false` ست کن تا خطا به caller برسه |
+| `bufferActivation` | `number` | `0.8` | وقتی مشاهده‌های بافرشده فعال می‌شن چقدر از پنجرهٔ پیام پاک بشه. مقادیر بین `0` و `1` کسر `messageTokens`ـن که باید حذف بشه: `0.8` یعنی حدود ۸۰٪ تاریخچهٔ پیام حذف می‌شه و حدود ۲۰٪ می‌مونه (با پیش‌فرض ۳۰k می‌شه ۶k توکن). مقادیر `1000` یا بیشتر تعداد توکنی‌ان که باید بمونه: `4000` یعنی حدود ۴k توکن پیام بعد از فعال‌سازی می‌مونه. جهت برعکس می‌شه: نسبت بالاتر تاریخچهٔ بیشتری رو حذف می‌کنه، ولی تعداد توکن بالاتر بیشتر نگه می‌داره |
+| `activateAfterIdle` | `number \| string \| false \| "auto" \| Record<string, number \| string \| false \| "auto">` | — | مدت زمانی که قبل از اجبار به فعال‌سازی مشاهده‌های بافرشده بعد از بی‌کاری لازمه. میلی‌ثانیه، رشتهٔ مدت، `"auto"` برای TTL کش پرامپت آگاه از پرووایدر، `false`، یا آبجکت TTLهای به‌ازای هر پرووایدر قبول می‌کنه. آبجکت مقدار سطح بالا رو جایگزین می‌کنه و باهاش merge نمی‌شه. اگه ست نشده باشه، مقدار سطح بالای `activateAfterIdle` برای مشاهده‌ها استفاده می‌شه. `false` ست کن تا تنظیم idle سطح بالا برای مشاهده‌ها خاموش بشه. در حال حاضر فقط وقتی از کلاس مستقل `ObservationalMemory` استفاده می‌کنی اعمال می‌شه؛ `new Memory(...)` فقط `activateAfterIdle` سطح بالا رو اعمال می‌کنه |
+| `activateOnProviderChange` | `boolean` | — | مشاهده‌های بافرشده رو وقتی پرووایدر یا مدل actor عوض می‌شه اجباراً فعال می‌کنه. اگه ست نشده باشه، مقدار سطح بالای `activateOnProviderChange` برای مشاهده‌ها استفاده می‌شه. در حال حاضر فقط با کلاس مستقل `ObservationalMemory` اعمال می‌شه؛ `new Memory(...)` فقط مقدار سطح بالا رو اعمال می‌کنه |
+| `blockAfter` | `number` | `1.2 (when bufferTokens is set)` | شبکهٔ ایمنی وقتی بافرینگ پس‌زمینه نمی‌تونه برسونه. مقادیر از `1` تا (بدون احتساب) `100` ضریب‌هایی از `messageTokens`ـن: `1.2` یعنی ۱۲۰٪ آستانه (با پیش‌فرض ۳۰k می‌شه ۳۶k توکن). ضریب‌ها روی override هر‌تردی `messageTokens` اعمال می‌شن وقتی یکی ست شده باشه. مقادیر `100` یا بیشتر تعداد مطلق توکن‌ان و باید از `messageTokens` بزرگ‌تر باشن. بین `messageTokens` و `blockAfter` فقط بافرینگ async و فعال‌سازی اجرا می‌شن: رسیدن به آستانه بدون چانک بافرشده برای فعال‌سازی، بافرینگ پس‌زمینه رو شروع می‌کنه و چانک توی step بعدی فعال می‌شه. اگه توکن‌های pending بعد از فعال‌سازی بافرشده هنوز به `blockAfter` برسن، یه مشاهدهٔ هم‌گام (بلاک‌کننده) اجرا می‌شه. اول همهٔ چانک‌های بافرشدهٔ باقی‌مونده فعال می‌شن، پس مشاهدهٔ هم‌گام فقط پیام‌هایی رو پوشش می‌ده که هیچ چانکی observe‌شون نکرده. `blockAfter: 1` ست کن تا توی `messageTokens` به‌صورت هم‌گام observe کنی. بالاتر از این نقطه، فعال‌سازی از کوچک‌ترین مجموعهٔ چانک‌های بافرشده که به هدف retention می‌رسن استفاده می‌کنه، حتی وقتی هدف رو بیشتر از safeguard معمولی overshoot کنه. هرگز بیشتر از چانک‌های لازم برای رسیدن به هدف retention رو فعال نمی‌کنه، پس فقط کمی بیشتر از تاریخچهٔ یه فعال‌سازی عادی رو حذف می‌کنه. نتیجه رو فقط وقتی عوض می‌کنه که کف retention بالای حدود ۲۰٬۰۰۰ توکن باشه؛ با `bufferActivation` پیش‌فرض (کف ۶k) هیچ اثر قابل‌مشاهده‌ای نداره. فعال‌سازی معمولاً یه کانتکست باقی‌موندهٔ حداقلی نگه می‌داره (کوچک‌ترین عدد بین ۱۰۰۰ توکن یا کف retention)، ولی یه چانک بافرشدهٔ تکی که کل پنجرهٔ pending رو پوشش بده باز هم فعال می‌شه و می‌تونه کمتر از اون بذاره. فقط وقتی مرتبطه که `bufferTokens` ست شده باشه. وقتی بافرینگ async فعالیه پیش‌فرض `1.2`ـه |
+| `previousObserverTokens` | `number \| false` | `false` | بودجهٔ توکن اختیاری برای کانتکست مشاهده‌های قبلی Observer. وقتی عددی ست شده باشه، مشاهده‌هایی که به ایجنت Observer پاس داده می‌شن از انتها truncate می‌شن تا توی این بودجه جا بشن، در حالی که جدیدترین مشاهده‌ها نگه داشته می‌شن و آیتم‌های هایلایت‌شده وقتی بشه حفظ می‌شن. وقتی یه reflection بافرشده pendingـه، خطوط مشاهده‌ای که قبلاً reflect شدن قبل از truncate به‌طور خودکار با خلاصهٔ reflection جایگزین می‌شن. `0` ست کن تا مشاهده‌های قبلی کامل حذف بشن، یا `false` تا truncate رو صراحتاً خاموش کنی |
+
+### `reflection`
+
+پیکربندی قدم reflection. کنترل می‌کنه ایجنت Reflector کی اجرا بشه و چطوری رفتار کنه.
+
+| نام | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `model` | `'auto' \| string \| LanguageModel \| DynamicModel \| ModelByInputTokens \| ModelWithRetries[]` | — | مدل برای ایجنت Reflector. با `'auto'`، هر reflection از پیش‌فرض Gemini استفاده می‌کنه وقتی `GOOGLE_GENERATIVE_AI_API_KEY` ست شده باشه، وگرنه یه مدل کم‌هزینه برای پرووایدر مؤثر ایجنت صدازننده، بعد مدل صدازننده یا نمونهٔ مدل پیکربندی‌شده. اگه `model` سطح بالا هم داده شده باشه نمی‌تونی این رو ست کنی. اگه نه این و نه `model` سطح بالا ست نشده باشن، به `observation.model` برمی‌گرده |
+| `maxRetries` | `number` | `8` | retryها بعد از کال اولیهٔ مدل Reflector روی خطا‌های گذرای پرووایدر. نردبون retry داخلی OM رو کنترل می‌کنه؛ خود کال مدل Reflector بدون retry سطح پرووایدر پیکربندی می‌شه |
+| `failurePolicy` | `'abort' \| 'continue'` | `'abort'` | سیاست نهایی وقتی retryهای Reflector توی یه reflection هم‌گام تموم می‌شن. failهای reflection بافرشدهٔ پس‌زمینه به‌صورت `om_buffering_failed` گزارش می‌شن و هرگز ترن رو متوقف نمی‌کنن. `'abort'` ترن ایجنت رو abort می‌کنه. `'continue'` دیگنوستیک fail رو منتشر می‌کنه و می‌ذاره ترن ادامه پیدا کنه، مشاهده‌های persist‌شده رو commit‌شده می‌ذاره و reflection رو به عبور بعدی از آستانه موکول می‌کنه. قطعی پرووایدر معمولاً هر دو استیج رو از کار می‌ندازه، پس اگه می‌خوای ترن از یه قطعی جون سالم بدر ببره، سیاست رو روی `observation` هم ست کن |
+| `instruction` | `string` | — | دستور سفارشی که به system prompt مربوط به Reflector اضافه می‌شه. برای سفارشی‌کردن نحوهٔ یکپارچه‌سازی مشاهده‌ها توسط Reflector ازش استفاده کن، مثل اولویت‌دادن به تایپ‌های خاص اطلاعات |
+| `inputProcessors` | `InputProcessorOrWorkflow[]` | — | input processorهایی که روی کال‌های مدل ایجنت Reflector اجرا می‌شن. به‌صورت پیش‌فرض هیچ‌کدوم. مثلاً `[new AnthropicCacheProcessor({ scope: 'system' })]` بده تا system prompt مربوط به Reflector کش بشه |
+| `continuationHints` | `boolean \| { currentTask?: boolean; suggestedResponse?: boolean }` | `true` | اینکه Reflector کدوم بخش‌های continuation-hint رو منتشر می‌کنه. `false` بده تا هر دو خاموش بشن، یا آبجکت بده تا جدا جدا خاموششون کنی. یه hint ذخیره‌شدهٔ قبلی وقتی هر دو — observation و reflection — بخشش رو خاموش کنن، دیگه به کانتکست تزریق نمی‌شه |
+| `extract` | `Extractor[]` | — | مقادیر سفارشی برای استخراج بعد از reflection. extractorهای بدون schema به‌صورت inline توی خروجی Reflector درخواست می‌شن. extractorهای schema‌دار به‌صورت یه کال follow-up با structured output اجرا می‌شن و توی متادیتای OM ترد ذخیره می‌شن |
+| `observationTokens` | `number` | `40000` | تعداد توکن مشاهده‌هایی که reflection رو تریگر می‌کنه. وقتی توکن مشاهده‌ها از این آستانه رد بشه، ایجنت Reflector صدا زده می‌شه تا اون‌ها رو خلاصه کنه |
+| `modelSettings` | `ObservationalMemoryModelSettings` | `{ temperature: 0 (temperature-capable models), maxOutputTokens: 100_000 (default model selection only) }` | تنظیمات مدل برای ایجنت Reflector. پیش‌فرض `temperature: 0` فقط وقتی اعمال می‌شه که مدل resolve‌شده معلوم باشه temperature رو پشتیبانی می‌کنه. پیش‌فرض `maxOutputTokens: 100_000` فقط با انتخاب پیش‌فرض مدل اعمال می‌شه (مدلی ست نشده، `"default"`، یا سلکتور `ModelByInputTokens`). مدل‌های سفارشی هیچ پیش‌فرض `maxOutputTokens` نمی‌گیرن. زیروند‌ها: `temperature` با پیش‌فرض `0` (فقط مدل‌هایی که temperature رو پشتیبانی می‌کنن) و `maxOutputTokens` با پیش‌فرض `100000` (فقط با انتخاب پیش‌فرض مدل) |
+| `providerOptions` | `ProviderOptions` | `{ google: { thinkingConfig: { thinkingLevel: 'low' } } }` | آپشن‌های مخصوص پرووایدر که به ایجنت Reflector پاس داده می‌شن، مثل کانفیگ thinking گوگل. پیش‌فرض وقتی Reflector روی مدل Gemini 2.x اجرا می‌شه به‌جاش `thinkingBudget: 1024` می‌فرسته |
+| `bufferActivation` | `number` | `0.5` | وقتی reflection پس‌زمینه شروع بشه، به‌صورت نسبتی (۰-۱) از `observationTokens`: مقدار `0.5` یعنی وقتی مشاهده‌ها به ۵۰٪ آستانه رسیدن reflection پس‌زمینه شروع می‌شه (با پیش‌فرض ۴۰k می‌شه ۲۰k توکن). وقتی آستانهٔ کامل رسید، reflection بافرشده مشاهده‌هایی که پوشش می‌ده رو جایگزین می‌کنه و هر مشاهدهٔ جدیدی که بعد از اون بازه اضافه شده رو حفظ می‌کنه |
+| `activateAfterIdle` | `number \| string \| false \| "auto" \| Record<string, number \| string \| false \| "auto">` | — | مدت زمانی که قبل از اجبار به فعال‌سازی reflectionهای بافرشده بعد از بی‌کاری لازمه. میلی‌ثانیه، رشتهٔ مدت، `"auto"` برای TTL کش پرامپت آگاه از پرووایدر، `false`، یا آبجکت TTLهای به‌ازای هر پرووایدر قبول می‌کنه. Reflectionها `activateAfterIdle` سطح بالا رو به ارث نمی‌برن؛ صراحتاً این رو ست کن تا reflectionها فعال‌سازی idle بگیرن. در حال حاضر فقط وقتی از کلاس مستقل `ObservationalMemory` استفاده می‌کنی اعمال می‌شه؛ این تنظیم از طریق `new Memory(...)` هیچ اثری نداره |
+| `activateOnProviderChange` | `boolean` | `false` | reflectionهای بافرشده رو وقتی پرووایدر یا مدل actor عوض می‌شه اجباراً فعال می‌کنه. Reflectionها `activateOnProviderChange` سطح بالا رو به ارث نمی‌برن؛ صراحتاً این رو ست کن تا reflectionها فعال‌سازی تغییر پرووایدر بگیرن. در حال حاضر فقط با کلاس مستقل `ObservationalMemory` اعمال می‌شه؛ از طریق `new Memory(...)` هیچ اثری نداره |
+| `blockAfter` | `number` | `1.2 (when bufferActivation is set)` | شبکهٔ ایمنی که وقتی reflection پس‌زمینه نمی‌تونه برسونه، یه reflection هم‌گام (بلاک‌کننده) رو اجبار می‌کنه. مقادیر از `1` تا (بدون احتساب) `100` ضریب‌هایی از `observationTokens`ـن: `1.2` یعنی reflection بلاک‌کننده توی ۱۲۰٪ آستانه (با پیش‌فرض ۴۰k می‌شه ۴۸k توکن). مقادیر `100` یا بیشتر تعداد مطلق توکن‌ان و باید از `observationTokens` بزرگ‌تر باشن. بین `observationTokens` و `blockAfter` فقط بافرینگ async و فعال‌سازی اجرا می‌شن. فقط وقتی مرتبطه که `bufferActivation` ست شده باشه. وقتی reflection async فعالیه پیش‌فرض `1.2`ـه |
+
+## Extractor API
+
+`Extractor` مقداری رو تعریف می‌کنه که OM باید حین مشاهده یا reflection استخراج کنه. مقادیر داخلی OM مثل `current-task`، `suggested-response` و `thread-title` از همون پایپ‌لاین extractor مقادیر سفارشی استفاده می‌کنن.
+
+```typescript title="src/mastra/agents/agent.ts"
+import { Memory, Extractor } from '@mastra/memory'
+import { z } from 'zod'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      observation: {
+        extract: [
+          new Extractor({
+            name: 'User profile',
+            instructions: 'Extract stable user profile facts that should be remembered.',
+            schema: z.object({
+              name: z.string().optional(),
+              timezone: z.string().optional(),
+            }),
+          }),
+        ],
+      },
+    },
+  },
+})
+```
+
+| نام | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `name` | `string` | — | اسم انسانی‌خوانای extractor. OM این مقدار رو به slug extractor تبدیل می‌کنه. اسم‌ها بعد از ساخت slug باید یکتا باشن |
+| `slug` | — | — | پراپرتی فقط‌خواندنی که از `name` مشتق می‌شه، نه آپشن سازنده. شناسهٔ پایدار ساخته‌شده برای مقادیر persist‌شده و تگ‌های XML. slugها از حروف کوچک، عدد و خط تیرن استفاده می‌کنن. slugهای داخلی و تگ‌های XML رزرو‌شده رو extractorهای سفارشی نمی‌تونن استفاده کنن |
+| `instructions` | `string \| (context) => string` | — | دستورات اینکه چی استخراج بشه و کی مقدار آپدیت بشه. برای مشتق‌کردن دستورات از کانتکست runtime می‌تونی از تابع استفاده کنی |
+| `schema` | `ZodType<T> \| (context) => ZodType<T> \| undefined` | — | schema اختیاری Zod برای استخراج structured. وقتی داده شده باشه، OM بعد از عملیات اصلی OM یه کال follow-up با structured output اجرا می‌کنه. وقتی نباشه، extractor یه extractor رشته‌ای inlineـه که توی پاسخ Observer یا Reflector منتشر می‌شه. برای مشتق‌کردن schema از کانتکست runtime می‌تونی از تابع استفاده کنی |
+| `includePreviousExtraction` | `boolean` | `true` | کنترل می‌کنه استخراج قبلی توی اجرا‌های بعدی OM به extractor نشون داده بشه یا نه. `false` ست کن برای مقادیری که فقط باید از اجرای جاری OM بیان |
+| `metadataKeyPath` | `string \| false` | `'extracted.<slug>'` | مسیر نقطه‌جداشدهٔ متادیتای OM که برای persist مقدار استخراج‌شده استفاده می‌شه. `false` ست کن تا persist متادیتای OM کاملاً skip بشه |
+| `onExtracted` | `(context) => T \| void \| Promise<T \| void>` | — | هوک اختیاری که بعد از برگردوندن یه مقدار توسط extractor سفارشی و قبل از persist متادیتا صدا زده می‌شه. برگردوندن یه مقدار، مقدار استخراج‌شده رو جایگزین می‌کنه. پرتاب خطا یه fail استخراج ثبت می‌کنه |
+
+### رفتار استخراج
+
+- مقادیر استخراج‌شده توی متادیتای OM ترد، زیر `om.extracted` ذخیره می‌شن.
+- مقادیر extractor داخلی هم به فیلد‌های متادیتای سازگاری `currentTask`، `suggestedResponse` و `threadTitle` آینه می‌شن.
+- `thread-title` عنوان ترد رو فقط وقتی آپدیت می‌کنه که `observation.threadTitle` فعال باشه.
+- `observation.extract` حین مشاهده اجرا می‌شه. `reflection.extract` حین reflection اجرا می‌شه.
+- extractorهای schema‌دار یه ریکوئست follow-up با structured output اضافه می‌کنن.
+- extractorهای بدون schema، extractorهای رشته‌ای inline‌ان که مستقیماً توی خروجی Observer یا Reflector منتشر می‌شن.
+- توابع extractor پویا کانتکست runtime رو می‌گیرن، شامل `source`، `threadId`، `resourceId`، `mainAgent`، `memory` و `requestContext` وقتی در دسترس باشن.
+- `WorkingMemoryExtractor` از پایپ‌لاین عادی extractor استفاده می‌کنه تا حافظهٔ کاری رو از طریق نمونهٔ فعال `Memory` آپدیت کنه. وقتی حافظهٔ کاری schema JSON داره از استخراج structured استفاده می‌کنه و persist متادیتای OM رو skip می‌کنه، پس payload حافظهٔ کاری زیر متادیتای extracted مربوط به OM دوبار نمی‌شه.
+- وقتی `workingMemory.schema` ست شده باشه، `WorkingMemoryExtractor` هر آپدیت رو قبل از ذخیره در برابر اون schema اعتبارسنجی می‌کنه. اگه آپدیتی مچ نشه، skip می‌شه و به‌عنوان fail استخراج گزارش می‌شه، در حالی که حافظهٔ کاری قبلی سر جاش می‌مونه. چون schema به‌عنوان قید structured output برای مدل فرستاده نمی‌شه، یه آپدیت ناجور حافظهٔ کاری نمی‌تونه extractorهای دیگه رو fail کنه. `null` توی یه فیلد اختیاری یعنی «ارائه نشده».
+- `observationalMemory.observation.manageWorkingMemory`، مقدار `WorkingMemoryExtractor` رو اضافه می‌کنه و `workingMemory.agentManaged` رو پیش‌فرض `false` می‌کنه. وقتی حافظهٔ کاری فعال باشه، `workingMemory.useStateSignals` رو پیش‌فرض `true` می‌کنه.
+- failهای استخراج توی دیتای مارکر OM گزارش می‌شن و مقادیر استخراج‌شدهٔ موفق دیگه دور ریخته نمی‌شن.
+
+## مثال‌ها
+
+### آستانه‌ها، دستورات و بافرینگ
+
+یه کانفیگ که آپشن‌های اصلی تنظیم رو با هم ست می‌کنه. همهٔ فیلد‌ها اختیاری‌ان.
+
+```typescript title="src/mastra/agents/agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+
+export const agent = new Agent({
+  id: 'health-assistant',
+  name: 'health-assistant',
+  instructions: 'You are a health and wellness assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    options: {
+      observationalMemory: {
+        model: 'auto',
+        observation: {
+          messageTokens: 20_000,
+          bufferTokens: 5_000,
+          bufferActivation: 0.7,
+          blockAfter: 1.5,
+          instruction:
+            'Prioritize health goals, dietary restrictions and exercise preferences. Skip general chit-chat.',
+        },
+        reflection: {
+          observationTokens: 60_000,
+          instruction:
+            'Group related health information together. Keep specific metrics and dates.',
+        },
+      },
+    },
+  }),
+})
+```
+
+### مدل‌های متفاوت برای هر ایجنت
+
+`observation.model` و `reflection.model` رو ست کن و `model` سطح بالا رو کنار بذار. ست‌کردن `model` سطح بالا هم‌زمان با هر کدوم‌شون خطا می‌ده.
+
+```typescript title="src/mastra/agents/agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+
+export const agent = new Agent({
+  id: 'my-agent',
+  name: 'my-agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    options: {
+      observationalMemory: {
+        // highlight-start
+        observation: {
+          model: 'auto',
+        },
+        reflection: {
+          model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+        },
+        // highlight-end
+      },
+    },
+  }),
+})
+```
+
+### بودجهٔ توکن اشتراکی
+
+وقتی `shareTokenBudget` فعال باشه، بودجهٔ کل `observation.messageTokens + reflection.observationTokens`ـه که توی این مثال می‌شه ۱۰۰k. مشاهده‌هایی که فقط ۳۰k توکن استفاده کنن تا ۷۰k برای پیام‌ها جا می‌ذارن، در حالی که پیام‌های کوتاه قبل از شروع reflection به مشاهده‌ها فضای بیشتری می‌دن. بودجه‌های اشتراکی نیاز دارن بافرینگ async خاموش باشه.
+
+```typescript title="src/mastra/agents/agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+
+export const agent = new Agent({
+  id: 'my-agent',
+  name: 'my-agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  memory: new Memory({
+    options: {
+      observationalMemory: {
+        shareTokenBudget: true,
+        observation: {
+          messageTokens: 20_000,
+          bufferTokens: false,
+        },
+        reflection: {
+          observationTokens: 80_000,
+        },
+      },
+    },
+  }),
+})
+```
+
+### بافرینگ async
+
+بافرینگ async با این تنظیمات به‌صورت پیش‌فرض روشنه:
+
+- `observation.bufferTokens: 0.2` یعنی هر ۲۰٪ از `messageTokens` بافر می‌کنه.
+- `observation.bufferActivation: 0.8` یعنی بعد از فعال‌سازی ۲۰٪ آستانه رو نگه می‌داره.
+- `reflection.bufferActivation: 0.5` یعنی reflection پس‌زمینه توی نصف آستانهٔ reflection شروع می‌شه.
+
+کال‌های Observer که بافر می‌شن continuation hint نمی‌سازن و فعال‌سازی هم hintهای ذخیره‌شده رو پاک می‌کنه. [وقتی بافرینگ عقب می‌مونه](#when-buffering-falls-behind) رو ببین تا بدونی بین آستانه و `blockAfter` چی می‌شه.
+
+`observation.bufferTokens: false` ست کن تا بافرینگ برای هر دو — observation و reflection — خاموش بشه. هر کدوم اون‌وقت توی آستانه‌شون به‌صورت هم‌گام اجرا می‌شن.
+
+```typescript oxfmt:false
+observationalMemory: {
+  observation: {
+    bufferTokens: false,
+  },
+}
+```
+
+بافرینگ async توی `scope: 'resource'` منسوخ‌شده خاموشه.
+
+## فعال‌سازی زودهنگام
+
+به‌صورت پیش‌فرض، مشاهده‌های بافرشده وقتی تاریخچهٔ پیام به `observation.messageTokens` می‌رسه فعال می‌شن. OM می‌تونه اون‌ها رو زودتر فعال کنه، که وقتی مفیده که کش پرامپت در شرف انقضائه یا وقتی ایجنت پرووایدر مدل رو عوض می‌کنه. توی هر دو حالت ریکوئست بعدی به هر حال نمی‌تونه از پرامپت کش‌شده دوباره استفاده کنه، پس فرستادن کانتکست کوچک‌تر و فشرده‌شده هزینهٔ اضافه‌ای نداره.
+
+- `activateAfterIdle`: وقتی ترد به این مدت idle مونده باشه فعال می‌کنه. میلی‌ثانیه (`300_000`)، رشتهٔ مدت (`'5m'`، `'1hr'`)، `'auto'` برای TTL کش پرامپت آگاه از پرووایدر، یا آبجکت به‌ازای هر پرووایدر قبول می‌کنه ( [TTLهای idle به‌ازای هر پرووایدر](#per-provider-idle-ttls) رو ببین).
+- `activateOnProviderChange`: وقتی step بعدی از `provider/model` متفاوتی نسبت به مدلی که آخرین قدم دستیار رو ساخته استفاده کنه فعال می‌کنه. پیش‌فرض `false`ـه.
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      activateAfterIdle: 'auto',
+      activateOnProviderChange: true,
+    },
+  },
+})
+```
+
+تنظیمات سطح بالا فقط روی مشاهده‌ها اعمال می‌شن. Reflectionها خودشون جدا opt-in می‌کنن، از طریق تنظیمات تو در توی `reflection`:
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      activateAfterIdle: '5m',
+      observation: {
+        activateAfterIdle: false,
+      },
+      reflection: {
+        activateAfterIdle: '10m',
+        activateOnProviderChange: true,
+      },
+    },
+  },
+})
+```
+
+اینجا مشاهده‌ها تنظیم idle سطح بالا رو نادیده می‌گیرن، در حالی که reflectionها برای فعال‌سازی idle و تغییر پرووایدر opt-in می‌کنن.
+
+### TTLهای idle خودکار
+
+با `activateAfterIdle: 'auto'`، Mastra TTL idle رو از پرووایدر مدل فعال برمی‌گزینه:
+
+| پرووایدر | TTL خودکار |
+| --- | --- |
+| Anthropic، OpenRouter، پرووایدر‌های ناشناخته، xAI | ۵ دقیقه |
+| DeepSeek | ۱ ساعت |
+| Google Gemini | ۲۴ ساعت |
+| Groq | ۲ ساعت |
+| OpenAI با `providerOptions.openai.promptCacheRetention: "24h"` | ۱ ساعت |
+| OpenAI با `providerOptions.openai.promptCacheRetention: "in_memory"` | ۵ دقیقه |
+| OpenAI `gpt-4*`، `gpt-5`، `gpt-5-*` و `gpt-5.1` تا `gpt-5.4` (شامل واریانت‌های پسونددار با `-`) | ۵ دقیقه |
+| مدل‌های دیگهٔ OpenAI | ۱ ساعت |
+
+برای TTL ثابت به‌جاش از `'5m'` یا `300_000` استفاده کن.
+
+### TTLهای idle به‌ازای هر پرووایدر
+
+`'auto'` نمی‌تونه TTL کشی که روی پیام‌های جدا ست کردی رو ببینه، مثل `cacheControl: { type: 'ephemeral', ttl: '1h' }` مربوط به Anthropic. با پیش‌فرض ۵ دقیقه‌ای پرووایدر ادامه می‌ده، پس مشاهده‌های بافرشده در حالی فعال می‌شن که کش ۱ ساعته هنوز گرمه. آبجکت بده تا TTL رو به‌ازای هر پرووایدر ست کنی:
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      activateAfterIdle: { default: 'auto', anthropic: '1h' },
+    },
+  },
+})
+```
+
+ورودی `anthropic` رو روی همون TTL مربوط به `cacheControl.ttl` ست کن. Mastra تنظیم کش به‌ازای هر پیام رو نمی‌خونه، پس این دو رو دستی هم‌گام نگه دار.
+
+آبجکت چطوری resolve می‌شه:
+
+- کلید‌ها اسم پرووایدرن. Mastra اون‌ها رو بدون حساسیت به بزرگی/کوچکی با بخش پرووایدر مدل قبل از اولین `.` مقایسه می‌کنه، پس `anthropic` هم با `anthropic` مچ می‌شه هم با `anthropic.messages`. Claude که از طریق پرووایدر دیگه‌ای سرو می‌شه از کلید همون پرووایدر استفاده می‌کنه، مثلاً `amazon-bedrock`. کلید‌ها نباید `.` یا `/` داشته باشن.
+- هر مقدار همون فرم‌های یه TTL تکی رو قبول می‌کنه: میلی‌ثانیه، رشتهٔ مدت، `'auto'`، یا `false` تا فعال‌سازی idle برای اون پرووایدر خاموش بشه.
+- `default` روی هر پرووایدری که کلید خودش رو نداره اعمال می‌شه. بدون `default`، اون پرووایدر‌ها idle-activate نمی‌شن.
+- `observation.activateAfterIdle` و `reflection.activateAfterIdle` همون آبجکت رو قبول می‌کنن. آبجکت `observation.activateAfterIdle` مقدار سطح بالا رو جایگزین می‌کنه و باهاش merge نمی‌شه.
+
+## بافر روی idle
+
+`observation.bufferOnIdle: true` ست کن تا وقتی ترن ایجنت تموم می‌شه و ایجنت idle می‌شه، بافرینگ مشاهدهٔ پس‌زمینه اجرا بشه. اون‌وقت ترن‌های کوتاه بدون صبر برای ترن بعدی یا آستانهٔ `messageTokens` observe می‌شن.
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      observation: {
+        bufferOnIdle: true,
+      },
+    },
+  },
+})
+```
+
+`bufferOnIdle` به‌صورت پیش‌فرض خاموشه. از `bufferTokens` جداست: `bufferTokens` بافرینگ حین stepها رو کنترل می‌کنه، `bufferOnIdle` بافرینگ انتهای یه ترن idle رو کنترل می‌کنه.
+
+## وقتی بافرینگ عقب می‌مونه
+
+وقتی پیام‌ها سریع‌تر از توان Observer برای بافرکردنشون می‌رسن، تاریخچه می‌تونه قبل از آماده‌شدن یه چانک بافرشده از `messageTokens` رد بشه. بین `messageTokens` و `observation.blockAfter` (پیش‌فرض `1.2`، یعنی با آستانهٔ پیش‌فرض ۳۶٬۰۰۰ توکن)، Mastra توی پس‌زمینه بافر می‌کنه و چانک رو توی step بعدی فعال می‌کنه، پس ایجنت صبر نمی‌کنه.
+
+اگه توکن‌های pending بعد از فعال‌سازی بافرشده هنوز به `blockAfter` برسن، مثلاً وقتی یه tool result بزرگ یه دم پوشش‌نداده‌شده بذاره، یه مشاهدهٔ هم‌گام اجرا می‌شه. توی `blockAfter`، فعال‌سازی اول یه مدت محدود برای یه مشاهدهٔ بافرشده که هنوز در حال ساخته صبر می‌کنه. اگه بیشتر طول بکشه، Mastra پیام‌های باقی‌مونده رو به‌صورت هم‌گام observe می‌کنه و مشاهدهٔ دیرهنگام رو اگه پیام‌هاش قبلاً observe شده باشن دور می‌ندازه. فعال‌سازی‌هایی که با TTL idle یا تغییر پرووایدر تریگر شدن صبر نمی‌کنن.
+
+بالاتر از `blockAfter`، فعال‌سازی ممکنه به‌جای استفاده از چانک‌های کمتر، از هدف retention overshoot کنه. فعال‌سازی بافرشده معمولاً یه کانتکست باقی‌موندهٔ حداقلی نگه می‌داره (کوچک‌ترین عدد بین حدود ۱٬۰۰۰ توکن یا کف retention پیکربندی‌شده)، ولی یه چانک تکی که کل پنجرهٔ pending رو پوشش بده باز هم فعال می‌شه و می‌تونه کمتر از اون بذاره.
+
+کال‌های Observer که async بافر شدن continuation hint نمی‌سازن، چون یه hint تأخیردار تا وقتی فعال بشه می‌تونه کهنه شده باشه. وقتی چانک‌های بافرشده فعال می‌شن، هر suggested response و current task ذخیره‌شده پاک می‌شه.
+
+Reflection هم همین‌طوری بافر می‌شه. وقتی مشاهده‌ها به `reflection.bufferActivation` (پیش‌فرض `0.5`) از `reflection.observationTokens` برسن توی پس‌زمینه شروع می‌شه و بالاتر از `reflection.blockAfter` (پیش‌فرض `1.2`) وقتی reflection بافرشده‌ای آماده نباشه به‌صورت هم‌گام اجرا می‌شه.
+
+## retryها و سیاست fail
+
+کال‌های مدل Observer و Reflector روی خطا‌های گذرای پرووایدر retry می‌شن. هر استیج دو تنظیم داره:
+
+- `maxRetries`: retryها بعد از اولین کال مدل. پیش‌فرض `8`. این تنها تنظیم retry استیجه: کال مدل زیربنایی بدون retry سطح پرووایدر اجرا می‌شه.
+- `failurePolicy`: وقتی retryها تموم می‌شن چی می‌شه. `'abort'` (پیش‌فرض) ترن رو fail می‌کنه و `'continue'` می‌ذاره ادامه پیدا کنه.
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      observation: {
+        maxRetries: 8,
+        failurePolicy: 'continue',
+      },
+      reflection: {
+        maxRetries: 8,
+        failurePolicy: 'continue',
+      },
+    },
+  },
+})
+```
+
+قطعی پرووایدر معمولاً هر دو استیج رو از کار می‌ندازه، پس اگه می‌خوای ترن از یه قطعی جون سالم بدر ببره، سیاست رو روی هر دو ست کن.
+
+با `'continue'`، Mastra fail رو از طریق دیگنوستیک‌های OM گزارش می‌کنه، ورودی failشده رو برای چرخهٔ بعدی pending نگه می‌داره و می‌ذاره ترن ادامه پیدا کنه. مرز‌های مشاهده رو جلو نمی‌بره و پیام‌های observe‌نشده رو دور نمی‌ندازه. fail مربوط به Reflector مشاهده‌های persist‌شده رو commit‌شده می‌ذاره و reflection رو توی عبور بعدی از آستانه retry می‌کنه.
+
+این سیاست فقط failهای مدل و پرووایدر مربوط به Observer و Reflector رو توی اجرا‌های هم‌گام پوشش می‌ده: توی `blockAfter`، وقتی بافرینگ async خاموشه، و توی مشاهدهٔ اسکوپ resource. failهای persistence، indexing، transform، locking، invariant و abort صریح کشنده می‌مونن.
+
+failهای بافرینگ پس‌زمینه هرگز ترن رو متوقف نمی‌کنن، فارغ از سیاست. به‌صورت `om_buffering_failed` گزارش می‌شن و ورودی failشده pending می‌مونه. اگه باز هم رشد کنه، به `blockAfter` می‌رسه و اونجا مشاهدهٔ هم‌گام `failurePolicy` رو اعمال می‌کنه.
+
+> **هشدار:** `'continue'` برای یه قطعی طولانی هیچ backupـی نداره. پیام‌های observe‌نشده pending می‌مونن و توی کانتکست ایجنت اصلی رشد می‌کنن تا به حد کانتکست مدل برسن.
+
+## مارکر‌های فاصلهٔ زمانی
+
+مارکر‌های فاصلهٔ زمانی قبل از یه پیام جدید کاربر، وقتی حداقل ۱۰ دقیقه از پیام قبلی ترد گذشته باشه، یه یادآور کوتاه درج می‌کنن. به‌صورت پیش‌فرض خاموش‌ان.
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      temporalMarkers: true,
+    },
+  },
+})
+```
+
+مارکر توی حافظه ذخیره می‌شه و همچنین به‌صورت یه رویداد یادآور گذرا منتشر می‌شه، تا کلاینت‌ها بتونن به‌عنوان hint تایم‌لاین رندرش کنن. Observer هم مارکر‌ها رو می‌بینه، پس مشاهده‌ها می‌تونن بگن یه چیزی کی اتفاق افتاده، مثلاً «User asked about deployment after a 2-day gap».
+
+برای ساختن همون یادآور بیرون از یه ایجنت، `getTemporalGapReminder(previous, message, timeZone?)` رو از `@mastra/memory/processors` صدا بزن. دو تا آبجکت `MastraDBMessage` و یه timezone اختیاری IANA مثل `'America/Sao_Paulo'` می‌گیره. وقتی zone نباشه یا شناخته نشه، زمان‌ها از timezone پروسس استفاده می‌کنن. نتیجه این فیلد‌ها رو داره:
+
+- `contents`: متن یادآوری که نشون داده می‌شه: فاصله، مثل `2 hours later`، و زمان `message`.
+- `attributes` و `metadata`: چیزی که Mastra وقتی یادآور رو به‌عنوان یه سیگنال `system-reminder` می‌فرسته وصل می‌کنه.
+- `timestamp`: زمان اولین بخش timestamp‌دار `message`، یا `createdAt` پیام وقتی هیچ بخشی timestamp نداره، بر حسب میلی‌ثانیه.
+
+وقتی کمتر از ۱۰ دقیقه بین دو پیام گذشته باشه، یا وقتی زمان هر کدوم یه تاریخ معتبر نباشه، `undefined` برمی‌گردونه.
+
+## تخمین‌های توکن
+
+OM تصمیم می‌گیره کی observe کنه از روی تخمین‌های محلی توکن، نه گزارش usage پرووایدر. متن با `tokenx` تخمین زده می‌شه؛ تصویر‌ها از heuristicهای آگاه از پرووایدر استفاده می‌کنن، که روی بخش‌های `file` شبیه تصویر هم اعمال می‌شن. شمارش پرووایدر می‌تونه از تخمین بالاتر باشه، و به همون دلیله که [ریکاوری سرریز کانتکست](/mastra/memory/observational-memory#context-overflow-recovery) وجود داره.
+
+### کش شمارش توکن
+
+OM تخمین‌ها رو توی متادیتای پیام کش می‌کنه تا چک‌های آستانه همون محتوا رو دوباره نشمرن:
+
+- تخمین‌های به‌ازای هر بخش روی `part.providerMetadata.mastra.tokenEstimate` ذخیره می‌شن و همراه پیام save می‌شن. یه ریکوئست بعدی فقط وقتی یکیش رو دوباره استفاده می‌کنه که hash محتواش با بخش مچ بشه، پس شمارشی که دیگه با محتوای بخش مچ نمی‌شه نادیده گرفته می‌شه و بخش دوباره شمرده می‌شه. hash نشون می‌ده یه شمارش جاریه، نه اینکه کی نوشته‌تش: شمارش ارائه‌شده توسط caller که hashش با محتوا مچ بشه استفاده می‌شه. شمارش‌های مربوط به تاریخچه‌ای که هیچ‌کدوم رو نداره یه بار ذخیره می‌شن، و فقط برای ترد جاری.
+- پیام‌هایی با محتوای فقط‌رشته‌ای (بدون بخش) از یه کش سطح پیام استفاده می‌کنن.
+- overhead پیام و مکالمه توی هر پاس دوباره حساب می‌شه. فقط تخمین‌های payload کش می‌شن.
+- بخش‌های `data-*`، `reasoning` و `step-start` skip می‌شن و کش نمی‌شن.
+
+### دادن تخمین خودت برای یه فایل
+
+می‌تونی به یه بخش `image` یا `file` با `providerMetadata.mastra.tokenEstimate` یه تخمین توکن وصل کنی. شمارندهٔ توکن اون رو همین‌طوری استفاده می‌کنه:
+
+```typescript
+const filePart = {
+  type: 'file',
+  data: 'storage://bucket/large-report.pdf',
+  mimeType: 'application/pdf',
+  filename: 'large-report.pdf',
+  providerMetadata: {
+    mastra: {
+      tokenEstimate: {
+        v: 0,
+        source: 'client',
+        key: 'client',
+        tokens: 100_000,
+      },
+    },
+  },
+}
+```
+
+- `v`: نسخهٔ schema کش. روی `0` ست کن. OM برای ورودی‌های caller اون رو نمی‌خونه.
+- `source`: باید `'client'` باشه. این ورودی رو معتبر علامت می‌زنه تا دوباره حساب نشه یا overwrite نشه.
+- `key`: روی `'client'` ست کن. ورودی‌های فریم‌ورک اینجا یه hash محتوا می‌ذارن. `'client'` تخمین تو رو بین writeها پایدار نگه می‌داره.
+- `tokens`: شمارشی که قراره استفاده بشه. باید یه عدد finite و نامنفی باشه.
+
+تخمین فقط روی بخش‌های `image` و `file` لحاظ می‌شه. بخش‌های `text` و `tool-invocation` همیشه شمرده می‌شن.
+
+## محدودکردن چیزی که Observer دوباره می‌خونه
+
+به‌صورت پیش‌فرض Observer با هر بچ پیام جدید، کل لاگ مشاهده رو به‌عنوان کانتکست می‌گیره، به‌علاوهٔ مقادیر قبلی `current-task` و `suggested-response`. وقتی لاگ بزرگ می‌شه، `observation.previousObserverTokens` رو ست کن تا سقف بذاری:
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      observation: {
+        previousObserverTokens: 10_000,
+      },
+    },
+  },
+})
+```
+
+- `false` (پیش‌فرض): کل لاگ فرستاده می‌شه.
+- عددی مثل `2000`: حدود همون مقدار توکن از جدیدترین مشاهده‌ها نگه داشته می‌شه.
+- `0`: هیچ مشاهدهٔ قبلی فرستاده نمی‌شه.
+
+وقتی یه reflection بافرشده pendingـه، خطوطی که پوشش می‌ده قبل از truncate با reflection جایگزین می‌شن.
+
+## بذار Observer حافظهٔ کاری رو مدیریت کنه
+
+`observation.manageWorkingMemory: true` ست کن تا Observer [حافظهٔ کاری](/mastra/memory/working-memory) رو به‌روز نگه داره، به‌جای اینکه تکیه کنی ایجنت اصلی ابزار حافظهٔ کاری رو صدا بزنه.
+
+```typescript title="src/mastra/memory.ts"
+import { Memory } from '@mastra/memory'
+
+const memory = new Memory({
+  options: {
+    workingMemory: {
+      enabled: true,
+    },
+    observationalMemory: {
+      observation: {
+        manageWorkingMemory: true,
+      },
+    },
+  },
+})
+```
+
+این یه `WorkingMemoryExtractor` اضافه می‌کنه و دو تا پیش‌فرض حافظهٔ کاری رو عوض می‌کنه:
+
+- `workingMemory.agentManaged` پیش‌فرض `false` می‌شه، پس ایجنت اصلی دیگه ابزار و دستورات حافظهٔ کاری رو نمی‌گیره. `true` ست کن تا نگهشون داری.
+- `workingMemory.useStateSignals` پیش‌فرض `true` می‌شه، که حافظهٔ کاری رو از system prompt به state signalها منتقل می‌کنه تا آپدیت‌ها prompt cache رو invalidate نکنن.
+
+## هوک‌ها
+
+`observationalMemory.hooks` دو جور هوک می‌گیره:
+
+- **هوک‌های lifecycle** (`onObservationStart`، `onObservationEnd`، `onReflectionStart`، `onReflectionEnd`) برای telemetryـن. `threadId`، `resourceId` و `trigger` رو می‌گیرن؛ هوک‌های end علاوه بر اون، `usage` کال مدل، `providerMetadata` و هر `error`ـی رو هم می‌گیرن. هرگز چیزی که OM ذخیره می‌کنه رو عوض نمی‌کنن.
+- **هوک‌های transform** (`beforeObservation`، `afterObservation`، `beforeReflection`، `afterReflection`) داده‌ای که از یه چرخه رد می‌شه رو عوض می‌کنن. هیچی برنگردون تا ورودی رد بشه، یا یه جایگزین برگردون.
+
+```typescript
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      hooks: {
+        // Drop or redact messages before the Observer sees them.
+        beforeObservation: ({ messages }) => ({
+          messages: messages.filter(m => !isSensitive(m)),
+        }),
+        // Rewrite observations before they are persisted.
+        afterObservation: ({ observations }) => ({
+          observations: redact(observations),
+        }),
+        // Rewrite the text the Reflector condenses.
+        beforeReflection: ({ observations }) => ({
+          observations: stripInternalNotes(observations),
+        }),
+        afterReflection: async ({ observations, resourceId }) => {
+          await syncToExternalStore(resourceId, observations)
+        },
+      },
+    },
+  },
+})
+```
+
+هوک‌های transform توی همهٔ مسیر‌ها همیشه await می‌شن: `observe()` و `reflect()` دستی، مشاهدهٔ هم‌گام حین یه ترن، و بافرینگ async. اگه `beforeObservation` آرایهٔ خالی `messages` برگردونه، کال Observer skip می‌شه و اون پیام‌ها باز هم به‌عنوان observe‌شده علامت می‌خورن. اگه یه هوک transform خطا پرتاب کنه، چرخه قبل از commit متن transform‌شده fail می‌شه. کال‌بک‌های extractor و side effectهای دیگه‌ای که قبلاً اجرا شدن rollback نمی‌شن.
+
+`afterObservation` و `afterReflection` فقط متن مشاهده یا reflection رو جایگزین می‌کنن. به مقادیر structured extractor ذخیره‌شده توی متادیتای ترد دست نمی‌زنن، و استخراج reflection قبل از `afterReflection` اجرا می‌شه. با یه هوک after مثل مرز redaction برای همهٔ چیز‌های چرخه رفتار نکن.
+
+هوک‌ها `threadId` و `resourceId` رو می‌گیرن، پس می‌تونن با `memory.updateWorkingMemory()` حافظهٔ کاری رو هم آپدیت کنن. اون آپدیت‌ها با commit مربوط به OM اتمیک نیستن.
+
+برای اینکه دستورات skill از Observer بیرون بمونن، از [`skillResultRedactor`](#skillresultredactor) استفاده کن.
+
+## مهاجرکردن ترد‌های موجود
+
+نیازی به مهاجرت نیست. OM پیام‌های موجود رو می‌خونه و وقتی یه ترد برای اولین بار از `observation.messageTokens` رد بشه اون‌ها رو observe می‌کنه و backlog رو همون موقع پردازش می‌کنه. زیر اسکوپ resource منسوخ‌شده، همهٔ پیام‌های observe‌نشدهٔ بین ترد‌های یه resource با هم پردازش می‌شن، که برای کاربرهایی با ترد‌های زیاد می‌تونه خیلی طول بکشه.
+
+## بخش‌های دیتای استریمینگ
+
+Observational Memory حین اجرای ایجنت بخش‌های دیتای تایپ‌دار منتشر می‌کنه که کلاینت‌ها می‌تونن برای بازخورد لحظه‌ای UI ازشون استفاده کنن. این‌ها کنار پاسخ ایجنت استریم می‌شن.
+
+### خوندن نتایج extractor
+
+هر دو رویداد تکمیل، خروجی extractor رو توی payload به اسم `data` حمل می‌کنن. فیلد‌های extractor این‌ان:
+
+```typescript
+interface DataOmObservationEndPart {
+  type: 'data-om-observation-end'
+  data: {
+    /** Whether the completed work was an observation or reflection */
+    operationType: 'observation' | 'reflection'
+    /** Values extracted during this OM operation, keyed by extractor slug */
+    extractedValues?: Record<string, unknown>
+    /** Extractor failures from this OM operation. Successful extractor values are still included */
+    extractionFailures?: Array<{ slug: string; error: string }>
+    // ...other fields documented in the tables below
+  }
+}
+```
+
+هر دو فیلد extractor اختیاری‌ان. یه تکمیل می‌تونه مقدار‌ها، failها، هر دو، یا هیچ‌کدوم رو داشته باشه. `data-om-observation-end` تکمیل هم‌گام رو گزارش می‌کنه. `data-om-buffering-end` کار پس‌زمینهٔ تموم‌شده‌ای رو گزارش می‌کنه که محتوای بافرشده‌ش هنوز منتظر فعال‌سازیه، هرچند متادیتای extractor قبلاً persist شده. `DataOmBufferingEndPart` همون فیلد‌های extractor رو داره، و هر دو تایپ از `@mastra/memory/processors` اکسپورت می‌شن. برای یه مثال مصرف‌کننده [مقادیر استخراج‌شده رو از یه استریم بخون](/mastra/memory/observational-memory#read-extracted-values-from-a-stream) رو ببین.
+
+### `data-om-status`
+
+یه بار به‌ازای هر step از حلقهٔ ایجنت، قبل از تولید مدل منتشر می‌شه. یه snapshot از وضعیت جاری حافظه می‌ده، شامل usage توکن برای هر دو پنجرهٔ کانتکست و وضعیت هر محتوای async بافرشده.
+
+```typescript
+interface DataOmStatusPart {
+  type: 'data-om-status'
+  data: {
+    windows: {
+      active: {
+        /** Unobserved message tokens and the threshold that triggers observation */
+        messages: { tokens: number; threshold: number }
+        /** Observation tokens and the threshold that triggers reflection */
+        observations: { tokens: number; threshold: number }
+      }
+      buffered: {
+        observations: {
+          /** Number of buffered chunks staged for activation */
+          chunks: number
+          /** Total message tokens across all buffered chunks */
+          messageTokens: number
+          /** Projected message tokens that would be removed if activation happened now (based on bufferActivation ratio and chunk boundaries) */
+          projectedMessageRemoval: number
+          /** Observation tokens that will be added on activation */
+          observationTokens: number
+          /** idle: no buffering in progress. running: background observer is working. complete: chunks are ready for activation. */
+          status: 'idle' | 'running' | 'complete'
+        }
+        reflection: {
+          /** Observation tokens that were fed into the reflector (pre-compression size) */
+          inputObservationTokens: number
+          /** Observation tokens the reflection will produce on activation (post-compression size) */
+          observationTokens: number
+          /** idle: no reflection buffered. running: background reflector is working. complete: reflection is ready for activation. */
+          status: 'idle' | 'running' | 'complete'
+        }
+      }
+    }
+    recordId: string
+    threadId: string
+    stepNumber: number
+    /** Increments each time the Reflector creates a new generation */
+    generationCount: number
+  }
+}
+```
+
+`buffered.reflection.inputObservationTokens` سایز مشاهده‌هاییـه که به Reflector فرستاده شدن. `buffered.reflection.observationTokens` نتیجهٔ فشرده‌شده‌ست: سایز چیزی که وقتی reflection فعال بشه جای اون مشاهده‌ها رو می‌گیره. یه کلاینت می‌تونه از این دو مقدار برای نشون‌دادن نسبت فشرده‌سازی استفاده کنه.
+
+کلاینت‌ها می‌تونن درصد‌ها و تخمین‌های بعد از فعال‌سازی رو از مقادیر خام مشتق کنن:
+
+```typescript
+// Message window usage %
+const msgPercent = status.windows.active.messages.tokens / status.windows.active.messages.threshold
+
+// Observation window usage %
+const obsPercent =
+  status.windows.active.observations.tokens / status.windows.active.observations.threshold
+
+// Projected message tokens after buffered observations activate
+// Uses projectedMessageRemoval which accounts for bufferActivation ratio and chunk boundaries
+const postActivation =
+  status.windows.active.messages.tokens -
+  status.windows.buffered.observations.projectedMessageRemoval
+
+// Reflection compression ratio (when buffered reflection exists)
+const { inputObservationTokens, observationTokens } = status.windows.buffered.reflection
+if (inputObservationTokens > 0) {
+  const compressionRatio = observationTokens / inputObservationTokens
+}
+```
+
+### `data-om-observation-start`
+
+وقتی ایجنت Observer یا Reflector شروع به پردازش می‌کنه منتشر می‌شه.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | آی‌دی یکتای این چرخه، بین مارکر‌های start/end/failed به اشتراک گذاشته شده |
+| `operationType` | `'observation' \| 'reflection'` | اینکه این عملیات observationـه یا reflection |
+| `startedAt` | `string` | timestamp به فرم ISO وقتی پردازش شروع شده |
+| `tokensToObserve` | `number` | توکن‌های پیام (ورودی) که توی این بچ پردازش می‌شن |
+| `recordId` | `string` | آی‌دی رکورد OM |
+| `threadId` | `string` | آی‌دی این ترد |
+| `threadIds` | `string[]` | همهٔ آی‌دی‌های ترد توی این بچ (برای resource-scoped) |
+| `config` | `ObservationMarkerConfig` | snapshot از `messageTokens`، `observationTokens` و `scope` در زمان مشاهده |
+
+### `data-om-observation-end`
+
+وقتی مشاهده یا reflection با موفقیت تموم می‌شه منتشر می‌شه.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | مچ با مارکر `start` متناظر |
+| `operationType` | `'observation' \| 'reflection'` | تایپ عملیاتی که تموم شده |
+| `completedAt` | `string` | timestamp به فرم ISO وقتی پردازش تموم شده |
+| `durationMs` | `number` | مدت بر حسب میلی‌ثانیه |
+| `tokensObserved` | `number` | توکن‌های پیام (ورودی) که پردازش شدن |
+| `observationTokens` | `number` | توکن‌های مشاهدهٔ نتیجه (خروجی) بعد از فشرده‌سازی توسط Observer |
+| `observations` | `string` | متن مشاهده‌های ساخته‌شده (اختیاری) |
+| `currentTask` | `string` | تسک جاری استخراج‌شده توسط Observer (اختیاری) |
+| `suggestedResponse` | `string` | پاسخ پیشنهادشدهٔ استخراج‌شده توسط Observer (اختیاری) |
+| `extractedValues` | `Record<string, unknown>` | مقادیر استخراج‌شده حین این عملیات OM، بر اساس slug مربوط به extractor (اختیاری) |
+| `extractionFailures` | `Array<{ slug: string; error: string }>` | failهای extractor از این عملیات OM. مقادیر استخراج‌شدهٔ موفق هنوز شاملن (اختیاری) |
+| `recordId` | `string` | آی‌دی رکورد OM |
+| `threadId` | `string` | آی‌دی این ترد |
+
+### `data-om-observation-failed`
+
+وقتی مشاهده یا reflection fail می‌شه منتشر می‌شه. سیستم به پردازش هم‌گام برمی‌گرده.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | مچ با مارکر `start` متناظر |
+| `operationType` | `'observation' \| 'reflection'` | تایپ عملیاتی که fail شده |
+| `failedAt` | `string` | timestamp به فرم ISO وقتی fail اتفاق افتاده |
+| `durationMs` | `number` | مدت تا fail بر حسب میلی‌ثانیه |
+| `tokensAttempted` | `number` | توکن‌های پیام (ورودی) که تلاش شدن |
+| `error` | `string` | پیام خطا |
+| `retrying` | `true` | وقتی ست می‌شه که یه تلاش reflection زیر هدفش فشرده نشده و OM داره با سطح فشرده‌سازی بالاتر retry می‌کنه. یه مارکر `start` جدید بعدش میاد، پس این fail نهایی نیست. توی failهای نهایی غایبه (اختیاری) |
+| `observations` | `string` | هر محتوای جزئی در دسترس برای نمایش (اختیاری) |
+| `recordId` | `string` | آی‌دی رکورد OM |
+| `threadId` | `string` | آی‌دی این ترد |
+
+### `data-om-buffering-start`
+
+وقتی بافرینگ async توی پس‌زمینه شروع می‌شه منتشر می‌شه. بافرینگ مشاهده‌ها یا reflectionها رو قبل از رسیدن به آستانهٔ اصلی از پیش محاسبه می‌کنه.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | آی‌دی یکتای این چرخهٔ بافرینگ |
+| `operationType` | `'observation' \| 'reflection'` | تایپ عملیاتی که داره بافر می‌شه |
+| `startedAt` | `string` | timestamp به فرم ISO وقتی بافرینگ شروع شده |
+| `tokensToBuffer` | `number` | توکن‌های پیام (ورودی) که توی این چرخه بافر می‌شن |
+| `recordId` | `string` | آی‌دی رکورد OM |
+| `threadId` | `string` | آی‌دی این ترد |
+| `threadIds` | `string[]` | همهٔ آی‌دی‌های تردی که دارن بافر می‌شن (برای resource-scoped) |
+| `config` | `ObservationMarkerConfig` | snapshot از کانفیگ در زمان بافرینگ |
+
+### `data-om-buffering-end`
+
+وقتی بافرینگ async تموم می‌شه منتشر می‌شه. محتوا ذخیره شده ولی هنوز توی کانتکست اصلی فعال نشده.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | مچ با مارکر `buffering-start` متناظر |
+| `operationType` | `'observation' \| 'reflection'` | تایپ عملیاتی که بافر شده |
+| `completedAt` | `string` | timestamp به فرم ISO وقتی بافرینگ تموم شده |
+| `durationMs` | `number` | مدت بر حسب میلی‌ثانیه |
+| `tokensBuffered` | `number` | توکن‌های پیام (ورودی) که بافر شدن |
+| `bufferedTokens` | `number` | توکن‌های مشاهده (خروجی) بعد از فشرده‌سازی توسط Observer |
+| `observations` | `string` | محتوای بافرشده (اختیاری) |
+| `extractedValues` | `Record<string, unknown>` | مقادیر استخراج‌شده حین این عملیات OM بافرشده، بر اساس slug مربوط به extractor (اختیاری) |
+| `extractionFailures` | `Array<{ slug: string; error: string }>` | failهای extractor از این عملیات OM بافرشده. مقادیر استخراج‌شدهٔ موفق هنوز شاملن (اختیاری) |
+| `recordId` | `string` | آی‌دی رکورد OM |
+| `threadId` | `string` | آی‌دی این ترد |
+
+### `data-om-buffering-failed`
+
+وقتی بافرینگ async fail می‌شه منتشر می‌شه. سیستم وقتی آستانه برسه به پردازش هم‌گام برمی‌گرده.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | مچ با مارکر `buffering-start` متناظر |
+| `operationType` | `'observation' \| 'reflection'` | تایپ عملیاتی که fail شده |
+| `failedAt` | `string` | timestamp به فرم ISO وقتی fail اتفاق افتاده |
+| `durationMs` | `number` | مدت تا fail بر حسب میلی‌ثانیه |
+| `tokensAttempted` | `number` | توکن‌های پیام (ورودی) که تلاش شدن بافر بشن |
+| `error` | `string` | پیام خطا |
+| `observations` | `string` | هر محتوای جزئی (اختیاری) |
+| `recordId` | `string` | آی‌دی رکورد OM |
+| `threadId` | `string` | آی‌دی این ترد |
+
+### `data-om-activation`
+
+وقتی مشاهده‌ها یا reflectionهای بافرشده فعال می‌شن (به پنجرهٔ کانتکست فعال منتقل می‌شن) منتشر می‌شه. این یه عملیات فورلیه: هیچ کال LLMـی توش نیست.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | آی‌دی یکتای این رویداد فعال‌سازی |
+| `operationType` | `'observation' \| 'reflection'` | تایپ محتوای فعال‌شده |
+| `activatedAt` | `string` | timestamp به فرم ISO وقتی فعال‌سازی اتفاق افتاده |
+| `chunksActivated` | `number` | تعداد چانک‌های بافرشدهٔ فعال‌شده |
+| `tokensActivated` | `number` | توکن‌های پیام (ورودی) از چانک‌های فعال‌شده. برای فعال‌سازی observation، این‌ها از پنجرهٔ پیام حذف می‌شن. برای فعال‌سازی reflection، این توکن‌های مشاهده‌ای‌ان که فشرده شدن |
+| `observationTokens` | `number` | توکن‌های مشاهدهٔ نتیجه بعد از فعال‌سازی |
+| `messagesActivated` | `number` | تعداد پیام‌هایی که از طریق فعال‌سازی observe شدن |
+| `generationCount` | `number` | شمارندهٔ جاری نسل reflection |
+| `observations` | `string` | متن مشاهده‌های فعال‌شده (اختیاری) |
+| `triggeredBy` | `'threshold' \| 'ttl' \| 'provider_change'` | اینکه فعال‌سازی با ردشدن از آستانه، انقضای `activateAfterIdle`، یا تغییر مدل/پرووایدر تریگر شده (اختیاری) |
+| `lastActivityAt` | `number` | timestamp یونیکس-میلی‌ثانیهٔ آخرین بخش پیام دستیار که برای چک‌های TTL استفاده شده (اختیاری) |
+| `ttlExpiredMs` | `number` | اینکه `activateAfterIdle` وقتی فعال‌سازی fired شده چقدر رد شده بود (اختیاری) |
+| `previousModel` | `string` | شناسهٔ مدل قبلی دستیار که فعال‌سازی رو تریگر کرده، مثلاً `openai/gpt-4o` (اختیاری) |
+| `currentModel` | `string` | شناسهٔ مدل actor جاری که فعال‌سازی رو تریگر کرده (اختیاری) |
+| `recordId` | `string` | آی‌دی رکورد OM |
+| `threadId` | `string` | آی‌دی این ترد |
+| `config` | `ObservationMarkerConfig` | snapshot از کانفیگ در زمان فعال‌سازی |
+
+### `data-om-thread-update`
+
+وقتی Observer عنوان ترد رو آپدیت می‌کنه منتشر می‌شه. فقط وقتی `observation.threadTitle` فعال باشه منتشر می‌شه.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `cycleId` | `string` | آی‌دی یکتای این چرخهٔ مشاهده، به اشتراک گذاشته‌شده با مارکر‌های مشاهده |
+| `threadId` | `string` | آی‌دی تردی که آپدیت شده |
+| `oldTitle` | `string` | عنوان قبلی ترد. اگه ترد عنوانی نداشه undefinedـه (اختیاری) |
+| `newTitle` | `string` | عنوان جدید ترد |
+| `timestamp` | `string` | وقتی این آپدیت اتفاق افتاده |
+
+## استفادهٔ مستقل
+
+بیشتر اپ‌ها باید از کلاس `Memory` استفاده کنن. وقتی داری benchmark می‌گیری، آزمایش می‌کنی، یا وقتی OM باید با ترتیب خاصی کنار پردازشگر‌های دیگه‌ای مثل [guardrails](/mastra/agents/guardrails) اجرا بشه، از انجین `ObservationalMemory` مستقیماً استفاده کن.
+
+انجین رو توی `ObservationalMemoryProcessor` بپیچ، که برای لود و persist پیام‌ها به یه نمونهٔ `Memory` نیاز داره. `stores.memory` روی adapterهای استوریج تایپش اختیاریه، پس assert یا چک کن:
+
+```typescript title="src/mastra/agents/agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { LibSQLStore } from '@mastra/libsql'
+import { Memory } from '@mastra/memory'
+import { ObservationalMemory, ObservationalMemoryProcessor } from '@mastra/memory/processors'
+
+const storage = new LibSQLStore({
+  id: 'my-storage',
+  url: 'file:./memory.db',
+})
+
+const memory = new Memory({ storage })
+
+const om = new ObservationalMemory({
+  storage: storage.stores.memory!,
+  memory,
+  model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+  observation: {
+    messageTokens: 20_000,
+  },
+  reflection: {
+    observationTokens: 60_000,
+  },
+})
+
+const omProcessor = new ObservationalMemoryProcessor(om, memory)
+
+export const agent = new Agent({
+  id: 'my-agent',
+  name: 'My Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  inputProcessors: [omProcessor],
+  outputProcessors: [omProcessor],
+})
+```
+
+انجین همون آپشن‌های کانفیگ `observationalMemory` رو می‌گیره، به‌علاوهٔ `storage`، `onDebugEvent` و `obscureThreadIds`. [کانفیگ مستقل](#standalone-config) رو ببین.
+
+`om.observe()` فقط وقتی observe می‌کنه که توکن‌های pending به آستانه برسن. `force: true` بده تا پیام‌های pending رو همین الان observe کنی. bypass فقط روی همون کال اعمال می‌شه.
+
+```typescript
+const result = await om.observe({ threadId, resourceId, force: true })
+// result.observed is true when pending messages were observed
+```
+
+ایجنت‌ها برای ریکاوری از خطا‌های پنجرهٔ کانتکست نیازی به این ندارن. [ریکاوری سرریز کانتکست](/mastra/memory/observational-memory#context-overflow-recovery) این کار رو هندل می‌کنه.
+
+### کانفیگ مستقل
+
+کلاس مستقل `ObservationalMemory` همهٔ همون آپشن‌های آبجکت کانفیگ `observationalMemory` بالا رو قبول می‌کنه، به‌علاوهٔ این‌ها:
+
+| نام | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `storage` | `MemoryStorage` | — | adapter استوریج برای persist مشاهده‌ها. باید یه نمونهٔ MemoryStorage باشه (از `MastraStorage.stores.memory`) |
+| `onDebugEvent` | `(event: ObservationDebugEvent) => void` | — | کال‌بک debug برای رویداد‌های مشاهده. هر وقت رویداد مرتبط با مشاهده اتفاق بیفته صدا زده می‌شه. برای دیباگ و فهم جریان مشاهده مفیده |
+| `obscureThreadIds` | `boolean` | `false` | وقتی فعاله، آی‌دی ترد‌ها قبل از شامل‌شدن توی کانتکست مشاهده hash می‌شن. این جلوی تشخیص الگو توی شناسه‌های ترد توسط LLM رو می‌گیره. وقتی از طریق کلاس `Memory` با اسکوپ resource استفاده می‌کنی به‌طور خودکار فعال می‌شه |
+
+## Observational Memory میزبانی‌شده
+
+یه پیاده‌سازی حافظه که خودش Observational Memory رو اجرا می‌کنه، به‌جای اینکه از طریق پردازشگر `observational-memory` باشه (مثلاً یه بک‌اند میزبانی‌شده)، می‌تونه از `MastraMemory` ارث‌بری کنه و این متد‌ها رو override کنه. اون‌وقت مسیر‌های حافظه تنظیمات و رکورد‌های اون رو گزارش می‌دن. کلاس پایه از هر متد `undefined` برمی‌گردونه، یعنی حافظه اون‌ها رو ارائه نمی‌ده.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `getObservationalMemoryConfig` | `(args: { requestContext?: RequestContext }) => Promise<ObservationalMemorySettings \| undefined>` | تنظیمات Observational Memory رو برمی‌گردونه: `enabled`، `scope` (`thread` یا `resource`)، و به‌صورت اختیاری آستانه‌های `messageTokens` و `observationTokens` |
+| `getObservationalMemoryRecords` | `(args: GetObservationalMemoryRecordsInput) => Promise<ObservationalMemoryRecords \| undefined>` | رکورد جاری (`null` قبل از اولین مشاهده) و نسل‌های گذشته توی `history` رو برمی‌گردونه، جدیدترین اول. ورودی `threadId`، `resourceId`، `historyLimit`، `from`، `to`، `offset` و `requestContext` رو قبول می‌کنه. callerها قبل از صدازدنش دسترسی ترد رو چک می‌کنن |
+
+## ابزار recall
+
+وقتی `retrieval` truthyـه، Mastra یه ابزار `recall` ثبت می‌کنه که پیام‌های خام پشت بازه‌های گروه مشاهده رو صفحه‌به‌صفحه مرور می‌کنه. با اسکوپ پیش‌فرض resource، ابزار می‌تونه ترد‌ها رو لیست کنه (`mode: "threads"`) و یه ترد دیگه رو از طریق `threadId` مرور کنه. سرچ بین‌تردی رو هم پشتیبانی می‌کنه. `retrieval: { vector: true }` ست کن تا سرچ معنایی (`mode: "search"`) فعال بشه، یا از `scope: 'thread'` استفاده کن تا ابزار رو به ترد جاری محدود کنی. ابزار به‌طور خودکار به ایجنت اضافه می‌شه.
+
+هاست‌هایی که خودشون ابزار ثبت می‌کنن می‌تونن همون ابزار رو با `recallTool` از `@mastra/memory` بسازن. وقتی اجراش می‌کنی، نمونهٔ `Memory` رو به‌عنوان `memory` و ترد رو به‌عنوان `agent.threadId` و `agent.resourceId`، توی کانتکست اجرا پاس بده. آپشن‌هاش با پیش‌فرض‌های یه ایجنت فرق می‌کنن. `retrievalScope` پیش‌فرض `'thread'`ـه: ابزار فقط ترد جاری رو می‌خونه. `searchEnabled` پیش‌فرض `true`ـه. وقتی حافظه وکتوراستور نداره `searchEnabled: false` ست کن، و `retrievalScope: 'resource'` ست کن تا ترد‌های دیگهٔ resource رو مرور کنی.
+
+وقتی retrieval فعاله، OM همچنین دستوراتی تزریق می‌کنه که به ایجنت می‌گن چطوری از recall استفاده کنه: کی جزئیات رو verify کنه، چطوری سرچ و صفحه‌بندی کنه، و کی پیام‌های خام رو بخونه. از اولین ترن شاملن، شامل اجرا‌های فقط‌خواندنی، و فقط حالت‌هایی که پیکربندی شدن رو توصیف می‌کنن. گروه‌های reflect‌شده با `_kind: reflection_` علامت می‌خورن تا ایجنت اون‌ها رو خلاصه‌های lossy بدونه. با `retrieval: { instructions: '...' }` می‌تونی راهنمای خودت رو بعد از دستورات داخلی اضافه کنی.
+
+### صفحه‌های مشاهده
+
+با سرچ وکتوری پیکربندی‌شده، `mode: "observations"` گروه‌های مشاهدهٔ اصلی اطراف یه هیت سرچ رو می‌خونه، شامل گروه‌هایی که reflection حذفشون کرده و گروه‌های بافرشده‌ای که هنوز فعال نشدن. `groupId` هیت رو دقیقاً همون‌طوری که نشون داده شده کپی کن و توی اسکوپ resource، `threadId`ـش رو هم:
+
+```json
+{
+  "mode": "observations",
+  "threadId": "source-thread-id",
+  "groupId": "group-id-from-search",
+  "direction": "after",
+  "limit": 5
+}
+```
+
+با `direction: "before"` به عقب صفحه بزن، یا `direction` رو حذف کن تا خود گروه لنگر هم شامل بشه. صفحه‌ها `{ results, count, hasMore }` رو با کال‌های ادامه برمی‌گردونن و می‌گن کی پیام‌های جدیدتر هنوز observe نشدن.
+
+### نتایج سرچ
+
+نتایج سرچ بر اساس تاریخ لیست می‌شن و یه سهمیهٔ متنی ۲٬۰۰۰ توکنی رو به اشتراک می‌ذارن، پس گروه‌های طولانی کوتاه می‌شن، از خطی شروع می‌کنن که بهترین مچ رو با کوئری داره. نتیجه‌هایی که قبلاً توی کانتکست ایجنتن به‌صورت رفرنس‌های کوتاه میان، و هیت‌های با رتبهٔ پایین‌تر فضای آزادشده رو پر می‌کنن. `limit` excerptها رو می‌شمره، نه رفرنس‌ها رو، پس `count` می‌تونه از `limit` بیشتر بشه.
+
+### نیازمندی‌های استوریج
+
+آی‌دی گروه‌ها توی نتایج سرچ شامل رکوردی می‌شن که نگهشون می‌داره (`groupId@recordId`)، پس صفحه‌بندی یه رکورد تکی رو می‌خونه. گروه‌هایی که قبل از این تغییر ایندکس شدن هنوز کار می‌کنن، ولی با اسکن تاریخچهٔ مشاهدهٔ ترد صفحه بزن. صفحه‌بندی به یه adapter استوریج نیاز داره که فیلتر‌های تاریخچهٔ مشاهده رو پشتیبانی کنه، پس هم‌زمان با `@mastra/memory` آپگریدش کن. کاربر‌های Convex باید توابع سرور Mastra خودشون رو دوباره deploy کنن.
+
+### پارامتر‌ها
+
+| نام | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `mode` | `'messages' \| 'threads' \| 'search' \| 'observations'` | `'messages'` | چی بازیابی بشه. `"messages"` (پیش‌فرض) تاریخچهٔ پیام رو صفحه‌به‌صفحه مرور می‌کنه. `"threads"` ترد‌های کاربر جاری رو لیست می‌کنه. `"search"` گروه‌های مشاهده رو بر اساس شباهت معنایی سرچ می‌کنه و مشاهده‌های مچ رو با بازه‌های پیام‌هایی که ازشون میان برمی‌گردونه (وکتوراستور لازم داره، به‌علاوهٔ embedder مگه اینکه استور خودش embedding بسازه). `"observations"` گروه‌های مشاهدهٔ اصلی اطراف یه هیت سرچ رو صفحه می‌زنه |
+| `groupId` | `string` | — | برای حالت observations لازمه. آی‌دی گروه مشاهده رو دقیقاً از یه نتیجهٔ سرچ یا کال ادامه کپی کن. آی‌دی‌هایی که به‌صورت `groupId@recordId` نشون داده می‌شن می‌ذارن صفحه‌بندی رکورد رو مستقیم بخونه؛ یه آی‌دی گروه ساده هم کار می‌کنه |
+| `direction` | `'before' \| 'after'` | — | برای حالت observations: گروه‌ها رو اکیداً قبل یا بعد از گروه لنگر برگردون. حذف کن تا لنگر و گروه‌های بعدی شامل بشن |
+| `query` | `string` | — | کوئری سرچ برای `mode: "search"`. گروه‌های مشاهده‌ای که از نظر معنایی به این متن شباهتن رو توی تردهایی که ابزار می‌تونه بهشون برسه پیدا می‌کنه: همهٔ ترد‌های resource، یا فقط ترد جاری با `retrieval: { scope: 'thread' }` |
+| `cursor` | `string` | — | آی‌دی یه پیام برای لنگرکردن کوئری recall. آی‌دی شروع یا پایان رو از بازهٔ یه گروه مشاهده استخراج کن (مثلاً از `_range: \`startId:endId\`_`، از `startId` یا `endId` استفاده کن). اگه یه رشتهٔ بازه مستقیم پاس داده بشه، ابزار یه hint برمی‌گردونه که توضیح می‌ده چطوری آی‌دی درست رو استخراج کنی. وقتی هم `cursor` و هم `threadId` برای `mode: "messages"` حذف باشن، ابزار ترد جاری رو از موقعیتی که `anchor` ست کرده مرور می‌کنه |
+| `threadId` | `string` | — | یه ترد دیگه رو با آی‌دی‌ش مرور کن، یا `"current"` رو برای ترد فعال بده. اول از `mode: "threads"` استفاده کن تا آی‌دی ترد‌ها رو کشف کنی. وقتی بدون `cursor` داده بشه، خوندن از ابتدای ترد شروع می‌شه |
+| `anchor` | `'start' \| 'end'` | `'start'` | برای `mode: "messages"` بدون `cursor`، از ابتدای ترد (قدیمی‌ترین اول) یا انتهای ترد (جدیدترین اول) صفحه بزن |
+| `page` | `number` | `1` | آفست صفحه‌بندی. برای پیام‌ها: مقادیر مثبت از cursor به جلو صفحه می‌زنن، مقادیر منفی به عقب. برای ترد‌ها: شمارهٔ صفحه (۰-ایندکس‌شده). `0` برای پیام‌ها مثل `1` رفتار می‌کنه |
+| `limit` | `number` | `20` | سایز صفحه، از ۱ تا ۲۰. برای پیام‌ها پیش‌فرض ۲۰ و برای observations پیش‌فرض ۵ گروهه. سرچ پیش‌فرض ۱۰ excerptـه، به‌علاوهٔ رفرنس‌های فشرده برای شواهدی که قبلاً توی کانتکستن. backfill محدود می‌تونه excerpt کمتری برگردونه |
+| `detail` | `'low' \| 'high'` | `'low'` | کنترل می‌کنه به‌ازای هر بخش پیام چقدر محتوا نشون داده بشه. `'low'` متن truncate‌شده و اسم toolها رو با ایندکس‌های موقعیتی (`[p0]`، `[p1]`) نشون می‌ده. `'high'` محتوای کامل شامل آرگومان‌ها و نتایج tool رو نشون می‌ده، که به یه بخش در هر کال محدود شده و continuation hint داره. بخش‌های image و file اسم فایل، تایپ media، و URL ذخیره‌شده یا آی‌دی فایل پرووایدر رو نشون می‌دن تا ایجنت بتونه attachment رو دوباره استفاده کنه. دیتای inline فایل مثل base64 یا data URI حذف می‌شه. `viewAttachment` رو با `cursor` و `partIndex` پاس بده تا دیتای inline attachment به مدل فرستاده بشه |
+| `partType` | `'text' \| 'tool-call' \| 'tool-result' \| 'reasoning' \| 'image' \| 'file'` | — | نتایج رو فیلتر کن تا فقط بخش‌های پیام از این تایپ شامل بشن. فقط روی `mode: "messages"` اعمال می‌شه |
+| `toolName` | `string` | — | نتایج رو فیلتر کن تا فقط بخش‌های tool-call و tool-result مچ با این اسم tool شامل بشن. فقط روی `mode: "messages"` اعمال می‌شه |
+| `partIndex` | `number` | — | یه بخش پیام تکی رو با جزئیات کامل بر اساس ایندکس موقعیتی‌ش بگیر. وقتی recall با جزئیات کم یه بخش جالب رو توی `[p1]` نشون می‌ده ازش استفاده کن؛ دوباره با `partIndex: 1` صدا بزن تا محتوای کامل رو ببینی بدون اینکه هر بخشی لود بشه |
+| `charOffset` | `number` | `0` | موقعیت کاراکتری برای ادامهٔ خوندن یه بخش تکی truncate‌شده. فقط با `cursor` و `partIndex` اعمال می‌شه. وقتی یه بخش از بودجهٔ توکن بزرگ‌تره، نتیجه `nextCharOffset` رو شامل می‌شه؛ همون مقدار دقیق رو توی کال بعدی اینجا بده تا چانک بعدی رو بخونی. چانک‌ها به هم وصل می‌شن و متن اصلی بخش رو می‌سازن |
+| `viewAttachment` | `boolean` | `false` | خود attachment رو نشون بده به‌جای اینکه فقط توصیفش کنی. به `cursor` و `partIndex` نیاز داره و وقتی اون بخش یه `image` یا `file`ـه اعمال می‌شه. دیتای inline مثل base64 یا data URIها به‌صورت یه بخش media نیتیو فرستاده می‌شن. attachmentهایی که به‌صورت URL ریموت یا آی‌دی فایل پرووایدر ذخیره شدن، تایپ‌های media بیرون از `image/*` و `application/pdf`، و payloadهای بیش‌ازحد بزرگ به‌جاش به‌صورت یه توضیح برمی‌گردن |
+| `before` | `string` | — | توی حالت threads به تردهایی که قبل از این تاریخ ساخته شدن فیلتر کن، یا توی حالت search به مشاهده‌هایی که قبل از این تاریخن. فرمت ISO 8601 قبول می‌کنه (مثلاً `"2026-03-15"`، `"2026-03-10T00:00:00Z"`) |
+| `after` | `string` | — | توی حالت threads به تردهایی که بعد از این تاریخ ساخته شدن فیلتر کن، یا توی حالت search به مشاهده‌هایی که بعد از این تاریخن. فرمت ISO 8601 قبول می‌کنه (مثلاً `"2026-03-01"`، `"2026-03-10T00:00:00Z"`) |
+
+### خروجی‌ها (حالت messages)
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `messages` | `string` | محتوای پیام فرمت‌شده. فرمت به سطح `detail` بستگی داره |
+| `count` | `number` | تعداد پیام‌های این صفحه |
+| `cursor` | `string` | آی‌دی پیام cursor که برای این کوئری استفاده شده |
+| `page` | `number` | شمارهٔ صفحه‌ای که برگشته |
+| `limit` | `number` | حد استفاده‌شده برای این کوئری |
+| `detail` | `'low' \| 'high'` | سطح جزئیاتی که برای این کوئری استفاده شده |
+| `hasNextPage` | `boolean` | اینکه پیام بیشتری بعد از این صفحه هست یا نه |
+| `hasPrevPage` | `boolean` | اینکه پیام بیشتری قبل از این صفحه هست یا نه |
+| `truncated` | `boolean` | حاضر و `true` وقتی خروجی با بودجهٔ توکن سقف گرفت. ایجنت می‌تونه صفحه‌بندی کنه یا از `partIndex` برای دسترسی به محتوای باقی‌مونده استفاده کنه. وقتی یه بخش تکی خودش خیلی بزرگه، نتیجهٔ `partIndex` شامل `nextCharOffset`ـه برای ادامه داخل همون بخش (اختیاری) |
+| `tokenOffset` | `number` | تعداد تقریبی توکن‌هایی که وقتی `truncated` تروئه trim شدن (اختیاری) |
+| `charOffset` | `number` | روی نتایج تک‌بخشی (`partIndex`)، موقعیت کاراکتری‌ای که این چانک ازش شروع می‌شه. `0`ـه مگه اینکه کال یه `charOffset` پاس داده باشه (اختیاری) |
+| `nextCharOffset` | `number` | روی نتایج تک‌بخشی، حاضر وقتی بخش truncate شده و محتوای بیشتری مونده. این مقدار رو به‌عنوان `charOffset` توی کال بعدی بده تا از جایی که این چانک تموم شده ادامه بدی (اختیاری) |
+| `note` | `string` | روی نتایج تک‌بخشی truncate‌شده، کال follow-up دقیق برای Retrieving چانک بعدی (اختیاری) |
+
+### خروجی‌ها (حالت threads)
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `threads` | `string` | لیست ترد فرمت‌شده. هر ترد عنوان، آی‌دی و تاریخ‌هاش رو نشون می‌ده. ترد جاری با `← current` علامت خورده |
+| `count` | `number` | تعداد ترد‌های برگشته |
+| `page` | `number` | شمارهٔ صفحه‌ای که برگشته |
+| `hasMore` | `boolean` | اینکه توی صفحهٔ بعدی ترد بیشتری هست یا نه |
+
+### خروجی‌ها (حالت search)
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `results` | `string` | هیت‌های سرچ که بر اساس تاریخ مشاهده نمایش داده می‌شن، با excerptها یا رفرنس‌های فشرده برای شواهدی که قبلاً توی کانتکستن. ورودی‌های کامل شامل جزئیات ترد، اسکور مربوط بودن، آی‌دی گروه مشاهده و بازه‌های پیام منبعن |
+| `count` | `number` | تعداد گروه‌های مشاهدهٔ نمایش‌داده‌شده، شامل رفرنس‌های فشرده. وقتی سرچ هیت‌های پوشش‌داده‌شده رو با excerptهای اضافی پر می‌کنه می‌تونه از limit بیشتر بشه |
+
+### `ModelByInputTokens`
+
+`ModelByInputTokens` بر اساس تعداد توکن ورودی یه مدل انتخاب می‌کنه. مدلی رو برمی‌گزینه که برای کوچک‌ترین آستانه‌ای باشه که سایز واقعی ورودی رو پوشش بده.
+
+#### سازنده
+
+```typescript
+new ModelByInputTokens(config)
+```
+
+اینجا `config` یه آبجکته با کلید‌های `upTo` که آستانه‌های توکن (عدد‌ها) رو به هدف‌های مدل نگاشت می‌کنن. هر tier به یه آی‌دی مشخص مدل نیاز داره، نه `"auto"`.
+
+#### مثال
+
+```typescript
+import { ModelByInputTokens } from '@mastra/memory'
+
+const selector = new ModelByInputTokens({
+  upTo: {
+    10_000: 'google/gemini-2.5-flash', // Fast for small inputs
+    40_000: '__GATEWAY_OPENAI_MODEL_LUNA__', // Stronger for medium inputs
+    1_000_000: '__GATEWAY_OPENAI_MODEL__', // Most capable for large inputs
+  },
+})
+```
+
+#### رفتار
+
+- آستانه‌ها داخلی sort می‌شن، پس ترتیب توی آبجکت کانفیگ مهم نیست.
+- `inputTokens ≤ smallest threshold` ← از مدل اون آستانه استفاده می‌کنه
+- `inputTokens > largest threshold` ← `resolve()` خطا پرتاب می‌کنه. اگه این حین اجرای Observer یا Reflector مربوط به OM اتفاق بیفته، OM از طریق TripWire abort می‌کنه، پس callerها به‌جای پاسخ عادی دستیار، یه نتیجهٔ `text` خالی یا `tripwire` استریمی می‌گیرن.
+- OM تعداد توکن ورودی کال Observer یا Reflector رو محاسبه می‌کنه و tier مدل مچ رو مستقیماً resolve می‌کنه.
+
+#### متد‌ها
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `resolve` | `(inputTokens: number) => MastraModelConfig` | مدل مربوط به تعداد توکن ورودی داده‌شده رو برمی‌گردونه. اگه inputTokens از بزرگ‌ترین آستانهٔ پیکربندی‌شده رد بشه پرتاب می‌کنه. وقتی این حین اجرای OM اتفاق بیفته، callerها به‌جای پاسخ عادی دستیار، یه نتیجهٔ TripWire/متن خالی می‌گیرن |
+| `getThresholds` | `() => number[]` | آستانه‌های پیکربندی‌شده رو به ترتیب صعودی برمی‌گردونه. برای introspection مفیده |
+
+### `skillResultRedactor`
+
+`skillResultRedactor` یه هوک transform به اسم `beforeObservation` می‌سازه که نتایج ابزار‌های داخلی Agent Skills (`skill`، `skill_search` و `skill_read`) رو قبل از دیدن مدل Observer redact می‌کنه. هر نتیجه با یه placeholder جایگزین می‌شه در حالی که خود کال tool نگه داشته می‌شه، پس Observer هنوز ثبت می‌کنه کدوم skill استفاده شده و با چی صدا زده شده، بدون متن skill.
+
+```typescript
+import { Memory } from '@mastra/memory'
+import { skillResultRedactor } from '@mastra/memory/hooks'
+
+const memory = new Memory({
+  options: {
+    observationalMemory: {
+      model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+      hooks: {
+        beforeObservation: skillResultRedactor(),
+      },
+    },
+  },
+})
+```
+
+`toolNames` رو بده تا مجموعهٔ دیگه‌ای از toolها رو redact کنی. برای ترکیب با transform خودت، خروجی‌ها رو chain کن و هر هوک رو await کن:
+
+```typescript oxfmt:false
+const dropSkillResults = skillResultRedactor()
+
+hooks: {
+  beforeObservation: async input => {
+    const messages = (await dropSkillResults(input))?.messages ?? input.messages
+    return { messages: messages.filter(m => m.role !== 'signal') }
+  },
+}
+```
+
+#### پارامتر‌ها
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `toolNames` | `readonly string[]` | اسم toolهایی که نتایج‌شون redact می‌شه. پیش‌فرض روی toolهای داخلی skillـه: `skill`، `skill_search` و `skill_read`. برای redact‌کردن مجموعهٔ دیگه‌ای از نتایج tool از این استفاده کن (اختیاری) |
+
+#### خروجی
+
+`(input: { messages: MastraDBMessage[] } & ObserveHookContext) => { messages: MastraDBMessage[] } | undefined`
+
+این هوک پیام‌ها رو برمی‌گردونه که نتایج tool مچ‌شون با یه placeholder جایگزین شده‌ن، یا وقتی هیچ پیامی مچ نشده `undefined` برمی‌گردونه (که payload رو بدون تغییر رد می‌کنه). کال‌های tool، آرگومان‌ها و هر پیام دیگه‌ای همون‌طوری که هستن می‌مونن.
+
+### مرتبط
+
+- [حافظهٔ مشاهده‌ای](/mastra/memory/observational-memory)
+- [نمای کلی حافظه](/mastra/memory)
+- [کلاس Memory](/mastra/reference/memory/memory-class)
+- [پردازشگر‌های حافظه](/mastra/memory/memory-processors)
+- [پردازشگر‌ها](/mastra/agents/processors)

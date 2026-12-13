@@ -1,0 +1,74 @@
+---
+title: رسیدگی به رد سایبری — CyberRefusalHandler
+description: CyberRefusalHandler وقتی یه safeguard سایبری OpenAI یا Anthropic یه step رو رد می‌کنه، یه بار retry می‌کنه.
+---
+
+`CyberRefusalHandler` وقتی یه safeguard سایبری provider یه step رو رد می‌کنه، اون step رو یه بار retry می‌کنه. این safeguard‌ها می‌تونن وسط یه اجرای طولانی ایجنت، کار کدنویسی معمولی رو هم رد کنن. خیلی از این رد‌ها false positive هستن و اگه از مدل بخوای ادامه بده، معمولاً ازشون رد می‌شی. اگه step retry‌شده دوباره رد بشه، رد شدن پابرجا می‌مونه و به‌صورت یه خطای معمولی یا stop خودش رو نشون می‌ده.
+
+این handler دو provider رو پوشش می‌ده که رد شدن رو متفاوت گزارش می‌کنن:
+
+- **OpenAI** فراخوانی مدل رو با خطای `cyber_policy` fail می‌کنه ("This content was flagged for possible cybersecurity risk"). هندلر روی کد خطا یا پیام match می‌کنه؛ چه رد شدن به‌صورت خطای HTTP برسه، چه به‌صورت استریم fail‌شده. این توی `processAPIError` انجام می‌شه که فقط برای processor‌های توی `errorProcessors` اجرا می‌شه.
+- **Anthropic** step رو با دلیل تموم شدن `content-filter` و `stopDetails.category: 'cyber'` توی متادیتای provider تموم می‌کنه. این توی `processOutputStep` انجام می‌شه که برای processor‌های توی `outputProcessors` اجرا می‌شه. step رد‌شده، شامل هر متن نصفه‌نیمه‌ای، قبل از retry rollback می‌شه.
+
+## چطوری کار می‌کنه
+
+برای رد شدن OpenAI:
+
+1. فراخوانی مدل با خطای `cyber_policy` fail می‌شه.
+1. `CyberRefusalHandler` چک می‌کنه که این اولین تلاش retry برای این step باشه.
+1. یه سیگنال `system-reminder` با محتوای `continue` می‌فرسته.
+1. `{ retry: true }` رو برمی‌گردونه و همون مدل دوباره صدا زده می‌شه.
+
+برای رد شدن Anthropic:
+
+1. step با رد شدن classifier سایبری با دسته‌ی `cyber` تموم می‌شه.
+1. `CyberRefusalHandler` چک می‌کنه که این اولین تلاش retry برای این step باشه.
+1. `abort('continue', { retry: true })` رو صدا می‌زنه.
+1. step رد‌شده rollback می‌شه و مدل دوباره با `continue` که به‌صورت یه system reminder اضافه شده، صدا زده می‌شه.
+
+به‌ازای هر step فقط یه retry اجرا می‌شه. یه step موفق شمارش رو reset می‌کنه، پس رد شدن بعدی توی همون اجرا دوباره retry می‌شه.
+
+## مثال استفاده
+
+`CyberRefusalHandler` رو هم به `errorProcessors` و هم به `outputProcessors` اضافه کن تا هر دو provider رو پوشش بدی:
+
+```typescript title="src/mastra/agents/coding-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { CyberRefusalHandler, StreamErrorRetryProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'coding-agent',
+  name: 'Coding Agent',
+  instructions: 'You are a coding agent.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  errorProcessors: [new CyberRefusalHandler(), new StreamErrorRetryProcessor()],
+  outputProcessors: [new CyberRefusalHandler()],
+  maxProcessorRetries: 3,
+})
+```
+
+توی `errorProcessors`، این رو قبل از [`StreamErrorRetryProcessor`](/mastra/reference/processors/stream-error-retry-processor) بذار. Error processorها روی اولین processorی که `{ retry: true }` برگردونه متوقف می‌شن و یه retry processor که اول باشه، درخواست رد‌شده رو بدون تغییر دوباره می‌فرسته.
+
+> **نکته:** retry‌های output-step جزو `maxProcessorRetries` حساب می‌شن و برخلاف error lane، پیش‌فرض ضمنی ندارن. چه ایجنت `errorProcessors` داشته باشه چه نه، این مقدار رو صراحتاً ست کن؛ وگرنه retry آنتروپیک به‌صورت abort حساب می‌شه.
+
+[`createCodingAgent()`](/mastra/reference/coding-agent/create-coding-agent) این handler رو به‌صورت پیش‌فرض توی هر دو lane می‌آره.
+
+## پارامتر‌های کانستراکتور
+
+`CyberRefusalHandler` هیچ پارامتر کانستراکتوری نمی‌گیره.
+
+## خاصیت‌ها
+
+| خاصیت | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `'cyber-refusal-handler'` | شناسه‌ی processor. |
+| `name` | `'Cyber Refusal Handler'` | اسم نمایشی processor. |
+| `processAPIError` | `(args: ProcessAPIErrorArgs) => Promise<ProcessAPIErrorResult \| void>` | رد شدن‌های سایبری OpenAI رو هندل می‌کنه؛ یه system reminder با متن `continue` می‌فرسته و سیگنال retry می‌ده. فقط روی اولین تلاش retry تریگر می‌شه. |
+| `processOutputStep` | `(args: ProcessOutputStepArgs) => ProcessorMessageResult` | رد شدن‌های classifier سایبری Anthropic رو با abort کردن step و `retry: true` هندل می‌کنه. فقط روی اولین تلاش retry تریگر می‌شه. |
+
+## مرتبط
+
+- [اینترفیس Processor](/mastra/reference/processors/processor-interface)
+- [PrefillErrorHandler](/mastra/reference/processors/prefill-error-handler)
+- [StreamErrorRetryProcessor](/mastra/reference/processors/stream-error-retry-processor)
+- [Processor‌ها](/mastra/agents/processors#retry-mechanism)

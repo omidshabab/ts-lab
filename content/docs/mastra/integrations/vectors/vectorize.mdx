@@ -1,0 +1,316 @@
+---
+title: وکتور استور کلودفلر — Cloudflare Vectorize
+description: با CloudflareVector امبدینگ‌ها رو توی Vectorize ذخیره کن و از Mastra سرچ شباهت با فیلتر متادیتا بزن.
+---
+
+`CloudflareVector` امبدینگ‌ها رو توی [Vectorize](https://developers.cloudflare.com/vectorize/)، دیتابیس وکتوری مدیریت‌شده‌ی کلودفلر، از طریق API رست کلودفلر ذخیره می‌کنه. می‌تونی ثبتش کنی تا سند‌های خودت رو سرچ کنی، یا به `Memory` بدیش تا ایجنتت یادآوری معنایی داشته باشه. جزئی از پکیج `@mastra/vectorize` ـه و روی پراپرتی‌هایی که ایندکس شدن، فیلتر متادیتا پشتیبانی می‌کنه.
+
+## نصب
+
+```bash
+npm install @mastra/vectorize@latest
+```
+
+## استفاده
+
+### اتصال رو تنظیم کن
+
+آیدی اکانت کلودفلرت رو از [داشبورد کلودفلر](https://dash.cloudflare.com/) بردار و یه توکن API با دسترسی ویرایش **Vectorize** بساز. `CloudflareVector` این‌ها رو به‌عنوان آپشن سازنده می‌گیره و خودش متغیر محیطی نمی‌خونه. این راهنما از `.env` می‌خونه:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+### وکتور استور رو ثبت کن
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CloudflareVector } from '@mastra/vectorize'
+
+export const mastra = new Mastra({
+  vectors: {
+    vectorizeVector: new CloudflareVector({
+      id: 'vectorize-vector',
+      accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+      apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، با `mastra.getVector('vectorizeVector')` استور رو بگیر.
+
+### وکتور‌ها رو ذخیره و کوئری کن
+
+یه ایندکس بساز که دیمنشنش با مدل امبدینگت یکی باشه، وکتور‌ها رو با متادیتا آپسرت کن و بر اساس شباهت کوئری بزن. Vectorize فقط روی پراپرتی‌های متادیتایی فیلتر می‌کنه که ایندکس متادیتا دارن، و فقط برای وکتورهایی که بعد از ساخته‌شدن اون ایندکس وارد شدن؛ پس قبل از آپسرت، ایندکس‌های متادیتا رو بساز:
+
+```typescript
+const store = mastra.getVector('vectorizeVector')
+
+await store.createIndex({
+  indexName: 'my-index',
+  dimension: 1536,
+})
+await store.createMetadataIndex('my-index', 'category', 'string')
+
+await store.upsert({
+  indexName: 'my-index',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-index',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+اسم ایندکس‌های Vectorize فقط می‌تونه حرف کوچیک، عدد و `-` داشته باشه. Vectorize رایت‌ها رو ناهم‌زمان اعمال می‌کنه، پس ممکنه چند ثانیه طول بکشه تا وکتور‌های جدید قابل کوئری بشن.
+
+### برای یادآوری معنایی استفاده کن
+
+اگه می‌خوای ایجنت پیام‌های قبلی رو بر اساس معنا یادش بیاد، استور رو همراه با یه امبدر به `Memory` بده. Memory یه ادپتر استوریج هم لازم داره. بدون آپشن `storage`، از استوریج اینستنس `Mastra` استفاده می‌کنه، به شرطی که ایجنت رو زیر `agents` روی همون اینستنس ثبت کرده باشی. اگه اینستنس `storage` نداشت، یه دونه مثل [libSQL](/mastra/integrations/databases/libsql) اونجا ثبت کن، یا `storage` رو به `Memory` بده. Memory یادآوری رو بر اساس `thread_id` یا `resource_id` فیلتر می‌کنه. قبل از اینکه ایجنت اولین پیام رو ذخیره کنه، ایندکس حافظه و ایندکس‌های متادیتا برای هر دو پراپرتی رو بساز. با امبدر ۱۵۳۶ دیمنشنه، اسم ایندکس `memory-messages` ـه؛ برای دیمنشن‌های دیگه `memory-messages-<dimension>` می‌شه:
+
+```typescript
+const store = mastra.getVector('vectorizeVector')
+
+await store.createIndex({ indexName: 'memory-messages', dimension: 1536 })
+await store.createMetadataIndex('memory-messages', 'thread_id', 'string')
+await store.createMetadataIndex('memory-messages', 'resource_id', 'string')
+```
+
+بعد استور رو به `Memory` بده:
+
+```bash
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/vectorize-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { CloudflareVector } from '@mastra/vectorize'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new CloudflareVector({
+      id: 'vectorize-vector',
+      accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+      apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## راه‌اندازی رو چک کن
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک بسازه، یه وکتور آپسرت کنه، برگردونه و ایندکس رو حذف کنه. از وکتور سه‌بعدی استفاده می‌کنه، پس مدل امبدینگ لازم نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('vectorizeVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` و نتیجه‌ی مطابق رو چاپ می‌کنه. اگه خطا داد، `CLOUDFLARE_ACCOUNT_ID` رو چک کن و مطمئن شو `CLOUDFLARE_API_TOKEN` دسترسی ویرایش Vectorize داره. اگه `Vector not found` چاپ کرد، دوباره اجراش کن، چون ممکنه اعمال رایت توی Vectorize بیشتر از ۳۰ ثانیه طول بکشه.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `id` | `string` | شناسه‌ی یکتای این اینستنس وکتور استور |
+| `accountId` | `string` | آیدی اکانت کلودفلر |
+| `apiToken` | `string` | توکن API کلودفلر با دسترسی‌های Vectorize |
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `indexName` | `string` |  | اسم ایندکسی که می‌خوای بسازی |
+| `dimension` | `number` |  | دیمنشن وکتور؛ باید با مدل امبدینگت یکی باشه |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | `'cosine'` | متریک فاصله برای سرچ شباهت؛ `dotproduct` به dot-product تبدیل می‌شه. اختیاری |
+
+### `upsert()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `indexName` | `string` |  | اسم ایندکسی که می‌خوای توش آپسرت کنی |
+| `vectors` | `number[][]` |  | آرایه‌ی وکتور‌های امبدینگ |
+| `metadata` | `Record<string, any>[]` |  | متادیتای هر وکتور. اختیاری |
+| `ids` | `string[]` |  | آیدی‌های اختیاری وکتور‌ها؛ اگه ندی خودکار ساخته می‌شن |
+
+### `query()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `indexName` | `string` |  | اسم ایندکسی که می‌خوای کوئری بزنی |
+| `queryVector` | `number[]` |  | وکتور کوئری برای پیدا کردن وکتور‌های مشابه |
+| `topK` | `number` | `10` | تعداد نتیجه‌هایی که برمی‌گردن. اختیاری |
+| `filter` | `Record<string, any>` |  | فیلتر‌های متادیتا برای کوئری. اختیاری |
+| `includeVector` | `boolean` | `false` | آیا وکتور‌ها هم توی نتیجه‌ها بیان یا نه. اختیاری |
+
+### `listIndexes()`
+
+آرایه‌ای از اسم ایندکس‌ها به‌صورت string برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که می‌خوای توضیحش رو بگیری |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که می‌خوای حذفش کنی |
+
+### `createMetadataIndex()`
+
+روی یه فیلد متادیتا ایندکس می‌سازه تا فیلتر کردن فعال بشه.
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که فیلد متادیتا توش هست |
+| `propertyName` | `string` | اسم فیلد متادیتایی که می‌خوای ایندکس کنی |
+| `indexType` | `'string' \| 'number' \| 'boolean'` | تایپ فیلد متادیتا |
+
+### `deleteMetadataIndex()`
+
+ایندکس یه فیلد متادیتا رو حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که فیلد متادیتا توش هست |
+| `propertyName` | `string` | اسم فیلد متادیتایی که می‌خوای ایندکسش رو حذف کنی |
+
+### `listMetadataIndexes()`
+
+همه‌ی ایندکس‌های فیلد‌های متادیتا برای یه ایندکس رو لیست می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که می‌خوای ایندکس‌های متادیتاش رو لیست کنی |
+
+### `updateVector()`
+
+وکتور و در صورت نیاز متادیتا رو برای یه آیدی مشخص توی یه ایندکس آپدیت می‌کنه. Vectorize آپریشن آپدیت جزئی نداره، پس `update.vector` اجباریه. آپدیت فقط-متادیتا پشتیبانی نمی‌شه و خطا می‌ده.
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که آیدی توش هست |
+| `id` | `string` | شناسه‌ی یکتای وکتور یا متادیتایی که می‌خوای آپدیت کنی |
+| `update` | `{ vector: number[]; metadata?: Record<string, any>; }` | آبجکتی با مقادیر جدید وکتور و در صورت نیاز متادیتای جدید؛ مقادیر وکتور اجباری‌ان |
+
+### `deleteVector()`
+
+وکتور و متادیتاش رو برای یه آیدی مشخص توی یه ایندکس حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که آیدی توش هست |
+| `id` | `string` | شناسه‌ی یکتای وکتور و متادیتایی که می‌خوای حذف کنی |
+
+### `deleteVectors()`
+
+چند وکتور و متادیتاشون رو بر اساس آیدی حذف می‌کنه. Vectorize حذف فیلتردار نداره، پس حذف بر اساس فیلتر متادیتا پشتیبانی نمی‌شه و خطا می‌ده.
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `indexName` | `string` | اسم ایندکسی که وکتور‌ها توش هستن |
+| `ids` | `string[]` | شناسه‌های یکتای وکتورهایی که می‌خوای حذف کنی؛ باید حداقل یه دونه باشه و با `filter` قابل ترکیب نیست |
+| `filter` | `Record<string, any>` | Vectorize پشتیبانی نمی‌کنه؛ دادن فیلتر خطا می‌ده. اختیاری |
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[]
+}
+```
+
+## مدیریت خطا
+
+استور اینستنس‌های `MastraError` از `@mastra/core/error` پرتاب می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_VECTORIZE_QUERY_FAILED'
+    console.log(error.domain) // 'STORAGE'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

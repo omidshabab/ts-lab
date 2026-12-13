@@ -1,0 +1,97 @@
+---
+title: ابزار ارسال پلن — submitPlanTool
+description: یه tool توکار و مستقل از ایجنت که پلن پیاده‌سازی رو برای بررسی کاربر ارسال می‌کنه؛ ایجنت پلن رو توی یه فایل مارک‌داون می‌نویسه و مسیرش رو به این tool می‌ده.
+packages:
+  - "@mastra/core"
+---
+
+`submitPlanTool` یه tool توکار و مستقل از ایجنته که پلن پیاده‌سازی رو برای بررسی کاربر ارسال می‌کنه. ایجنت پلن رو توی یه فایل مارک‌داون می‌نویسه و مسیر فایل رو به این tool پاس می‌ده. tool تا وقتی کاربر پلن رو تأیید یا رد کنه، اجرا رو suspend می‌کنه.
+
+tool از طریق پرایمتیو بومی [suspend ابزار](/mastra/agents/human-in-the-loop#runtime-suspension-with-suspend) متوقف می‌شه: با `suspend({ path })` صدا زده می‌شه، ایجنت رویداد `tool-call-suspended` می‌ده. host فایل پلن رو می‌خونه و به کاربر نشون می‌ده، بعد با تأیید یا رد resume می‌کنه.
+
+اگه بیرون از یه اجرای ایجنت اجرا بشه (`suspend` در دسترس نباشه)، tool یه رشته‌ی fallback خوانا برمی‌گردونه که مسیر فایل توش هست.
+
+## مثال استفاده
+
+`submitPlanTool` رو به tool‌های ایجنتت اضافه کن:
+
+```typescript title="src/mastra/agents/index.ts"
+import { Agent } from '@mastra/core/agent'
+import { submitPlanTool } from '@mastra/core/tools'
+
+const agent = new Agent({
+  id: 'planner',
+  name: 'Planner',
+  instructions: 'Write a plan to a file before starting work, then submit it for approval.',
+  model,
+  tools: { submitPlanTool },
+})
+```
+
+suspend رو هندل کن و resume کن:
+
+```typescript title="src/run.ts"
+import fs from 'node:fs'
+
+const stream = await agent.stream('Refactor the auth module')
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-suspended' && chunk.payload.toolName === 'submit_plan') {
+    const { path } = chunk.payload.suspendPayload
+    const plan = fs.readFileSync(path, 'utf-8')
+    console.log(plan)
+
+    // Approve:
+    const resumed = await agent.resumeStream({ action: 'approved' }, { runId: stream.runId })
+    for await (const c of resumed.textStream) process.stdout.write(c)
+  }
+}
+```
+
+برای رد کردن با فیدبک:
+
+```typescript
+await agent.resumeStream(
+  { action: 'rejected', feedback: 'Add error handling steps' },
+  { runId: stream.runId },
+)
+```
+
+## اسکیمای ورودی
+
+مدل این پارامتر‌ها رو به tool می‌ده:
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `path` | `string` | مسیر فایل مارک‌داون پلن روی دیسک (مثلاً `.mastracode/plans/add-dark-mode.md`). | نه |
+
+## Payload suspend
+
+رویداد `tool-call-suspended` یه `suspendPayload` داره:
+
+| فیلد | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `toolId` | `'submit_plan'` | آیدی toolـی که اجرا رو suspend کرده. | نه |
+| `path` | `string` | مسیر فایل پلنی که ایجنت نوشته. | نه |
+| `title` | `string` | عنوان پلن که host بعد از خوندن فایل پرش می‌کنه. | آره |
+| `plan` | `string` | بدنه‌ی پلن که host بعد از خوندن فایل پرش می‌کنه. | آره |
+
+## دیتای resume
+
+یه آبجکت به `agent.resumeStream()` بده:
+
+| فیلد | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `action` | `'approved' \| 'rejected'` | اینکه کاربر پلن رو تأیید کرده یا رد. | نه |
+| `feedback` | `string` | دستورات بازبینی وقتی پلن رد می‌شه. به مدل نشون داده می‌شه تا پلن رو بازبینی و دوباره ارسال کنه. | آره |
+| `path` | `string` | مسیر فایل پلن که برای replay تاریخچه برمی‌گرده. | آره |
+| `title` | `string` | عنوان پلن که برای replay تاریخچه برمی‌گرده. | آره |
+| `plan` | `string` | بدنه‌ی پلن که برای replay تاریخچه برمی‌گرده. | آره |
+
+## رفتار تأیید
+
+- **تأییدشده:** tool رشته‌ی `"Plan approved. Proceed with implementation following the approved plan."` رو به مدل برمی‌گردونه.
+- **ردشده با فیدبک:** tool فیدبک رو برمی‌گردونه و از مدل می‌خواد پلن رو بازبینی کنه و دوباره ارسال کنه.
+- **ردشده بدون فیدبک:** tool به مدل می‌گه قبل از بازبینی منتظر پیام بعدی کاربر بمونه.
+
+وقتی داخل یه [AgentController](/mastra/harness/agent-controller) استفاده بشه، تأیید پلن از مود فعلی به مودی که `transitionsTo` پیکربندی کرده سوئیچ می‌کنه. اگه `transitionsTo` پیکربندی نشده باشه، کنترلر به [مود پیش‌فرض حل‌شده‌اش](/mastra/reference/agent-controller/agent-controller-class#getdefaultmode) سوئیچ می‌کنه. برای جزئیات ببین [Modes](/mastra/harness/agent-controller#switch-modes-and-models).

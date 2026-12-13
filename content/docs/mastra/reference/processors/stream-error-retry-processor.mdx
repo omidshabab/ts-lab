@@ -1,0 +1,145 @@
+---
+title: تلاش مجدد خطای استریم — StreamErrorRetryProcessor
+description: StreamErrorRetryProcessor یه error processor هست که خطا‌های گذرای API مدل و استریم رو retry می‌کنه.
+---
+
+`StreamErrorRetryProcessor` یه **error processor** هست که خطا‌های گذرای API مدل و استریم رو retry می‌کنه. برای خطا‌های استریم OpenAI Responses یه matching داخلی داره و برای شکل‌های دیگه‌ی خطای مخصوص provider‌ها هم matcher‌های اضافی پشتیبانی می‌کنه.
+
+Mastra این processor رو به‌صورت پیش‌فرض به `errorProcessors` همه‌ی ایجنت‌ها اضافه می‌کنه؛ آخر لیست، بعد از پیش‌فرض‌های `ProviderHistoryCompat`، `PrefillErrorHandler` و `UnsupportedFileHandler`؛ تا processor‌هایی که درخواست رو تعمیر می‌کنن قبل از retry بدون تغییر توسط این یکی، فرصت داشته باشن. نمونه‌ی پیش‌فرض از `maxRetries: 2` با یه matcher ریست کانکشن در کنار matching داخلی استفاده می‌کنه و خطا‌های ناشناخته رو retry نمی‌کنه و جواب‌های bad-request (HTTP 400) رو که processor‌های تعمیر نتونستن درست کنن، replay نمی‌کنه. برای تغییر سیاستش، نمونه‌ی خودت رو توی `errorProcessors` بذار. چون پیش‌فرض فقط وقتی اضافه می‌شه که `id`اش توی لیستت نباشه، نمونه‌ی تو استفاده می‌شه و پیش‌فرض کنارش اضافه نمی‌شه.
+
+## مثال استفاده
+
+`StreamErrorRetryProcessor` رو کانفیگ کن. دادن همون `id` یعنی پیش‌فرض اضافه نمی‌شه:
+
+```typescript title="src/mastra/agents/openai-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { StreamErrorRetryProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'openai-agent',
+  name: 'openai-agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  errorProcessors: [new StreamErrorRetryProcessor({ maxRetries: 5 })],
+  maxProcessorRetries: 5,
+})
+```
+
+اگه `maxRetries` رو بالای `3` می‌ذاری، `maxProcessorRetries` رو هم کنارش ست کن؛ چون اگه ست نشده باشه، ایجنت retry‌های error processor رو روی `3` متوقف می‌کنه. [محدودیت‌های retry](#retry-limits) رو ببین.
+
+برای اینکه فقط processor‌هایی که خودت کانفیگ کردی اجرا بشن و هیچ پیش‌فرضی قاطی نشه، `errorProcessorDefaults: false` رو ست کن. بدون لیست `errorProcessors`، ایجنت اون‌وقت فقط error processor‌هایی رو اجرا می‌کنه که حافظه‌اش می‌ده، اگه چیزی بده. وقتی حافظه یه processor بده، سقف retry برابر `3` اعمال می‌شه. [فعال بودن پیش‌فرض error processor‌ها](/mastra/agents/processors#error-processors-are-enabled-by-default) رو ببین. یه لیست خالی `errorProcessors` در سطح ایجنت باز هم پیش‌فرض‌ها رو می‌گیره. ولی `errorProcessors: []` موقع فراخوانی، لیست resolve‌شده رو جایگزین می‌کنه؛ هرچند ایجنت باز هم error processor‌هایی رو اجرا می‌کنه که حافظه‌اش می‌ده. اگه برای هر سه `id` پیش‌فرض processor خودت رو بدی، همه‌ی پیش‌فرض‌ها با پیاده‌سازی خودت جایگزین می‌شن.
+
+## چطوری کار می‌کنه
+
+Processor خطا و زنجیره‌ی علت‌هاش رو به این ترتیب چک می‌کنه:
+
+- نتیجه‌ی matcher‌ها: هر matcher کانفیگ‌شده‌ای که `true` برگردونه
+- matching داخلی خطای استریم OpenAI Responses
+- متادیتای retry provider: `isRetryable === true`
+
+اولین match سیاست retry رو مشخص می‌کنه؛ پس `maxRetries`، `delayMs` و `onRetry` یه matcher کانفیگ‌شده حتی وقتی matcher داخلی هم match می‌کنه، اعمال می‌شن.
+
+وقتی خطا retryable باشه، processor مقدار `{ retry: true }` رو برمی‌گردونه. پیام‌ها رو تغییر نمی‌ده.
+
+مگر اینکه یکی از matcher‌های خودت اون رو match کنه، processor هیچ‌وقت رد شدن credential یا quota رو retry نمی‌کنه؛ حتی وقتی متادیتای provider اون رو retryable علامت زده باشه. AI SDK هر `429` رو retryable علامت می‌زنه، شامل quota تموم‌شده رو هم.
+
+وقتی `delayMs` ست شده باشه، processor قبل از سیگنال retry صبر می‌کنه. این برای خطا‌های گذرای شبکه مثل `ECONNRESET` مفیده؛ جایی که retry فوری احتمالاً دوباره fail می‌شه. تأخیر می‌تونه یه عدد ثابت میلی‌ثانیه باشه یا تابعی که با آرگومان‌های خطا ارزیابی می‌شه (مثلاً برای پیاده کردن exponential backoff).
+
+### محدودیت‌های retry
+
+`maxRetries` به‌صورت پیش‌فرض `1` هست و درخواست‌های retry همین processor رو محدود می‌کنه. ایجنت هم با `maxProcessorRetries` retry‌های processor رو محدود می‌کنه. وقتی error processor‌ها بدون سقف ایجنت کانفیگ شده باشن، سقف runtime برابر `3` هست.
+
+اگه یه بودجه‌ی retry واحد می‌خوای، هر دو مقدار رو صراحتاً روی یه مقدار محدود یکسان ست کن. `maxRetries` مدل رو برای اون فراخوانی روی `0` نگه دار تا تلاش‌های provider ضرب نشن.
+
+### هندلینگ `Retry-After`
+
+برای خطا‌های retryable که هدر پاسخ `Retry-After` دارن، processor مقدار‌های delta-seconds و HTTP-date رو به‌صورت case-insensitive از راه زنجیره‌ی علت خطا می‌خونه. طولانی‌ترینِ `delayMs` و تأخیر محدود‌شده‌ی سرور رو صبر می‌کنه.
+
+`maxRetryAfterMs` به‌صورت پیش‌فرض `30_000` هست. فقط زمان صبر برگرفته از provider رو سقف می‌زنه. یه `delayMs` صریح بلندتر بدون تغییر می‌مونه. هدر‌های نامعتبر یا منقضی‌شده نادیده گرفته می‌شن.
+
+## Retry خطا‌های ناشناخته
+
+`retryUnknownErrors` رو ست کن تا خطاهایی رو retry کنی که هیچ matcher سفارشی، متادیتای provider یا matcher داخلی OpenAI براشون سیاستی انتخاب نکرده. Matcher‌های سفارشی خطاهایی رو که match می‌کنن retry می‌کنن؛ چه `retryUnknownErrors` فعال باشه چه نه. Retry خطا‌های ناشناخته از مقدار‌های `maxRetries` و `delayMs` در سطح processor استفاده می‌کنه. رد شدن‌های شناخته‌شده‌ی credential و quota، شامل جواب‌های HTTP `401` و `403`، به‌عنوان خطای ناشناخته retry نمی‌شن. یه matcher سفارشی که اون‌ها رو match کنه، باز هم retry‌شون می‌کنه:
+
+```typescript title="src/mastra/agents/resilient-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { StreamErrorRetryProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'resilient-agent',
+  name: 'Resilient agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  errorProcessors: [
+    new StreamErrorRetryProcessor({
+      retryUnknownErrors: true,
+      maxRetries: 2,
+      delayMs: 3000,
+    }),
+  ],
+})
+```
+
+سیاست‌های matcher‌های مشخص باز هم نسبت به مقدار‌های خطای ناشناخته اولویت دارن. این آپشن به‌صورت پیش‌فرض `false` هست، پس خطا‌های ناشناخته retry نمی‌شن مگر اینکه فعالش کنی.
+
+## تأخیر دادن retry‌ها
+
+از `delayMs` با یه matcher سفارشی استفاده کن تا ریست‌های گذرای شبکه رو با صبر retry کنی:
+
+```typescript title="src/mastra/agents/resilient-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { StreamErrorRetryProcessor } from '@mastra/core/processors'
+
+const isECONNRESET = (error: unknown) => {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: unknown }).code
+  if (typeof code === 'string' && code.toUpperCase() === 'ECONNRESET') return true
+  const message = error instanceof Error ? error.message : undefined
+  return typeof message === 'string' && /econnreset|socket hang up/i.test(message)
+}
+
+export const agent = new Agent({
+  id: 'resilient-agent',
+  name: 'resilient-agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  errorProcessors: [
+    new StreamErrorRetryProcessor({
+      maxRetries: 2,
+      delayMs: ({ retryCount }) => Math.min(1000 * 2 ** retryCount, 30000),
+      matchers: [isECONNRESET],
+    }),
+  ],
+})
+```
+
+## Matcher پیش‌فرض OpenAI Responses
+
+`isRetryableOpenAIResponsesStreamError` چانک‌های خطای استریم OpenAI Responses با `type: 'error'` یا `type: 'response.failed'` رو match می‌کنه. هر چانک رو با reader مشترک خطای provider از `@mastra/core/error` می‌خونه و چانک‌هایی رو retry می‌کنه که rate limit، قطعی provider یا timeout رو گزارش می‌کنن. به‌عنوان fallback، خطاهایی با راهنمایی صریح retry مثل `You can retry your request` رو retry می‌کنه. هیچ‌وقت رد شدن credential یا quota رو retry نمی‌کنه.
+
+`StreamErrorRetryProcessor` این matcher رو به‌صورت پیش‌فرض شامل می‌شه. می‌تونی importش کنی و توی منطق retry سفارشی خودت دوباره استفاده‌اش کنی.
+
+## پارامتر‌های کانستراکتور
+
+آبجکت `options` از تایپ `StreamErrorRetryProcessorOptions` کانفیگ هندلینگ retry هست.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `maxRetries` | `number` | `1` | حداکثر تعداد retry‌ای که این processor درخواست می‌کنه. |
+| `matchers` | `StreamErrorRetryMatcherEntry[]` | `[]` | Matcher‌های اضافی که خطا‌های استریم retryable مخصوص provider رو مشخص می‌کنن. هر ورودی یا یه predicate با فرم `(error) => boolean` هست یا یه آبجکت کانفیگ `{ match, maxRetries?, delayMs?, onRetry? }`. وقتی یه ورودی کانفیگی اولین match‌کننده‌ی یه خطا باشه، `maxRetries` و `delayMs`اش جای مقدار‌های در سطح processor رو می‌گیرن (فیلد‌های حذف‌شده به همون‌ها برمی‌گردن) و callback ‏`onRetry`اش قبل از هر retry اجرا می‌شه. |
+| `retryUnknownErrors` | `boolean` | `false` | آیا خطا‌های ناشناخته‌ای که متادیتای provider، matcher‌های داخلی و matcher‌های سفارشی بی‌جواب گذاشتن retry بشن یا نه. رد شدن‌های شناخته‌شده‌ی credential و quota حذف می‌شن. از مقدار‌های `maxRetries` و `delayMs` در سطح processor استفاده می‌کنه. |
+| `delayMs` | `number \| ((args: ProcessAPIErrorArgs) => number \| Promise<number>)` | `0` | تأخیر میلی‌ثانیه‌ای قبل از سیگنال retry. یه عدد ثابت یا تابعی که با آرگومان‌های خطای فعلی ارزیابی می‌شه قبول می‌کنه (مثلاً برای exponential backoff). مقدار‌های منفی یا غیرمتناهی روی `0` کلمپ می‌شن. |
+| `maxRetryAfterMs` | `number` | `30000` | حداکثر تأخیر کنترل‌شده توسط provider که از هدر Retry-After خونده می‌شه. یه مقدار صریح `delayMs` رو سقف نمی‌زنه. مقدار‌های منفی یا غیرمتناهی روی `0` کلمپ می‌شن. |
+
+## خاصیت‌ها
+
+| خاصیت | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `'stream-error-retry-processor'` | شناسه‌ی processor. |
+| `name` | `'Stream Error Retry Processor'` | اسم نمایشی processor. |
+| `processAPIError` | `(args: ProcessAPIErrorArgs) => ProcessAPIErrorResult \| void` | خطا‌های استریم رو تا سقف retry کانفیگ‌شده retry می‌کنه. |
+
+## مرتبط
+
+- [اینترفیس Processor](/mastra/reference/processors/processor-interface)
+- [Processor‌ها](/mastra/agents/processors)

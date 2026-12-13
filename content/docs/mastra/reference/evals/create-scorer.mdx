@@ -1,0 +1,299 @@
+---
+title: ساخت اسکورر سفارشی — createScorer
+description: با فکتوری یکپارچه createScorer() می‌تونی برای ارزیابی جفت‌های ورودی/خروجی اسکورر سفارشی بسازی.
+---
+
+Mastra یه فکتوری یکپارچه به اسم `createScorer` می‌ده که باهاش اسکورر‌های سفارشی برای ارزیابی جفت‌های ورودی/خروجی می‌سازی. برای هر گام ارزیابی می‌تونی از تابع‌های ساده JavaScript استفاده کنی یا از آبجکت‌های پرامپت مبتنی بر LLM. اسکورر‌های سفارشی رو می‌تونی به ایجنت‌ها و گام‌های ورک‌فلو اضافه کنی.
+
+## چطور اسکورر سفارشی بسازی
+
+با فکتوری `createScorer` اسکوررت رو با نام، توضیح و پیکربندی اختیاری داور (`judge`) تعریف کن. بعد متد‌های گام رو زنجیر کن تا پایپ‌لاین ارزیابی‌ات رو بسازی. حداقل باید یه گام `generateScore` بدی.
+
+**گام‌های آبجکت پرامپت** پیکربندی‌هایی‌ان به‌صورت آبجکت با `description` + `createPrompt` (و `outputSchema` برای `preprocess`/`analyze`، ولی نه برای `generateScore`). این گام‌ها LLM داور رو صدا می‌زنن. **گام‌های تابعی** تابع‌های ساده‌ان و هرگز داور رو صدا نمی‌زنن.
+
+```typescript
+import { createScorer } from '@mastra/core/evals'
+
+const scorer = createScorer({
+  id: 'my-custom-scorer',
+  name: 'My Custom Scorer', // Optional, defaults to id
+  description: 'Evaluates responses based on custom criteria',
+  type: 'agent', // Optional: for agent evaluation with automatic typing
+  judge: {
+    model: myModel,
+    instructions: 'You are an expert evaluator...',
+  },
+})
+  .preprocess({/* step config */})
+  .analyze({/* step config */})
+  .generateScore(({ run, results }) => {
+    // Return a number
+  })
+  .generateReason({/* step config */})
+```
+
+## آپشن‌های `createScorer`
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | بله | شناسه یکتای اسکورر. اگه `name` داده نشه، به‌عنوان نام استفاده می‌شه |
+| `name` | `string` | نه | نام اسکورر. پیش‌فرضش `id`ـه اگه داده نشه |
+| `description` | `string` | بله | توضیح اینکه اسکورر چی کار می‌کنه |
+| `judge` | `object` | نه | پیکربندی اختیاری داور برای گام‌های مبتنی بر LLM (جزئیات پایین) |
+| `type` | `'agent' \| 'trajectory' \| { input: z.ZodSchema, output: z.ZodSchema }` | نه | مشخصات تایپ ورودی/خروجی. `'agent'` یا `'trajectory'` رو بده تا تایپ‌های داخلی اجرا اعمال بشن، یا آبجکت با اسکیما‌های Zod برای `input` و `output` بده. می‌تونی با جنریک هم تایپ بدی |
+| `prepareRun` | `(run: ScorerRun) => ScorerRun \| Promise<ScorerRun>` | نه | تبدیل داده اجرای اسکورر قبل از اجرای پایپ‌لاین. برای فیلتر پیام‌ها، محدود کردن اندازه کانتکست یا حذف فیلد‌های اضافی استفاده‌ش می‌کنی. یوتیلیتی [`filterRun()`](/mastra/reference/evals/filter-run) این تابع رو از آپشن‌های اعلانی می‌سازه. می‌تونه async باشه |
+
+### آپشن‌های `judge`
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `judge.model` | `LanguageModel` | بله | نمونه مدل LLM برای ارزیابی |
+| `judge.instructions` | `SystemMessage \| ({ requestContext: RequestContext }) => SystemMessage \| Promise<SystemMessage>` | بله | دستور‌های سیستمی برای LLM؛ می‌تونه رشته، آرایه رشته، آبجکت پیام سیستمی، آرایه پیام سیستمی یا تابعی باشه که هر کدوم رو برمی‌گردونه |
+| `judge.requestContext` | `RequestContext` | نه | مقدار‌هایی که برای دستور‌های پویای داور، ابزار‌ها و پروسسور‌ها در دسترسن. مقدار‌های `requestContext` اجرا این‌ها رو override می‌کنن. `scorer.run` کلید‌های رزرو Mastra یا `MastraMemory` رو از اجرا به داور پاس نمی‌ده، چون می‌تونن داور رو روی ترد حافظه صدازننده بذارن یا اعتباراتی مثل توکن احراز هویت بهش بدن. برای دادن کلید رزرو به داور، روی همین آپشن ست‌ش کن. فقط `judge` سطح اسکورر این آپشن رو قبول می‌کنه |
+| `judge.jsonPromptInjection` | `boolean \| 'system' \| 'inline' \| 'auto'` | نه | کنترل می‌کنه اسکیمای خروجی ساخت‌یافته داور چطور به مدل برسه. پیش‌فرض `'auto'`ـه که وقتی پشتیبانی بشه از خروجی ساخت‌یافته نیتیو استفاده می‌کنه وگرنه تزریق پرامپت اینلاین. مقدار صریح، روتینگ خودکار رو override می‌کنه |
+| `judge.inputProcessors` | `Processor[]` | نه | پروسسور‌های ورودی که قبل از رسیدن پیام‌های ایجنت داور داخلی به مدل روش اعمال می‌شن (مثل حذف، اعتبارسنجی) |
+| `judge.outputProcessors` | `Processor[]` | نه | پروسسور‌های خروجی که قبل از برگردوندن روی خروجی ایجنت داور داخلی اعمال می‌شن (مثل نظارت، تبدیل) |
+| `judge.errorProcessors` | `Processor[]` | نه | پروسسور‌های خطا برای مدل‌های داور که از API تولید فعلی Mastra استفاده می‌کنن. `processAPIError` رو پیاده می‌کنن و می‌تونن رد‌شدن‌های API مدل رو بررسی کنن و سیگنال تلاش مجدد بدن، مثل `StreamErrorRetryProcessor`. ادپتر‌های قدیمی مدل `generateLegacy()` رو صدا می‌زنن و پروسسور خطا اجرا نمی‌کنن |
+| `judge.maxProcessorRetries` | `number` | نه | بیشترین دفعه‌ای که پروسسور‌های خطا می‌تونن یه تولید داور رو retry کنن. ران‌تایم وقتی `errorProcessors` پیکربندی شده ولی این مقدار نباشه، پیش‌فرضش `3`ـه. صریح ست‌ش کن تا بودجه retry رو محدود کنی |
+
+این تابع یه بیلدر اسکورر برمی‌گردونه که می‌تونی متد‌های گام رو بهش زنجیر کنی. برای جزئیات متد `.run()` و ورودی/خروجی‌اش، مرجع [MastraScorer](/mastra/reference/evals/mastra-scorer) رو ببین.
+
+داور فقط برای گام‌هایی اجرا می‌شه که به‌صورت **آبجکت پرامپت** تعریف شدن (`preprocess`، `analyze`، `generateScore`، `generateReason` توی حالت پرامپت). اگه فقط از گام‌های تابعی استفاده کنی، داور هرگز صدا زده نمی‌شه و خروجی LLM برای بررسی وجود نداره. توی این حالت، هر امتیاز/دلیلی رو باید تابع‌هات بسازن.
+
+وقتی گام آبجکت پرامپت اجرا می‌شه، خروجی ساخت‌یافته LLMش توی فیلد نتیجه متناظر ذخیره می‌شه (`preprocessStepResult` یا `analyzeStepResult`). برای `generateScore`، داور `{ score: number }` برمی‌گردونه و `score` امتیاز اسکورر می‌شه.
+
+### فیلد‌های مشترک `run` و `results` توی همه گام‌ها
+
+پارامتر‌های `run.input`، `run.output`، `run.runId`، `run.requestContext` توی هر گام تابعی زیر همون معنی رو دارن:
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `run.input` | `any` | بله | رکورد‌های ورودی داده‌شده به اسکورر. اگه اسکورر به ایجنت اضافه شده باشه، آرایه‌ای از پیام‌های کاربره، مثل `[{ role: 'user', content: 'hello world' }]`؛ اگه توی ورک‌فلو استفاده بشه، ورودی ورک‌فلوعه |
+| `run.output` | `any` | بله | رکورد خروجی داده‌شده به اسکورر. برای ایجنت‌ها معمولاً جواب ایجنته؛ برای ورک‌فلو‌ها خروجی ورک‌فلوئه |
+| `run.runId` | `string` | بله | شناسه یکتای این اجرای امتیازدهی |
+| `run.requestContext` | `object` | نه | کانتکست درخواست از ایجنت یا گام ورک‌فلوی داره ارزیابی می‌شه (اختیاری) |
+| `results.preprocessStepResult` | `any` | نه | نتیجه گام preprocess، اگه تعریف شده باشه |
+| `results.analyzeStepResult` | `any` | نه | نتیجه گام analyze، اگه تعریف شده باشه |
+
+## retry کردن درخواست‌های داور
+
+با پیکربندی موجود `errorProcessors` روی داور، شکست‌های گذرا داخل یه درخواست داور شکست‌خورده رو retry کن. این ورک‌فلوی اسکورر، هدف تریس، آیتم بچ، نوشتن امتیاز یا گام اسکورر تکمیل‌شده رو retry نمی‌کنه.
+
+`@mastra/core` نسخه `1.49.0` پیکربندی پروسسور خطای اسکورر رو نداره. قبل از استفاده از این پیکربندی، به نسخه‌ای با پشتیبانی پروسسور اسکورر آپگرید کن یا اون تغییر متمرکز رو بکپورت کن.
+
+مثال زیر یه بودجه retry محدود استفاده می‌کنه. `maxRetries` پروسسور و `judge.maxProcessorRetries` رو روی یه مقدار برابر بذار. retry‌های مدل ایجنت داور داخلی رو روی پیش‌فرض `0` نگه دار تا retry‌های مدل تلاش‌های پروسسور رو چندبرابر نکنن.
+
+```typescript title="src/mastra/scorers/response-quality.ts"
+import { createScorer } from '@mastra/core/evals'
+import { StreamErrorRetryProcessor } from '@mastra/core/processors'
+
+const isTransientNetworkError = (error: unknown) =>
+  error instanceof Error && /ECONNRESET|ETIMEDOUT|socket hang up/i.test(error.message)
+
+const retryProcessor = new StreamErrorRetryProcessor({
+  maxRetries: 2,
+  maxRetryAfterMs: 30_000,
+  delayMs: ({ retryCount }) => Math.min(1_000 * 2 ** retryCount, 30_000),
+  matchers: [isTransientNetworkError],
+  retryUnknownErrors: false,
+})
+
+export const responseQuality = createScorer({
+  id: 'response-quality',
+  description: 'Scores response quality',
+  judge: {
+    model: myModel,
+    instructions: 'Return a score and concise reason.',
+    errorProcessors: [retryProcessor],
+    maxProcessorRetries: 2,
+  },
+})
+  .generateScore({
+    description: 'Score the response quality.',
+    createPrompt: ({ run }) => `Score: ${run.output}`,
+  })
+  .generateReason({
+    description: 'Explain the score.',
+    createPrompt: () => 'Explain the score.',
+  })
+```
+
+با این پیکربندی، یه درخواست شکست‌خورده حداکثر سه تلاش پروایدر داره: درخواست اولیه به‌علاوه دو retry پروسسور. اگه `generateScore` تموم بشه و `generateReason` یه شکست قابل‌retry بگیره، فقط `generateReason` retry می‌شه.
+
+`StreamErrorRetryProcessor` به متادیتای قابل‌retry پروایدر و matcher‌های سفارشی باریک احترام می‌ذاره. `retryUnknownErrors` رو به‌صورت پیش‌فرض خاموش نگه می‌داره، پس خطا‌های احراز هویت، درخواست نامعتبر و طول کانتکست فوراً شکست می‌خورن مگر صریحاً matcher بدی. مقدار‌های `Retry-After` رو به‌صورت پیش‌فرض روی `30_000` میلی‌ثانیه محدود می‌کنه. با `maxRetryAfterMs` این سقف رو عوض می‌کنی.
+
+از اضافه کردن retry‌های بیرونی اسکورر یا ورک‌فلو خودداری کن. ترکیب تنظیم retry مدل غیرصفر با این پروسسور رو انجام نده مگر عمداً تلاش‌های اضافه رو قبول کرده باشی.
+
+### override کردن retry برای یه گام
+
+پیکربندی `judge` یه گام، فیلد‌های داور سطح اسکورر رو override می‌کنه. آرایه‌های پروسسور آرایه‌های سطح اسکورر رو جایگزین می‌کنن. `maxProcessorRetries` رو توی پیکربندی گام جا بنداز تا سقف عددی سطح اسکورر رو به ارث ببری.
+
+retry‌های هماهنگ پروسسور به مدل داوری نیاز دارن که از API تولید فعلی Mastra استفاده کنه. ادپتر‌های قدیمی مدل [`generateLegacy()`](/mastra/reference/agents/generateLegacy) رو صدا می‌زنن، از پروسسور‌های خطا رد می‌شن و از پیش‌فرض جدا‌ی `maxRetries` برابر `2` توی AI SDK اون API استفاده می‌کنن.
+
+## ایمنی تایپ
+
+وقتی اسکورر می‌سازی می‌تونی تایپ‌های ورودی/خروجی مشخص کنی تا استنتاج تایپ و IntelliSense بهتر بشن:
+
+### میان‌بر تایپ agent
+
+برای ارزیابی ایجنت‌ها از `type: 'agent'` استفاده کن تا تایپ‌های درست ورودی/خروجی ایجنت خودکار داده بشن:
+
+```typescript
+import { createScorer } from '@mastra/core/evals'
+
+// Agent scorer with automatic typing
+const agentScorer = createScorer({
+  id: 'agent-response-quality',
+  description: 'Evaluates agent responses',
+  type: 'agent', // Automatically provides ScorerRunInputForAgent/ScorerRunOutputForAgent
+})
+  .preprocess(({ run }) => {
+    // run.input is automatically typed as ScorerRunInputForAgent
+    const userMessage = run.input.inputMessages[0]?.content.content
+    return { userMessage }
+  })
+  .generateScore(({ run, results }) => {
+    // run.output is automatically typed as ScorerRunOutputForAgent
+    const response = run.output[0]?.content.content ?? ''
+    return response.length > 10 ? 1.0 : 0.5
+  })
+```
+
+### تایپ‌های سفارشی با جنریک
+
+برای تایپ‌های سفارشی ورودی/خروجی از رویکرد جنریک استفاده کن:
+
+```typescript
+import { createScorer } from '@mastra/core/evals'
+
+type CustomInput = { query: string; context: string[] }
+type CustomOutput = { answer: string; confidence: number }
+
+const customScorer = createScorer<CustomInput, CustomOutput>({
+  id: 'custom-scorer',
+  description: 'Evaluates custom data',
+}).generateScore(({ run }) => {
+  // run.input is typed as CustomInput
+  // run.output is typed as CustomOutput
+  return run.output.confidence
+})
+```
+
+### تایپ‌های داخلی agent
+
+- **`ScorerRunInputForAgent`** — شامل `inputMessages`، `rememberedMessages`، `systemMessages` و `taggedSystemMessages` برای ارزیابی ایجنت
+- **`ScorerRunOutputForAgent`** — آرایه‌ای از پیام‌های پاسخ ایجنت
+
+استفاده از این تایپ‌ها autocomplete، اعتبارسنجی زمان کامپایل و مستندسازی بهتر برای منطق امتیازدهی‌ات می‌ده.
+
+## امتیازدهی تریس با تایپ‌های agent
+
+وقتی از `type: 'agent'` استفاده می‌کنی، اسکوررت هم برای اضافه شدن مستقیم به ایجنت‌ها و هم برای امتیازدهی تریس‌های حاصل از تعامل ایجنت سازگاره. اسکورر داده تریس رو خودکار به فرمت درست ورودی/خروجی ایجنت تبدیل می‌کنه:
+
+```typescript
+const agentTraceScorer = createScorer({
+  id: 'agent-trace-length',
+  description: 'Evaluates agent response length',
+  type: 'agent',
+}).generateScore(({ run }) => {
+  // Trace data is automatically transformed to agent format
+  const userMessages = run.input.inputMessages
+  const agentResponse = run.output[0]?.content.content ?? ''
+
+  // Score based on response length
+  return agentResponse.length > 50 ? 0 : 1
+})
+
+// Register with Mastra for trace scoring
+const mastra = new Mastra({
+  scorers: {
+    agentTraceScorer,
+  },
+})
+```
+
+## امضا‌های متد گام‌ها
+
+### preprocess
+
+گام پیش‌پردازش اختیاری که می‌تونه قبل از تحلیل داده رو استخراج یا تبدیل کنه.
+
+**حالت تابعی:** `({ run, results }) => any`
+
+فیلد‌های `run` طبق جدول مشترک بالاست و `results` آبجکت خالیه (گام قبلی وجود نداره).
+
+خروجی: `any` — مقدار برگشتی به گام‌های بعدی به‌عنوان `preprocessStepResult` در دسترسه.
+
+**حالت آبجکت پرامپت:**
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `description` | `string` | بله | توضیح اینکه این گام پیش‌پردازش چی کار می‌کنه |
+| `outputSchema` | `StandardJSONSchemaV1` | بله | اسکیمای JSON استاندارد برای خروجی موردانتظار گام preprocess |
+| `createPrompt` | `function` | بله | `({ run, results }) => string` — پرامپت برای LLM رو برمی‌گردونه |
+| `judge` | `object` | نه | داور LLM اختیاری برای این گام (می‌تونه داور اصلی رو override کنه) |
+
+### analyze
+
+گام تحلیل اختیاری که ورودی/خروجی و هر داده پیش‌پردازش‌شده رو پردازش می‌کنه.
+
+**حالت تابعی:** `({ run, results }) => any`
+
+فیلد‌های `run` و `results.preprocessStepResult` طبق جدول مشترک بالا.
+
+خروجی: `any` — مقدار برگشتی به گام‌های بعدی به‌عنوان `analyzeStepResult` در دسترسه.
+
+**حالت آبجکت پرامپت:**
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `description` | `string` | بله | توضیح اینکه این گام تحلیل چی کار می‌کنه |
+| `outputSchema` | `StandardJSONSchemaV1` | بله | اسکیمای JSON استاندارد برای خروجی موردانتظار گام analyze |
+| `createPrompt` | `function` | بله | `({ run, results }) => string` — پرامپت برای LLM رو برمی‌گردونه |
+| `judge` | `object` | نه | داور LLM اختیاری برای این گام (می‌تونه داور اصلی رو override کنه) |
+
+### `generateScore`
+
+گام **الزامی** که امتیاز عددی نهایی رو محاسبه می‌کنه.
+
+**حالت تابعی:** `({ run, results }) => number | NotScorable | Promise<number | NotScorable>`
+
+به‌جای عدد، [`notScorable()`](/mastra/reference/evals/not-scorable) رو برگردون تا اجرا بدون امتیاز تموم بشه.
+
+فیلد‌های `run`، `results.preprocessStepResult` و `results.analyzeStepResult` طبق جدول مشترک بالا.
+
+خروجی: `number | NotScorable` — یه امتیاز عددی برگردون، یا `notScorable()` تا اجرا بدون امتیاز تموم بشه.
+
+**حالت آبجکت پرامپت:**
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `description` | `string` | بله | توضیح اینکه این گام امتیازدهی چی کار می‌کنه |
+| `createPrompt` | `function` | بله | `({ run, results }) => string` — پرامپت برای LLM رو برمی‌گردونه |
+| `judge` | `object` | نه | داور LLM اختیاری برای این گام (می‌تونه داور اصلی رو override کنه) |
+
+توی حالت آبجکت پرامپت `outputSchema` ست نکن. Mastra از داور خروجی ساخت‌یافته به فرم `{ score: number }` می‌خواد و `score` رو به‌عنوان نتیجه گام استفاده می‌کنه.
+
+### `generateReason`
+
+گام اختیاری که برای امتیاز توضیح می‌ده.
+
+**حالت تابعی:** `({ run, results, score }) => string`
+
+فیلد‌های `run` و `results` طبق جدول مشترک بالا، به‌علاوه:
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `score` | `number` | بله | امتیاز محاسبه‌شده توسط گام generateScore |
+
+خروجی: `string` — متد باید رشته‌ای برگردونه که امتیاز رو توضیح می‌ده.
+
+**حالت آبجکت پرامپت:**
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `description` | `string` | بله | توضیح اینکه این گام استدلال چی کار می‌کنه |
+| `createPrompt` | `function` | بله | `({ run, results, score }) => string` — پرامپت برای LLM رو برمی‌گردونه |
+| `judge` | `object` | نه | داور LLM اختیاری برای این گام (می‌تونه داور اصلی رو override کنه) |
+
+همه تابع‌های گام می‌تونن async باشن.

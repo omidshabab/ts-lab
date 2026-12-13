@@ -1,0 +1,474 @@
+---
+title: سندباکس پلتفرم — PlatformSandbox
+description: با PlatformSandbox می‌تونی توی محیط Mastra Platform سندباکس بسازی، بازرسی کنی، دستور اجرا کنی و سندباکس‌های ایزوله رو حذف کنی.
+---
+
+`PlatformSandbox` کلاینتیه برای provision کردن سندباکس توی محیط Mastra Platform. هر نمونه یه سندباکس ریموت مال خودشه: `start()` provisionش می‌کنه، `executeCommand()` روش دستور اجرا می‌کنه و `destroy()` از بین می‌برتش. برای سندباکس‌های ریموت بیشتر، نمونه‌های بیشتری بساز. با `clone()` از یه تمپلیت کانفیگ‌شده مشتقشون کن (ببین [کلونینگ برای ناوگان سندباکس](#cloning-for-a-fleet-of-sandboxes)).
+
+سندباکس‌ها از یه تمپلیت پرووایدر از قبل ساخته‌شده بوت می‌شن که Python 3، Node 22، TypeScript، tsx و تولینگ‌های رایج بیلد توش هست. می‌تونی با بیلدر قابل‌حمل `Template()` یه [تمپلیت قابل‌استفادهٔ دوباره](#reusable-templates) هم بسازی. یه `id` پایدار بده تا [بازیابی از checkpoint](#checkpoint-recovery) رو فعال کنی؛ اون‌وقت سندباکس جدید از فایل‌سیستم قبلی بوت می‌شه.
+
+پرووایدر‌های مرتبط: [`RailwaySandbox`](/mastra/integrations/sandboxes/railway) برای سندباکس‌های خودمیزبان Railway و [`LocalSandbox`](/mastra/reference/workspace/local-sandbox) برای سندباکس‌های لوکال.
+
+> **نکته:** جزئیات اینترفیس رو توی [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) ببین.
+
+## نصب
+
+```bash
+npm install @mastra/platform-workspace
+```
+
+کردنشیال‌های پلتفرم رو کانفیگ کن. اکسس توکن، پراجکت آیدی و انوایرونمنت آیدی به متغیر‌های محیطی فال‌بک می‌کنن، پس روی دیپلویمنت Mastra Platform می‌تونی هیچ آپشنی به کانستراکتور ندی.
+
+### .env file
+
+```bash
+MASTRA_PLATFORM_ACCESS_TOKEN=your-platform-access-token
+MASTRA_PROJECT_ID=your-project-id
+MASTRA_ENVIRONMENT_ID=your-environment-id
+```
+
+### Constructor
+
+```typescript
+new PlatformSandbox({
+  accessToken: 'your-platform-access-token',
+  projectId: 'your-project-id',
+  environmentId: 'your-environment-id',
+})
+```
+
+روی دیپلویمنت Mastra Platform، هر سه متغیر `MASTRA_PLATFORM_ACCESS_TOKEN`، `MASTRA_PROJECT_ID` و `MASTRA_ENVIRONMENT_ID` به‌صورت خودکار اینجکت می‌شن، پس کانستراکتور رو بدون آپشن صدا بزن. پلتفرم `MASTRA_PLATFORM_ACCESS_TOKEN` رو اینجکت می‌کنه مگر اینکه [observability](/mastra/mastra-platform/observability) برای پراجکت خاموش باشه؛ توی اون حالت یه اکسس توکن با اسم `MASTRA_PLATFORM_SECRET_KEY` به محیط اضافه کن — وقتی `MASTRA_PLATFORM_ACCESS_TOKEN` ست نباشه پرووایدر همین رو می‌خونه. برای دولاپ لوکال، می‌تونی توی `MASTRA_PLATFORM_ACCESS_TOKEN` یه توکن API با پیشوند `sk_` بذاری که از صفحهٔ تنظیمات سازمانت زیر **API Keys** می‌گیری.
+
+سندباکس‌های پلتفرم همیشه روی E2B اجرا می‌شن.
+
+## استفاده
+
+یه `PlatformSandbox` به ورک‌اسپیس اضافه کن و به ایجنتت بده:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { PlatformSandbox } from '@mastra/platform-workspace'
+
+const workspace = new Workspace({
+  sandbox: new PlatformSandbox({
+    // accessToken, projectId, environmentId all fall back to env vars
+    idleTimeoutMinutes: 30,
+  }),
+})
+
+const agent = new Agent({
+  id: 'code-agent',
+  name: 'Code Agent',
+  instructions: 'You are a coding assistant working in this workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+
+const response = await agent.generate(
+  'Print "Hello, world!" and show the current working directory.',
+)
+
+console.log(response.text)
+```
+
+### شبکهٔ خصوصی
+
+`networkIsolation` رو روی `PRIVATE` بذار تا به شبکهٔ خصوصی محیط وصل بشی و به سرویس‌های دیگه‌ای که توی همون محیط Mastra Platform اجرا می‌شن برسی:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new PlatformSandbox({
+    networkIsolation: 'PRIVATE',
+  }),
+})
+```
+
+حالت پیش‌فرض `ISOLATED` فقط اینترنت خروجی می‌ده، بدون اتصال به شبکهٔ خصوصی.
+
+### پورت‌های عمومی
+
+پورت‌ها پیش‌فرض خصوصی‌ان: باز کردنشون یه لینک پیش‌نمایشی می‌خواد که لاگین شده باشه. `publicPorts` رو ست کن تا هرکی URL یه پورت رو داره بتونه بهش برسه، مثلاً یه وب‌هوک ریسیور:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new PlatformSandbox({
+    publicPorts: true,
+  }),
+})
+```
+
+URL پورت هر دو حالت یکیه؛ فقط اینکه لاگین می‌خواد یا نه فرق می‌کنه. این تنظیم وقتی سندباکس ساخته می‌شه فیکس می‌شه، پس دادنش موقع reattach برای اون سندباکس چیزی رو عوض نمی‌کنه. کلون‌ها از آپشن `publicPorts` ـی استفاده می‌کنن که تو دادی، نه تنظیم سندباکس reattach‌شده.
+
+### Reattach به سندباکس درحال‌اجرا
+
+یه `sandboxId` موجود بده تا به‌جای ساختن یه سندباکس جدید، به یه سندباکس زنده reattach کنی:
+
+```typescript
+const sandbox = new PlatformSandbox({
+  sandboxId: 'sbx_abc123',
+})
+await sandbox.start()
+
+const result = await sandbox.executeCommand('cat', ['/workspace/state.json'])
+```
+
+وقتی `sandboxId` ست شده، `environmentId` لازم نیست چون سندباکس از قبل هست.
+
+آیدی پلتفرم سندباکس درحال‌اجرا رو بعد از `start()` از پراپرتی `sandboxId` بخون و برای reattach بعدی persistش کن. این پراپرتی تا وقتی سندباکس توی پروسس فعلی استارت نشده باشه `undefined` ـه. آپشنی که به کانستراکتور دادی یه هینت برای `start()` ـه. قبل از اجرای `start()`، ‏`getInfo()` از وضعیت لوکال جواب می‌ده و از پلتفرم دربارهٔ هینت سؤال نمی‌کنه. زیر حالت پیش‌فرض `reattach: 'best-effort'`، اگه پلتفرم دیگه آیدی رو نشناسه، `start()` به یه provision تازه با کلید `id` منطقی سندباکس فال‌بک می‌کنه. اون فال‌بک به `environmentId` (یا `MASTRA_ENVIRONMENT_ID`) نیاز داره، پس هر وقت هینت ممکنه کهنه باشه اون رو بده؛ بدونش `start()` خطای `environmentId is required` پرتاب می‌کنه.
+
+`start()` روی reattach ‏`{ outcome: 'connected' }` و روی provision تازه ‏`{ outcome: 'created' }` گزارش می‌ده (از جمله بوت بازیابی‌شده از checkpoint، که یه ماشین جدیدیه حتی وقتی فایل‌سیستمش restore شده). قرارداد مشترک رو توی [`start()`](/mastra/reference/workspace/sandbox#start) ببین.
+
+وقتی یه سندباکس تازه بی‌صدا وضعیتی رو از دست می‌ده که اپت روش حساب می‌کنه، ‏`reattach: 'required'` رو ست کن:
+
+```typescript
+const sandbox = new PlatformSandbox({
+  sandboxId: 'sbx_abc123',
+  reattach: 'required',
+})
+```
+
+با `reattach: 'required'`، تارگت reattachـی که پلتفرم گمشده (404)، رفته (410) یا destroyed گزارشش می‌کنه، `start()` رو با یه `SandboxError` با کد `SANDBOX_REATTACH_FAILED` reject می‌کنه و هیچ سندباکسی provision نمی‌شه. `details` خطا شامل `provider`، ‏`sandboxId`، ‏`logicalId` (آیدی منطقی سندباکس) و `reason` ـه. بقیهٔ خطا‌ها بدون تغییر پخش می‌شن. برای شروع تازه، `sandboxId` persist‌شده‌ات رو پاک کن و سندباکس رو بدون اون بساز. کلون‌ها تنظیم `reattach` رو به ارث می‌برن.
+
+### تمپلیت‌های قابل‌استفادهٔ دوباره
+
+یه بیلدر تمپلیت قابل‌استفادهٔ دوباره به `PlatformSandbox` بده. استارت یه سندباکس تازه تعریف سریالایزشده رو به Platform می‌فرسته، که content-addressش می‌کنه و بیلد پرووایدر رو استارت یا reuse می‌کنه. ساختن سندباکس هیچ‌وقت روی بیلد بلاک نمی‌کنه. وقتی تمپلیت دقیق هنوز ساخته نشده، Platform سندباکس رو روی بهترین فال‌بک موجود بوت می‌کنه و تمپلیت درخواستی رو توی پس‌زمینه rebuild می‌کنه. فال‌بک یه تمپلیت کهنهٔ هم‌دودمان با منابع منطبقه، اگه وجود داشته باشه، وگرنه تمپلیت بیس پرووایدره:
+
+```typescript
+import { PlatformSandbox, Template } from '@mastra/platform-workspace'
+
+const commitSha = process.env.REPOSITORY_COMMIT_SHA!
+const template = Template()
+  .cpuCount(4)
+  .memoryMB(8_192)
+  .setWorkdir('/workspace/repo')
+  .setEnvs({ BUILD_CONFIG_MARKER: 'template-v1' })
+  .aptInstall(['git', 'jq'])
+  .runCmd('git clone https://github.com/mastra-ai/mastra.git /workspace/repo')
+  .runCmd(`git checkout ${commitSha}`)
+  .runCmd('pnpm install --frozen-lockfile')
+
+const sandbox = new PlatformSandbox({
+  environmentId: 'env_abc',
+  template,
+})
+await sandbox.start()
+```
+
+`Template()` از `cpuCount`، ‏`memoryMB`، ‏`docker`، ‏`runCmd`، ‏`setWorkdir`، ‏`setEnvs`، ‏`aptInstall`، ‏`pipInstall` و `npmInstall` پشتیبانی می‌کنه. Platform بیلدر رو داخلی سریالایز می‌کنه و هش محتوا رو حساب می‌کنه. ‏`await template.build(options)` رو صدا بزن تا اون بیلد پرووایدر رو استارت یا reuse کنی، بدون اینکه سندباکسی provision کنی. `ready`، ‏`pending` یا `failed` برمی‌گردونه، با آیدی تمپلیت و یه هینت retry یا خطای اختیاری.
+
+```typescript
+const connection = {
+  environmentId: 'env_abc',
+  projectId: 'proj_abc',
+  accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN,
+} as const
+
+const result = await template.build(connection)
+```
+
+`template.build()` و `Template.getBuildStatus()` آپشن‌های کانستراکتور `PlatformSandbox` رو نمی‌خونن. آپشن‌های اتصال یکسان رو به هر فراخوانی بده، یا `MASTRA_ENVIRONMENT_ID`، ‏`MASTRA_PROJECT_ID` و `MASTRA_PLATFORM_ACCESS_TOKEN` رو ست کن؛ این‌ها برای هر آپشنی که جا بذاری استفاده می‌شن.
+
+وضعیت یه بیلد رو بدون استارت کردنش با `Template.getBuildStatus({ templateId }, options)` بخون. مثل E2B، وقتی محیط برای اون آیدی تمپلیت بیلدی نداره پرتاب می‌کنه: یه `PlatformApiError` با `status` ‏۴۰۴. بیلد ناموفق شامل `error` ـه و، وقتی پرووایدر گزارشش می‌کنه، `failedStep` ـه، یعنی قدمی از بیلد که fail شده. `logsOffset` بده تا لاگ بیلد رو هم به‌صورت `logEntries` بگیری، هرکدوم با `timestamp`، ‏`level` و `message`. هر خواندن تا ۱۰۰ ورودی برمی‌گردونه. بدون `logsOffset`، فقط وضعیت، خطا و قدم ناموفق برمی‌گردن. برای خوندن فقط خطوط جدیدتر، `logsOffset` رو با تعداد ورودی‌های برگشتی پاس بده:
+
+```typescript
+let logsOffset = 0
+const status = await Template.getBuildStatus(
+  { templateId: result.templateId },
+  { ...connection, logsOffset },
+)
+for (const entry of status.logEntries ?? []) console.log(entry.message)
+logsOffset += status.logEntries?.length ?? 0
+```
+
+`cpuCount()` و `memoryMB()` منابع بیلد تمپلیت رو ست می‌کنن که سندباکس‌های ساخته‌شده از تمپلیت دقیق یا تمپلیت کهنهٔ منطبق از نظر منابع به ارث می‌برن. هر دو متد یه عدد صحیح امن مثبت قبول می‌کنن. پیش‌فرضشون ۲ CPU و ۱,۰۲۴ مگابایته. ستر‌های منابع معنای last-value-wins دارن و مقدار‌های مؤثرشون جزئی از هویت محتوایی‌ان. حذف کردن هر دو ستر معادل انتخاب صریح پیش‌فرض‌هاست. اگه یه بیلد pending به بیس پرووایدر فال‌بک کنه، اون سندباکس ممکنه از منابع پیش‌فرض پرووایدر استفاده کنه. ‏`templatePending` رو چک کن تا این حالت رو تشخیص بدی.
+
+`docker()`، Docker Engine و Compose رو توی تمپلیت نصب می‌کنه. دیمون اولین باری استارت می‌شه که چیزی از Docker استفاده کنه، پس سندباکس‌هایی که هیچ‌وقت استفاده نمی‌کنن بابتش هزینه نمی‌دن. Docker فقط وقتی روشنه جزئی از هویت محتوا می‌شه، پس تمپلیت‌های بدون اون آیدی‌هاشون رو نگه می‌دارن. با Docker حداقل ۲,۰۴۸ مگابایت حافظه استفاده کن.
+
+برای ریپو‌های عمومی گیت‌هاب، ‏`createRepoTemplate()` می‌تونه تعریف پین‌شده به کامیت رو تنبل resolve و بیلد کنه، وقتی `start()` به یه سندباکس تازه نیاز داره:
+
+```typescript
+import { createRepoTemplate, PlatformSandbox } from '@mastra/platform-workspace'
+
+const sandbox = new PlatformSandbox({
+  environmentId: 'env_abc',
+  template: createRepoTemplate({
+    getRepositoryAccess: async () => ({ cloneUrl: 'https://github.com/mastra-ai/mastra.git' }),
+    setupCommand: 'pnpm install --frozen-lockfile',
+    memoryMB: 2048,
+  }),
+})
+await sandbox.start()
+```
+
+`createRepoTemplate()` همون تنظیمات `cpuCount`، ‏`memoryMB` و `docker` متد‌های بیلدر `Template()` رو به‌صورت آپشن ساده قبول می‌کنه. این‌ها همون معنای هویت و فال‌بک کهنهٔ بالا رو دارن. حذفشون کن تا پیش‌فرض‌های پرووایدر رو بگیری.
+
+`setupCommand` آرایه هم قبول می‌کنه. هر ورودی به‌عنوان قدم بیلد کش‌شدهٔ خودش اجرا می‌شه. `workingDirectory`، ‏cwd بیلد و سندباکس رو ست می‌کنه و ریپو به ‏`<workingDirectory>/<repo>` کلون می‌شه. `buildEnv` متغیر‌های محیطی رو فقط به قدم‌های بیلد پاس می‌ده. این‌ها هیچ‌وقت وارد تعریف سریالایزشده نمی‌شن. `buildEnvRevision` یه آیدی اپیکه که قبل از قدم‌های کلون و ستاپ نوشته می‌شه. ریویژن جدید اون‌ها رو rebuild می‌کنه. هر وقت `buildEnv` عوض شد عوضش کن و هیچ‌وقت از روی مقدار‌ها مشتقش نکن.
+
+`getRepositoryAccess` ریزالوری رو آینه می‌کنه که کانتکست سندباکس Factory حملش می‌کنه، پس هاست می‌تونه کانتکستش رو مستقیم پاس بده؛ وقتی غایب باشه، ‏`createRepoTemplate()` مقدار `undefined` برمی‌گردونه و سندباکس پیش‌فرض پرووایدر رو بوت می‌کنه. ریزالور reattach به یه `sandboxId` موجود رو رد می‌کنه؛ روی استارت تازه، قبل از اینکه Platform بیلد تمپلیت متناظر رو استارت یا reuse کنه، هد شاخهٔ پیش‌فرض ریپو رو resolve می‌کنه. اگه هد ریپو resolve نشه یا بیلد پرووایدر fail بشه، ساختن سندباکس با تمپلیت پیش‌فرض پرووایدر ادامه می‌ده تا ستاپ ران‌تایم بتونه checkout سرد انجام بده. برای ریپو‌های خصوصی، توکن احراز هویت کوتاه‌مدت به‌صورت مقدار محیطی بیلد زودگذر فرستاده می‌شه که از تعریف سریالایزشده و رکورد تمپلیت persist‌شده بیرون می‌مونه. روی هویت محتوا اثری نداره.
+
+#### چند ریپو توی یه تمپلیت
+
+به‌جای `getRepositoryAccess`، ‏`repos` بده تا چند ریپو رو توی یه سندباکس کلون کنی، هرکدوم با ریزالور دسترسی و `setupCommand` خودش (رشته یا آرایه؛ هر ورودی قدم بیلد خودش):
+
+```typescript
+const template = createRepoTemplate({
+  repos: [
+    {
+      getRepositoryAccess: async () => ({ cloneUrl: 'https://github.com/mastra-ai/mastra' }),
+      setupCommand: 'pnpm install --frozen-lockfile',
+    },
+    {
+      getRepositoryAccess: async () => ({
+        cloneUrl: 'https://github.com/mastra-ai/template-docs-expert',
+      }),
+      setupCommand: 'npm install',
+    },
+  ],
+  workspaceSetupCommand: 'npm install --global @mastra/mcp-docs-server',
+  continueOnSetupFailure: true,
+  workingDirectory: '/home/user/repos',
+})
+```
+
+هر ریپو به ‏`<workingDirectory>/<repo>` کلون می‌شه. بیلد اول همهٔ ریپو‌ها رو کلون می‌کنه، بعد هر کامیت پین‌شده رو checkout می‌کنه، بعد دستور‌های ستاپ رو اجرا می‌کنه. پوش دوباره کلون نمی‌کنه، ویرایش دستور ستاپ دوباره checkout نمی‌کنه و دستور ستاپ می‌تونه از ریپو‌های دیگه استفاده کنه. ریپو‌های عمومی قبل از خصوصی‌ها میان و ترتیب کالر توی هر گروه حفظ می‌شه. کردنشیال‌های خصوصی envهای بیلد زودگذرن که برای هر قدم بیلد قابل‌مشاهده‌ان، پس دستور ستاپ هر ریپویی می‌تونه توکن هر ریپوی دیگه رو بخونه: فقط ریپوهایی رو لیست کن که به دستور‌های ستاپشون با هم اعتماد داری.
+
+`workspaceSetupCommand` توی دایرکتوری کاری بعد از ستاپ همهٔ ریپو‌ها اجرا می‌شه. `continueOnSetupFailure` (پیش‌فرض: `false`) می‌ذاره دستور ستاپ ناموفق ریپوش رو توی `.mastra-sandbox/setup-failed` ثبت کنه و به‌جای fail کردن بیلد ادامه بده.
+
+مارکر‌ها به یه سشن می‌گن ایمیج چی رو از قبل اجرا کرده: ‏`.mastra-sandbox/repos/<repo>` به‌ازای هر ریپو و `.mastra-sandbox/workspace-setup` بعد از دستور‌های ورک‌اسپیس، همه زیر دایرکتوری کاری. با `continueOnSetupFailure`، اول `.mastra-sandbox/setup-failed` رو چک کن.
+
+با `continueOnSetupFailure`، هر قدم کلون، checkout و ستاپ یه خط هم به لاگ بیلد پرینت می‌کنه، مثل `::mastra-repo-result {"repo":"widgets","step":"clone","status":"failed","error":"…"}`. لاگ بیلد رو بخون تا بفهمی کدوم ریپو‌ها کلون و ستاپ شدن. قدم کش‌شده چیزی پرینت نمی‌کنه، چون توی اون بیلد اجرا نشده.
+
+دایرکتوری کاری و لیست مرتب ریپو‌ها کلید family رو می‌سازن، پس عوض کردن هرکدوم یه family جدید استارت می‌کنه که تا وقتی اولین بیلدش آماده بشه سرد بوت می‌شه، درحالی‌که ویرایش‌های دستور‌های ستاپ یا کردنشیال‌ها توی family گرم می‌مونن. اگه دسترسی هیچ ورودی‌ای resolve نشه، تمپلیت فقط-منابع degrade می‌شه تا resolve بعدی. ریپویی که هدش resolve نشه بدون پین کلون می‌شه درحالی‌که بقیه پین‌هاشون رو نگه می‌دارن.
+
+`createRepoTemplate()` همچنین یه کلید `family` مستقل از کامیت به تعریف وصل می‌کنه (‏`repo:<cloneUrl>:<workingDirectory>/<repo>` برای یه ریپو، ‏`repos:<hash>` روی دایرکتوری کاری و URLهای کلون مرتب برای لیست). ‏`family` بیلد‌های متوالی «همون چیز» رو گروه‌بندی می‌کنه، پس هر کامیت یه ریپوی یکسان به یه family تعلق داره. Platform ازش استفاده می‌کنه تا یه بیلد آمادهٔ قبلی توی همون family پیدا کنه و کامیت جدید رو روی اون فایل‌سیستم گرم بوت کنه درحالی‌که تمپلیت دقیق کامیت توی پس‌زمینه ساخته می‌شه. برای E2B، جست‌وجوی کهنه همچنین بر اساس تنظیمات مؤثر CPU و حافظه پارتیشن می‌شه تا فال‌بک نتونه بی‌صدا سایز ماشین درخواستی رو عوض کنه. کالرهایی که از بیلدر خام `Template()` استفاده می‌کنن می‌تونن با `.withFamily(key)` کلید family خودشون رو وصل کنن (هر رشتهٔ ناتهی تا ۲۰۰ کاراکتر). حذفش کن تا از فال‌بک family opt out کنی. کلید family هیچ‌وقت روی هویت content-addressed تمپلیت اثر نمی‌ذاره: دو تعریفی که فقط توی `family` فرق می‌کنن یه اسلات کش مشترک دارن.
+
+Platform وضعیت بیلد رو زیر هش محتوای مشتق‌شده از سرور تعریف، توی محیط و پرووایدر انتخاب‌شده ذخیره می‌کنه.
+
+#### دیدن بیلد pending تمپلیت
+
+وقتی سندباکس روی یه تمپلیت فال‌بک بوت می‌شه (یا عضو کهنهٔ منطبق از نظر منابع از همون family یا بیس پرووایدر)، پاسخ پلتفرم شامل یه فیلد `templatePending` ـه که `PlatformSandbox` برای observability نشونش می‌ده:
+
+```typescript
+await sandbox.start()
+if (sandbox.templatePending) {
+  // The sandbox is running on a fallback template.
+  // A later start() of a sandbox with the same template definition
+  // will pick up the exact template once the background build finishes.
+  console.log('exact template still baking:', sandbox.templatePending.templateId)
+}
+```
+
+`templatePending` وقتی سندباکس روی تمپلیت دقیق بوت شده باشه `undefined` ـه. ‏`PlatformSandbox` هیچ‌وقت عملیات تمپلیت رو داخل یه سندباکس درحال‌اجرا دوباره اجرا نمی‌کنه. وضعیت فایل‌سیستم مخصوص کامیت رو توی ستاپ ران‌تایم خودت reconcile کن (مثلاً یه هوک `onStart` که `git fetch && git checkout <sha>` اجرا می‌کنه) دقیقاً مثل تمپلیت تازه. روی یه `start()` بعدی reprovision کن تا تمپلیت دقیق آماده رو بگیری.
+
+> **هشدار:** پیش‌فرض اینه که هر عملیات تمپلیت سریالایز می‌شه و به Platform فرستاده می‌شه، که اون رو به‌عنوان تمپلیت E2B می‌سازه. برای کردنشیال‌های بیلد کوتاه‌مدت از `setEnvs(values, { ephemeral: true })` استفاده کن: این مقدار‌ها جدا فرستاده می‌شن و از هر دو هویت محتوا و persistence حذف می‌شن. توی ران‌تایم در دسترس نیستن و روی مقدار‌های محیطی سریالایزشده با کلید یکسان ارجحیت دارن. روی هر بیلد یا provision تازه‌ای که ممکنه به بیلد نیاز داشته باشه دوباره بدهشون.
+
+### بازیابی از checkpoint
+
+‏`id` کانستراکتور (صریح یا خودکارساخته) به‌عنوان کلید بازیابی مشورتی روی `POST /sandbox` به پلتفرم فرستاده می‌شه:
+
+- اگه پلتفرم `id` رو از یه سشن قبلی بشناسه، سندباکس جدید به‌جای رسیپی بیس، از جدیدترین checkpoint فایل‌سیستم اون سندباکس قبلی بوت می‌شه.
+- اگه `id` شناخته نشه، پلتفرم یه سندباکس تازه از رسیپی بیس استارت می‌کنه. آیدی‌های خودکارساخته هیچ‌وقت match نمی‌شن، پس حذف کردن `id` بازیابی از checkpoint رو غیرفعال می‌کنه.
+
+یه `id` پایدار بده تا فایل‌سیستم سندباکس رو بین سشن‌ها یا بین چرخهٔ `destroy()`/`start()` حفظ کنی:
+
+```typescript
+const sandbox = new PlatformSandbox({
+  id: `project-${projectId}`,
+})
+await sandbox.start() // Boots from the most recent checkpoint for this id, or fresh if unknown
+```
+
+بازیابی از checkpoint درشت‌تر از reattach با `sandboxId` ـه. Reattach (با `sandboxId`) دقیقاً به همون سندباکس زنده و پروسس‌های درحال‌اجراش برمی‌گرده. بازیابی از checkpoint یه سندباکس کاملاً جدید می‌سازه و فایل‌سیستمش رو از آخرین checkpoint ـی که پلتفرم برای سندباکس قبلی با اون `id` گرفته restore می‌کنه. پروسس‌های درحال‌اجرا و هر نوشتاری روی فایل‌سیستم که بعد از آخرین checkpoint انجام شده باشه restore نمی‌شن.
+
+بعد از آپدیت فایل‌سیستم، ‏`snapshot()` رو صدا بزن تا checkpoint بازیابی کانفیگ‌شده رو بلافاصله بگیری. وقتی سندباکس `id` ـی که کالر داده نداشته باشه یا درحال‌اجرا نباشه، بدون کپچر کردن resolve می‌کنه.
+
+```typescript
+await sandbox.snapshot()
+```
+
+هر `id` به یه فایل‌سیستم مستقل map می‌شه. استفادهٔ دوباره از همون `id` بین سندباکس‌های نامرتبط باعث می‌شه پلتفرم اون‌ها رو از checkpoint همدیگه بوت کنه.
+
+`seedCheckpointName` رو ست کن تا یه فال‌بک فقط-برای-بوت بدی وقتی checkpoint برای `id` هنوز وجود نداره. وقتی هر دو وجود دارن، پلتفرم اول checkpoint برای `id` رو restore می‌کنه. Snapshotهای بعدی به نوشتن روی checkpoint برای `id` ادامه می‌دن. سید بدون تغییر می‌مونه.
+
+```typescript
+const sandbox = new PlatformSandbox({
+  id: `project-session-${sessionId}`,
+  seedCheckpointName: 'project-base',
+})
+```
+
+### کلونینگ برای ناوگان سندباکس‌ها
+
+`clone()` یه `PlatformSandbox` خواهر مستقل برمی‌گردونه که کردنشیال‌ها و پیش‌فرض‌ها رو به ارث می‌بره (اکسس توکن، پراجکت، محیط، پرووایدر، تمپلیت، ایزولیشن شبکه، تایم‌اوت، دستور‌ها، env، idle timeout، پورت‌های عمومی) با overrideهای به‌ازای نمونه. سندباکس برگشتی استارت نشده و روی `start()` خودش provision می‌شه، پس `clone()` هیچ I/O ـی انجام نمی‌ده:
+
+```typescript
+const template = new PlatformSandbox({
+  networkIsolation: 'PRIVATE',
+  idleTimeoutMinutes: 30,
+})
+
+const perProject = template.clone({ id: `project-${projectId}` })
+await perProject.start()
+```
+
+`clone()` رو با یه `id` پایدار به‌ازای هر کلون ترکیب کن تا هر کلون به‌صورت مستقل [بازیابی از checkpoint](#checkpoint-recovery) رو فعال کنه.
+
+### اجرای دستور‌ها
+
+`executeCommand` یه دستور رو روی سندباکس ریموت اجرا می‌کنه و خروجیش رو برمی‌گردونه. ‏`args` بده تا آرگومان‌ها امن shell-quote بشن:
+
+```typescript
+const result = await sandbox.executeCommand('python', ['analyze.py'], {
+  timeout: 30_000,
+  cwd: '/workspace',
+  env: { INPUT: 'repo' },
+})
+
+console.log(result.stdout)
+console.log(result.exitCode)
+```
+
+> **هشدار:** آرگومان `command` یه رشتهٔ شله و عیناً به شل ریموت چسبونده می‌شه. این می‌ذاره از پایپ، ریدایرکت و چِینینگ (`ls -la | grep foo`) استفاده کنی، ولی معنیش اینه ورودی غیرقابل‌اعتماد باید از `args` (با کوتیشن امن) رد بشه یا کالر shell-quoteش کنه. مقدار‌های غیرقابل‌اعتماد `command` اجرای شل دلخواه روی سندباکس رو ممکن می‌کنن.
+
+### پروسس‌های پس‌زمینه
+
+`sandbox.processes` دستور‌ها رو توی پس‌زمینه اجرا می‌کنه. خروجی وقتی اجراست استریم می‌شه و می‌تونی لیستشون کنی، بهشون attach کنی و متوقفشون کنی:
+
+```typescript
+const handle = await sandbox.processes.spawn('pnpm dev', {
+  onStdout: data => console.log(data),
+})
+
+// Everything running in the sandbox, plus exited processes not read yet
+const running = await sandbox.processes.list()
+
+await handle.kill()
+```
+
+یه پروسس محدودیت زمانی نداره مگر اینکه به `spawn()` ‏`timeout` بدی. تایم‌اوت کانستراکتور فقط به `executeCommand()` اعمال می‌شه. ‏`get(pid)` رو صدا بزن تا به پروسی attach کنی که این مدیر استارت نکرده، مثلاً بعد از اینکه اپت ری‌استارت شده. خروجی‌ای که قبل از attach نوشته شده در دسترس نیست.
+
+استریم خروجی یه پروسس طولانی‌مدت دوره‌ای دوباره وصل می‌شه و پروسس توی این مدت به اجرا ادامه می‌ده. خروجی‌ای که حین reconnect نوشته بشه از دست می‌ره و پروسی که وقتی استریمش درحال reconnect ـه تموم می‌شه، به‌جای کد خروج واقعیش از `wait()` کد خروج `1` می‌گیره.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `accessToken` | `string \| (() => string \| Promise<string>)` | — | اکسس توکن پلتفرم، یا تابعی که قبل از هر ریکوئست صدا زده می‌شه تا توکن رو resolve کنه. به `MASTRA_PLATFORM_ACCESS_TOKEN` فال‌بک می‌کنه. اختیاریه. |
+| `projectId` | `string` | — | آیدی پراجکت پلتفرم. به `MASTRA_PROJECT_ID` فال‌بک می‌کنه. اختیاریه. |
+| `environmentId` | `string` | — | آیدی محیط پلتفرمی که سندباکس بهش تعلق داره. به `MASTRA_ENVIRONMENT_ID` فال‌بک می‌کنه. مگر اینکه `sandboxId` پاس داده باشی لازمه. اختیاریه. |
+| `sandboxId` | `string` | — | آیدی سندباکس موجود برای reattach به‌جای ساختن یه سندباکس جدید. وقتی ست شده، `environmentId` لازم نیست. اختیاریه. |
+| `reattach` | `'best-effort' \| 'required'` | `'best-effort'` | کاری که `start()` می‌کنه وقتی `sandboxId` ست شده ولی پلتفرم اون سندباکس رو گمشده، رفته یا destroyed گزارش می‌کنه. ‏`'best-effort'` یه سندباکس تازه provision می‌کنه. ‏`'required'` به‌جای provision کردن، یه `SandboxError` با کد `SANDBOX_REATTACH_FAILED` پرتاب می‌کنه. اختیاریه. |
+| `seedCheckpointName` | `string` | — | checkpoint فال‌بک فقط-برای-بوت که وقتی checkpoint بازیابی اصلی برای `id` وضعیتی ذخیره‌شده نداره استفاده می‌شه. Snapshotهای بعدی به نوشتن روی checkpoint برای `id` ادامه می‌دن. اختیاریه. |
+| `template` | `SandboxTemplateBuilder \| (() => SandboxTemplateBuilder \| undefined \| Promise<SandboxTemplateBuilder \| undefined>)` | — | بیلدر تمپلیت قابل‌استفادهٔ دوباره یا ریزالور تنبل که حین provision تازهٔ سندباکس استفاده می‌شه. خطا‌های ریزالور و بیلد پرووایدر به تمپلیت بیس E2B فال‌بک می‌کنن. اختیاریه. |
+| `idleTimeoutMinutes` | `number` | — | اینکه سندباکس چقدر بدون فعالیت زنده می‌مونه قبل از اینکه پلتفرم destroyedش کنه. اختیاریه. |
+| `networkIsolation` | `'ISOLATED' \| 'PRIVATE'` | — | حالت شبکه. ‏`'ISOLATED'` (پیش‌فرض) فقط اینترنت خروجی می‌ده. ‏`'PRIVATE'` به شبکهٔ خصوصی محیط پلتفرم وصل می‌شه. اختیاریه. |
+| `publicPorts` | `boolean` | — | می‌ذاره هرکی URL یه پورت رو داره بدون لاگین بهش برسه. پیش‌فرض: `false`. وقتی سندباکس ساخته می‌شه فیکس می‌شه. اختیاریه. |
+| `env` | `Record<string, string>` | — | متغیر‌های محیطی که موقع ساخت توی سندباکس پخته می‌شن. متغیر‌های محیطی به‌ازای هر دستور رو هم می‌تونی به `executeCommand` بدی. اختیاریه. |
+| `workingDirectory` | `string` | — | دایرکتوری پیش‌فرض اجرای دستور وقتی `cwd` جداگانه‌ای داده نشده. ‏`cwd` جداگانه همیشه برنده‌ست. از مسیر مطلق استفاده کن. اختیاریه. |
+| `timeout` | `number` | — | تایم‌اوت پیش‌فرض اجرای دستور بر حسب میلی‌ثانیه. به‌ازای هر فراخوانی با `ExecuteCommandOptions.timeout` قابل‌override ـه. اختیاریه. |
+| `instructions` | `string \| ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)` | — | دستور‌های دلخواهی که `getInstructions()` برمی‌گردونه. رشته کامل جای پیش‌فرض‌ها رو می‌گیره؛ تابع پیش‌فرض‌ها رو می‌گیره و می‌تونه به‌ازای هر ریکوئست گسترششون بده یا عوضشون کنه. اختیاریه. |
+| `id` | `string` | خودکار ساخته می‌شه | شناسهٔ یکتای این نمونهٔ سندباکس. به‌عنوان کلید بازیابی مشورتی به پلتفرم فرستاده می‌شه: اگه پلتفرم آیدی رو از یه سندباکس قبلی بشناسه، سندباکس جدید به‌جای رسیپی بیس از جدیدترین checkpoint اون سندباکس بوت می‌شه. آیدی‌های ناشناخته به یه سندباکس تازه فال‌بک می‌کنن. وقتی حذف بشه خودکار ساخته می‌شه، که بازیابی از checkpoint رو غیرفعال می‌کنه. اختیاریه. |
+| `fetch` | `typeof fetch` | — | پیاده‌سازی دلخواه `fetch`، عمدتاً برای تست. اختیاریه. |
+
+### URLهای پورت
+
+`sandbox.networking.getPortUrl(port)` URL پورتی رو برمی‌گردونه که اپت روش توی سندباکس گوش می‌ده، مثلاً یه دولاپ سرور:
+
+```typescript
+await sandbox.processes.spawn('pnpm dev --host 0.0.0.0 --port 3000')
+
+const url = await sandbox.networking?.getPortUrl(3000)
+// https://3000-<sandbox id>.sandbox.us.mastra.cloud/
+```
+
+پورت‌ها پیش‌فرض خصوصی‌ان: URL توی مرورگر برای اعضای سازمان سندباکس باز می‌شه، وقتی لاگین کرده باشن به Mastra. با [`publicPorts: true`](#public-ports)، هرکی URL رو داشته باشه می‌تونه بدون لاگین بازش کنه. می‌تونی شیرش کنی، چون هیچ‌وقت منقضی نمی‌شه و باز کردنش یه سندباکس pause‌شده رو بیدار می‌کنه.
+
+`networking` روی سندباکسی که پورت‌هاش نمی‌تونن باز بشن `undefined` ـه. ‏`getPortUrl()` بدون استارت کردن سندباکس `null` برمی‌گردونه وقتی سندباکس درحال‌اجرا نیست یا destroyed شده، برای پورتی که عدد صحیح ۱ تا ۶۵۵۳۵ نیست، و برای پورت کنترل رزروشدهٔ سندباکس. بقیهٔ خطا‌های پلتفرم، مثل اکسس توکن نامعتبر، پرتاب می‌شن.
+
+یه مرورگری که کنترلش دست توئه، مثل مرورگر ایجنت، نمی‌تونه لاگین کنه. ‏`getPortAuthCookie(port)` یه کوکی برمی‌گردونه که می‌ذاره برای یه ساعت بدون لاگین URL پورت رو باز کنه. کوکی رو شیر نکن: هرکی نگهش داره می‌تونه پورت رو باز کنه.
+
+```typescript
+const cookie = await sandbox.getPortAuthCookie(3000)
+if (cookie) await browserContext.addCookies([cookie])
+```
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسهٔ نمونهٔ سندباکس. |
+| `name` | `string` | اسم پرووایدر (`'PlatformSandbox'`). |
+| `provider` | `string` | شناسهٔ پرووایدر (`'platform'`). |
+| `status` | `ProviderStatus` | ‏`'pending' \| 'initializing' \| 'ready' \| 'starting' \| 'running' \| 'stopping' \| 'stopped' \| 'destroying' \| 'destroyed' \| 'error'`. |
+| `processes` | `SandboxProcessManager` | مدیر پروسس پس‌زمینه. ‏`spawn()` وقتی پروسس درحال‌اجراست خروجی رو استریم می‌کنه، ‏`kill()` متوقفش می‌کنه، ‏`list()` نشون می‌ده چی توی سندباکس درحال‌اجراست و `get(pid)` به پروسی attach می‌کنه که این مدیر استارت نکرده. ببین [پروسس‌های پس‌زمینه](#background-processes) و [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager). |
+| `networking` | `SandboxNetworking \| undefined` | URLهای پورت. ‏`getPortUrl(port)` URL یه پورت توی سندباکس درحال‌اجرا رو برمی‌گردونه، که بعد از لاگین به Mastra توی مرورگر باز می‌شه (یا با `publicPorts: true` برای هرکی)، یا وقتی سندباکس درحال‌اجرا نیست `null`. وقتی پورت‌های سندباکس نمی‌تونن باز بشن `undefined`. ببین [URLهای پورت](#port-urls). |
+| `filesystem` | `PlatformSandboxFilesystem \| undefined` | دیسک سندباکس از طریق فایل API ـی E2B، که مستقیم به ماشین مجازی با همون لیز `executeCommand()` استفاده می‌کنه فرستاده می‌شه. وقتی سندباکس E2B-بکد نیست `undefined`؛ اون‌وقت از `executeCommand()` استفاده کن. مسیر‌ها مطلقن و به یه روت محدود نیستن. کپی‌ها، اپند‌ها و نوشتن‌های بدون overwrite به‌صورت یه دستور توی ماشین مجازی اجرا می‌شن. ببین [فایل‌سیستم نیتیو](/mastra/reference/workspace/sandbox#native-filesystem). |
+| `templatePending` | `{ templateId: string; retryAfterMs: number } \| undefined` | وقتی ست می‌شه که سندباکس درحال‌اجرا از یه تمپلیت فال‌بک (کهنهٔ هم‌دودمان یا بیس پرووایدر) بوت شده درحالی‌که تمپلیت دقیق توی پس‌زمینه ساخته می‌شه. وقتی سندباکس از تمپلیت دقیق بوت شده `undefined`. فقط observability ـه — ‏PlatformSandbox عملیات تمپلیت رو دوباره اجرا نمی‌کنه؛ وضعیت فایل‌سیستم رو توی ستاپ ران‌تایم خودت reconcile کن. |
+
+## متد‌ها
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `start` | `() => Promise<SandboxStartResult>` | سندباکس ریموت رو provision می‌کنه، یا وقتی `sandboxId` به کانستراکتور داده شده reattach می‌کنه. وقتی سندباکس درحال‌اجراست idempotent ـه. تارگت reattach نابودشده زیر پیش‌فرض `reattach: 'best-effort'` به یه provision تازه فال‌بک می‌کنه و زیر `reattach: 'required'` خطای `SANDBOX_REATTACH_FAILED` پرتاب می‌کنه. |
+| `destroy` | `() => Promise<void>` | سندباکس ریموت رو از بین می‌بره و لیز exec کش‌شده رو پاک می‌کنه. ‏`start()` بعدی یه سندباکس تازه provision می‌کنه (یا وقتی `id` پایدار ست شده از checkpoint restore می‌کنه). |
+| `stop` | `() => Promise<void>` | لیز این پروسس روی سندباکس رو بدون دست زدن به سندباکس ریموت release می‌کنه. سندباکس زیر سیاست idle محیط به اجرا ادامه می‌ده و `sandboxId` نگه داشته می‌شه، پس `start()` بعدی reattach می‌کنه. فقط `destroy()` سندباکس رو release می‌کنه. |
+| `restart` | `() => Promise<void>` | سندباکس ریموت رو با نگه داشتن فایل‌هاش ریبوت می‌کنه. پروسس‌های درحال‌اجرا و حافظه دور ریخته می‌شن و سندباکس `sandboxId` خودش رو نگه می‌داره. وقتی سندباکس انقدر شلوغه که نمی‌تونه به دستور‌ها جواب بده کار می‌کنه. وقتی سندباکس رفته با 410 reject می‌شه. |
+| `executeCommand` | `(command: string, args?: string[], options?: ExecuteCommandOptions) => Promise<CommandResult>` | یه دستور رو روی سندباکس ریموت اجرا می‌کنه و stdout، stderr، exitCode و executionTimeMs رو برمی‌گردونه. ‏command یه رشتهٔ شله، args امن shell-quote می‌شن. |
+| `clone` | `(options?: SandboxCloneOptions) => PlatformSandbox` | یه `PlatformSandbox` خواهر استارت‌نشده می‌سازه که کردنشیال‌ها، پرووایدر، تمپلیت و پیش‌فرض‌ها رو با overrideهای به‌ازای نمونه (`id`، ‏`sandboxId`، ‏`env`، ‏`idleTimeoutMinutes`) به ارث می‌بره. هیچ I/O ـی انجام نمی‌ده. برای ساختن ناوگانی از سندباکس‌های مستقل از یه تمپلیت کانفیگ‌شده استفاده کن. |
+| `snapshot` | `() => Promise<void>` | checkpoint بازیابی کانفیگ‌شده رو بلافاصله می‌گیره. وقتی `id` ـی که کالر داده وجود نداره یا سندباکس درحال‌اجرا نیست، بدون کار resolve می‌کنه. |
+| `getPortAuthCookie` | `(port: number) => Promise<SandboxPortAuthCookie \| null>` | کوکی‌ای برمی‌گردونه که می‌ذاره مرورگری که کنترلش دست توئه برای یه ساعت بدون لاگین URL پورت رو باز کنه، به‌شکلی که `addCookies()` پلی‌رایت قبولش می‌کنه. توی همون حالت‌های `networking.getPortUrl()` مقدارش `null` ـه. ببین [URLهای پورت](#port-urls). |
+| `getInfo` | `() => Promise<SandboxInfo>` | آیدی پلتفرم، پرووایدر، وضعیت، createdAt و متادیتای سندباکس (`sandboxId`، ‏`providerResourceId`، ‏`platformStatus`) رو برمی‌گردونه. |
+| `getInstructions` | `(opts?: { requestContext?: RequestContext }) => string` | دستور‌های سندباکسی رو برمی‌گردونه که ورک‌اسپیس توی توضیحات تول‌ها نشون می‌ده. آپشن کانستراکتور `instructions` رو رعایت می‌کنه؛ وگرنه دستور‌های پیش‌فرض پلتفرم رو برمی‌گردونه که وقتی درحال‌اجراست آیدی فعلی سندباکس ریموت رو شامل می‌شه. |
+
+## خطا‌ها
+
+خطا‌های پلتفرم `PlatformApiError` می‌دن. پاسخ‌های ساخت‌یافتهٔ `{ error: { message, type } }` به `.code` (نوع ماشین‌خوانا) و `.proxyMessage` (رشتهٔ خوانا برای انسان) پارس می‌شن؛ بدنهٔ خام پاسخ روی `.body` می‌مونه:
+
+```typescript
+import { PlatformApiError } from '@mastra/platform-workspace'
+
+try {
+  await sandbox.executeCommand('cat', ['/missing.txt'])
+} catch (err) {
+  if (err instanceof PlatformApiError) {
+    if (err.code === 'not_found') {
+      // handle missing resource
+    } else if (err.code === 'authentication_error') {
+      // refresh token
+    }
+    console.error(err.status, err.code, err.proxyMessage)
+  }
+}
+```
+
+وقتی بدنهٔ پاسخ JSON نباشه — مثلاً یه HTML 502 از لودبالانسر — `code` و `proxyMessage` برابر `undefined` می‌شن.
+
+`executeCommand` و پروسس‌های پس‌زمینه با یه لیز exec کوتاه‌مدت به سندباکس وصل می‌شن. اگه `executeCommand` وقتی دستور درحال‌اجراست اتصالش رو از دست بده — مثلاً چون سندباکس خوابیده — با یه لیز تازه به دستور درحال‌اجرا دوباره وصل می‌شه، که سندباکس رو بیدار می‌کنه، و به صبر کردن ادامه می‌ده. دستور رو دوباره اجرا نمی‌کنه. یه پروسس پس‌زمینه بدون `timeout` می‌ذاره سندباکس بخوابه: ‏waitش با یه `SandboxError` با کد `SANDBOX_ASLEEP` fail می‌شه و wait بعدیش سندباکس رو بیدار می‌کنه. وقتی نتونه بازیابی کنه، یه خطای تایپ‌شده پرتاب می‌کنه:
+
+```typescript
+import { SandboxDestroyedError, SandboxExecTransportError } from '@mastra/platform-workspace'
+
+try {
+  await sandbox.executeCommand('pytest')
+} catch (err) {
+  if (err instanceof SandboxDestroyedError) {
+    // /exec-lease returned 410; the sandbox has been destroyed.
+    // The cached sandbox id and lease have already been cleared,
+    // so reusing the instance will reprovision on the next call.
+  } else if (err instanceof SandboxExecTransportError) {
+    // The connection dropped and the sandbox couldn't be reached again.
+    // The command may still be running, so this isn't an exit code.
+    console.error(err.closeReason, err.sandboxId)
+  }
+}
+```
+
+`SandboxExecTransportError` فیلد‌های تشخیصی داره (`closeReason`، ‏`wsEndpoint`، ‏`sandboxId`، ‏`command` و `attempts`) تا اپراتور‌ها بتونن اتصال خراب رو از دستور ناموفق جدا کنن.
+
+## مرتبط
+
+- [رفرنس PlatformFilesystem](/mastra/reference/workspace/platform-filesystem)
+- [رفرنس RailwaySandbox](/mastra/integrations/sandboxes/railway)
+- [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox)
+- [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager)

@@ -1,0 +1,488 @@
+---
+title: سندباکس E2B — E2B
+description: فرمان‌های ورک‌اسپیس Mastra رو توی سندباکس‌های ایزوله‌ی ابری E2B اجرا می‌کنی؛ با پروسس پس‌زمینه، ماونت استوریج ابری، تمپلیت سفارشی و اتصال دوباره.
+---
+
+فرمان‌ها رو توی سندباکس ابری و ایزوله‌ی [E2B](https://e2b.dev) اجرا می‌کنه. محیط‌ها امن و موقتی‌ان و می‌تونی استوریج ابری رو هم روشون ماونت کنی. برای جزئیات اینترفیس، [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) رو ببین.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/e2b
+```
+
+## استفاده
+
+یه `E2BSandbox` به ورک‌اسپیس اضافه کن و به یه ایجنت وصلش کن:
+
+```typescript title="src/mastra/agents/dev-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { E2BSandbox } from '@mastra/e2b'
+
+const workspace = new Workspace({
+  sandbox: new E2BSandbox({
+    id: 'dev-sandbox',
+    timeout: 60_000, // 60 second timeout (default: 5 minutes)
+  }),
+})
+
+export const devAgent = new Agent({
+  id: 'dev-agent',
+  name: 'dev-agent',
+  instructions: 'You are a coding assistant working in this workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  workspace,
+})
+```
+
+ایجنت رو روی نمونه‌ی Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
+})
+```
+
+## چک کردن راه‌اندازی
+
+یه فرمان توی سندباکس و از طریق ورک‌اسپیس ایجنت ثبت‌شده اجرا کن. اول اطلاعات ورود رو بذار توی `.env`:
+
+```bash title=".env"
+E2B_API_KEY=your-api-key
+```
+
+یه اسکریپت کنار پوشه‌ی `src/mastra` بساز:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+بعد اجراش کن:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+اسکریپت `Sandbox works` رو چاپ می‌کنه. `workspace.init()` سندباکس رو استارت می‌کنه و `workspace.destroy()` بعدش حذفش می‌کنه.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `apiKey` | `string` | — | کلید API‌ی E2B. اگه ندی، از متغیر محیطی `E2B_API_KEY` می‌خونه. |
+| `timeout` | `number` | `300000 (5 minutes)` | چقدر VM‌ی سندباکس زنده می‌مونه، بر حسب میلی‌ثانیه. فرمان‌ها رو محدود نمی‌کنه؛ برای اون، `timeout` رو موقع هر فرمان بده. |
+| `lifecycle` | `SandboxLifecycle` | `{ onTimeout: 'pause' }` | مشخص می‌کنه وقتی تایم‌اوت سندباکس تموم شد چی بشه. پیش‌فرض اینه که سندباکس pause می‌شه تا دفعه‌ی بعد همون‌جا رزوم بشه. اگه `{ onTimeout: 'kill' }` بدی، سندباکس‌های بی‌کار نابود می‌شن؛ به درد ورک‌اسپیس‌های استیت‌لس می‌خوره که داده‌شون بیرون سندباکس ذخیره می‌شه. `stop()` صریح همیشه pause می‌کنه، فارغ از این تنظیم. |
+| `template` | `string \| TemplateBuilder \| function \| NamedTemplateSpec` | — | مشخصات تمپلیت سندباکس. می‌تونی آیدی تمپلیت بدی، یه `TemplateBuilder`، یه فانکشن برای سفارشی کردن تمپلیت پیش‌فرض، یا یه spec نام‌دار مثل خروجی `createRepoTemplate`. |
+| `env` | `Record<string, string>` | — | متغیر‌های محیطی که توی سندباکس ست می‌شن. |
+| `user` | `string` | — | کاربر سیستم‌عامل که فرمان‌های سندباکس باهاش اجرا می‌شن، با اسم. پیش‌فرض، کاربر خود تمپلیته. ازش استفاده کن تا فرمان‌های ایجنت رو با یه کاربر دوم و بی‌اختیار اجرا کنی: ماونت کردن همچنان با کاربر پیش‌فرض انجام می‌شه و به `sudo` نیاز داره. روی هر ماونت، `owner` بذار تا کاربر فرمان دسترسی خوندن و نوشتن داشته باشه. کاربر باید از قبل توی تمپلیت وجود داشته باشه. |
+| `workingDirectory` | `string` | — | دایرکتوری پیش‌فرض اجرای فرمان، وقتی موقع هر فرمان `cwd` ندی. `cwd` هر فرمان همیشه برنده‌ست؛ اگه هیچ‌کدوم نباشه، فرمان‌ها از دایرکتوری home سندباکس اجرا می‌شن. از مسیر مطلق استفاده کن. |
+| `id` | `string` | Auto-generated | شناسه‌ی یکتای این نمونه‌ی سندباکس. |
+| `sandboxId` | `string` | — | آیدی provider‌ی ذخیره‌شده‌ی سندباکس E2B برای وصل شدن قطعی به همون سندباکس. وقتی ست بشه، `start()` به همین سندباکس دقیق وصل می‌شه (اگه pause شده باشه رزومش می‌کنه) به‌جای اینکه با متادیتای منطقی `id` پیداش کنه. زیر حالت پیش‌فرض `reattach: 'best-effort'`، فقط یه خطای تایپ‌دار «سندباکس نیست» (پیدا نشد، کشته شد، یا در حال اجرا نیست) می‌رسه به نردبان بعدی؛ خطا‌های auth، quota، rate-limit، timeout و شبکه بدون ساختن سندباکس جدید پخش می‌شن. سندباکسی که با یه `id` منطقی دیگه تگ خورده رد می‌شه. بعد از استارت، آیدی نهایی provider رو از پراپرتی `sandboxId` بخون. |
+| `reattach` | `'best-effort' \| 'required'` | `'best-effort'` | وقتی `sandboxId` ست شده ولی اون سندباکس نیست، `start()` چی کار می‌کنه. `'best-effort'` می‌رسه به جست‌وجوی `id` منطقی که ممکنه به یه سندباکس دیگه با همون `id` وصل بشه یا یه سندباکس جدید بسازه. `'required'` به‌جای جست‌وجو یا ساختن، یه `SandboxError` با کد `SANDBOX_REATTACH_FAILED` پرت می‌کنه. [بخش الزامی کردن اتصال دوباره](#requiring-reattachment) رو ببین. |
+| `domain` | `string` | — | دامنه برای E2B خودمیزبان. اگه ندی، از `E2B_DOMAIN` می‌خونه. |
+| `apiUrl` | `string` | — | آدرس API برای E2B خودمیزبان. اگه ندی، از `E2B_API_URL` می‌خونه. |
+| `accessToken` | `string` | — | توکن دسترسی برای احراز هویت. اگه ندی، از `E2B_ACCESS_TOKEN` می‌خونه. |
+| `metadata` | `Record<string, unknown>` | — | متادیتای سفارشی چسبیده به نمونه‌ی سندباکس. |
+| `instructions` | `string \| ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)` | — | دستورالعمل سفارشی‌ای که `getInstructions()` برمی‌گردونه. رشته، پیش‌فرض‌ها رو کامل عوض می‌کنه؛ فانکشن، پیش‌فرض‌ها رو می‌گیره و می‌تونی برای هر ریکوئست گسترشش بدی یا سفارشیش کنی. رشته‌ی خالی بده تا دستورالعمل‌ها کامل حذف شن. |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی نمونه‌ی سندباکس. |
+| `name` | `string` | اسم provider (`'E2BSandbox'`). |
+| `provider` | `string` | شناسه‌ی provider (`'e2b'`). |
+| `status` | `ProviderStatus` | `'pending' \| 'initializing' \| 'ready' \| 'starting' \| 'running' \| 'stopping' \| 'stopped' \| 'destroying' \| 'destroyed' \| 'error'` |
+| `sandboxId` | `string \| undefined` | آیدی سندباکس provider‌ی E2B که بعد از وصل شدن یا ساختن مشخص شده. ذخیره‌اش کن و موقع برگشت، از طریق آپشن کانستراکتور `sandboxId` (یا `clone({ sandboxId })`) پاسش بده تا قطعی بهش وصل بشی. تا وقتی سندباکس توی همین پروسس استارت نشده، `undefined` می‌مونه. |
+| `processes` | `E2BProcessManager` | منیجر پروسس پس‌زمینه. [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager) رو ببین. |
+| `filesystem` | `E2BSandboxFilesystem` | دیسک سندباکس از طریق API فایل‌های E2B. هر آپریشن اگه لازم باشه سندباکس رو استارت می‌کنه و اگه سندباکس سمت سرور مرده باشه، یه بار ریترای می‌کنه. مسیر‌ها مطلق‌ان و به یه ریشه محدود نیستن. کپی، اپند و نوشتن بدون بازنویسی، به‌صورت یه فرمان واحد توی VM اجرا می‌شن. [فایل‌سیستم نیتیو](/mastra/reference/workspace/sandbox#native-filesystem) رو ببین. |
+
+## الزامی کردن اتصال دوباره
+
+وقتی یه `sandboxId` ذخیره‌شده پاس می‌دی و اون سندباکس نیست، حالت پیش‌فرض `reattach: 'best-effort'` می‌رسه به جست‌وجوی `id` منطقی؛ یعنی ممکنه به یه سندباکس دیگه با همون `id` وصل بشه یا یه سندباکس جدید بسازه. اگه یه سندباکس دیگه بی‌صدا استیت اپت رو گم کنه، `reattach: 'required'` بذار:
+
+```typescript title="src/mastra/workspaces.ts"
+const sandbox = new E2BSandbox({
+  id: 'session-123',
+  sandboxId: persistedSandboxId,
+  reattach: 'required',
+})
+```
+
+با `reattach: 'required'`، سندباکس غایب، `start()` رو با یه `SandboxError` رد می‌کنه که کدش `SANDBOX_REATTACH_FAILED`ه و هیچ جست‌وجو یا ساختنی انجام نمی‌شه. توی `details` اون خطا، `provider`، `sandboxId` و `logicalId` (همون `id` منطقی سندباکس) هست. بقیه خطا‌ها دست‌نخورده پخش می‌شن، مثل حالت `'best-effort'`. برای شروع تازه، `sandboxId` ذخیره‌شده‌ت رو پاک کن و سندباکس رو بدون اون بساز. کلون‌ها تنظیم `reattach` رو به ارث می‌برن.
+
+## پروسس‌های پس‌زمینه
+
+`E2BSandbox` یه منیجر پروسس داخلی داره برای اسپاون کردن و مدیریت پروسس‌های پس‌زمینه. این پروسس‌ها توی سندباکس ابری E2B و با `commands.run()` از SDK‌ی E2B و با `background: true` اجرا می‌شن.
+
+```typescript
+const sandbox = new E2BSandbox({ id: 'dev-sandbox' })
+await sandbox.start()
+
+// Spawn a background process
+const handle = await sandbox.processes.spawn('node server.js', {
+  env: { PORT: '3000' },
+  onStdout: data => console.log(data),
+})
+
+// Interact with the process
+console.log(handle.stdout)
+await handle.sendStdin('input\n')
+await handle.kill()
+```
+
+`list()` پروسس‌های در حال اجرا توی سندباکس رو برمی‌گردونه، شامل اون‌هایی که این منیجر استارت نکرده، به‌علاوه پروسس‌های تموم‌شده‌ای که خروجی‌شون هنوز خونده نشده.
+
+منیجر پروسس E2B می‌تونه به پروسس‌هایی که بیرون اسپاون شدن یا قبل از یه اتصال دوباره زنده بودن وصل بشه. با `get(pid)` و یه PID به یه پروسس موجود وصل شو. خروجی‌ای که قبل از وصل شدن نوشته شده در دسترس نیست:
+
+```typescript
+const handle = await sandbox.processes.get(existingPid)
+if (handle) {
+  console.log(handle.stdout)
+}
+```
+
+برای API کامل، [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager) رو ببین.
+
+## ماونت کردن استوریج ابری
+
+سندباکس‌های E2B می‌تونن فایل‌سیستم‌های S3، GCS و Azure Blob رو ماونت کنن تا استوریج ابری مثل دایرکتوری لوکال داخل سندباکس در دسترس باشه. به درد این کار‌ها می‌خوره:
+
+- پردازش دیتاست‌های بزرگ ذخیره‌شده توی باکت‌های ابری
+- نوشتن مستقیم خروجی توی استوریج ابری
+- اشتراک داده بین سشن‌های سندباکس
+
+### استفاده از کانفیگ mounts
+
+ساده‌ترین راه ماونت کردن فایل‌سیستم‌ها، از طریق کانفیگ `mounts` ورک‌اسپیسه:
+
+```typescript
+import { Workspace } from '@mastra/core/workspace'
+import { S3Filesystem } from '@mastra/s3'
+import { GCSFilesystem } from '@mastra/gcs'
+import { E2BSandbox } from '@mastra/e2b'
+
+const workspace = new Workspace({
+  mounts: {
+    '/s3-data': new S3Filesystem({
+      bucket: 'my-s3-bucket',
+      region: 'us-east-1',
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+    }),
+    '/gcs-data': new GCSFilesystem({
+      bucket: 'my-gcs-bucket',
+      projectId: 'my-project',
+      credentials: JSON.parse(process.env.GCS_SERVICE_ACCOUNT_KEY),
+    }),
+  },
+  sandbox: new E2BSandbox({ id: 'dev-sandbox' }),
+})
+```
+
+وقتی سندباکس استارت می‌شه، فایل‌سیستم‌ها به‌صورت خودکار سر مسیر‌های مشخص‌شده ماونت می‌شن. کد توی سندباکس بعدش می‌تونه به `/s3-data` و `/gcs-data` دسترسی داشته باشه، انگار دایرکتوری لوکال‌ان.
+
+### ماونت کردن چطور کار می‌کنه
+
+سندباکس‌های E2B از FUSE (Filesystem in Userspace) برای ماونت استوریج ابری استفاده می‌کنن:
+
+- **S3/R2**: از طریق [s3fs-fuse](https://github.com/s3fs-fuse/s3fs-fuse)
+- **GCS**: از طریق [gcsfuse](https://github.com/GoogleCloudPlatform/gcsfuse)
+- **Azure Blob**: از طریق [blobfuse2](https://github.com/Azure/azure-storage-fuse)
+
+سندباکس E2B وقتی ماونت استفاده می‌شه، ابزار‌های FUSE لازم رو به‌صورت خودکار نصب می‌کنه. برای بهترین پرفورمنس، یه تمپلیت سفارشی با ابزار‌ها از قبل بیلد کن.
+
+### اجرای فرمان‌ها با یه کاربر دیگه
+
+ماونت کردن به `sudo` نیاز داره، پس کاربر پیش‌فرض تمپلیت پر‌اختیاره: هر فرمانی که او اجرا کنه می‌تونه اطلاعات ورود آماده‌شده برای ماونت رو بخونه و root بشه. برای اینکه فرمان‌های ایجنت اختیار کمتری داشته باشن، اجراشون کن با یه کاربر دوم و مالک هر ماونت رو روی uid و gid همون کاربر بذار:
+
+```typescript
+const workspace = new Workspace({
+  mounts: {
+    '/s3-data': new S3Filesystem({
+      bucket: 'my-s3-bucket',
+      region: 'us-east-1',
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      owner: { uid: 1001, gid: 1001 },
+    }),
+  },
+  sandbox: new E2BSandbox({ id: 'dev-sandbox', user: 'agent' }),
+})
+```
+
+`owner` uid و gid فایل‌های داخل ماونت رو ست می‌کنه تا `user` اجراکننده فرمان بتونه بخونه و بنویسه‌شون. بدون اون، ماونت مال کاربری می‌شه که ماونتش کرده. اول کاربر رو توی تمپلیت بساز. E2B فرمان رو با اون کاربر اجرا می‌کنه ولی خودش کاربر رو نمی‌سازه.
+
+## تمپلیت‌های سفارشی
+
+پیش‌فرض، وقتی تمپلیتی مشخص نشده باشه، `E2BSandbox` به‌صورت خودکار یه تمپلیت می‌سازه که روش `s3fs` نصب شده برای پشتیبانی از ماونت S3، یه Node.js LTS جاری هم روی ران‌تایم قدیمی‌تر ایمیج پایه نصب شده، و corepack هم فعاله تا `pnpm` و `yarn` به هرچی فیلد `packageManager` یه ریپو پین کرده resolve بشن. این تمپلیت کش می‌شه و بین نمونه‌های سندباکس ری‌یوز می‌شه.
+
+نسخه‌ی Node.js دقیق پین شده و جزئی از هویت تمپلیته. برای انتخاب یه ریلیز دیگه، `nodeVersion` رو به `createDefaultMountableTemplate()` بده. عوض کردنش یه تمپلیت جدید می‌سازه.
+
+برای ماونت GCS، `gcsfuse` موقع ماونت به‌صورت خودکار نصب می‌شه اگه نباشه. برای ابزار‌های اضافه یا استارت سرد سریع‌تر، از تمپلیت سفارشی استفاده کن.
+
+### استفاده از یه تمپلیت آماده
+
+اگه یه تمپلیت از پیش بیلدشده داری، آیدیش رو بده:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new E2BSandbox({
+    id: 'dev-sandbox',
+    template: 'my-custom-template',
+  }),
+})
+```
+
+### سفارشی کردن تمپلیت پیش‌فرض
+
+یه فانکشن بده تا تمپلیت ماونت‌پذیر پیش‌فرض رو سفارشی کنی. فانکشن یه `TemplateBuilder` می‌گیره و باید تمپلیت تغییرکرده رو برگردونه:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new E2BSandbox({
+    template: base =>
+      base
+        .aptInstall(['ffmpeg', 'imagemagick', 'poppler-utils'])
+        .pipInstall(['pandas', 'numpy'])
+        .npmInstall(['sharp']),
+  }),
+})
+```
+
+بیلدر تمپلیت چینینگ متد رو پشتیبانی می‌کنه، مثل:
+
+- `aptInstall(packages)` - نصب پکیج‌های سیستمی
+- `pipInstall(packages)` - نصب پکیج‌های پایتون
+- `npmInstall(packages)` - نصب پکیج‌های Node.js
+- `runCmd(command)` - اجرای فرمان‌های شل
+- `setEnvs(vars)` - ست کردن متغیر‌های محیطی
+- `copy(src, dest)` - کپی فایل‌ها داخل تمپلیت
+
+برای لیست کامل متد‌های در دسترس، [مستندات تمپلیت E2B](https://e2b.dev/docs/template/defining-template) رو ببین.
+
+### از قبل بیلد کردن تمپلیت‌ها
+
+تمپلیت پیش‌فرض موقع اولین استفاده بیلد می‌شه و کش می‌شه. برای استارت سرد سریع‌تر یا برای اضافه کردن پشتیبانی GCS، می‌تونی یه تمپلیت رو از قبل بیلد کنی:
+
+```typescript
+import { createDefaultMountableTemplate } from '@mastra/e2b'
+import { Template } from 'e2b'
+
+// Get the default mountable template (includes s3fs)
+const { template, id } = createDefaultMountableTemplate()
+
+// Build and save to E2B
+const result = await Template.build(template, id)
+console.log('Template ID:', result.templateId)
+
+// Use this ID in your E2BSandbox config for instant startup
+const sandbox = new E2BSandbox({
+  template: result.templateId,
+})
+```
+
+برای استارت سرد سریع‌تر GCS، `gcsfuse` رو توی یه تمپلیت سفارشی از قبل نصب کن:
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new E2BSandbox({
+    id: 'dev-sandbox',
+    template: base => base.aptInstall(['gcsfuse']),
+  }),
+})
+```
+
+این اختیاریه: `gcsfuse` اگه نباشه موقع ماونت به‌صورت خودکار نصب می‌شه.
+
+### تمپلیت ریپو
+
+`createRepoTemplate` یه spec تمپلیت تولید می‌کنه که یه ریپو رو کلون می‌کنه و فرمان setupش رو موقع بیلد اجرا می‌کنه؛ پس سندباکس‌ها با یه چک‌اوت گرم و وابستگی‌های نصب‌شده استارت می‌شن، به‌جای اینکه هر سشن هزینه‌ی کلون سرد رو بده:
+
+```typescript
+import { E2BSandbox, createRepoTemplate } from '@mastra/e2b'
+
+const sandbox = new E2BSandbox({
+  id: sessionId,
+  template: createRepoTemplate({
+    getRepositoryAccess: async () => ({
+      cloneUrl: 'https://github.com/octocat/hello-world.git',
+    }),
+    setupCommand: 'pnpm install',
+  }),
+})
+```
+
+`getRepositoryAccess` آدرس کلون رو می‌ده و برای ریپو‌های پرایوت، یه اطلاعات ورود هم. تنها منبع آدرس کلونه، پس چیزی که کلون می‌شه و چیزی که تمپلیت باهاش شناخته می‌شه نمی‌تونن از هم جدا بشن. وقتی `undefined` باشه، `createRepoTemplate` هم `undefined` برمی‌گردونه؛ این یعنی یه سشن بدون ریپو، بدون شرط توی محل فراخوانی، تمپلیت پیش‌فرض provider رو می‌خواد.
+
+برای هر ریپو و فرمان setup دقیقاً یه تمپلیت هست: اسم تمپلیت اسلاگ ریپو plus یه هش کوتاه از ورودی‌ها رو حمل می‌کنه و کامیت sha به‌صورت تگ روی همون اسم می‌شینه (`mastra-repo-<owner>-<repo>-<hash>:sha-<sha>`). spec خودش رو موقع resolve روی هد جاری برنچ پیش‌فرض ریپو پین می‌کنه: درست قبل از جست‌وجوی تمپلیت، `git ls-remote` اجرا می‌کنه (بدون کلون، حدود ۱۰۰ میلی‌ثانیه) و تگ رو روی همون sha کلید می‌زنه. وقتی برنچ پیش‌فرض حرکت می‌کنه، سندباکس جدید بعدی همون تمپلیت رو درجا زیر یه تگ جدید ری‌بیلد می‌کنه و تگ‌های sha قدیمی به‌عنوان تاریخچه‌ی بیلد قابل‌هرس می‌مونن، به‌جای اینکه به‌صورت تمپلیت‌های کهنه انباشته بشن. اگه هد resolve نشه، رف به تگ پایدار `current` تنزل می‌کنه و بیلد هرچی برنچ پیش‌فرض موقع بیلده رو کلون می‌کنه.
+
+رزولوشن تنبله و فقط روی اولین بیلد یه تمپلیت بلاک می‌کنه. هر بیلد موفق، یه تگ پایدار `current` رو هم حرکت می‌ده؛ پس وقتی هد حرکت می‌کنه، سندباکس بعدی فوراً از بیلد قبلی بوت می‌شه درحالی‌که رف sha تازه توی پس‌زمینه سمت E2B بیلد می‌شه (setup ران‌تایمش با `git fetch` اون چک‌اوت یه‌کم کهنه رو فست‌فوروارد می‌کنه، پس تازگی هیچ‌وقت به تمپلیت وابسته نیست). یه فرمان setup عوض‌شده به یه اسم تمپلیت جدید هش می‌شه.
+
+`setupCommand` آرایه هم قبول می‌کنه. هر ورودی به‌عنوان یه استپ بیلد کش‌شده‌ی جدا اجرا می‌شه. `workingDirectory`، cwd بیلد و سندباکس رو ست می‌کنه و ریپو توی `<workingDirectory>/<repo>` کلون می‌شه.
+
+#### چند ریپو توی یه تمپلیت
+
+به‌جای `getRepositoryAccess`، گزینه‌ی `repos` رو بده تا چند ریپو رو توی یه تمپلیت کلون کنی، هرکدوم با ریزالور اطلاعات ورود و فرمان setup خودش (رشته یا آرایه، هر ورودی یه استپ بیلد جدا):
+
+```typescript
+const sandbox = new E2BSandbox({
+  id: sessionId,
+  template: createRepoTemplate({
+    repos: [
+      {
+        getRepositoryAccess: async () => ({
+          cloneUrl: 'https://github.com/mastra-ai/mastra.git',
+        }),
+        setupCommand: 'pnpm install --frozen-lockfile',
+      },
+      {
+        getRepositoryAccess: async () => ({
+          cloneUrl: 'https://github.com/mastra-ai/template-docs-expert.git',
+        }),
+        setupCommand: 'npm install',
+      },
+    ],
+    workspaceSetupCommand: 'npm install --global @mastra/mcp-docs-server',
+    continueOnSetupFailure: true,
+    workingDirectory: '/home/user/repos',
+  }),
+})
+```
+
+هر ریپو توی `<workingDirectory>/<repo>` کلون می‌شه. ریپو‌های پابلیک قبل از پرایوت‌ها بیلد می‌شن و ترتیب فراخواننده داخل هر گروه حفظ می‌شه. اطلاعات ورود پرایوت‌ها env بیلدن که برای هر استپ بیلد قابل‌مشاهده‌ان، پس فرمان setup هر ریپو می‌تونه توکن هر ریپوی دیگه‌ای رو بخونه: فقط ریپوهایی رو لیست کن که به setup commandهاشون با هم اعتماد داری.
+
+`workspaceSetupCommand` سر ورکینگ دایرکتوری و بعد از setup همه‌ی ریپو‌ها اجرا می‌شه. `continueOnSetupFailure` (پیش‌فرض `false`) می‌ذاره یه فرمان setup ناموفق، ریپوش رو توی `.mastra-sandbox/setup-failed` ثبت کنه و ادامه بده، به‌جای اینکه بیلد رو خراب کنه.
+
+مارکر‌ها به یه سشن می‌گن ایمیج چی رو از قبل اجرا کرده: `.mastra-sandbox/repos/<repo>` برای هر ریپو و `.mastra-sandbox/workspace-setup` بعد از فرمان‌های ورک‌اسپیس، همه زیر همون ورکینگ دایرکتوری. با `continueOnSetupFailure`، اول `.mastra-sandbox/setup-failed` رو چک کن.
+
+با `continueOnSetupFailure`، هر استپ کلون، چک‌اوت و setup یه خط هم توی لاگ بیلد چاپ می‌کنه، مثل:
+
+`::mastra-repo-result {"repo":"widgets","step":"clone","status":"failed","error":"…"}`
+
+لاگ بیلد رو بخون تا بفهمی کدوم ریپو‌ها کلون و ستاپ شدن. یه استپ کش‌شده چیزی چاپ نمی‌کنه، چون توی اون بیلد اجرا نشده.
+
+اضافه یا حذف کردن یه ریپو یه تمپلیت جدید استارت می‌کنه، همین‌طور ویرایش یه فرمان setup؛ ولی یه اطلاعات ورود چرخیده‌شده همون تمپلیت موجود رو ری‌یوز می‌کنه. اگه دسترسی هر ورودی resolve نشه، سندباکس به تمپلیت پیش‌فرضش برمی‌گرده. یه ریپویی که هدش resolve نشه بدون پین کلون می‌شه درحالی‌که بقیه پین‌هاشون رو نگه می‌دارن.
+
+تمپلیت‌ها روی سایز ماشین پیش‌فرض E2B (۲ vCPU و ۱۰۲۴ MB) بیلد می‌شن مگر اینکه spec بزرگ‌تر بخواد. `cpuCount` و `memoryMB` رو بده تا ماشین سندباکس‌های تمپلیت رو سایز کنی:
+
+```typescript
+const sandbox = new E2BSandbox({
+  id: sessionId,
+  template: createRepoTemplate({
+    getRepositoryAccess: async () => ({
+      cloneUrl: 'https://github.com/octocat/hello-world.git',
+    }),
+    setupCommand: 'pnpm install',
+    cpuCount: 4,
+    memoryMB: 2048,
+  }),
+})
+```
+
+منابع جزئی از هویت تمپلیت‌ان: همراه ریپو و فرمان setup توی اسم تمپلیت هش می‌شن، پس تغییر سایز یه تمپلیت جدید می‌سازه به‌جای اینکه بی‌صدا یه تمپلیت قدیمی رو ری‌یوز کنه. وقتی بیلد یه تمپلیت ریپو خراب می‌شه و سندباکس به تمپلیت ماونت‌پذیر پیش‌فرض برمی‌گرده، فال‌بک هم روی سایز درخواستی بیلد می‌شه، پس setup هیچ‌وقت روی ماشینی کوچیک‌تر از چیزی که خواسته اجرا نمی‌شه. محدودیت‌های سطح اکانت روی مقدارهایی که E2B قبول می‌کنه اعمال می‌شن.
+
+برای گرم کردن تمپلیت‌ها از قبل، به‌جای صبر کردن برای اولین سشن بعد از مرج، `refreshRepoTemplate` رو با همون آپشن‌ها از یه جاب زمان‌بندی‌شده یا هندلر ایونت مرج به main صدا بزن. همون رزولوشن استارت سندباکس رو انجام می‌ده. هد جاری رو resolve می‌کنه، اگه بیلد از قبل هست ری‌یوزش می‌کنه وگرنه بیلدش می‌کنه (و `current` رو حرکت می‌ده)، بعد `{ ref, action, sha }` رو ریپورت می‌ده:
+
+```typescript
+import { refreshRepoTemplate } from '@mastra/e2b'
+
+const result = await refreshRepoTemplate({
+  getRepositoryAccess: async () => ({
+    cloneUrl: 'https://github.com/octocat/hello-world.git',
+  }),
+  setupCommand: 'pnpm install',
+})
+// { ref: 'mastra-repo-octocat-hello-world-…:sha-…', action: 'built' | 'reused', sha: '…' }
+```
+
+تمپلیت روی بیس ماونت‌پذیر پیش‌فرض (ایمیج `base` خود E2B، پس git و ابزار‌های رایج هستن، به‌علاوه `s3fs`/FUSE برای پشتیبانی از ماونت) لایه می‌شه. کلون می‌ره توی دایرکتوری home کاربر بیلد در `$HOME/<repo>` که از آدرس کلون گرفته شده. استپ‌های بیلد و فرمان‌های ران‌تایم هر دو با `user` غیر روت سندباکس توی homeش اجرا می‌شن، پس نیازی به آماده‌سازی دایرکتوری نیست، مالکیت فایل ران‌تایم درست می‌مونه، و یه پروب ران‌تایم `$HOME` چک‌اوت رو دقیقاً همون‌جا پیدا می‌کنه که تمپلیت گذاشته.
+
+مدیریت خطا طوری طراحی شده که یه تمپلیت خراب هیچ‌وقت یه سشن رو گیر نمی‌ندازه:
+
+- یه بیلد ناموفق به تمپلیت ماونت‌پذیر پیش‌فرض برمی‌گرده؛ کلون سرد ران‌تایم سشن توی `$HOME` همچنان کار می‌کنه.
+- E2B رف یه بیلد ناموفق رو برای `Template.exists` قابل‌مشاهده نگه می‌داره، پس یه رف خراب در غیر این صورت می‌تونست برای همیشه ری‌یوز بشه. وقتی ساختن سندباکس از یه رف نام‌دار خراب می‌شه، رزولوشن کش‌شده دور انداخته می‌شه و ساخت از نردبان فال‌بک دوباره تلاش می‌شه.
+
+اگه یه سندباکس بدون تول‌چین تمپلیت بدتر از یه استارت ناموفقه، روی spec resolve‌شده `fallbackTemplate: false` بذار. یه بیلد ناموفق، یا رفی که نتونه سندباکس بسازه، بعدش `start()` رو با خطای اصلی رد می‌کنه به‌جای فال‌بک:
+
+```typescript title="src/mastra/workspaces.ts"
+const repoTemplate = createRepoTemplate({
+  getRepositoryAccess: async () => ({ cloneUrl: 'https://github.com/acme/app.git' }),
+  setupCommand: 'pnpm install',
+})!
+
+const sandbox = new E2BSandbox({
+  template: {
+    resolveSpec: async () => ({ ...(await repoTemplate.resolveSpec()), fallbackTemplate: false }),
+  },
+})
+```
+
+ریپو‌های پرایوت وقتی `getRepositoryAccess` همراه آدرس کلون یه `authorization` برگردونه، تمپلیت‌های گرم می‌سازن: یه اطلاعات ورود تازه و کوتاه‌عمر (مثل توکن نصب GitHub App) که هر رزولوشن تمپلیت ساخته می‌شه. این اطلاعات ورود، جست‌وجوی هد و کلون بیلد رو از طریق یه `http.extraheader` داخل شل احراز هویت می‌کنه. وارد انوایرونمنت تعریف تمپلیت می‌شه (برای استپ‌های بیلد قابل‌مشاهده‌ست ولی توی انوایرونمنت‌های ران‌تایم سندباکس persist نمی‌شه) و هیچ‌وقت فایل‌سیستم ایمیج رو لمس نمی‌کنه، پس هیچ لایه‌ی کپچرشده‌ای نمی‌تونه داشته باشتش. به‌صورت `GH_TOKEN` ست می‌شه، همون متغیری که یه سشن قبل از اجرای setup ست می‌کنه، پس یه فرمانی که به `gh` یا https احراز‌شده شل می‌کنه، توی بیلد همون‌طوری رفتار می‌کنه که توی سشن.
+
+فقط اطلاعات ورود کوتاه‌عمر پاس بده: مقدار تا ری‌بیلد بعدی توی تعریف تمپلیت می‌مونه، پس انقضاش چیزیه که مواجهه رو محدود می‌کنه. یادت باشه محتوای کلون‌شده‌ی ریپو جزئی از یه ایمیج تمپلیت قابل‌مشاهده برای تیم می‌شه. وقتی فراخوانی دسترسی اطلاعاتی برنگردونه، کلون بی‌توکنه: ریپو‌های پابلیک خوب بیلد می‌شن و بیلد یه ریپوی پرایوت به فال‌بک تنزل می‌کنه، جایی که setup ران‌تایم خود سشن (با auth تزریق‌شده‌ی ران‌تایم) کلون رو انجام می‌ده.
+
+فرمان‌های setup که به اطلاعات ورود خودشون نیاز دارن، مثل توکن رجیستری یا آدرس ایندکس پرایوت، اون‌ها رو از طریق `buildEnv` می‌گیرن که یه ریکورد یا یه ریزالور async قبول می‌کنه. اون مقادیر جزئی از هویت تمپلیت‌ان، پس عوض کردن یکی یه تمپلیت جدید تولید می‌کنه. برای اینکه مقادیر رو بیرون اسم تمپلیت نگه داری، یه `buildEnvRevision` هم بده. مقادیر همچنان مثل اطلاعات ورود کلون به استپ‌های بیلد می‌رسن، ولی فقط revision اسم تمپلیت رو می‌ده. هر وقت مقادیر عوض شدن، revision رو عوض کن.
+
+`repoTemplateRef` رف تگ‌دار یه spec رو بدون بیلد چیزی محاسبه می‌کنه، برای هرس تگ‌های sha قدیمی با CLI‌ی E2B مفیده.
+
+### سندباکس‌های هر سشن
+
+هاست‌هایی که برای هر سشن یه سندباکس می‌سازن، مثل کانفیگ `sandbox` توی Mastra Factory، از `E2BFactorySandbox` استفاده می‌کنن: هویت سندباکس آیدی سشنه (getOrCreate کلیدخورده با id: سندباکس روی تایم‌اوت بی‌کاری E2B pause می‌شه و با id رزوم می‌شه)، تمپلیت ریپو از `createRepoTemplate` روی ریپو‌های سشن میاد، و تنظیمات `cpuCount` و `memoryMb` پروژه وارد تمپلیت می‌شن. [رفرنس FactorySandbox](/mastra/reference/workspace/factory-sandbox) رو ببین.
+
+```typescript
+import { MastraFactory } from '@mastra/factory'
+import { E2BFactorySandbox } from '@mastra/e2b'
+
+new MastraFactory({
+  sandbox: new E2BFactorySandbox({ apiKey: process.env.E2B_API_KEY }),
+})
+```
+
+فرم کال‌بک خالی هم پشتیبانی می‌شه، `sandbox: ctx => new E2BSandbox({ id: ctx.sessionId, template: createRepoTemplate(ctx) })`: فکتوری این رو یه پرووایدر سفارشی بدون تنظیم قابل‌تغییر می‌بینه. هر جور که باشه، فکتوری setup سشن خودش رو به سندباکسی که می‌گیره وصل می‌کنه.
+
+## استفاده با Code mode
+
+[Code Mode](/mastra/agents/code-mode) می‌ذاره یه ایجنت یه برنامه‌ی TypeScript واحد بنویسه که ابزارهاش رو ارکستریت می‌کنه. چون E2B اون برنامه رو توی یه میکرو-VM ریموت اجرا می‌کنه، به یه ترانسپورت نیاز داره که برنامه رو توی فایل‌سیستم سندباکس بنویسه، نه روی هاست. `@mastra/e2b` برای این کار `E2BCodeModeTransport` رو می‌ده. به‌عنوان آرگومان دوم به `createCodeMode` پاسش بده:
+
+```typescript
+import { createCodeMode } from '@mastra/core/tools'
+import { E2BSandbox, E2BCodeModeTransport } from '@mastra/e2b'
+
+const { tool, instructions } = createCodeMode(
+  {
+    tools: { getWeather, getForecast },
+    sandbox: new E2BSandbox({ timeout: 60_000 }),
+  },
+  new E2BCodeModeTransport(),
+)
+```
+
+`E2BCodeModeTransport` اگه سندباکس در حال اجرا نباشه خودکار استارتش می‌کنه، TypeScript رو روی هاست با esbuild استریپ می‌کنه (پس فارغ از نسخه‌ی Node سندباکس کار می‌کنه)، `node` رو داخل VM اجرا می‌کنه و بعد فایل‌های برنامه رو پاک می‌کنه. `StdioCodeModeTransport` پیش‌فرض از `@mastra/core` فقط با سندباکس‌هایی کار می‌کنه که فایل‌سیستم هاست رو اشتراک می‌ذارن، مثل `LocalSandbox`.
+
+## مرتبط
+
+- [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager)
+- [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox)
+- [رفرنس LocalSandbox](/mastra/reference/workspace/local-sandbox)
+- [رفرنس S3Filesystem](/mastra/integrations/file-storage/amazon-s3)
+- [رفرنس GCSFilesystem](/mastra/integrations/file-storage/google-cloud-storage)
+- [رفرنس Azure Blob Filesystem](/mastra/integrations/file-storage/azure-blob)
+- [سندباکس](/mastra/sandbox)

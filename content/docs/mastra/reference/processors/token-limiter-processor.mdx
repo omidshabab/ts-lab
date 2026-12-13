@@ -1,0 +1,160 @@
+---
+title: محدودکننده‌ی توکن — TokenLimiterProcessor
+description: موقع پردازش پرامپت، ورودی یا خروجی با سقف و استراتژی‌های قابل کانفیگ، تعداد توکن‌های پیام‌ها رو محدود کن.
+---
+
+`TokenLimiterProcessor` تعداد توکن‌های پیام‌ها رو محدود می‌کنه. بسته به `trimMode`، هم به‌عنوان پردازشگر پرامپت، هم ورودی و هم خروجی عمل می‌کنه:
+
+- **پردازشگر پرامپت** (`processLLMRequest`): توی حالت‌های پیش‌فرض `best-fit` و `contiguous`، بودجه‌ی ورودی رو درست قبل از هر فراخوانی مدل، توی هر استپ حلقه‌ی ایجنتی، روی پرامپت پروایدر اعمال می‌کنه. پرامپت بعد از اینکه پردازشگر‌های پرامپت قبلی (مثل `ToolCallFilter`) تغییرش دادن اندازه گرفته می‌شه، پس فقط توکن‌هایی شمرده می‌شن که واقعاً به مدل می‌رسن. پیام‌های فراخوانی ابزار و نتیجه‌ی ابزار گروه‌بندی می‌شن تا با هم نگه داشته یا حذف بشن، و trim گذراست: پیام‌های ذخیره‌شده هیچ‌وقت تغییر نمی‌کنن.
+- **پردازشگر ورودی** (`processInput`): توی حالت trimِ `memory-only`، پیام‌های تاریخی رو قبل از شروع حلقه‌ی ایجنتی فیلتر می‌کنه تا توی پنجره‌ی کانتکست جا بشن و پیام‌های جدیدتر رو اولویت می‌ده.
+- **پردازشگر خروجی**: با استراتژی‌های قابل کانفیگ برای هندل سقف‌های ردشده، توکن‌های پاسخ تولیدشده رو از طریق استریمینگ یا غیراستریمینگ محدود می‌کنه.
+
+## مثال استفاده
+
+```typescript
+import { TokenLimiterProcessor } from '@mastra/core/processors'
+
+const processor = new TokenLimiterProcessor({
+  limit: 1000,
+  strategy: 'truncate',
+  countMode: 'cumulative',
+})
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `options` | `number \| Options` | — | یا یه عدد ساده برای سقف توکن، یا آبجکت آپشن‌های کانفیگ. اجباریه. |
+| `limit` | `number` | — | حداکثر تعداد توکن مجاز توی پاسخ. اجباریه. |
+| `encoding` | `unknown` | — | منسوخ‌شده. برای سازگاری عقب‌رو قبول می‌شه ولی نادیده گرفته می‌شه. تعداد توکن‌ها با `tokenx` تخمین زده می‌شه، پس encoder لازم نیست. اختیاریه. |
+| `strategy` | `'truncate' \| 'abort'` | `'truncate'` | وقتی به سقف توکن می‌رسی: `'truncate'` انتشار چانک‌ها رو متوقف می‌کنه، `'abort'` با `abort()` استریم رو متوقف می‌کنه. اختیاریه. |
+| `countMode` | `'cumulative' \| 'part'` | `'cumulative'` | اینکه توکن‌ها از ابتدای استریم شمرده بشن یا فقط پارت جاری: `'cumulative'` همه‌ی توکن‌ها از شروع رو می‌شماره، `'part'` فقط توکن‌های پارت جاری رو. اختیاریه. |
+| `trimMode` | `'best-fit' \| 'contiguous' \| 'memory-only'` | `'best-fit'` | کنترل می‌کنه سقف توکن چطوری اعمال بشه: `'best-fit'` پرامپت پروایدر رو trim می‌کنه و تا جای ممکن پیام نگه می‌داره (ممکنه شکاف بسازه)، `'contiguous'` پرامپت پروایدر رو trim می‌کنه ولی عند اولین پیام ناجا متوقف می‌شه (یه پسوند پیوسته از تاریخچه‌ی گفتگو نگه می‌داره)، و `'memory-only'` به‌جای پرامپت، تاریخچه‌ی ذخیره‌شده رو توی `processInput` trim می‌کنه. اختیاریه. |
+
+## خروجی‌ها
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی پردازشگر که روی `'token-limiter'` ست شده. |
+| `name` | `string` | اسم نمایشی پردازشگر که روی `'Token Limiter'` ست شده. |
+| `processInput` | `(args: ProcessInputArgs) => Promise<MessageList>` | توی حالت trimِ `'memory-only'`، تاریخچه‌ی ذخیره‌شده رو قبل از شروع حلقه‌ی ایجنتی trim می‌کنه تا توی سقف توکن جا بشه؛ پیام‌های جدیدتر رو اولویت می‌ده و پیام‌های سیستم و نوبت جاری رو حفظ می‌کنه. اختیاریه. |
+| `processInputStep` | `(args: ProcessInputStepArgs) => Promise<void>` | توی حالت trimِ `'memory-only'`، trim تاریخچه‌ی ذخیره‌شده رو توی هر استپ اعمال می‌کنه. توی حالت‌های `'best-fit'` و `'contiguous'`، trim رو به `processLLMRequest` می‌سپاره وقتی ایجنت اون متد رو برای این پردازشگر اجرا کنه. وگرنه تاریخچه‌ی ذخیره‌شده رو trim می‌کنه، مثلاً توی `generateLegacy()` و `streamLegacy()` یا وقتی محدودکننده داخل یه ورک‌فلوی پردازشگره. اختیاریه. |
+| `processLLMRequest` | `(args: ProcessLLMRequestArgs) => Promise<ProcessLLMRequestResult>` | توی حالت‌های trimِ `'best-fit'` و `'contiguous'`، بودجه‌ی ورودی رو روی پرامپت پروایدر اعمال می‌کنه. بعد از اینکه پردازشگر‌های پرامپت قبلی پرامپت رو تغییر دادن اجرا می‌شه، همون پرامپت دقیق رو می‌شماره و یه کپی trimشده فقط برای فراخوانی مدل برمی‌گردونه. پیام‌های سیستم همیشه حفظ می‌شن و پیام‌های فراخوانی ابزار و نتیجه‌ی ابزار گروه‌بندی می‌شن تا با هم نگه داشته یا حذف بشن. اختیاریه. |
+| `processOutputStream` | `(args: ProcessOutputStreamArgs) => Promise<ChunkType \| null>` | پارت‌های خروجی استریمینگ رو پردازش می‌کنه تا تعداد توکن رو موقع استریمینگ محدود کنه. فقط پارت‌های متن و آبجکت در برابر سقف شمرده می‌شن و می‌تونن نگه داشته بشن؛ پارت‌های lifecycle، reasoning و ابزار همیشه رد می‌شن. |
+| `processOutputResult` | `(args: { messages: MastraDBMessage[]; abort: (reason?: string) => never }) => Promise<MastraDBMessage[]>` | نتایج نهایی خروجی رو پردازش می‌کنه تا تعداد توکن رو توی سناریو‌های غیراستریمینگ محدود کنه. |
+| `getMaxTokens` | `() => number` | سقف حداکثر توکن رو می‌گیره. |
+
+## رفتار استریم خروجی
+
+به‌عنوان پردازشگر خروجی، فقط پارت‌هایی که خروجی تولیدشده دارن در برابر سقف شمرده می‌شن: `text-delta` و `object`. پارت‌های lifecycle (مثل `step-start`)، دلتا‌های reasoning، متادیتای پاسخ و پارت‌های ابزار (`tool-call`، `tool-result`) نه شمرده می‌شن نه نگه داشته می‌شن؛ پس فراخوانی‌های ابزار همیشه به حلقه‌ی ایجنتی می‌رسن و اجرا می‌شن.
+
+با استراتژی پیش‌فرض `truncate`، اولین باری که خروجی نگه داشته می‌شه پردازشگر یه پارت گذرای `data-token-limit-reached` روی استریم emit می‌کنه:
+
+```typescript oxfmt:false
+for await (const part of stream.fullStream) {
+  if (part.type === 'data-token-limit-reached') {
+    console.log('output truncated at', part.data.limit, 'tokens')
+  }
+}
+```
+
+## شمردن توکن‌های مدیا
+
+تصاویر و پیوست‌های فایل به‌جای توکنایز‌شدن تخمین زده می‌شن، از جمله پارت‌های پیام `file` و نتیجه‌های ابزاری به شکل `{ data, mediaType }`. تصاویر از تخمین ثابت برای هر تصویر استفاده می‌کنن؛ بقیه‌ی مدیا از سایز بایت دیکودشده استفاده می‌کنه، در حالی که URLهای ریموت و شناسه‌های فایل پروایدر از fallback ثابت استفاده می‌کنن چون سایزشون محلی معلوم نیست. payloadهای انکدشده‌ای مثل داده‌ی base64 هیچ‌وقت به‌عنوان متن شمرده نمی‌شن و از شمارش بادکرده‌ای که می‌تونه بی‌دلیل تاریخچه رو trim کنه جلوگیری می‌کنه.
+
+## رفتار خطا
+
+موقع trim ورودی، `TokenLimiterProcessor` توی این کیس‌ها خطای `TripWire` پرت می‌کنه:
+
+- **پیام‌های خالی**: اگه پیام غیرسیستمی برای پردازش نباشه، TripWire پرت می‌شه چون نمی‌تونی درخواستی به LLM بفرستی که هیچ پیامی نداره.
+- **ردشدن پیام‌های سیستم از سقف**: اگه فقط پیام‌های سیستم از سقف توکن رد بشن، TripWire پرت می‌شه چون نمی‌تونی درخواستی به LLM بفرستی که فقط پیام سیستمه و پیام کاربر/دستیار نداره.
+- **جا نشدن هیچ پیامی**: اگه هیچ پیامی توی بودجه‌ی توکن باقی‌مونده جا نشه، TripWire پرت می‌شه چون نمی‌تونی درخواستی به LLM بفرستی که هیچ پیامی نداره.
+
+```typescript
+import { TripWire } from '@mastra/core/agent'
+
+try {
+  await agent.generate('Hello')
+} catch (error) {
+  if (error instanceof TripWire) {
+    console.log('Token limit error:', error.message)
+  }
+}
+```
+
+## مثال استفاده‌ی کامل‌تر
+
+### به‌عنوان پردازشگر ورودی (محدودکردن پنجره‌ی کانتکست)
+
+از `inputProcessors` استفاده کن تا پیام‌های تاریخی فرستاده‌شده به مدل رو محدود کنی، که کمک می‌کنه توی سقف‌های پنجره‌ی کانتکست بمونی:
+
+```typescript title="src/mastra/agents/context-limited-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { TokenLimiterProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'context-limited-agent',
+  name: 'context-limited-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({/* ... */}),
+  inputProcessors: [
+    new TokenLimiterProcessor({ limit: 4000 }), // Limits historical messages to ~4000 tokens
+  ],
+})
+```
+
+### به‌عنوان پردازشگر هر استپ (محدودکردن رشد توکن چند‌استپی)
+
+وقتی ایجنت از ابزار‌ها توی چند استپ استفاده می‌کنه (مثلاً `maxSteps > 1`)، هر استپ تاریخچه‌ی گفتگو از همه‌ی استپ‌های قبلی رو تجمیع می‌کنه. `TokenLimiterProcessor` سقفش رو توی هر استپ اعمال می‌کنه و پرامپتی رو اندازه می‌گیره که قراره فرستاده بشه، بعد از اینکه هر پردازشگر پرامپت قبلی اجرا شده. برای شمردن پرامپتی که مدل واقعاً دریافت می‌کنه، محدودکننده رو بعد از پردازشگر‌های کاهنده‌ی پرامپت مثل `ToolCallFilter` ثبت کن:
+
+```typescript title="src/mastra/agents/multi-step-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { TokenLimiterProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'multi-step-agent',
+  name: 'multi-step-agent',
+  instructions: 'You are a helpful research assistant with access to tools',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  inputProcessors: [
+    new TokenLimiterProcessor({ limit: 8000 }), // Applied at every step
+  ],
+})
+
+// Each tool call step will be limited to ~8000 input tokens
+const result = await agent.generate('Research this topic using your tools', {
+  maxSteps: 10,
+})
+```
+
+ورک‌فلو‌های پردازشگر `processLLMRequest` رو اجرا نمی‌کنن، پس `TokenLimiterProcessor` داخل ورک‌فلوی پردازشگر پیام‌های ذخیره‌شده رو توی `processInputStep` trim می‌کنه، قبل از اینکه پردازشگر‌های پرامپتی مثل `ToolCallFilter` چیزی از درخواست حذف کنن. برای شمردن پرامپتی که مدل دریافت می‌کنه، محدودکننده رو مستقیم توی `inputProcessors` اضافه کن.
+
+### به‌عنوان پردازشگر خروجی (محدودکردن طول پاسخ)
+
+از `outputProcessors` استفاده کن تا طول پاسخ‌های تولیدشده رو محدود کنی:
+
+```typescript title="src/mastra/agents/response-limited-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { TokenLimiterProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'response-limited-agent',
+  name: 'response-limited-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  outputProcessors: [
+    new TokenLimiterProcessor({
+      limit: 1000,
+      strategy: 'truncate',
+      countMode: 'cumulative',
+    }),
+  ],
+})
+```
+
+## مرتبط‌ها
+
+- [گاردریل‌ها](/mastra/agents/guardrails)

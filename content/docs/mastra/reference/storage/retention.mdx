@@ -1,0 +1,306 @@
+---
+title: نگه‌داشت ذخیره‌سازی (هرس) — Storage retention (prune)
+description: prune() ردیف‌هایی رو حذف می‌کنه که از سن مجازشون گذشتن؛ رشد رو محدود می‌کنه و روی جدول‌های بزرگ هم امنه چون دسته‌ای، محدود، قابل‌ازسرگیری و قابل‌لغوه.
+---
+
+چون ذخیره‌سازی به‌صورت پیش‌فرض بدون حد رشد می‌کنه، Mastra یه سیستم نگه‌داشت (retention) بر اساس سن داره که opt-inـه. برای هر جدول `maxAge` رو توی کانفیگ `retention` اعلام کن، بعد `storage.prune()` رو صدا بزن تا ردیف‌های قدیمی‌تر از سن تنظیم‌شده حذف بشن. دادهٔ تنظیم‌نشده برای همیشه می‌مونه، پس رفتارت عوض نمی‌شه تا اینکه خودت opt-in کنی.
+
+`prune()` ردیف‌ها رو توی دسته‌های محدود حذف می‌کنه. اجرا‌هاش قابل‌ازسرگیری و قابل‌لغون، پس می‌تونی مقدار کاری رو که هر پنجرهٔ نگهداری انجام می‌ده محدود کنی. هرس کردن به‌تنهایی فضای دیسک رو آزاد نمی‌کنه. وقتی لازم داری فضای آزادشده رو به سیستم‌عامل برگردونی، راهنمای نگهداری مخصوص دیتابیس رو پایین ببین.
+
+نگه‌داشت فقط **جدول‌های رشدی** رو پوشش می‌ده: جدول‌هایی که به‌عنوان اثر جانبی کارکرد عادی، بدون حد ردیف جمع می‌کنن (تاریخچهٔ مکالمه، تله‌متری، رکورد‌های job و اجرا، تاریخچهٔ فایر زمان‌بندی، فید‌های رویداد). آرتیفکت‌ها و کانفیگ‌های نوشته‌شده توسط کاربر (ایجنت‌ها، skillها، workspaceها، prompt blockها، دیتاست‌ها، تعریف‌های زمان‌بندی، نصب‌های کانال و ...) با قصد کاربر رشد می‌کنن و صریح ویرایش یا حذف می‌شن، پس کلید معتبر نگه‌داشت برای اون‌ها نیست.
+
+آداپتر‌های ذخیره‌سازی برای `prune()` از قرارداد مشترک هستهٔ نگه‌داشت استفاده می‌کنن، یا وقتی بهتر با بک‌اند جور دربیاد از مکانیزم نیتیو دیتابیس.
+
+| آداپتر | مکانیزم | پشتیبانی نگه‌داشت |
+| --- | --- | --- |
+| libSQL | `prune()` | همهٔ دامنه‌های رشدیِ پشتیبانی‌شده |
+| PostgreSQL | `prune()` | همهٔ دامنه‌های رشدیِ پشتیبانی‌شده. observability نسخهٔ vNext پارتیشن‌ها یا چانک‌های منقضی‌شده رو دراپ می‌کنه |
+| MongoDB | `prune()` یا TTL نیتیو | همهٔ دامنه‌های رشدیِ پشتیبانی‌شده. ایندکس‌های TTL نیتیو هم در دسترسن |
+| DuckDB | `prune()` | اسپن‌ها، متریک‌ها، لاگ‌ها، اسکور‌ها و feedback در observability |
+| MySQL | `prune()` | اسپن‌های observability، fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`) |
+| Microsoft SQL Server | `prune()` | اسپن‌های observability، fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`) |
+| Oracle Database | `prune()` | اسپن‌ها و لاگ‌های observability، fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`) |
+| Amazon Aurora DSQL | `prune()` | اسپن‌های observability، fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`) |
+| Google Cloud Spanner | `prune()` | اسپن‌های observability، به‌علاوهٔ متریک‌ها وقتی ذخیره‌سازی متریک فعاله. fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`) |
+| DynamoDB | `prune()` | fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`) |
+| Convex | `prune()` | fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`). بعد از آپگرید، توابع Convexت رو دوباره دیپلو کن |
+| Cloudflare D1 و Durable Objects | `prune()` | fencing اجرای ماندگار ایجنت (`runOwnership`، `runFences`) |
+| ClickHouse | TTL نیتیو | اسپن‌ها، متریک‌ها، لاگ‌ها، اسکور‌ها و feedback در observability. وقتی هر پنج سیگنال نگه‌داشت محدود دارن، رکورد‌های درخواست حذف بعد از طولانی‌ترین نگه‌داشت سیگنال به‌علاوهٔ ۳۰ روز منقضی می‌شن |
+
+## نگهداری مخصوص هر ذخیره‌سازی
+
+| آداپتر | راهنمای نگهداری |
+| --- | --- |
+| SQLite و libSQL | صفحه‌های آزادشده توسط نوشته‌های بعدی دوباره استفاده می‌شن، که نمی‌ذاره فایل دیتابیس رشد کنه. آزاد کردن فضای دیسک به نگهداری در سطح دیتابیس نیاز داره |
+| DuckDB | برای استور‌های فایل‌محور، بعد از هرس `CHECKPOINT` اجرا کن تا ردیف‌های حذف‌شده توی ذخیره‌سازی آزاد بشن. `VACUUM` در DuckDB ردیف‌های حذف‌شده رو آزاد نمی‌کنه |
+
+## زمان‌بندی هرس
+
+`prune()` رو از یه scheduler یا ورکر نگهداری اجرا کن، نه از هوک‌های استارتاپ یا شات‌داون اپلیکیشن. برای دیپلو‌هایی که یه دیتابیس مشترک دارن، یه scheduler یا ورکر فعالِ تکی برای هرس ترجیح بده.
+
+برای هرس جدول‌های بزرگ، دوره‌های کم‌ترافیک رو ترجیح بده. با `maxBatches`، `maxRows` و `pauseMs` هر اجرا رو محدود کن و وقتی پروسهٔ نگهداری باید درخواستی متوقف بشه، یه `AbortSignal` بده. این توصیه‌ها برای آداپترهایی‌ـه که `prune()` رو expose می‌کنن. ClickHouse سیاست TTL نیتیو خودش رو داخل دیتابیس اعمال می‌کنه.
+
+## مثال استفاده
+
+`retention` رو روی هر `MastraCompositeStore` (یا آداپتری که ازش ارث می‌بره، مثل `LibSQLStore`) اعلام کن، بعد `prune()` رو از scheduler خودت صدا بزن:
+
+```typescript title="src/mastra/index.ts"
+import { LibSQLStore } from '@mastra/libsql'
+
+const storage = new LibSQLStore({
+  id: 'mastra-storage',
+  url: 'file:./mastra.db',
+  retention: {
+    memory: {
+      messages: { maxAge: '30d' },
+      threads: { maxAge: '90d', batchSize: 500 },
+    },
+    observability: {
+      spans: { maxAge: '7d' },
+    },
+  },
+})
+
+// Wire this to your own cron/scheduler: Mastra never runs it for you.
+const results = await storage.prune()
+```
+
+`retention` کاملاً تایپ‌دارِه. کلید‌های دامنه باید وجود داشته باشن و کلید‌های جدولشون باید به‌عنوان واجد شرایط نگه‌داشت اعلام شده باشن. کانفیگ‌های استور آبجکت‌هایی رو که مستقیم پاس داده می‌شن type-check می‌کنن. وقتی آبجکت رو جدا می‌سازی، از `satisfies RetentionConfig` استفاده کن تا دامنه‌ها یا جدول‌های ناشناخته خطای کامپایل تولید کنن:
+
+```typescript
+import type { RetentionConfig } from '@mastra/core/storage'
+
+const retention = {
+  memory: {
+    messages: { maxAge: '30d' }, // ok
+    bogus: { maxAge: '30d' }, // Error: not a memory retention table
+  },
+  bogusDomain: {}, // Error: not a storage domain
+} satisfies RetentionConfig
+```
+
+## کانفیگ نگه‌داشت
+
+فیلد `retention` رو روی کانفیگ استور ست کن. سیاست‌های سنی per-domain و per-table‌ان. دامنه‌ها و جدول‌های ست‌نشده برای همیشه می‌مونن. ساختار `RetentionConfig` یه `[domain]` از تایپ `Record<TableKey, TableRetentionPolicy>` داره؛ کلید دامنه باید یه کلید واقعی ذخیره‌سازی باشه (مثل `memory`، `observability`) و کلید‌های جدولِ واجد شرایط نگه‌داشت اون دامنه رو به سیاست‌هاشون مپ می‌کنه.
+
+### TableRetentionPolicy
+
+| پارامتر | تایپ | اجباری؟ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- | --- |
+| `maxAge` | `Duration` | بله | — | حداکثر سنی که ردیف‌ها نگه داشته می‌شن. ردیف‌هایی که timestamp لنگرشون کاملاً قدیمی‌تر از `Date.now() - maxAge`ـه واجد شرایط حذف‌ان. عدد، میلی‌ثانیه‌ست، یا رشته با پسوند واحد: `ms`، `s`، `m`، `h`، `d`، `w` (مثل `'30d'`، `'12h'`) |
+| `batchSize` | `number` | نه | `1000` | ردیف‌های حذف‌شده در هر دسته. هر دسته تراکنش خودش رو داره، که مدت قفل و رشد WAL رو روی جدول‌های بزرگ محدود می‌کنه |
+
+### جدول‌های واجد شرایط نگه‌داشت
+
+هر دامنه جدول‌های قابل‌هرس بر اساس سن و ستون timestamp لنگری رو مشخص می‌کنه که مقایسه باهاش انجام می‌شه؛ طوری انتخاب شده که `maxAge` با معنای داده جور دربیاد. لاگ‌های append-only از زمان ساخت استفاده می‌کنن، وضعیت زنده از آخرین فعالیت، و jobها یا اجرا‌ها از زمان تکمیل، تا کارِ در حال پرواز هرس نشه.
+
+| دامنه | کلید جدول | ستون لنگر | `maxAge` چی رو اندازه می‌گیره |
+| --- | --- | --- | --- |
+| `memory` | `threads` | `createdAt` | سن ترد |
+| `memory` | `messages` | `createdAt` | سن پیام |
+| `memory` | `resources` | `createdAt` | سن resource |
+| `memory` | `runFences` | `retiredAt` | زمان از settle اجرای ماندگار ایجنتِ دارندهٔ fence. fenceهای اجرا‌های در حال اجرا (`NULL`) هرگز هرس نمی‌شن |
+| `threadState` | `threadState` | `updatedAt` | بی‌فعالیتی: وضعیتِ ترد‌های هنوز فعال می‌مونه |
+| `observability` | `spans` | `startedAt` | سن اسپن |
+| `observability` | `metrics` | `timestamp` | سن رویداد متریک (فقط vNext) |
+| `observability` | `logs` | `timestamp` | سن رویداد لاگ (فقط vNext) |
+| `observability` | `scores` | `timestamp` | سن رویداد اسکور (فقط vNext) |
+| `observability` | `feedback` | `timestamp` | سن رویداد feedback (فقط vNext) |
+| `scores` | `scorers` | `createdAt` | سن رکورد اسکور |
+| `workflows` | `workflowSnapshot` | `updatedAt` | بی‌فعالیتی؛ ورک‌فلو‌های suspend‌شده یا طولانی‌مدت می‌مونن |
+| `workflows` | `runOwnership` | `updatedAt` | بی‌فعالیتی. یه اجرای ماندگارِ در حال اجرا، claim خودش رو به‌صورت پیش‌فرض هر ۵ ثانیه تمدید می‌کنه، پس `maxAge` رو خیلی بالاتر از lease پیش‌فرض ۱۵ ثانیه‌ای‌اش نگه دار. این‌ها رو با `MASTRA_AGENT_THREAD_LEASE_RENEW_INTERVAL_MS` و `MASTRA_AGENT_THREAD_LEASE_TTL_MS` تنظیم کن |
+| `backgroundTasks` | `backgroundTasks` | `completedAt` | زمان از تکمیل؛ تسک‌های در حال پرواز (`NULL`) هرگز هرس نمی‌شن |
+| `experiments` | `experiments` | `completedAt` | زمان از تکمیل؛ آزمایش‌های در حال اجرا هرگز هرس نمی‌شن |
+| `notifications` | `notifications` | `createdAt` | سن نوتیفیکیشن |
+| `harness` | `sessions` | `createdAt` | سن رکورد نشست |
+| `schedules` | `triggers` | `actual_fire_at` | سن تاریخچهٔ فایر (ستون epoch-ms) |
+
+> **نکته:**
+>
+> - جدول `observational_memory` در memory هیچ timestamp لنگری نداره، پس نمی‌تونه بر اساس سن هرس بشه و کلید معتبر نگه‌داشت نیست.
+> - آزمایش‌ها به‌صورت واحد‌های کامل هرس می‌شن: ردیف‌های نتایج یه آزمایشِ پیر، همراه خودش حذف می‌شن (نتایج با والدشون cascade می‌شن)، پس یه اجرا هرگز نیمه‌حذف‌شده نمی‌مونه. نگه‌داشت کلید جدای `results` نداره.
+> - `runOwnership` و `runFences` رکورد‌های fencing اجرا‌های ایجنت‌های ماندگار رو نگه می‌دارن، هر اجرا یه رکورد کوچیک توی هر کدوم. اگه `maxAge` در `runOwnership` خیلی کوتاه باشه، یه اجرای در حال اجرا می‌تونه اجراش رو از دست بده، ولی اجرایی که اجرا رو از دست داده هنوز نمی‌تونه بنویسه. یه fence فقط وقتی retire می‌شه که اجراش settle کنه، پس fence یه اجرایی که کرش کرده و هرگز ریکاور نشده، هرگز هرس نمی‌شه.
+> - برای `schedules`، جدول رشدی تاریخچهٔ فایره (`schedule_triggers`، هر فایر یه ردیف): تعریف‌های زمان‌بندی کانفیگن و هرس نمی‌شن.
+> - روی PostgreSQL، لنگر‌های timestamp از ستون‌های mirror آگاه از زون زمانی استفاده می‌کنن (مثل `createdAtZ`، `completedAtZ`).
+> - observability در DuckDB رویداد‌های append-only هر پنج سیگنال رو ذخیره می‌کنه. سیاست `spans` اون به‌جای `startedAt` از ستون رویداد `timestamp` استفاده می‌کنه.
+> - LibSQL و PostgreSQL همهٔ دامنه‌های بالا رو به‌جز `harness` پشتیبانی می‌کنن، که PostgreSQL پیاده‌ش نمی‌کنه. MongoDB همه رو به‌جز `threadState` و `harness` پشتیبانی می‌کنه. DuckDB، MySQL، Microsoft SQL Server، Oracle Database، Amazon Aurora DSQL و Google Cloud Spanner فعلاً نگه‌داشت رو فقط توی دامنه‌های `observability` خودشون پشتیبانی می‌کنن، با پوشش سیگنالیِ نشون‌داده‌شده توی ماتریس پشتیبانی.
+> - دامنهٔ observability نسخهٔ vNext در PostgreSQL رویداد‌های سیگنال رو توی جدول‌های پارتیشن‌شده بر حسب روز ذخیره می‌کنه (`spans`، `metrics`، `logs`، `scores`، `feedback`). برای اون، `prune()` به‌جای حذف ردیف‌ها، کل پارتیشن‌های روز (یا چانک‌های TimescaleDB) رو که کاملاً قدیمی‌تر از cutoff‌ان دراپ می‌کنه: سطح جزئیات مؤثر یه روزه، و یه پارتیشن فقط وقتی دراپ می‌شه که کل روزش از `maxAge` گذشته باشه. `PruneResult.deleted` تعداد ردیف‌های پارتیشن‌های دراپ‌شده رو گزارش می‌کنه.
+
+## متد‌ها
+
+### نگه‌داشت
+
+#### `prune(options?)`
+
+ردیف‌های قدیمی‌تر از `maxAge` تنظیم‌شده‌شون رو در همهٔ دامنه‌هایی حذف می‌کنه که توی `retention` سیاست دارن. برای هر جدولِ دست‌خورده یه `PruneResult` برمی‌گردونه. بدون هیچ `retention` تنظیم‌شده‌ای، no-opـه و `[]` برمی‌گردونه.
+
+`prune()` طوری طراحی شده که روی جدول‌های میلیون‌ردیفی امن باشه. توی چانک‌های دسته‌ایِ محدود حذف می‌کنه (هر دسته تراکنش خودش رو داره) تا هیچ‌وقت قفل طولانی نگیره یا لاگ تراکنش رو متورم نکنه. هیچ‌وقت `VACUUM` اجرا نمی‌کنه.
+
+`options.retention` رو بده تا سیاست‌های تنظیم‌شده رو فقط برای اون صدا جایگزین کنی؛ مثلاً تا یه دامنه رو رد کنی (تاریخچهٔ چت رو نگه داری) یا تهاجمی‌تر از کانفیگ ثابت هرس کنی. `retention` تنظیم‌شدهٔ استور عوض نمی‌شه.
+
+آداپترهایی که ایندکس ستون لنگر می‌سازن، اولین صدای `prune()` برای هر جدولِ دارای سیاست، اون‌ها رو تنبلانه (lazily) می‌سازن (هرگز موقع `init()`) تا دیپلو‌هایی که نگه‌داشت تنظیم نمی‌کنن هیچ سربار نوشتن ایندکس یا دیسک اضافه‌ای ندن. اولین هرسِ یه جدول بزرگ موجود، هزینهٔ یه بار ساخت ایندکس می‌ده. هرس‌های بعدی از ایندکس دوباره استفاده می‌کنن. DuckDB به‌جای ساختن ایندکس‌های نگه‌داشت، از zone mapهای داخلی خودش استفاده می‌کنه.
+
+```typescript
+const results = await storage.prune({
+  maxRows: 50_000, // cap work this call
+  pauseMs: 50, // breathe between batches
+})
+
+for (const r of results) {
+  console.log(`${r.domain}.${r.table}: deleted ${r.deleted}, done=${r.done}`)
+}
+
+// One-off pass with different policies (configured retention untouched):
+await storage.prune({
+  retention: {
+    observability: { spans: { maxAge: '1d' } },
+  },
+})
+```
+
+برمی‌گردونه: `Promise<PruneResult[]>`
+
+##### PruneOptions
+
+| آپشن | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `maxBatches` | `number` | نه | حداکثر دسته‌های حذف در هر جدول در هر صدا. وقتی بهش برسه، نتیجهٔ اون جدول با `done: false` برگردونده می‌شه |
+| `maxRows` | `number` | نه | حداکثر ردیف‌های حذف‌شده در هر جدول در هر صدا. وقتی بهش برسه، نتیجهٔ اون جدول با `done: false` برگردونده می‌شه |
+| `pauseMs` | `number` | نه | تأخیر بر حسب میلی‌ثانیه بین دسته‌ها، تا ترافیک زنده گرسنه نمونه |
+| `signal` | `AbortSignal` | نه | لغو تعاونی. حلقهٔ دسته بین دسته‌ها اون رو چک می‌کنه و تمیز متوقف می‌شه، با نتایج جزئی و `done: false` برمی‌گرده |
+| `retention` | `RetentionConfig` | نه | سیاست‌های نگه‌داشت تنظیم‌شدهٔ استور رو فقط برای این صدا جایگزین می‌کنه — مثلاً برای رد کردن یه دامنه یا هرس تهاجمی‌تر. `retention` تنظیم‌شده عوض نمی‌شه |
+
+##### PruneResult
+
+هر نتیجه پیشرفت یه جدول رو توصیف می‌کنه:
+
+```typescript
+interface PruneResult {
+  domain: string // e.g. 'memory'
+  table: string // physical table name, e.g. 'mastra_messages'
+  deleted: number // rows deleted during this call
+  done: boolean // false => eligible rows remain; call prune() again
+}
+```
+
+## اجرای prune روی زمان‌بندی
+
+`prune()` هیچ scheduler داخلی‌ای نداره، پس خودت تصمیم می‌گیری کی اجرا بشه. یه صدای محدود ممکنه ردیف‌های واجد شرایط رو بذاره، که با هر نتیجهٔ `done: false` مشخص می‌شه. توی تیک بعدی دوباره صداش بزن. صدا‌های کوتاه اجازه می‌دن یه بک‌لاگ بزرگ در چند اجرا خالی بشه.
+
+```typescript
+// Runs on your own cron (node-cron, a workflow schedule, an external job, etc.).
+async function retentionTick() {
+  const results = await storage.prune({ maxRows: 100_000, pauseMs: 25 })
+  const incomplete = results.filter(r => !r.done)
+  if (incomplete.length) {
+    // Rows remain; the next scheduled tick will continue where this one stopped.
+    console.log(
+      'retention still draining:',
+      incomplete.map(r => `${r.domain}.${r.table}`),
+    )
+  }
+}
+```
+
+یه هرس طولانی‌مدت رو هم می‌تونی با `AbortSignal` لغو کنی: حلقه بین دسته‌ها متوقف می‌شه و با نتایج جزئی و `done: false` برمی‌گرده. اجرای بعدی تمیز ازسر می‌گیره.
+
+## TTL نیتیو ClickHouse
+
+ذخیره‌سازی observability در ClickHouse به‌جای `prune()` از TTLهای نیتیو جدول استفاده می‌کنه. نگه‌داشت رو بر حسب روزِ هر سیگنال تنظیم کن. `init()` TTLها رو روی جدول‌های جدید و موجود اعمال می‌کنه و وقتی TTL تنظیم‌شده از قبل موجود باشه، دستورات `ALTER TABLE` رو رد می‌کنه.
+
+سیگنال‌های حذف‌شده، و سیگنال‌هایی که صفر یا کمتر ست شدن، TTL نمی‌گیرن. وقتی یه سیگنال رو از `retention` حذف کنی، `init()` یا `applyRetention()` بعدی TTL اون جدول رو حذف می‌کنه. اگه Mastra نتونه TTLهای فعلی رو از `system.tables` بخونه، TTLهای تنظیم‌شده رو اعمال می‌کنه و بقیه رو دست‌نخورده می‌ذاره.
+
+برای دیپلو‌هایی که باید کانفیگ TTL رو بدون رفتن مسیر کامل مقداردهی اولیه آپدیت کنن، روی استور observability نسخهٔ vNext، `applyRetention()` رو صدا بزن:
+
+```typescript
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+
+const observability = new ObservabilityStorageClickhouseVNext({
+  client,
+  retention: {
+    tracing: 30,
+    logs: 7,
+    metrics: 14,
+    scores: 90,
+    feedback: 60,
+  },
+})
+
+await observability.applyRetention()
+```
+
+درخواست‌های حذف اون‌قدر نگه داشته می‌شدن که بعد از انقضای ردیف‌های سیگنال هم پاک‌سازی رو اجرا کنن. Mastra فقط وقتی روی `mastra_deletion_requests` TTL اعمال می‌کنه که tracing، logs، metrics، scores و feedback همه نگه‌داشت محدود داشته باشن. TTL درخواست حذف، طولانی‌ترین اون دوره‌ها به‌علاوهٔ ۳۰ روزه. مثلاً اگه نگه‌داشت اسکور با ۹۰ روز طولانی‌ترین دوره باشه، درخواست‌های حذف بعد از ۱۲۰ روز منقضی می‌شن. وقتی هر سیگنالی نامحده، درخواست‌های حذف هم نامحدود می‌مونن چون درخواست‌های حذف trace ردیف‌هایی از هر پنج سیگنال رو پوشش می‌دن.
+
+## ایندکس‌های TTL در MongoDB (جایگزین prune)
+
+MongoDB ایندکس‌های نیتیو [TTL (Time-To-Live)](https://www.mongodb.com/docs/manual/core/index-ttl/) داره که داکیومنت‌های منقضی‌شده رو خودکار حذف می‌کنن، بدون نیاز به صدای دستی `prune()`. این یه قابلیت در سطح دیتابیسه که به‌صورت یه ترد پس‌زمینه اجرا می‌شه.
+
+> **نکته:** کی از TTL در برابر `prune()` استفاده کنی
+>
+> **از ایندکس‌های TTL MongoDB وقتی استفاده کن که:**
+>
+> - حذف خودکار و بدون نگهداری می‌خوای
+> - دوره‌های نگه‌داشتت ثابت‌ان (مثلاً «همیشه ۳۰ روز»)
+> - راه‌حل‌های نیتیو دیتابیس رو ترجیح می‌دی
+>
+> **از `prune()` وقتی استفاده کن که:**
+>
+> - روی زمان حذف کنترل ریز می‌خوای
+> - می‌خوای نرخ حذف رو توی ساعات کاری محدود کنی
+> - عملیات پاک‌سازی قابل‌ازسرگیری و قابل‌لغو لازم داری
+> - داری از ذخیره‌سازی کامپوزیت با چند دیتابیس استفاده می‌کنی
+>
+> هر دو رویکرد معتبرن. TTL ساده‌تره. `prune()` کنترل بیشتری می‌ده.
+
+### راه‌اندازی ایندکس‌های TTL روی MongoDB
+
+ایندکس‌های TTL روی فیلد‌های تاریخ کار می‌کنن. MongoDB هر ۶۰ ثانیه ایندکس رو چک می‌کنه و داکیومنت‌هایی رو حذف می‌کنه که فیلد تاریخ + مدت TTLشون < زمان فعلی‌ـه.
+
+```typescript
+import { MongoDBStore } from '@mastra/mongodb'
+
+const storage = new MongoDBStore({
+  id: 'mongodb-storage',
+  uri: process.env.MONGODB_URI!,
+  dbName: process.env.MONGODB_DB_NAME!,
+  indexes: [
+    // Messages expire after 30 days
+    {
+      collection: 'mastra_messages',
+      keys: { createdAt: 1 },
+      options: { expireAfterSeconds: 30 * 24 * 60 * 60 }, // 30 days
+    },
+    // Threads expire after 90 days
+    {
+      collection: 'mastra_threads',
+      keys: { createdAt: 1 },
+      options: { expireAfterSeconds: 90 * 24 * 60 * 60 }, // 90 days
+    },
+    // Spans expire after 7 days
+    {
+      collection: 'mastra_ai_spans',
+      keys: { startedAt: 1 },
+      options: { expireAfterSeconds: 7 * 24 * 60 * 60 }, // 7 days
+    },
+  ],
+})
+```
+
+> **تیپ:** ایندکس‌های TTL داکیومنت‌ها رو مدت کوتاهی بعد از انقضاشون حذف می‌کنن (ترد پس‌زمینه هر ~۶۰ ثانیه اجرا می‌شه)، ولی زمان دقیق تضمین‌شده نیست. برای پاک‌سازی دقیق و فوری، به‌جاش از `prune()` استفاده کن.
+
+## آزاد کردن دیسک
+
+`prune()` ردیف‌ها رو حذف می‌کنه ولی فایل دیتابیس رو کوچیک نمی‌کنه. روی SQLite/libSQL صفحه‌های آزادشده روی freelist می‌رن تا نوشته‌های بعدی دوباره استفاده‌شون کنن. دوباره استفاده از این صفحه‌ها برای بیشتر کاربر‌ها جلوی رشد نامحدود فایل رو می‌گیره.
+
+برگردوندن اون فضای آزاد به OS یه دغدغهٔ جدا‌ست که Mastra مدیریتش نمی‌کنه. اگه مشخصاً لازم داری فایل رو کوچیک کنی، خودت توی یه پنجرهٔ نگهداری، compaction دیتابیس زیربنایی رو اجرا کن (مثلاً `VACUUM` روی libSQL خودمیزبانی‌شده). یه `VACUUM` کامل فایل رو قفل می‌کنه و حدود دو برابر اندازهٔ فایل فضای خالی دیسک لازم داره. روی PostgreSQL، autovacuum tupleهای مرده رو خودکار برای دوباره‌استفاده آزاد می‌کنه. `VACUUM FULL` دستی فقط وقتی لازم می‌شه که باید دیسک رو به OS برگردونی.
+
+برای MongoDB، داکیومنت‌های حذف‌شده توسط درج‌های بعدی دوباره استفاده می‌شن. برای آزاد کردن فضای دیسک، توی یه پنجرهٔ نگهداری [`db.runCommand({ compact: "collection_name" })`](https://www.mongodb.com/docs/manual/reference/command/compact/) رو اجرا کن.
+
+> **نکته:** [Turso Cloud](/mastra/integrations/databases/libsql) compaction ذخیره‌سازی رو برات مدیریت می‌کنه، پس چیزی برای آزاد کردن دستی وجود نداره. این فقط برای فایل‌های libSQL خودمیزبانی‌شده‌ست.
+
+## مرتبط
+
+- [ذخیره‌سازی libSQL](/mastra/integrations/databases/libsql)
+- [ذخیره‌سازی PostgreSQL](/mastra/integrations/databases/postgresql)
+- [ذخیره‌سازی کامپوزیت](/mastra/reference/storage/composite)
+- [مرور ذخیره‌سازی](/mastra/reference/storage)

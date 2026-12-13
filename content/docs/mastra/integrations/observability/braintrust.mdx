@@ -1,0 +1,176 @@
+---
+title: برین‌تراست — Braintrust
+description: تریس‌های Mastra رو با متغیر‌های محیطی بدون-کانفیگ یا کانفیگ صریح پروژه به Braintrust اکسپورت کن برای ارزیابی و مانیتورینگ LLM.
+---
+
+[Braintrust](https://www.braintrust.dev/) یه پلتفرم ارزیابی و مانیتورینگه که کمکت می‌کنه کیفیت اپلیکیشن‌های LLM رو اندازه بگیری و بهتر کنی. اکسپورتر Braintrust تریس‌هات رو به Braintrust می‌فرسته تا بتونی سیستماتیک ارزیابی، اسکور و آزمایش انجام بدی.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/braintrust@latest @mastra/observability@latest
+```
+
+## کانفیگ
+
+### پیش‌نیاز‌ها
+
+1. **اکانت Braintrust**: توی [braintrust.dev](https://www.braintrust.dev/) ساین‌آپ کن.
+2. **پروژه**: یه پروژه برای تریس‌هات بساز یا انتخاب کن.
+3. **کلید API**: توی Braintrust Settings → API Keys بسازش.
+4. **متغیر‌های محیطی**: کریدنشیال‌هات رو ست کن:
+
+```bash title=".env"
+BRAINTRUST_API_KEY=sk-xxxxxxxxxxxxxxxx
+
+# Optional
+BRAINTRUST_ENDPOINT=https://api.braintrust.dev  # Custom endpoint if needed
+```
+
+### ستاپ بدون-کانفیگ
+
+وقتی متغیر‌های محیطی ست شدن، بدون هیچ کانفیگی از اکسپورتر استفاده کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { BraintrustExporter } from '@mastra/braintrust'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      braintrust: {
+        serviceName: 'my-service',
+        exporters: [new BraintrustExporter()],
+      },
+    },
+  }),
+})
+```
+
+### کانفیگ صریح
+
+می‌تونی کریدنشیال‌ها رو مستقیم هم بفرستی؛ این روش اولویت داره روی متغیر‌های محیطی:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { BraintrustExporter } from '@mastra/braintrust'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      braintrust: {
+        serviceName: 'my-service',
+        exporters: [
+          new BraintrustExporter({
+            apiKey: process.env.BRAINTRUST_API_KEY,
+            projectName: 'my-project',
+          }),
+        ],
+      },
+    },
+  }),
+})
+```
+
+### کانفیگ کامل
+
+```typescript
+new BraintrustExporter({
+  // Required
+  apiKey: process.env.BRAINTRUST_API_KEY!,
+
+  // Optional settings
+  projectName: 'my-project', // Default: 'mastra-tracing'
+  endpoint: 'https://api.braintrust.dev', // Custom endpoint if needed
+  logLevel: 'info', // Diagnostic logging: debug | info | warn | error
+})
+```
+
+## وصل‌کردن تریس‌ها به ایوال‌های Braintrust
+
+وقتی اپت از `Eval()` یا `logger.traced()` یا `currentSpan` استفاده می‌کنه، SDK خود Braintrust رو مستقیم نصب کن:
+
+```bash npm2yarn
+npm install braintrust@latest
+```
+
+وقتی Mastra رو داخل `Eval()` یا `logger.traced()` مربوط به Braintrust اجرا می‌کنی، لاگر Braintrust و ریزالور `currentSpan` رو به اکسپورتر پاس بده. `currentSpan` رو از همون اینستنس پکیج `braintrust` ایمپورت کن که ایوال یا اسپن traced رو می‌سازه.
+
+این کار کمک می‌کنه Mastra اسپن‌هاش رو زیر اسپن فعال Braintrust بچسبونه، وقتی اپت و `@mastra/braintrust` کپی‌های نصب‌شدهٔ متفاوتی از SDK Braintrust رزالو می‌کنن.
+
+اکسپورتر آبجکت‌های لاگر و اسپن سازگار از Braintrust SDK نسخهٔ v2 و v3 رو قبول می‌کنه. نسخهٔ SDK اپت لازم نیست با نسخه‌ای که `@mastra/braintrust` نصب می‌کنه یکی باشه.
+
+```typescript title="src/mastra/index.ts"
+import { currentSpan, initLogger } from 'braintrust'
+import { BraintrustExporter } from '@mastra/braintrust'
+
+const logger = initLogger({
+  projectName: 'my-project',
+  apiKey: process.env.BRAINTRUST_API_KEY,
+})
+
+const exporter = new BraintrustExporter({
+  braintrustLogger: logger,
+  currentSpan,
+})
+```
+
+اینستنس کانفیگ‌شدهٔ Mastra رو داخل تسک ایوال Braintrust استفاده کن. ریزالور `currentSpan` بالا اسپن فعال ساخته‌شده توسط `Eval()` رو می‌خونه:
+
+```typescript title="src/evals/braintrust.ts"
+import { Eval } from 'braintrust'
+import { mastra } from '../mastra'
+
+await Eval('my-project', {
+  data: () => [{ input: 'Say hello', expected: 'Hello' }],
+  task: async input => {
+    const agent = mastra.getAgent('assistant')
+    return (await agent.generate(input)).text
+  },
+  scores: [],
+})
+```
+
+اگه اپت دیپندنسی مستقیم Braintrust رو از v2 به v3 آپگرید می‌کنه و از تمپلیت‌های پرامپت Nunjucks استفاده می‌کنه، [گاید مایگریشن Braintrust از v2 به v3](https://www.braintrust.dev/docs/sdks/typescript/migrations/v2-to-v3) رو فالو کن.
+
+## کوئری Braintrust با `spanId` برگشتی
+
+Mastra مقدار `spanId` برگشتی خودش رو هم به‌عنوان آیدی ردیف Braintrust و هم آیدی اسپن استفاده می‌کنه. با اون می‌تونی اسپن متناظر Braintrust رو با `id` یا `span_id` پیدا کنی.
+
+Braintrust v3 یه trace ID جدا از نوع W3C رو توی `root_span_id` ذخیره می‌کنه، پس `spanId` برگشتی Mastra همون `root_span_id` مربوط به Braintrust نیست.
+
+```typescript title="src/mastra/usage.ts"
+const result = await agent.stream('Summarize this ticket')
+
+console.log('Mastra trace ID:', result.traceId)
+console.log('Braintrust row and span ID:', result.spanId)
+
+// Use result.spanId in your Braintrust lookup/query path
+```
+
+همین قاعده برای `agent.generate()` و نتیجه‌های اجرای ورک‌فلو (`run.start()`، استیت نهایی `run.stream()`، و `run.resume()`) هم صدق می‌کنه.
+
+## ترکینگ هزینه
+
+وقتی پرووایدر مدل هزینهٔ یه ریکوئست رو گزارش می‌ده، مثل OpenRouter و Vercel AI Gateway، اکسپورتر اون هزینه رو به Braintrust می‌فرسته. بعد Braintrust مبلغی رو نشون می‌ده که پرووایدر شارژ کرده، به‌جای تخمین از قیمت‌های مدل خودش. جنریشن‌هایی که هزینهٔ گزارش‌شده ندارن، تخمین خود Braintrust رو نگه می‌دارن.
+
+برای قوانین دقیق، رفرنس [`BraintrustExporter`](/mastra/reference/observability/tracing/exporters/braintrust#cost-tracking) رو ببین.
+
+## چک‌کردن راه‌اندازی
+
+1. سرور دولوپمنت Mastra رو استارت بزن:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+2. [Studio](http://localhost:4111) رو باز کن، یه ایجنت انتخاب کن و بهش یه پیام بفرست.
+3. پروژهٔ Braintrust-ت رو باز کن و مطمئن شو یه تریس برای اجرای ایجنت می‌بینی، با اسپن‌های مدل و تول که زیر اسپن ایجنت تو در تو شدن.
+
+اکسپورتر‌ها اسپن‌ها رو بچ فرستن، پس ممکنه رسیدن یه تریس چند ثانیه طول بکشه. توی یه اسکریپت کوتاه‌عمر یا فانکشن سرورلس، قبل از خروج پروسس `await mastra.observability.flush()` رو صدا بزن تا اسپن‌های بافرشده فرستاده بشن.
+
+## مرتبط
+
+- [مرور Tracing](/mastra/observability/tracing)
+- [مستندات Braintrust](https://www.braintrust.dev/docs)

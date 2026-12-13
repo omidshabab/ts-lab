@@ -1,0 +1,126 @@
+---
+title: روبریک — Rubric scorer
+description: با createRubricScorer() می‌تونی خروجی ایجنت رو با یه چک‌لیست معیار‌ها داوری کنی تا خودش رو اصلاح کنه.
+---
+
+**اضافه‌شده در:** `@mastra/evals@1.3.0`
+
+تابع `createRubricScorer()` یه اسکورر LLM-as-judge می‌سازه که خروجی ایجنت رو با یه روبریک (چک‌لیست معیار‌ها) نمره می‌ده. امتیازش **دودویی**ـه: فقط وقتی همه معیار‌های الزامی برآورده بشن `1`، وگرنه `0`. فیلد `reason` حکم هر معیار رو لیست می‌کنه تا ایجنت دقیقاً بدونه چی رو باید درست کنه.
+
+این اسکورر طوری طراحی شده که مستقیم توی [`isTaskComplete`](/mastra/reference/streaming/agents/stream) بندازیش. چون `isTaskComplete` امتیاز `score === 1` رو «تسک کامل شد» می‌دونه و `reason` رو به‌عنوان بازخورد به مکالمه تزریق می‌کنه، ایجنت هی تکرار می‌کنه تا روبریک برآورده بشه (یا `maxSteps` تموم بشه).
+
+## پارامتر‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | مدل زبانی استفاده‌شده برای نمره دادن خروجی نسبت به روبریک. معمولاً یه مدل کوچیک‌تر و ارزون‌تر برای داوری کافیه. |
+| `criteria` | `RubricCriterion[] \| string` | نه | روبریکی که باهاش نمره می‌دی. یه رشته به‌عنوان چک‌لیست جداشده با خط جدید در نظر گرفته می‌شه (هر خط یه معیار الزامی می‌شه). اگه داده نشه، روبریک توی زمان اجرا از یه مقدار `rubric` روی کانتکست درخواست/additional context خونده می‌شه؛ اگه هیچی پیدا نشه اسکورر no-op می‌شه و `1` برمی‌گردونه. |
+| `criteria[].description` | `string` | بله | خروجی باید چی رو برآورده کنه؛ مثلاً `"All tests pass"` یا `"Includes a recommendations section"`. |
+| `criteria[].required` | `boolean` | نه | آیا این معیار باید برای کامل شدن تسک برآورده بشه؟ پیش‌فرض `true`ـه. معیار‌های اختیاری نمره داده و گزارش می‌شن ولی جلوی کامل شدن رو نمی‌گیرن. |
+| `criteria[].id` | `string` | نه | شناسه پایدار اختیاری برای معیار. |
+| `options` | `RubricScorerOptions` | نه | تنظیمات اسکورر |
+| `options.scale` | `number` | نه | ضریب مقیاس اعمال‌شده روی امتیاز (پیش‌فرض: 1). فقط برای ارزیابی‌های مستقل مربوطه؛ `isTaskComplete` روی امتیازی برابر 1 gate می‌کنه. |
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `score` | `number` | وقتی همه معیار‌های الزامی برآورده بشن `1`، وگرنه `0` (ضرب‌شده در scale). |
+| `reason` | `string` | توضیحی برای هر معیار که می‌گه کدوم معیار‌ها برآورده یا برآورده‌نشده‌ان و چرا. همون متنیـه که `isTaskComplete` به‌عنوان بازخورد به مکالمه تزریق می‌کنه. |
+
+## استفاده با isTaskComplete
+
+روبریک رو یه‌بار تعریف کن، اسکورر رو به `isTaskComplete` وصل کن، و ایجنت خودش رو اصلاح می‌کنه تا روبریک برآورده بشه:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+// highlight-next-line
+import { createRubricScorer } from '@mastra/evals/scorers/prebuilt'
+
+const supervisor = new Agent({
+  id: 'supervisor',
+  instructions: `You coordinate research and writing using specialized agents. Delegate to research-agent for facts, then writing-agent for content.`,
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+})
+
+// highlight-start
+const rubricScorer = createRubricScorer({
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  criteria: [
+    { description: 'The response includes an analysis section' },
+    { description: 'The response includes concrete recommendations' },
+  ],
+})
+// highlight-end
+
+const stream = await supervisor.stream('Research AI in education', {
+  maxSteps: 10,
+  // highlight-start
+  isTaskComplete: {
+    scorers: [rubricScorer],
+    strategy: 'all',
+  },
+  // highlight-end
+})
+```
+
+## روبریک رشته‌ای
+
+یه رشته جداشده با خط جدید به معیار‌ها پارس می‌شه و نشانگر‌های رایج لیست (`-`، `*`، `1.`) حذف می‌شن. هر خط یه معیار الزامی می‌شه:
+
+```typescript
+const rubricScorer = createRubricScorer({
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  criteria: `- All tests pass in the test suite
+- The function is named find_duplicates and accepts a single list argument`,
+})
+```
+
+## معیار‌های اختیاری
+
+یه معیار رو اختیاری علامت بزن تا نمره داده و گزارش بشه ولی جلوی کامل شدن رو نگیره:
+
+```typescript
+const rubricScorer = createRubricScorer({
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  criteria: [
+    { description: 'Includes an analysis section', required: true },
+    { description: 'Includes citations', required: false },
+  ],
+})
+```
+
+## روبریک داینامیک برای هر اجرا
+
+وقتی به factory مقدار `criteria` ندی، اسکورر یه مقدار `rubric` رو از کانتکست درخواست، کانتکست اضافه یا ورودی اجرای فعلی پیدا می‌کنه. این‌طوری یه نمونه اسکورر می‌تونه برای هر اجرا روبریک متفاوتی رو بدون بازسازی نمره بده:
+
+```typescript
+const rubricScorer = createRubricScorer({
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+})
+
+await supervisor.stream('Write find_duplicates', {
+  isTaskComplete: { scorers: [rubricScorer] },
+  requestContext: {
+    rubric: '- All tests pass\n- The function is named find_duplicates',
+  },
+})
+```
+
+اگه هیچ روبریکی پیدا نشه، اسکورر `1` برمی‌گردونه و حلقه رو gate نمی‌کنه.
+
+## جزئیات امتیازدهی
+
+اسکورر توی دو فاز کار می‌کنه:
+
+1. **نمره دادن:** مدل داور هر معیار رو جدا ارزیابی می‌کنه و برای هرکدوم حکم (`satisfied` / نه) با دلیل برمی‌گردونه.
+2. **امتیاز:** اسکورر فقط وقتی `1` برمی‌گردونه که همه معیار‌های الزامی `satisfied` باشن، و وقتی هیچ معیاری علامت نخورده باشه همه رو الزامی حساب می‌کنه. بقیه نتایج `0` می‌گیرن.
+
+`reason` نتیجه رو خلاصه می‌کنه و هر معیار رو با حکم‌ش لیست می‌کنه تا به ایجنت بازخورد مشخص روی نمره ردشده بده، نه یه «دوباره تلاش کن» عمومی.
+
+## مرتبط
+
+- [isTaskComplete روی stream()](/mastra/reference/streaming/agents/stream)
+- [ایجنت‌های supervisor](/mastra/subagents)
+- [createScorer](/mastra/reference/evals/create-scorer)

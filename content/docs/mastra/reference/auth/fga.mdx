@@ -1,0 +1,141 @@
+---
+title: مجوزدهی دقیق — IFGAProvider
+description: این‌طوری یه ارائه‌دهنده‌ی FGA می‌سازی تا دسترسی کاربر‌ها و اکتور‌های سیستم به منابع Mastra رو کنترل کنی.
+---
+
+اینترفیس `IFGAProvider` یه ارائه‌دهنده‌ی مجوزدهی دقیق (FGA) رو تعریف می‌کنه. Mastra اونو صدا می‌زنه تا تصمیم بگیره کاربر یا یه اکتور سیستم اجازه داره یه permission رو روی یه resource مشخص انجام بده یا نه. پیاده‌سازیش کن تا Mastra رو به یه بک‌اند FGA وصل کنی، مثل WorkOS Authorization.
+
+مفاهیم، پیکربندی و نقطه‌های lifecycle که Mastra در اون‌ها FGA رو اعمال می‌کنه رو در [مجوزدهی دقیق](/mastra/auth/fga) ببین.
+
+> **نکته:** FGA در پروداکشن به لایسنس Mastra Enterprise Edition (EE) نیاز داره. در محیط توسعه بدون لایسنس هم کار می‌کنه. [چیزی که به لایسنس EE نیاز داره](https://mastra.ai/docs/license#what-requires-an-ee-license) رو ببین. برای اطلاعات بیشتر با [فروش تماس بگیر](https://mastra.ai/contact).
+
+## مثال استفاده
+
+این مثال یه ارائه‌دهنده‌ی مینیمال می‌سازه. `require` برای ردکردن خطا پرت می‌کنه و `check` یه boolean برمی‌گردونه.
+
+```typescript title="src/mastra/fga.ts"
+import { FGADeniedError } from '@mastra/core/auth/ee'
+import type { FGACheckParams, IFGAProvider, MastraFGAPermissionInput } from '@mastra/core/auth/ee'
+
+class MyFGAProvider implements IFGAProvider {
+  async check(user: any, params: FGACheckParams): Promise<boolean> {
+    // Your authorization logic.
+    return true
+  }
+
+  async require(user: any, params: FGACheckParams): Promise<void> {
+    if (!(await this.check(user, params))) {
+      throw new FGADeniedError(user, params.resource, params.permission)
+    }
+  }
+
+  async filterAccessible<T extends { id: string }>(
+    user: any,
+    resources: T[],
+    resourceType: string,
+    permission: MastraFGAPermissionInput,
+  ): Promise<T[]> {
+    return resources
+  }
+}
+```
+
+## متد‌ها
+
+### `check(user, params)`
+
+برمی‌گردونه که آیا `user` روی resource موردنظر permission داره یا نه. برای چک‌هایی استفاده کن که خطا پرت نمی‌کنن، مثل فیلترکردن یا UI شرطی.
+
+برمی‌گردونه: `Promise<boolean>`
+
+### `require(user, params)`
+
+وقتی `user` permission رو نداشته باشه، `FGADeniedError` پرت می‌کنه. Mastra اینو در [نقطه‌های اعمال](/mastra/auth/fga#enforcement-points) خودش صدا می‌زنه.
+
+برمی‌گردونه: `Promise<void>`
+
+### `filterAccessible(user, resources, resourceType, permission)`
+
+زیرمجموعه‌ای از `resources` رو برمی‌گردونه که `user` با `permission` به اون‌ها دسترسی داره.
+
+برمی‌گردونه: `Promise<T[]>`
+
+### `requireActor(actor, params)`
+
+یه اکتور سیستم غیرکاربری رو مجاز می‌کنه، مثل یه ایجنت خودمختار یا زمان‌بندی‌شده. اختیاریه.
+
+اکتور‌های سیستم از مسیر کاربرمحور `require()` رد نمی‌شن، پس `requireActor` رو پیاده‌سازی کن تا کمترین دسترسی لازم (least privilege) رو به‌ازای هر ایجنت براشون اعمال کنی. برای ردکردن، `FGADeniedError` پرت کن. وقتی ارائه‌دهنده‌ای `requireActor` رو پیاده‌سازی نکنه، Mastra بایپس اکتور مورداعتماد رو حفظ می‌کنه (بعد از چک tenant scope اجازه می‌ده)، پس اضافه‌کردن این متد با نسخه‌های قبلی سازگاره.
+
+`actor.permissions` رو یه claim غیرقابل‌اعتماد در نظر بگیر. grantهای معتبر ایجنت رو از یه منبع مورداعتماد که با `actor.agentId` کلید خورده پیدا کن، به‌جای اینکه به مقدار‌های inline اعتماد کنی. [اکتور‌های سیستم](/mastra/auth/fga#system-actors) رو ببین.
+
+```typescript
+import { FGADeniedError } from '@mastra/core/auth/ee'
+import type { ActorSignal, FGACheckParams, IFGAProvider } from '@mastra/core/auth/ee'
+
+class MyFGAProvider implements IFGAProvider {
+  // ...check, require, filterAccessible...
+
+  async requireActor(actor: ActorSignal, params: FGACheckParams): Promise<void> {
+    const agentId = actor === true ? undefined : actor.agentId
+    // Resolve the agent's authoritative grants from a trusted source keyed by agentId.
+    const granted = await this.grantsForAgent(agentId)
+    const required = Array.isArray(params.permission) ? params.permission : [params.permission]
+    if (!required.some(permission => granted.includes(permission))) {
+      throw new FGADeniedError(null, params.resource, params.permission)
+    }
+  }
+}
+```
+
+برمی‌گردونه: `Promise<void>`
+
+## ویژگی‌های پیکربندی
+
+ویژگی‌های اختیاری، پوشش routeها و اعتبارسنجی استارتاپ رو کنترل می‌کنن.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `requireForProtectedRoutes` | `boolean` | `false` | وقتی `true` باشه، route‌های محافظت‌شده‌ای که متادیتای FGA در سطح route یا خروجی resolver ندارن رد می‌شن، به‌جای اینکه ازشون عبور داده بشن. اختیاریه. |
+| `auditProtectedRoutes` | `boolean \| 'warn' \| 'error'` | `false` | route‌های محافظت‌شده‌ای که متادیتای داخلی FGA ندارن رو ممیزی می‌کنه. `true` یا `'warn'` یه هشدار هنگام استارتاپ لاگ می‌کنه، `'error'` استارتاپ رو fail می‌کنه و `false` غیرفعالش می‌کنه. اختیاریه. |
+| `resolveRouteFGA` | `FGARouteResolver` | — | تایپ resource، آیدی resource و permission رو از route، پارامتر‌های پارس‌شده و کانتکست درخواست استخراج می‌کنه. اختیاریه. |
+| `validatePermissions` | `(permissions: MastraFGAPermissionInput[]) => void \| Promise<void>` | — | اعتبارسنجی هنگام استارتاپ برای نگاشت permissionهای خاص ارائه‌دهنده. وقتی permissionای که Mastra ممکنه صادر کنه نگاشت نشده، خطا پرت کن. اختیاریه. |
+
+## پارامتر‌ها
+
+آرگومان `params` که به `check`، `require` و `requireActor` پاس داده می‌شه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `resource` | `{ type: string; id: string }` | resourceای که بهش دسترسی پیدا می‌شه. |
+| `permission` | `MastraFGAPermissionInput \| MastraFGAPermissionInput[]` | permission(های) در حال بررسی. وقتی آرایه داده بشه، اکتور به هر کدوم از permissionهای لیست‌شده نیاز داره. |
+| `context` | `FGACheckContext` | کانتکست خاص ارائه‌دهنده برای پیدا‌کردن resource، شامل `resourceId` مالک، کانتکست درخواست و متادیتای اکشن. اختیاریه. |
+
+## `ActorSignal`
+
+یه فراخوانی انجام‌شده توسط یه اکتور غیرکاربری مورداعتماد رو مشخص می‌کنه، نه یه کاربر نهایی احرازشده. یا `true`ـه (میانبر سیستم ناشناس) یا یه آبجکته که ایجنت عامل رو نام می‌بره و grantهایی رو حمل می‌کنه که یه ارائه‌دهنده می‌تونه اعمال کنه.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `actorKind` | `'system'` | — | فرم آبجکتی سیگنال رو علامت می‌زنه. |
+| `agentId` | `string` | — | هویت ایجنت سیستم عامل. برخلاف resource چک (هدف)، این خودِ عامل رو نام می‌بره، پس ارائه‌دهنده می‌تونه کمترین دسترسی لازم به‌ازای هر ایجنت رو اعمال کنه. اختیاریه. |
+| `permissions` | `MastraFGAPermissionInput[]` | — | grantهای permission که برای این اکتور ادعا می‌شن. این یه اشاره‌ی خوداظهارشده‌ی غیرقابل‌اعتماده؛ ارائه‌دهنده‌ای که کمترین دسترسی واقعی رو اعمال می‌کنه grantهای معتبر ایجنت رو از یه منبع مورداعتماد که با `agentId` کلید خورده پیدا می‌کنه، نه اینکه به این مقدار‌ها اعتماد کنه. اختیاریه. |
+| `scope` | `Record<string, string>` | — | scope اضافی خاص ارائه‌دهنده برای اکتور، مثلاً tenant یا محیط. اختیاریه. |
+| `sourceWorkflow` | `string` | — | نام ورک‌فلویی که اجرای اکتور رو شروع کرده، وقتی قابل‌اعماله. اختیاریه. |
+| `propagate` | `boolean` | `false` | این اکتور رو به فراخوانی‌های ایجنت و tool که فریم‌ورک برای گام‌های اعلانی `.then(agent)` و `.then(tool)` اجرای ران انجام می‌ده فوروارد می‌کنه. توابع `execute` سفارشی گام‌ها پوشش داده نمی‌شن و باید actor رو صریح پاس بدن. توسط خودِ مجوزدهی نادیده گرفته می‌شه. اختیاریه. |
+
+## `FGADeniedError`
+
+وقتی یه چک مجوزدهی رد بشه پرت می‌شه. `require` و `requireActor` برای ردکردن اینو پرت می‌کنن و Mastra اونو به‌صورت HTTP `403` نشون می‌ده.
+
+```typescript
+import { FGADeniedError } from '@mastra/core/auth/ee'
+
+throw new FGADeniedError(user, { type: 'agent', id: 'reporter' }, 'agents:execute')
+// Optional fourth argument: a reason string included in the error message.
+```
+
+## مرتبط
+
+- [مجوزدهی دقیق](/mastra/auth/fga)
+- [اکتور‌های سیستم](/mastra/auth/fga#system-actors)
+- [احراز هویت WorkOS](/mastra/reference/auth/workos)

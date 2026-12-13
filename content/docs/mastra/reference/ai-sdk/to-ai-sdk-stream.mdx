@@ -1,0 +1,280 @@
+---
+title: تبدیل استریم Mastra به AI SDK — toAISdkStream()
+description: با toAISdkStream() می‌تونی استریم‌های Mastra (ایجنت، شبکه یا ورک‌فلو) رو به استریم‌های سازگار با AI SDK تبدیل کنی.
+packages:
+  - "@mastra/ai-sdk"
+  - "@mastra/client-js"
+---
+
+با `toAISdkStream()` استریم‌های Mastra (ایجنت، شبکه یا ورک‌فلو) رو به استریم‌های سازگار با AI SDK تبدیل می‌کنی. وقتی لازم داری استریم‌های Mastra رو دستی برای استفاده با `createUIMessageStream()` و `createUIMessageStreamResponse()` در AI SDK تبدیل کنی، از این فانکشن استفاده کن.
+
+این فانکشن وقتی به دردت می‌خوره که داری اندپوینت‌های استریم کاستوم می‌سازی، بیرون از هلپر‌های روت آمادهٔ Mastra مثل [`chatRoute()`](/mastra/reference/ai-sdk/chat-route) یا [`workflowRoute()`](/mastra/reference/ai-sdk/workflow-route).
+
+`toAISdkStream()` رفتار پیش‌فرض AI SDK v5 رو نگه می‌داره. اگه اپت با AI SDK v6 تایپ شده، توی آبجکت گزینه‌ها `version: 'v6'` بده.
+
+## خروجی ساخت‌یافته توی استریم‌های UI
+
+وقتی استریم مبدأ ایجنت یه آبجکت نهایی خروجی ساخت‌یافته داره، `toAISdkStream()` اون رو به‌صورت یه پارت دیتای کاستوم در UI در AI SDK emit می‌کنه:
+
+```json
+{
+  "type": "data-structured-output",
+  "data": {
+    "object": {}
+  }
+}
+```
+
+فیلد `object` مقدار کامل خروجی ساخت‌یافته‌ات رو داره. این کار چانک نهایی خروجی ساخت‌یافتهٔ Mastra رو به استریم UI در AI SDK مپ می‌کنه؛ چانک‌های جزئی خروجی ساخت‌یافته emit نمی‌شن.
+
+## مثال استفاده
+
+مثال Next.js App Router:
+
+```typescript title="app/api/chat/route.ts"
+import { mastra } from '../../mastra'
+import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+
+export async function POST(req: Request) {
+  const { messages } = await req.json()
+  const myAgent = mastra.getAgent('weatherAgent')
+  const stream = await myAgent.stream(messages)
+
+  const uiMessageStream = createUIMessageStream({
+    originalMessages: messages,
+    execute: async ({ writer }) => {
+      for await (const part of toAISdkStream(stream, { from: 'agent' })) {
+        await writer.write(part)
+      }
+    },
+  })
+
+  return createUIMessageStreamResponse({
+    stream: uiMessageStream,
+  })
+}
+```
+
+> **تیپ:** `messages` رو به `originalMessages` توی `createUIMessageStream()` بده تا پیام‌های دستیار تکراری توی UI نیاد. جزئیات توی [Troubleshooting: Repeated Assistant Messages](https://ai-sdk.dev/docs/troubleshooting/repeated-assistant-messages) هست.
+
+## پارامتر‌ها
+
+پارامتر اول استریم Mastraایـه که تبدیل می‌کنی. می‌تونه یکی از این‌ها باشه:
+
+- `MastraModelOutput` — یه استریم ایجنت از `agent.stream()`
+- `MastraAgentNetworkStream` — یه استریم شبکه از `agent.network()`
+- `MastraWorkflowStream` یا `WorkflowRunOutput` — یه استریم ورک‌فلو
+
+پارامتر دوم یه آبجکت گزینه‌هاست:
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `version` | `'v5' \| 'v6' \| 'v7'` | `'v5'` | قرارداد استریم AI SDK رو انتخاب می‌کنه. نده یا `'v5'` بده برای رفتار پیش‌فرض فعلی؛ `'v6'` بده وقتی اپت با هلپر‌های پاسخ AI SDK v6 تایپ شده؛ `'v7'` بده وقتی با AI SDK v7 تایپ شده |
+| `from` | `'agent' \| 'network' \| 'workflow'` | `'agent'` | اجباری؛ تایپ استریم Mastra که داری تبدیل می‌کنی |
+| `lastMessageId` | `string` | — | اختیاری؛ (فقط ایجنت) آی‌دی آخرین پیام مکالمه |
+| `sendStart` | `boolean` | `true` | اختیاری؛ (فقط ایجنت) رویداد‌های start توی استریم فرستاده بشن یا نه |
+| `sendFinish` | `boolean` | `true` | اختیاری؛ (فقط ایجنت) رویداد‌های finish توی استریم فرستاده بشن یا نه |
+| `sendReasoning` | `boolean` | `false` | اختیاری؛ (فقط ایجنت) چانک‌های reasoning-delta توی استریم گنجونده بشن یا نه. `true` بذار تا محتوای reasoning مدل‌هایی که thinking توسعه‌یافته رو پشتیبانی می‌کنن استریم بشه |
+| `sendSources` | `boolean` | `false` | اختیاری؛ (فقط ایجنت) ارجاع‌های منبع توی خروجی گنجونده بشن یا نه |
+| `includeSubAgentMetadata` | `boolean` | `false` | اختیاری؛ (فقط ایجنت) پیشرفت ساب‌ایجنت به‌صورت پارت‌های `data-tool-agent` و `data-tool-agent-step` استریم بشه یا نه، وقتی ایجنت به ساب‌ایجنت‌ها واگذار می‌کنه. `handleChatStream()` و `chatRoute()` این رو به‌صورت پیش‌فرض فعال می‌کنن |
+| `includeTextStreamParts` | `boolean` | `true` | اختیاری؛ (فقط ورک‌فلو) پارت‌های استریم متنی توی خروجی گنجونده بشن یا نه |
+| `messageMetadata` | `(options: { part: UIMessageStreamPart; traceId?: string }) => Record<string, unknown> \| undefined` | — | اختیاری؛ (فقط ایجنت) فانکشن که پارت فعلی استریم رو می‌گیره و متادیتای چسبوندنی به چانک‌های start و finish رو برمی‌گردونه. `traceId` اجرا رو هم می‌گیره (وقتی tracing خاموشه `undefined`ـه)، پس می‌تونی به‌عنوان متادیتا برگردونیش، مثلاً `({ part, traceId }) => (part.type === 'start' ? { traceId } : undefined)` |
+| `onError` | `(error: unknown) => string` | — | اختیاری؛ (فقط ایجنت) فانکشن هندل خطا‌ها موقع تبدیل استریم. خطا رو می‌گیره و باید یه رشته برگردونه |
+
+## مثال‌ها
+
+### تبدیل یه استریم ورک‌فلو
+
+```typescript title="app/api/workflow/route.ts" {13}
+import { mastra } from '../../mastra'
+import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+
+export async function POST(req: Request) {
+  const { input } = await req.json()
+  const workflow = mastra.getWorkflow('myWorkflow')
+  const run = workflow.createRun()
+  const stream = await run.stream({ inputData: input })
+
+  const uiMessageStream = createUIMessageStream({
+    execute: async ({ writer }) => {
+      for await (const part of toAISdkStream(stream, { from: 'workflow' })) {
+        await writer.write(part)
+      }
+    },
+  })
+
+  return createUIMessageStreamResponse({
+    stream: uiMessageStream,
+  })
+}
+```
+
+### تبدیل یه استریم شبکه
+
+```typescript title="app/api/network/route.ts" {12}
+import { mastra } from '../../mastra'
+import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+
+export async function POST(req: Request) {
+  const { messages } = await req.json()
+  const routingAgent = mastra.getAgent('routingAgent')
+  const stream = await routingAgent.network(messages)
+
+  const uiMessageStream = createUIMessageStream({
+    execute: async ({ writer }) => {
+      for await (const part of toAISdkStream(stream, { from: 'network' })) {
+        await writer.write(part)
+      }
+    },
+  })
+
+  return createUIMessageStreamResponse({
+    stream: uiMessageStream,
+  })
+}
+```
+
+### تبدیل استریم ایجنت با reasoning فعال
+
+```typescript title="app/api/reasoning/route.ts" {8-12,17-20}
+import { mastra } from '../../mastra'
+import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+
+export async function POST(req: Request) {
+  const { messages } = await req.json()
+  const reasoningAgent = mastra.getAgent('reasoningAgent')
+  const stream = await reasoningAgent.stream(messages, {
+    providerOptions: {
+      openai: { reasoningEffort: 'high' },
+    },
+  })
+
+  const uiMessageStream = createUIMessageStream({
+    originalMessages: messages,
+    execute: async ({ writer }) => {
+      for await (const part of toAISdkStream(stream, {
+        from: 'agent',
+        sendReasoning: true,
+      })) {
+        await writer.write(part)
+      }
+    },
+  })
+
+  return createUIMessageStreamResponse({
+    stream: uiMessageStream,
+  })
+}
+```
+
+### تبدیل استریم ایجنت برای AI SDK v6
+
+```typescript title="app/api/chat-v6/route.ts" {14-18}
+import { mastra } from '../../mastra'
+import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+
+export async function POST(req: Request) {
+  const { messages } = await req.json()
+  const myAgent = mastra.getAgent('weatherAgent')
+  const stream = await myAgent.stream(messages)
+
+  const uiMessageStream = createUIMessageStream({
+    originalMessages: messages,
+    execute: async ({ writer }) => {
+      for await (const part of toAISdkStream(stream, {
+        from: 'agent',
+        version: 'v6',
+      })) {
+        await writer.write(part)
+      }
+    },
+  })
+
+  return createUIMessageStreamResponse({
+    stream: uiMessageStream,
+  })
+}
+```
+
+### استفاده از `messageMetadata`
+
+```typescript title="app/api/chat-with-metadata/route.ts" {13-19}
+import { mastra } from '../../mastra'
+import { createUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+
+export async function POST(req: Request) {
+  const { messages } = await req.json()
+  const myAgent = mastra.getAgent('weatherAgent')
+  const stream = await myAgent.stream(messages)
+
+  const uiMessageStream = createUIMessageStream({
+    originalMessages: messages,
+    execute: async ({ writer }) => {
+      for await (const part of toAISdkStream(stream, {
+        from: 'agent',
+        messageMetadata: ({ part }) => ({
+          timestamp: Date.now(),
+          partType: part.type,
+        }),
+      })) {
+        await writer.write(part)
+      }
+    },
+  })
+
+  return createUIMessageStreamResponse({
+    stream: uiMessageStream,
+  })
+}
+```
+
+### تبدیل استریم سمت کلاینت
+
+اگه سمت کلاینت از SDK کلاینت Mastra (`@mastra/client-js`) استفاده می‌کنی و می‌خوای استریم‌ها رو به فرمت AI SDK تبدیل کنی:
+
+```typescript title="client-stream-to-ai-sdk.ts" {14-23,25-35}
+import { MastraClient } from '@mastra/client-js'
+import { createUIMessageStream } from 'ai'
+import { toAISdkStream } from '@mastra/ai-sdk'
+import type { ChunkType, MastraModelOutput } from '@mastra/core/stream'
+
+const client = new MastraClient({
+  baseUrl: 'http://localhost:4111',
+})
+
+const agent = client.getAgent('weatherAgent')
+const response = await agent.stream('What is the weather in Tokyo?')
+
+// Convert the client SDK stream to a ReadableStream<ChunkType>
+const chunkStream = new ReadableStream<ChunkType>({
+  async start(controller) {
+    await response.processDataStream({
+      onChunk: async chunk => {
+        controller.enqueue(chunk)
+      },
+    })
+    controller.close()
+  },
+})
+
+// Transform to AI SDK format
+const uiMessageStream = createUIMessageStream({
+  execute: async ({ writer }) => {
+    for await (const part of toAISdkStream(chunkStream as unknown as MastraModelOutput, {
+      from: 'agent',
+    })) {
+      await writer.write(part)
+    }
+  },
+})
+
+for await (const part of uiMessageStream) {
+  console.log(part)
+}
+```

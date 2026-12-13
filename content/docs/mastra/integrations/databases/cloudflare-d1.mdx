@@ -1,0 +1,192 @@
+---
+title: کلودفلر D1 — Cloudflare D1
+description: دیتای Mastra رو توی Cloudflare D1 ذخیره کن؛ با استوریج SQL سرورلس، بایندینگ ورکر یا دسترسی REST و دیپلوی Cloudflare.
+---
+
+پیاده‌سازی استوریج Cloudflare D1 یه دیتابیس SQL سرورلسه که با Cloudflare D1 کار می‌کنه و عملیات رابطه‌ای و سازگاری ترنزکشنال رو ساپورت می‌کنه.
+
+> **هشدار:** **Observability پشتیبانی نمی‌شه.** تریس‌های `MastraStorageExporter` رو نمی‌تونی توی D1 ذخیره کنی و فیچر‌های observability [استودیو](/mastra/studio) با D1 به‌عنوان تنها پرووایدر استوریج کار نمی‌کنن. برای فعال‌کردن observability، از [استوریج کامپوزیت](/mastra/reference/storage/composite#specialized-storage-for-observability) استفاده کن تا دیتای observability رو به یه پرووایدر پشتیبانی‌شده مثل ClickHouse روت کنی.
+
+> **هشدار:** Cloudflare D1 **حداکثر سایز سطر ۱ مگیبایت** داره. این محدودیت موقع ذخیره پیام‌هایی با اتچمنت‌های base64 مثل عکس رد می‌شه. راه‌حل‌ها، از جمله آپلود اتچمنت‌ها توی استوریج خارجی، رو توی [مدیریت اتچمنت‌های بزرگ](/mastra/memory/memory-processors#handling-large-attachments) ببین.
+
+## نصب
+
+```bash
+npm install @mastra/cloudflare-d1@latest
+```
+
+## استفاده
+
+روت پیشنهادی برای سروکردن Mastra از یه ورکر، راهنمای [دیپلوی روی Cloudflare](/mastra/integrations/deploy/cloudflare)ـه. اون راهنما `D1Store` رو توی یه ورکر اینتری که خودت می‌نویسی تنظیم می‌کنه.
+
+### با CloudflareDeployer در Mastra
+
+اگه به‌جاش از `CloudflareDeployer` استفاده می‌کنی، `env` رو از `cloudflare:workers` ایمپورت کن و `D1Store` رو اینلاین داخل `new Mastra({...})` اینیشالایز کن:
+
+```typescript
+import { env } from 'cloudflare:workers'
+import { D1Store } from '@mastra/cloudflare-d1'
+import { Mastra } from '@mastra/core'
+import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+
+export const mastra = new Mastra({
+  storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
+  deployer: new CloudflareDeployer({
+    name: 'my-worker',
+    d1_databases: [
+      {
+        binding: 'DB',
+        database_name: 'your-database-name',
+        database_id: 'your-database-id',
+      },
+    ],
+  }),
+})
+```
+
+> **نکته:** وقتی از `import { env } from 'cloudflare:workers'` استفاده می‌کنی، `D1Store` باید اینلاین داخل `new Mastra({...})` اینیشالایز بشه، نه اینکه به یه متغیر لول ماژول استخراج بشه. جایگزینش اینه که `D1Store` رو داخل هندلر `fetch` بعد از در دسترس بودن `env` اینیشالایز کنی. جزئیات رو توی [مرجع CloudflareDeployer](/mastra/reference/deployer/cloudflare#cloudflare-bindings) ببین.
+
+### توی Cloudflare Worker بدون روت HTTP
+
+اگه می‌خوای Mastra رو مستقیم توی ورکر صدا بزنی، مثلاً برای اجرای ایجنت یا تریگرکردن ورک‌فلو، بدون سروکردن روت‌های HTTP، به `CloudflareDeployer` نیازی نداری. بایندینگ D1 رو از پارامتر `env` ورکر بگیر و Mastra رو به‌صورت برنامه‌نویسی صدا بزن:
+
+```typescript
+import { D1Store } from '@mastra/cloudflare-d1'
+import { Mastra } from '@mastra/core'
+
+type Env = { DB: D1Database }
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const mastra = new Mastra({
+      storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
+    })
+    const agent = mastra.getAgent('my-agent')
+    const result = await agent.generate('Hello')
+    return Response.json({ text: result.text })
+  },
+}
+```
+
+### با REST API
+
+برای محیط‌های غیرورکری (Node.js، سرورلس فانکشن‌ها و…)، از REST API استفاده کن. یه API توکن با پرمیشن ادیت D1 بساز و با آی‌دی اکانت و دیتابیس به `.env` اضافه کن:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_D1_DATABASE_ID=your-database-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+`D1Store` فقط آپشن‌هایی رو که می‌دی می‌خونه، پس متغیر‌ها رو توی کانستراکتور بخون:
+
+```typescript
+import { D1Store } from '@mastra/cloudflare-d1'
+
+const storage = new D1Store({
+  id: 'd1-storage',
+  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+  databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!,
+  apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+  tablePrefix: 'dev_',
+})
+```
+
+### کانفیگ Wrangler
+
+بایندینگ دیتابیس D1 رو به `wrangler.toml` اضافه کن:
+
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "your-database-name"
+database_id = "your-database-id"
+```
+
+یا توی `wrangler.jsonc`:
+
+```jsonc
+{
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "your-database-name",
+      "database_id": "your-database-id",
+    },
+  ],
+}
+```
+
+## تنظیمات رو وریفای کن
+
+بایندینگ‌های ورکر فقط داخل ران‌تایم ورکر وجود دارن، پس دیتابیس رو از Node.js و با REST API وریفای کن. از مقادیر `.env` بخش [استفاده با REST API](#using-with-rest-api) استفاده کن و این اسکریپت کوتاه رو اجرا کن:
+
+```typescript
+import { D1Store } from '@mastra/cloudflare-d1'
+
+const storage = new D1Store({
+  id: 'd1-storage',
+  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+  databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!,
+  apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+})
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه و دیتابیس حالا تیبل‌های Mastra رو داره. توی ران‌تایم ورکر، `D1Store` با بایندینگ از همون تیبل‌ها استفاده می‌کنه، وقتی هر دو از یه `tablePrefix` استفاده کنن. اگه اسکریپت ارور داد، هر سه تا آی‌دی و اینکه توکن می‌تونه D1 رو ادیت کنه رو چک کن.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `binding` | `D1Database` | بایندینگ ورکر Cloudflare D1 (برای ران‌تایم ورکر) |
+| `accountId` | `string` | آی‌دی اکانت Cloudflare (برای REST API) |
+| `databaseId` | `string` | آی‌دی دیتابیس Cloudflare D1 (برای REST API) |
+| `apiToken` | `string` | توکن Cloudflare API (برای REST API) |
+| `tablePrefix` | `string` | پیشوند اختیاری برای همه اسم تیبل‌ها (برای جداسازی محیط‌ها مفیده) |
+
+## نکته‌های تکمیلی
+
+### مدیریت اسکیما
+
+پیاده‌سازی استوریج ساختن و آپدیت اسکیما رو خودش انجام می‌ده. این تیبل‌ها ساخته می‌شن:
+
+- `threads`: ترد‌های مکالمه
+- `messages`: پیام‌های تکی
+- `resources`: ورکینگ مموری اسکوپ‌شده به ریسورس
+- `metadata`: متادیتای اضافی برای ترد‌ها و پیام‌ها
+
+### اینیشیالایزیشن
+
+وقتی استور رو به کلاس Mastra می‌دی، `init()` خودکار قبل از هر عملیات استوریج صدا زده می‌شه. اگه استور رو مستقیم بدون Mastra استفاده می‌کنی، باید صریحاً `init()` رو صدا بزنی تا تیبل‌ها ساخته بشن.
+
+> **هشدار:** اگه `init()` صدا زده نشه، تیبل‌ها ساخته نمی‌شن و عملیات استوریج بی‌صدا فیل می‌شن یا ارور می‌دن.
+
+### ترنزکشن و سازگاری
+
+Cloudflare D1 برای عملیات تک‌سطری گارانتی ترنزکشنال می‌ده. چند عملیات رو می‌تونی به‌صورت یه واحد کاری «همه یا هیچ» اجرا کنی.
+
+### ساختن تیبل و مایگریشن
+
+تیبل‌ها موقع اینیشیالایزیشن استوریج خودکار ساخته می‌شن (و با آپشن `tablePrefix` می‌تونی بر اساس محیط جداشون کنی)، ولی تغییرات پیشرفته اسکیما مایگریشن دستی و برنامه‌ریزی دقیق می‌خواد. مثال‌ها: اضافه‌کردن ستون یا تغییر دیتا تایپ‌ها و ایندکس‌ها برای جلوگیری از دست‌رفتن دیتا.

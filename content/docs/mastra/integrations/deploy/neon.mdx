@@ -1,0 +1,183 @@
+---
+title: استقرار روی Neon — Neon
+description: سرور Mastra رو به‌صورت یه Neon Function طولانی‌مدت دیپلو کن؛ هندلر fetch از نوع Hono، متغیر‌های محیطی برنچ، خروجی بیلد و دسترسی پابلیک رو تنظیم کن.
+---
+
+سرور Mastra رو به‌صورت یه [Neon Function](https://neon.com/docs/compute/functions/overview) (یه پروسس Node.js طولانی‌مدت) روی برنچ Neonت دیپلو کن. فانکشن یه URL عمومی HTTPS می‌گیره و `DATABASE_URL` از دیتابیس Postgres برنچ اینجکت می‌شه.
+
+Neon Functions یه هندلر `fetch` هستن. این راهنما از [آداپتر سرور Hono](/mastra/server/server-adapters) استفاده می‌کنه به‌جای `mastra build` / `mastra start`. اگه از [فریم‌ورک وب](/mastra/deployment/web-framework) استفاده می‌کنی، همون‌طوری دیپلو کن که معمولاً برای اون فریم‌ورک انجام می‌دی.
+
+Neon Functions توی بتان و فقط توی AWS US East (Ohio) (`aws-us-east-2`) در دسترسن. باید پروژه‌ت رو توی اون ریجن بسازی.
+
+## قبل از شروع
+
+این‌ها رو لازم داری:
+
+- یه [اپلیکیشن Mastra](/mastra)
+- یه اکانت [Neon](https://neon.com)
+- یه پروژهٔ Neon توی `aws-us-east-2`
+- Node.js ‏`v22.13.0` یا بالاتر
+
+Neon Functions می‌تونن یه isolate بیکار رو evict کنن، پس استوریج این‌مموری و فایل لوکال گم می‌شه. به‌جای [LibSQLStore](/mastra/integrations/databases/libsql) با فایل URL، از [PostgresStore با Neon](/mastra/integrations/databases/neon) استفاده کن. برای فایل‌های ورک‌اسپیس، به‌جای [`LocalFilesystem`](/mastra/reference/workspace/local-filesystem) از [Neon Object Storage](/mastra/integrations/file-storage/neon) استفاده کن.
+
+## نصب
+
+[Neon CLI](https://neon.com/docs/cli/install) رو نصب کن:
+
+```bash npm2yarn
+npm install -g neon
+```
+
+آداپتر Hono، خود Hono و `@neon/config` رو اضافه کن:
+
+```bash npm2yarn
+npm install @mastra/hono@latest hono @neon/config
+```
+
+## پیکربندی `neon.ts`
+
+توی ریشهٔ پروژه‌ت یه فایل به اسم `neon.ts` بساز. `neon deploy` و `neon dev` این فایل رو می‌خونن:
+
+```typescript title="neon.ts"
+import { defineConfig } from '@neon/config/v1'
+
+export default defineConfig({
+  preview: {
+    aiGateway: true,
+    functions: {
+      mastra: {
+        name: 'Mastra server',
+        source: './src/index.ts',
+      },
+    },
+  },
+})
+```
+
+کلید آبجکت (`mastra`) اسلاگ فانکشنیه. بعد از اولین دیپلو نمی‌تونی تغییرش بدی.
+
+`aiGateway: true` ‏[Neon AI Gateway](https://mastra.ai/models/gateways/neon) رو روی برنچ پروویژن می‌کنه. `neon deploy` مقدار‌های `NEON_AI_GATEWAY_BASE_URL` و `NEON_AI_GATEWAY_TOKEN` رو اینجکت می‌کنه. Mastra این متغیر‌ها رو برای آیدی‌های مدل `neon/` می‌خونه.
+
+برای کلید API یه پروایدر به‌جای گیت‌وی، زیر فیلد `env` فانکشن اعلامش کن و از آیدی مدل اون پروایدر استفاده کن، نه آیدی `neon/`. مقدار‌ها وقتی `neon deploy` اجرا می‌شه از `process.env` خونده می‌شن:
+
+```typescript title="neon.ts"
+import { defineConfig } from '@neon/config/v1'
+
+export default defineConfig({
+  preview: {
+    functions: {
+      mastra: {
+        name: 'Mastra server',
+        source: './src/index.ts',
+        env: {
+          OPENAI_API_KEY: process.env.OPENAI_API_KEY!,
+        },
+      },
+    },
+  },
+})
+```
+
+```bash
+neon deploy --env .env
+```
+
+‏`--env` فایل رو برای ارزیابی کانفیگ لود می‌کنه. فقط کلیدهایی که توی `env` لیست شدن دیپلو می‌شن. [متغیر‌های محیطی Neon Functions](https://neon.com/docs/compute/functions/environment-variables) رو ببین.
+
+## اکسپورت یه هندلر fetch از نوع Hono
+
+[آداپتر Hono](/mastra/reference/server/hono-adapter) رو وایر کن و اپ رو اکسپورت کن. Neon Functions متد `fetch` اکسپورت پیش‌فرض رو صدا می‌زنن.
+
+```typescript title="src/index.ts"
+import { Hono } from 'hono'
+import { HonoBindings, HonoVariables, MastraServer } from '@mastra/hono'
+import { mastra } from './mastra'
+
+const app = new Hono<{ Bindings: HonoBindings; Variables: HonoVariables }>()
+const server = new MastraServer({ app, mastra })
+
+await server.init()
+
+export default app
+```
+
+ایجنت‌ها رو روی اینستنس `mastra` توی `src/mastra/index.ts` رجیستر کن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { Agent } from '@mastra/core/agent'
+
+const assistant = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You are a helpful assistant',
+  model: 'neon/claude-fable-5',
+})
+
+export const mastra = new Mastra({
+  agents: { assistant },
+})
+```
+
+لیست مدل‌ها رو توی [Neon AI Gateway](https://mastra.ai/models/gateways/neon) ببین.
+
+## استقرار
+
+1. از دایرکتوری پروژه، یه پروژهٔ Neon موجود رو لینک کن (یا یکی بساز):
+
+   ```bash
+   neon link
+   ```
+
+   `neon link` کانتکست پروژه رو توی `.neon` می‌نویسه و متغیر‌های محیطی برنچ فعلی رو پول می‌کنه.
+
+2. فانکشن رو دیپلو کن:
+
+   ```bash
+   neon deploy
+   ```
+
+   CLI هندلر رو با esbuild باندل می‌کنه، آپلودش می‌کنه و صبر می‌کنه تا وضعیت دیپلو `completed` بشه. اگه مقدار‌های `env` فانکشن اعلام کردی، `--env <file>` رو پاس بده تا `neon.ts` بتونه بخوندشون.
+
+3. URL پابلیک رو بگیر:
+
+   ```bash
+   neon functions get mastra
+   ```
+
+   ‏`invocation_url` چیزی شبیه `https://<branch-id>-mastra.compute.<cell>.us-east-2.aws.neon.tech/`ـه.
+
+`DATABASE_URL` از برنچ اینجکت می‌شه. کردنشال‌های گیت‌وی وقتی `aiGateway: true` توی `neon.ts` ست شده باشه اینجکت می‌شن.
+
+> **هشدار:** قبل از اکسپوز پابلیک اندپوینت‌ها [احراز هویت](/mastra/auth) رو راه بنداز. URL فانکشن پابلیکه. [احراز هویت Neon Functions](https://neon.com/docs/compute/functions/authentication) رو ببین.
+
+## چک کردن استقرار
+
+اندپوینت ایجنت‌ها رو روی `invocation_url` صدا بزن:
+
+```bash
+curl https://<branch-id>-mastra.compute.<cell>.us-east-2.aws.neon.tech/api/agents
+```
+
+پاسخ یه آبجکت JSONـه که کلیدش ID ایجنته، با یه ورودی برای هر ایجنتی که روی اینستنس `Mastra` رجیستر کردی، مثلاً `assistant`. اگه احراز هویت رو تنظیم کردی، کردنشال‌ت رو به درخواست اضافه کن، مثلاً هدر `Authorization: Bearer <token>`.
+
+سرور Mastra به هر اندپوینت API پیشوند `/api` می‌ده، پس موقع درخواست اون رو به URLهات اضافه کن.
+
+## توسعهٔ لوکال
+
+`neon dev` هر فانکشنی رو که توی `neon.ts` اعلام شده با هات ریلود سرو می‌کنه و متغیر‌های محیطی برنچ لینک‌شده رو اینجکت می‌کنه:
+
+```bash
+neon dev
+```
+
+سرور Mastra روی `http://localhost:8787/api/agents`ـه.
+
+## مرتبط
+
+- [Neon Functions](https://neon.com/docs/compute/functions/overview)
+- [آداپتر Hono](/mastra/reference/server/hono-adapter)
+- [Neon Postgres](/mastra/integrations/databases/neon)
+- [Neon Object Storage](/mastra/integrations/file-storage/neon)
+- [Neon AI Gateway](https://mastra.ai/models/gateways/neon)
+- [مثال with-mastra](https://github.com/neondatabase/examples/tree/main/with-mastra)

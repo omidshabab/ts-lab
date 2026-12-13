@@ -1,0 +1,204 @@
+---
+title: دیتاست‌ها — Datasets API
+description: Datasets API روت‌های دیتاست و اکسپریمنت مسترا رو از MastraClient در دسترس می‌ذاره.
+---
+
+Datasets API روت‌های دیتاست و اکسپریمنت مسترا رو از `MastraClient` در دسترس می‌ذاره. این API متد‌های caller-driven برای اجرای اکسپریمنت و متد‌های حذف اکسپریمنت داره. با متد‌های caller-driven می‌تونی بذاری یه ارکستراتور که خودت داری (مثلاً یه ورک‌فلوی Temporal) حلقهٔ اکسپریمنت رو بگردونه و مسترا فقط سیستم ثبت نهایی باشه. اکسپریمنت رو بساز، بعد یا بذار مسترا هر آیتم رو سرورساید با `runExperimentItem` اجرا کنه، یا نتیجه‌ای که خودت حساب کردی رو با `submitExperimentResult` وارد کن، و وقتی اجرا تموم شد `finalizeExperiment` رو صدا بزن.
+
+اجرای آیتم‌ها، ثبت نتیجه و نهایی‌سازی امنن که ریترای بشن. ساخت فقط وقتی امنِ ریترای بشه که ریکوئست یه `id` از طرف caller داشته باشه؛ بدون اون، هر ریترای یه اکسپریمنت تازه می‌سازه.
+
+- `createDatasetExperiment` روی `id`ای که caller داده idempotentـه.
+- `runExperimentItem` و `submitExperimentResult` روی `(experimentId, itemId, attempt)` آپسرت می‌کنن.
+- `finalizeExperiment` اگه اکسپریمنت از قبل complete شده باشه، رکورد ذخیره‌شده رو برمی‌گردونه.
+
+## مثال استفاده
+
+```typescript
+import { MastraClient } from '@mastra/client-js'
+
+const client = new MastraClient({
+  baseUrl: 'http://localhost:4111',
+})
+
+// 1. Create the experiment. Pass your orchestrator's run ID so a
+//    retried workflow converges on the same experiment.
+const { experimentId, totalItems, datasetVersion } = await client.createDatasetExperiment({
+  datasetId: 'clinical-triage-evals',
+  id: 'temporal-wf-run-42',
+  targetType: 'agent',
+  targetId: 'triage-agent',
+  scorerIds: ['clinical-judge'],
+})
+
+// 2. Run one item per activity. Mastra executes the agent, runs the
+//    scorers, and upserts the result. Retried activities converge on
+//    a single row per (experimentId, itemId, attempt).
+const { result, scores } = await client.runExperimentItem({
+  datasetId: 'clinical-triage-evals',
+  experimentId,
+  itemId: 'item-1',
+})
+
+// 3. Finalize. The server computes succeeded/failed/skipped counts
+//    from the persisted rows.
+const experiment = await client.finalizeExperiment({
+  datasetId: 'clinical-triage-evals',
+  experimentId,
+})
+```
+
+برای واردکردن خالص نتیجه، اکسپریمنت رو بدون `targetType`/`targetId` بساز و مرحلهٔ ۲ رو با `submitExperimentResult` جایگزین کن.
+
+## `createDatasetExperiment()`
+
+یه اکسپریمنت می‌سازه بدون اینکه اجرا استارت بشه. هیچ رانری اسپان نمی‌شه و نسخهٔ دیتاست موقع ساخت پین می‌شه. وقتی می‌خوای مسترا آیتم‌ها رو با `runExperimentItem` اجرا کنه، تارگت بده. برای واردکردن خالص با `submitExperimentResult` تارگت رو حذف کن.
+
+| پارامتر | نوع | توضیح |
+| --- | --- | --- |
+| `datasetId` | `string` | آیدی دیتاستی که اکسپریمنت روش اجرا می‌شه. |
+| `id` | `string` (اختیاری) | آیدی اکسپریمنت از طرف caller (مثلاً آیدی اجرای ورک‌فلو). ساخت رو موقع ریترای idempotent می‌کنه. استفادهٔ متضاد از یه آیدی، `409` برمی‌گردونه. |
+| `targetType` | `'agent' \| 'workflow' \| 'scorer'` (اختیاری) | تایپ تارگتی که `runExperimentItem` اجراش می‌کنه. همراه `targetId` بده، یا هر دو رو حذف کن. |
+| `targetId` | `string` (اختیاری) | آیدی تارگت رجیسترشده. همراه `targetType` بده. |
+| `scorerIds` | `string[]` (اختیاری) | آیدی اسکورر‌های سطح اجرا که `runExperimentItem` سرورساید resolveاشون می‌کنه. تارگت لازم داره. |
+| `name` | `string` (اختیاری) | اسم خوانای انسانی اکسپریمنت. |
+| `description` | `string` (اختیاری) | توضیح اکسپریمنت. |
+| `metadata` | `Record<string, unknown>` (اختیاری) | متادیتای دلخواه که روی اکسپریمنت ذخیره می‌شه. |
+| `version` | `number` (اختیاری) | نسخهٔ دیتاستی که پین می‌شه. پیش‌فرضش نسخهٔ فعلی دیتاسته. |
+| `provenance` | `object` (اختیاری) | منبع اکسپریمنت (`source`، `sourceId`، `sourceVersion`، `metadata`). |
+| `grouping` | `object` (اختیاری) | فیلد‌های گروه‌بندی (`experimentSetId`، `comparisonId`، `variantId`، `trialIndex`) برای مرتب‌کردن اجرا‌های مرتبط. |
+
+برمی‌گردونه: `Promise<{ experimentId, status, totalItems, datasetVersion }>`
+
+## `runExperimentItem()`
+
+یه آیتم اکسپریمنت رو سرورساید اجرا می‌کنه: مسترا تارگت اکسپریمنت رو روی آیتم اجرا می‌کنه، اسکورر‌های resolve‌شده رو اجرا می‌کنه و نتیجه رو با کلید `(experimentId, itemId, attempt)` آپسرت می‌کنه. اکسپریمنتی لازم داره که با تارگت ساخته شده باشه. اسکورر‌ها با همون اولویتی resolve می‌شن که توی اجرا‌های نیتیو هست: `scorerIds` اکسپریمنت بر `scorerIds` آیتم و اون بر `scorerIds` دیتاست می‌چربه.
+
+| پارامتر | نوع | توضیح |
+| --- | --- | --- |
+| `datasetId` | `string` | آیدی دیتاستی که اکسپریمنت روش اجرا می‌شه. |
+| `experimentId` | `string` | آیدی اکسپریمنتی که با تارگت ساخته شده. |
+| `itemId` | `string` | آیتم دیتاستی که باید اجرا بشه. باید توی نسخهٔ پین‌شدهٔ دیتاست وجود داشته باشه. |
+| `attempt` | `number` (اختیاری) | ایندکس تکرار صفرمبنا برای تریال‌های تکراری. پیش‌فرض `0`ـه. ریترای‌های یه attempt روی یه ردیف همگرا می‌شن. |
+| `requestContext` | `Record<string, unknown>` (اختیاری) | کانتکست ریکوئستی که با کانتکست خود آیتم merge می‌شه (مقادیر آیتم می‌چربن). |
+
+برمی‌گردونه: `Promise<{ result, scores }>` با ردیف نتیجهٔ ذخیره‌شده و اسکور‌های تولیدشده برای آیتم.
+
+صدازدنش روی اکسپریمنت بدون تارگت `400` و بعد از نهایی‌سازی `409` برمی‌گردونه.
+
+## `submitExperimentResult()`
+
+یه نتیجهٔ آیتمی که بیرون حساب کردی رو برای یه اکسپریمنت بدون تارگت ثبت می‌کنه (یا دوباره ثبت می‌کنه). ثبت دوبارهٔ همون کلید `(experimentId, itemId, attempt)` ردیف موجود رو آپدیت می‌کنه به‌جای اینکه دوبله بسازه. برای ثبت تریال‌های تکراری عمدی به‌صورت ردیف‌های جدا، از `attempt` متفاوت استفاده کن.
+
+| پارامتر | نوع | توضیح |
+| --- | --- | --- |
+| `datasetId` | `string` | آیدی دیتاستی که اکسپریمنت روش اجرا می‌شه. |
+| `experimentId` | `string` | آیدی اکسپریمنت بدون تارگت. |
+| `itemId` | `string` | آیتم دیتاستی که این نتیجه بهش تعلق داره. باید توی نسخهٔ پین‌شدهٔ دیتاست وجود داشته باشه. |
+| `attempt` | `number` (اختیاری) | ایندکس تکرار صفرمبنا برای تریال‌های تکراری. پیش‌فرض `0`ـه. |
+| `input` | `unknown` (اختیاری) | ورودی‌ای که رانر بیرونی ریپلی می‌کنه. پیش‌فرضش ورودی آیتم دیتاسته. |
+| `output` | `unknown` (اختیاری) | خروجی تولیدشده توسط رانر بیرونی. |
+| `groundTruth` | `unknown` (اختیاری) | گرند تروث. پیش‌فرضش `groundTruth` آیتم دیتاسته. |
+| `error` | `{ message: string; stack?: string; code?: string } \| null` (اختیاری) | اطلاعات شکست وقتی اجرای آیتم fail شده. موقع نهایی‌سازی failed حساب می‌شه. |
+| `startedAt` | `Date` (اختیاری) | وقتی اجرای آیتم شروع شده. |
+| `completedAt` | `Date` (اختیاری) | وقتی اجرای آیتم تموم شده. |
+| `traceId` | `string` (اختیاری) | آیدی تریسی که نتیجه رو به داده‌های observability وصل می‌کنه. |
+| `scores` | `Array<{ scorerId: string; scorerName?: string; score: number; reason?: string; metadata?: Record<string, unknown> }>` (اختیاری) | اسکور‌های حساب‌شده بیرون. با کلید `runId = experimentId` ذخیره می‌شن، پس توی مقایسه‌ها مثل اسکور‌های تولیدشده توسط اسکورر دیده می‌شن. |
+
+برمی‌گردونه: `Promise<DatasetExperimentResult & { scoreFailures?: Array<{ scorerId: string; error: string }> }>`؛ یعنی ردیف نتیجهٔ ذخیره‌شده به‌علاوهٔ `scoreFailures` که اسکور‌هایی رو لیست می‌کنه که نتونستن ذخیره بشن. ردیف به‌هرحال ذخیره می‌شه و وقتی همهٔ اسکور‌ها ذخیره شدن `scoreFailures` خالیه. سرور‌هایی که قدیمی‌تر از `scoreFailures` هستن اون رو نمی‌فرستن؛ وقتی نیست، ذخیره‌شدن اسکور‌ها رو نامشخص بدون.
+
+آیدی اسکور‌ها از اکسپریمنت، آیتم، attempt و اسکورر ساخته می‌شه. وقتی دوباره ثبت می‌کنی، استور‌هایی که آیدی‌های اسکور داده‌شده رو نگه می‌دارن (in-memory، PostgreSQL، LibSQL، MongoDB، MySQL و Spanner) اسکور قبلی رو جایگزین می‌کنن. استور‌های دیگه ممکنه دوبله نگه دارن.
+
+ثبت روی اکسپریمنت دارای تارگت `400` و بعد از نهایی‌سازی `409` برمی‌گردونه.
+
+## `finalizeExperiment()`
+
+یه اکسپریمنت caller-driven رو complete علامت می‌زنه. سرور بوک‌کیپینگ رو برات انجام می‌ده و از ردیف‌های نتیجهٔ ذخیره‌شده شمارنده‌های هر آیتم رو حساب می‌کنه: `succeededCount` (حداقل یه attempt بدون خطا)، `failedCount` (همهٔ attempt‌ها خطا داشتن) و `skippedCount` (هیچ‌وقت ثبت نشده). Idempotentـه: نهایی‌کردن اکسپریمنت از قبل complete‌شده، رکورد ذخیره‌شده رو برمی‌گردونه.
+
+| پارامتر | نوع | توضیح |
+| --- | --- | --- |
+| `datasetId` | `string` | آیدی دیتاستی که اکسپریمنت روش اجرا می‌شه. |
+| `experimentId` | `string` | آیدی اکسپریمنتی که باید نهایی بشه. |
+
+برمی‌گردونه: `Promise<DatasetExperiment>`، رکورد آپدیت‌شدهٔ اکسپریمنت.
+
+## `deleteDatasetExperiment()`
+
+یه اکسپریمنت رو از مسیر دیتاستش حذف می‌کنه. سرور تریس‌های observability اکسپریمنت رو حذف می‌کنه (از جمله اسپن‌ها و سیگنال‌های وصل‌شده به تریس)، بعد خود اکسپریمنت و رکورد‌های نتیجه‌ش رو حذف می‌کنه. استوریج پشتیبانی‌نشده تریس‌ها رو سر جاشون می‌ذاره و سرور یه وارنینگ لاگ می‌کنه. اگه حذف تریس به هر دلیل دیگه‌ای fail بشه، پرامیس reject می‌شه و مسترا اکسپریمنت و رکورد‌های نتیجه‌ش رو نگه می‌داره، هرچند ممکنه بعضی تریس‌ها از قبل حذف شده باشن.
+
+```typescript
+await client.deleteDatasetExperiment('dataset-id', 'experiment-id', {
+  organizationId: 'organization-id',
+  projectId: 'project-id',
+})
+```
+
+| پارامتر | نوع | توضیح |
+| --- | --- | --- |
+| `datasetId` | `string` | آیدی دیتاستی که مالک اکسپریمنته. |
+| `experimentId` | `string` | آیدی اکسپریمنتی که باید حذف بشه. |
+| `tenancy.organizationId` | `string` (اختیاری) | آیدی سازمانی که جستجوی دیتاست باهاش اسکوپ می‌شه. |
+| `tenancy.projectId` | `string` (اختیاری) | آیدی پروژه‌ای که جستجوی دیتاست باهاش اسکوپ می‌شه. |
+
+برمی‌گردونه: `Promise<{ success: boolean }>`. اکسپریمنت ناموجود، اکسپریمنتی که به دیتاست دیگه‌ای وصله، یا دیتاستی بیرون از tenancy داده‌شده، پاسخ `404` می‌ده.
+
+## `getExperiment()`
+
+یه اکسپریمنت رو با آیدی می‌گیره بدون اینکه رفرنس دیتاست لازم باشه. پاسخ شامل `datasetId` اکسپریمنته که برای اکسپریمنت‌های یتیم‌شده بعد از حذف دیتاست `null`ـه.
+
+```typescript
+const experiment = await client.getExperiment('experiment-id', {
+  organizationId: 'organization-id',
+  projectId: 'project-id',
+})
+```
+
+| پارامتر | نوع | توضیح |
+| --- | --- | --- |
+| `experimentId` | `string` | آیدی اکسپریمنتی که باید گرفته بشه. |
+| `options.organizationId` | `string` (اختیاری) | آیدی سازمانی که جستجو باهاش اسکوپ می‌شه. |
+| `options.projectId` | `string` (اختیاری) | آیدی پروژه‌ای که جستجو باهاش اسکوپ می‌شه. |
+
+اکسپریمنت رو برمی‌گردونه. اکسپریمنت ناموجود یا بیرون از tenancy داده‌شده، پاسخ `404` می‌ده.
+
+## `deleteExperiment()`
+
+یه اکسپریمنت رو با آیدی حذف می‌کنه بدون اینکه رفرنس دیتاست لازم باشه. برای اکسپریمنت‌های یتیم‌شده بعد از حذف دیتاست از این متد استفاده کن. سرور تریس‌های observability اکسپریمنت رو حذف می‌کنه، بعد خود اکسپریمنت و رکورد‌های نتیجه‌ش رو حذف می‌کنه. استوریج پشتیبانی‌نشده تریس‌ها رو سر جاشون می‌ذاره و سرور یه وارنینگ لاگ می‌کنه. اگه حذف تریس به هر دلیل دیگه‌ای fail بشه، پرامیس reject می‌شه و مسترا اکسپریمنت و رکورد‌های نتیجه‌ش رو نگه می‌داره، هرچند ممکنه بعضی تریس‌ها از قبل حذف شده باشن.
+
+```typescript
+await client.deleteExperiment('experiment-id', {
+  organizationId: 'organization-id',
+  projectId: 'project-id',
+})
+```
+
+| پارامتر | نوع | توضیح |
+| --- | --- | --- |
+| `experimentId` | `string` | آیدی اکسپریمنتی که باید حذف بشه. |
+| `options.organizationId` | `string` (اختیاری) | آیدی سازمانی که حذف باهاش اسکوپ می‌شه. |
+| `options.projectId` | `string` (اختیاری) | آیدی پروژه‌ای که حذف باهاش اسکوپ می‌شه. |
+
+برمی‌گردونه: `Promise<{ success: boolean }>`. یه ریکوئست بدون اسکوپ وقتی اکسپریمنت وجود نداره `404` می‌ده. ریکوئست tenancy-scoped که با اکسپریمنت مچ نشه، بدون حذف‌کردنِش success برمی‌گردونه.
+
+## `purgeDatasetItem()`
+
+محتوای یه آیتم رو از هیستوری موجود دیتاست و نتایج اکسپریمنت وصل‌شده پاک‌سازی می‌کنه (از جمله تگ‌ها و کامنت‌های نتیجه)، در حالی که هیستوری نسخه‌ها، شمارنده‌های اکسپریمنت و وضعیت ریویو رو حفظ می‌کنه. ثبت‌های بعدی نتیجه برای اون آیتم با محتوای redacted ذخیره می‌شن و آپدیت‌های بعدی آیتم دیتاست رد می‌شن.
+
+```typescript
+await client.purgeDatasetItem('dataset-id', 'item-id', {
+  organizationId: 'organization-id',
+  projectId: 'project-id',
+})
+```
+
+آرگومان سوم اختیاری، purge رو به یه سازمان و پروژهٔ tenant اسکوپ می‌کنه. سرور وقتی دیتاست مال اون اسکوپ نباشه یا آیتم توی دیتاست هیستوری نداشته باشه `404` برمی‌گردونه.
+
+برمی‌گردونه: `Promise<{ success: boolean }>`. عملیات idempotentـه و برگشت‌پذیر نیست. Purge با نویسنده‌های هم‌زمان آیتم دیتاست سریالایز یا کانفلیکت می‌کنه، بدون اینکه تضمین کنه کدوم عملیات اول تموم می‌شه. اگه یه آپدیت mutating آیتم مسابقه رو ببازه، استوریج purge marker رو دوباره می‌خونه و با `DATASET_ITEM_PURGED` ردش می‌کنه. حذف‌ها idempotent می‌مونن و هر deletion tombstoneای که وسط مسابقه ساخته بشه redacted می‌مونه. استوریج MongoDB به replica set یا استقرار sharded با پشتیبانی ترنزکشن نیاز داره. برای رفتار کامل purge، [`dataset.purgeItem()`](/mastra/reference/datasets/purgeItem) رو ببین.
+
+## مرتبط
+
+- [اجرای اکسپریمنت‌ها](/mastra/evals/experiments#caller-driven-experiments)
+- [`dataset.createExperiment()`](/mastra/reference/datasets/createExperiment)
+- [`dataset.runExperimentItem()`](/mastra/reference/datasets/runExperimentItem)
+- [`dataset.submitExperimentResult()`](/mastra/reference/datasets/submitExperimentResult)
+- [`dataset.finalizeExperiment()`](/mastra/reference/datasets/finalizeExperiment)
+- [روت‌های سرور](/mastra/reference/server/routes)

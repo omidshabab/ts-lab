@@ -1,0 +1,376 @@
+---
+title: اجرای ماندگار با Inngest — createInngestAgent()
+description: با createInngestAgent() می‌تونی یه Agent موجود رو با اجرای ماندگار مبتنی‌بر Inngest بپیچی.
+packages:
+  - '@mastra/inngest'
+---
+
+> **هشدار:** تا وقتی API پایدار نشده، ممکنه تغییرات breaking بدون bump نسخهٔ ماژور رخ بده.
+
+با `createInngestAgent()` یه [`Agent`](/mastra/reference/agents/agent) موجود رو با اجرای ماندگار مبتنی‌بر [Inngest](https://www.inngest.com/docs) می‌پیچی. درست مثل [`createDurableAgent()`](/mastra/reference/agents/durable-agent#createdurableagentoptions)، رویداد‌ها رو روی [PubSub](/mastra/server/pubsub) استریم می‌کنه و از استریم‌های resumable پشتیبانی می‌کنه، ولی حلقهٔ ایجنتیک رو روی موتور اجرای Inngest اجرا می‌کنه، نه داخل پروسس. وقتی یه اجرا باید ری‌استارت پروسس‌ها رو جون سالم به در ببره یا توی محیط توزیع‌شده اجرا بشه، ازش استفاده کن.
+
+برای اجرای ماندگار داخل پروسس، از [`createDurableAgent()`](/mastra/reference/agents/durable-agent#createdurableagentoptions) استفاده کن. برای اجرای fire-and-forget روی موتور ورک‌فلوی داخلی، از [`createEventedAgent()`](/mastra/reference/agents/durable-agent#createeventedagentoptions) استفاده کن.
+
+## مثال استفاده
+
+کلاینت Inngest رو ست کن، یه ایجنت رو بپیچ، با Mastra رجیسترش کن و اندپوینت serve در Inngest رو expose کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Agent } from '@mastra/core/agent'
+import { createInngestAgent, serve as inngestServe } from '@mastra/inngest'
+import { Inngest } from 'inngest'
+
+const inngest = new Inngest({ id: 'my-app' })
+
+const agent = new Agent({
+  id: 'my-agent',
+  name: 'My Agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+const durableAgent = createInngestAgent({ agent, inngest })
+
+export const mastra = new Mastra({
+  agents: { myAgent: durableAgent },
+  server: {
+    apiRoutes: [
+      {
+        path: '/inngest/api',
+        method: 'ALL',
+        createHandler: async ({ mastra }) => inngestServe({ mastra, inngest }),
+      },
+    ],
+  },
+})
+```
+
+یه پاسخ رو استریم کن و نتیجه رو بخون:
+
+```typescript
+const { output, runId, cleanup } = await durableAgent.stream('Hello!')
+
+const text = await output.text
+
+cleanup()
+```
+
+## `createInngestAgent(options)`
+
+یه `Agent` رو با اجرای ماندگار و استریم‌های resumable مبتنی‌بر Inngest می‌پیچه:
+
+```typescript
+import { createInngestAgent } from '@mastra/inngest'
+
+const durableAgent = createInngestAgent({ agent, inngest })
+```
+
+برمی‌گردونه: [`InngestAgent`](#inngestagent-interface)
+
+### پارامتر‌ها
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `agent` | `Agent` | — | اجباری؛ Agentی که با اجرای ماندگار Inngest پیچیده می‌شه. متد‌هایی که `InngestAgent` پیاده نکرده (مثل `listTools()` و `getMemory()`) از طریق یه Proxy به همین ایجنت delegate می‌شن |
+| `inngest` | `Inngest` | — | اجباری؛ اینستنس کلاینت Inngest. برای فرستادن رویداد‌های ورک‌فلو و، توی SDK v4، برای publish کردن رویداد‌های استریم realtime استفاده می‌شه |
+| `id` | `string` | `agent.id` | اختیاری؛ override آی‌دی |
+| `name` | `string` | `agent.name` | اختیاری؛ override اسم |
+| `pubsub` | `PubSub` | `InngestPubSub` | اختیاری؛ اینستنس PubSub برای استریم رویداد‌ها. `InngestPubSub` پیش‌فرض از Inngest Realtime استفاده می‌کنه که بین پروسس‌ها کار می‌کنه |
+| `cache` | `MastraServerCache` | — | اختیاری؛ کش رویداد‌های استریم ذخیره‌شده که استریم‌های resumable رو فعال می‌کنه. وقتی داده بشه، PubSub خودکار با `CachingPubSub` پیچیده می‌شه. اگه ندیش، ایجنت کش رو از اینستنس Mastra می‌گیره |
+| `mastra` | `Mastra` | — | اختیاری؛ اینستنس Mastra برای observability. وقتی ایجنت با Mastra رجیستر بشه، خودکار ست می‌شه |
+| `shouldPersistSnapshot` | `(params: { stepResults, workflowStatus }) => boolean` | — | اختیاری؛ برای تقارن API با `createDurableAgent` پذیرفته می‌شه، ولی نادیده گرفته می‌شه: memoization و replay قدم‌ها در Inngest مالک ماندگاری‌ان، پس `InngestAgent` همیشه فقط اسنپ‌شات‌های `suspended` رو ذخیره می‌کنه (برای ازسرگیری human-in-the-loop). اگه ست بشه، یه وارنینگ لاگ می‌شه |
+
+## اینترفیس `InngestAgent`
+
+آبجکتی که `createInngestAgent()` برمی‌گردونه. متد‌های اجرای ماندگار پایین رو فراهم می‌کنه. هر پراپرتی یا متدی که صریح تعریف نشده باشه (مثل `listTools()` و `getMemory()`) از طریق یه Proxy به ایجنت زیرین فوروارد می‌شه. API‌های ترد مثل `sendSignal()`، `sendStateSignal()`، `sendNotificationSignal()` و `subscribeToThread()` هم فوروارد می‌شن، ولی سیگنالی که یه ترد idle رو بیدار می‌کنه، اجرا رو از طریق `stream()` ماندگار شروع می‌کنه.
+
+### پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+|---|---|---|
+| `id` | `string` | آی‌دی ایجنت |
+| `name` | `string` | اسم ایجنت |
+| `agent` | `Agent` | Agent زیرین Mastra |
+| `inngest` | `Inngest` | کلاینت Inngest |
+| `cache` | `MastraServerCache \| undefined` | اینستنس کش resolve‌شده، اگه استریم‌های resumable فعال باشن |
+| `pubsub` | `PubSub` | اینستنس PubSub استفاده‌شده برای استریم رویداد‌ها |
+
+## متد‌ها
+
+### اجرا
+
+#### `stream(messages, options?)`
+
+با موتور اجرای ماندگار Inngest یه پاسخ استریم می‌کنه. ورک‌فلو بعد از برقرارشدن اشتراک PubSub، از طریق یه رویداد Inngest تریگر می‌شه.
+
+```typescript
+const { output, runId, cleanup } = await durableAgent.stream('Hello!', {
+  onChunk: chunk => console.log(chunk),
+  onFinish: result => console.log('done', result),
+})
+
+const text = await output.text
+cleanup()
+```
+
+برمی‌گردونه: [`Promise<InngestAgentStreamResult>`](#inngestagentstreamresult)
+
+#### `resume(runId, resumeData, options?)`
+
+یه اجرای متوقف‌شدهٔ Inngest رو ازسر می‌گیره، مثلاً بعد از تأیید یه ابزار. اسنپ‌شات ورک‌فلو رو از استوریج لود می‌کنه و قدم متوقف‌شده رو پیدا می‌کنه، بعد یه رویداد resume به Inngest می‌فرسته.
+
+خروجی ازسرگرفته‌شده شامل کال‌های ابزار و متن قبل از توقف هست. برای بازیابیشون، `resume()` تا ۱۰ ثانیه صبر می‌کنه تا اسنپ‌شات ذخیره‌شده همهٔ کال‌های ابزار متوقف‌شده رو داشته باشه. اگه اسنپ‌شات باز هم ناقص باشه، `resume()` با `Cannot resume run <runId>: ...` reject می‌شه و هیچ رویداد resume‌ای نمی‌فرسته. اجرا متوقف می‌مونه، پس می‌تونی دوباره `resume()` صدا بزنی.
+
+```typescript
+const { output, cleanup } = await durableAgent.resume(
+  runId,
+  {
+    approved: true,
+  },
+  { threadId: 'thread-1', resourceId: 'user-1' },
+)
+
+await output.text
+cleanup()
+```
+
+آرگومان سوم، علاوه‌بر کال‌بک‌های چرخهٔ عمر، `threadId` و `resourceId` رو هم قبول می‌کنه:
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `threadId` | `string` | اختیاری؛ آی‌دی ترد مرتبط با اجرای ازسرگرفته‌شده |
+| `resourceId` | `string` | اختیاری؛ آی‌دی ریسورس مرتبط با اجرای ازسرگرفته‌شده |
+| `onChunk` | `(chunk: ChunkType) => void \| Promise<void>` | اختیاری؛ برای هر چانک استریم‌شده صدا زده می‌شه |
+| `onStepFinish` | `(result: AgentStepFinishEventData) => void \| Promise<void>` | اختیاری؛ وقتی یه قدم توی حلقهٔ ایجنتیک تموم می‌شه صدا زده می‌شه |
+| `onFinish` | `(result: AgentFinishEventData) => void \| Promise<void>` | اختیاری؛ وقتی اجرا تموم می‌شه صدا زده می‌شه |
+| `onError` | `(error: Error) => void \| Promise<void>` | اختیاری؛ وقتی اجرا خطا می‌ده صدا زده می‌شه |
+| `onSuspended` | `(data: AgentSuspendedEventData) => void \| Promise<void>` | اختیاری؛ وقتی اجرا متوقف می‌شه صدا زده می‌شه |
+
+برمی‌گردونه: [`Promise<InngestAgentStreamResult>`](#inngestagentstreamresult)
+
+#### `generate(messages, options?)`
+
+یه پاسخ رو روی موتور اجرای ماندگار Inngest اجرا می‌کنه و با یه `FullOutput` تکی resolve می‌شه. اگه اجرا متوقف بشه، `generate()` با `finishReason: 'suspended'` resolve می‌شه. گزینهٔ `runId` اختیاریه؛ اگه ندیش، `generate()` یه آی‌دی اجرا می‌سازه و توی `result.runId` برمی‌گردونتش. اجرا رو با [`resumeGenerate()`](#resumegenerateresumedata-options) ادامه بده. وقتی کال‌کننده به کال‌بک توقف نیاز داره، از [`stream()`](#streammessages-options) با `onSuspended` استفاده کن.
+
+```typescript
+const result = await durableAgent.generate('Delete the old records', {
+  requireToolApproval: true,
+})
+
+result.runId // Generated automatically
+result.finishReason // 'suspended' when approval is required
+```
+
+برمی‌گردونه: `Promise<FullOutput<TOutput>>`
+
+#### `resumeGenerate(resumeData, options)`
+
+یه اجرای متوقف‌شدهٔ `generate()` رو ازسر می‌گیره و با یه `FullOutput` تکی resolve می‌شه. آی‌دی اجرا رو مثل `Agent.resumeGenerate()` به‌صورت `options.runId` بده. ترتیب قدیمی `resumeGenerate(runId, resumeData, options?)` هنوز کار می‌کنه ولی deprecatedـه.
+
+```typescript
+if (!result.runId) {
+  throw new Error('Run ID is missing')
+}
+
+const resumedResult = await durableAgent.resumeGenerate({ approved: true }, { runId: result.runId })
+```
+
+برمی‌گردونه: `Promise<FullOutput<TOutput>>`
+
+#### `observe(runId, options?)`
+
+دوباره به یه اجرای موجود وصل می‌شه، رویداد‌های کش‌شده رو replay می‌کنه و بعد رویداد‌های زنده رو تحویل می‌ده. بعد از قطعی شبکه ازش استفاده کن. `offset` بده تا replay از یه موقعیت مشخص شروع بشه.
+
+```typescript
+const { output, cleanup } = await durableAgent.observe(runId, {
+  offset: 0,
+  onChunk: chunk => console.log(chunk),
+})
+
+await output.text
+```
+
+نتیجهٔ `observe()` شامل `threadId` یا `resourceId` نیست.
+
+برمی‌گردونه: `Promise<Omit<InngestAgentStreamResult, 'threadId' \| 'resourceId'>>`
+
+> **هشدار:** `cleanup()` برگشتی از `observe()` رکورد‌های رجیستری اجرا و رویداد‌های کش‌شده‌اش رو نابود می‌کنه. فقط وقتی کارت با اجرا تموم شده صداش بزن. اگه اجرا متوقف شده و قصد داری بعداً ازسرش بگیری، `cleanup()` نزن.
+
+#### `prepare(messages, options?)`
+
+یه اجرا رو برای اجرای ماندگار آماده می‌کنه، بدون این‌که تریگرش کنه. ورودی سریال‌شدهٔ ورک‌فلو رو برمی‌گردونه که می‌تونی باهاش رویداد ورک‌فلوی Inngest رو دستی تریگر کنی.
+
+```typescript
+const { runId, messageId, workflowInput, threadId, resourceId } = await durableAgent.prepare(
+  'Summarize the document',
+  {
+    memory: { threadId: 'thread-1', resourceId: 'user-1' },
+  },
+)
+```
+
+برمی‌گردونه:
+
+```typescript
+interface PrepareResult {
+  runId: string
+  messageId: string
+  workflowInput: any
+  threadId?: string
+  resourceId?: string
+}
+```
+
+### اینتروسپکشن
+
+#### `isInngestAgent(obj)`
+
+گارد تایپی که چک می‌کنه یه آبجکت `InngestAgent` هست یا نه.
+
+```typescript
+import { isInngestAgent } from '@mastra/inngest'
+
+if (isInngestAgent(agent)) {
+  // agent is InngestAgent
+}
+```
+
+برمی‌گردونه: `boolean`
+
+## گزینه‌های استریم
+
+`stream()` یه آبجکت `InngestAgentStreamOptions` قبول می‌کنه. همون گزینه‌های اجرای ایجنت توی [`DurableAgent.stream()`](/mastra/reference/agents/durable-agent#stream-options) رو پشتیبانی می‌کنه، به‌علاوهٔ کال‌بک‌های چرخهٔ عمر.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `runId` | `string` | — | اختیاری؛ شناسهٔ یکتای این اجرا. بعداً باهاش `resume()` یا `observe()` بزن |
+| `instructions` | `AgentExecutionOptions['instructions']` | — | اختیاری؛ instructions پیش‌فرض ایجنت رو برای این اجرا override می‌کنه |
+| `context` | `ModelMessage[]` | — | اختیاری؛ پیام‌های کانتکست اضافی برای ایجنت |
+| `memory` | `object` | — | اختیاری؛ کانفیگ حافظه برای ماندگاری و بازیابی مکالمه |
+| `requestContext` | `RequestContext` | — | اختیاری؛ request context حامل کانفیگ و استیت داینامیک این اجرا |
+| `maxSteps` | `number` | — | اختیاری؛ حداکثر تعداد قدم‌های اجرا |
+| `toolsets` | `object` | — | اختیاری؛ toolset‌های اضافی در دسترس این اجرا. ابزار‌های toolset کد سمت سرور دارن که سریالایز نمی‌شه، پس فقط وقتی کار می‌کنن که ورکر Inngest توی همون پروسس کال‌کننده اجرا بشه. ورکری توی پروسس جدا خطایی می‌ده که اسم ابزار‌های گمشده رو می‌گه. به‌جاش این ابزار‌ها رو روی ایجنت رجیستر کن. ورکر ابزار‌های toolset رو با اسم match می‌کنه؛ پس اگه یه ابزار toolset با یه ابزار ایجنت هم‌اسم باشه، ابزار ایجنت اجرا می‌شه |
+| `clientTools` | `object` | — | اختیاری؛ ابزار‌های سمت کلاینت در دسترس حین اجرا |
+| `toolChoice` | `'auto' \| 'none' \| 'required' \| { type: 'tool'; toolName: string }` | — | اختیاری؛ استراتژی انتخاب ابزار |
+| `modelSettings` | `object` | — | اختیاری؛ تنظیمات خاص مدل مثل temperature |
+| `requireToolApproval` | `boolean` | — | اختیاری؛ برای همهٔ کال‌های ابزار تأیید بخواه که تا ازسرگیری، اجرا رو متوقف می‌کنه |
+| `autoResumeSuspendedTools` | `boolean` | — | اختیاری؛ ابزار‌های متوقف‌شده رو خودکار ازسر بگیر، به‌جای این‌که منتظر یه کال بیرونی `resume()` بمونی |
+| `closeOnSuspend` | `boolean` | `false` | اختیاری؛ وقتی `true`ـه، وقتی اجرا متوقف می‌شه (مثلاً برای تأیید ابزار) استریم رو ببند تا `fullStream`، `text` و `getFullOutput()` سر مرز توقف resolve بشن، به‌جای این‌که باز بمونن؛ مطابق `Agent.stream()` غیرماندگار. برای کال‌کننده‌هایی مثل AG-UI یا A2A که نیاز دارن استریم تموم بشه به درد می‌خوره. پیش‌فرض `false`ـه و استریم رو وسط توقف باز نگه می‌داره تا یه ازسرگیری بعدی بتونه روی همون reader ادامه بده. `resume()`/`resumeStream()` همیشه یه استریم تازه برمی‌گردونن |
+| `toolCallConcurrency` | `number` | — | اختیاری؛ حداکثر تعداد کال‌های ابزار هم‌زمان |
+| `includeRawChunks` | `boolean` | — | اختیاری؛ چانک‌های خام پرووایدر توی خروجی استریم گنجونده بشن یا نه |
+| `maxProcessorRetries` | `number` | — | اختیاری؛ حداکثر تعداد retry پروسسور به‌ازای هر تولید |
+| `untilIdle` | `boolean \| { maxIdleMs?: number }` | — | اختیاری؛ وقتی ست بشه، استریم رو وسط ادامه‌های تسک بک‌گراند باز نگه می‌داره تا ایجنت idle بشه. `true` بده برای تایم‌اوت idle پیش‌فرض ۵ دقیقه، یا `{ maxIdleMs }` بده تا کاستومش کنی |
+| `onChunk` | `(chunk: ChunkType) => void \| Promise<void>` | — | اختیاری؛ برای هر چانک استریم‌شده صدا زده می‌شه |
+| `onStepFinish` | `(result: AgentStepFinishEventData) => void \| Promise<void>` | — | اختیاری؛ وقتی یه قدم توی حلقهٔ ایجنتیک تموم می‌شه صدا زده می‌شه |
+| `onFinish` | `(result: AgentFinishEventData) => void \| Promise<void>` | — | اختیاری؛ وقتی اجرا تموم می‌شه صدا زده می‌شه |
+| `onError` | `(error: Error) => void \| Promise<void>` | — | اختیاری؛ وقتی اجرا خطا می‌ده صدا زده می‌شه |
+| `onSuspended` | `(data: AgentSuspendedEventData) => void \| Promise<void>` | — | اختیاری؛ وقتی اجرا متوقف می‌شه، مثلاً برای تأیید ابزار، صدا زده می‌شه |
+
+`observe()` کال‌بک‌های چرخهٔ عمر (`onChunk`، `onStepFinish`، `onFinish`، `onError`، `onSuspended`) و به‌علاوهٔ یه `offset` برای کنترل نقطهٔ شروع replay رو قبول می‌کنه.
+
+## `InngestAgentStreamResult`
+
+آبجکتی که `stream()` و `resume()` برمی‌گردونن. متد `observe()` همون شکل رو برمی‌گردونه ولی `threadId` و `resourceId` رو حذف می‌کنه.
+
+```typescript
+interface InngestAgentStreamResult<OUTPUT = undefined> {
+  output: MastraModelOutput<OUTPUT>
+  readonly fullStream: ReadableStream<any>
+  runId: string
+  threadId?: string
+  resourceId?: string
+  traceId?: string
+  spanId?: string
+  cleanup: () => void
+}
+```
+
+| فیلد | تایپ | توضیح |
+|---|---|---|
+| `output` | `MastraModelOutput` | خروجی استریم‌شده. برای متن کامل `output.text` رو await کن، یا `output.fullStream` رو consume کن |
+| `fullStream` | `ReadableStream` | استریم کامل رویداد‌ها، delegate‌شده به `output.fullStream` |
+| `runId` | `string` | آی‌دی یکتای اجرا. برای reconnect به `resume()` یا `observe()` بده |
+| `threadId` | `string` | اختیاری؛ آی‌دی ترد وقتی حافظه استفاده می‌شه |
+| `resourceId` | `string` | اختیاری؛ آی‌دی ریسورس وقتی حافظه استفاده می‌شه |
+| `traceId` | `string` | اختیاری؛ آی‌دی trace اجرا وقتی اجرا trace می‌شه. باهاش یه اسکور، فیدبک یا خط لاگ رو به trace لینک کن |
+| `spanId` | `string` | اختیاری؛ آی‌دی span اجرای ایجنت وقتی اجرا trace می‌شه |
+| `cleanup` | `() => void` | از PubSub unsubscribe می‌کنه و رکورد‌های رجیستری اجرا رو پاک می‌کنه. وقتی کارت با اجرا تموم شد صداش بزن |
+
+## محدودیت اندازهٔ رویداد
+
+Inngest Realtime هر پیام رو حدود 512 KB سقف می‌ذاره. `InngestPubSub` پیش‌فرض هر رویداد استریم رو زیر 480 KB نگه می‌داره:
+
+- یه رویداد `finish` بزرگ‌تر از سقف مجاز بدون `output.steps` فرستاده می‌شه. متن نهایی، مصرف و دلیل پایان باز هم می‌رسن، ولی `steps`، `toolCalls` و `toolResults` روی نتیجهٔ استریم برای اون اجرا خالی‌ان.
+- هر رویداد بزرگ‌تر از سقف مجاز دیگه، مثل یه چانک `tool-result` با نتیجهٔ ابزار بزرگ، با یه چانک `data-oversized-event` جایگزین می‌شه. دیتاش `eventType`، `chunkType`، `bytes` و `limit` اصلی رو نگه می‌داره. این چانک گذراست، پس توی حافظه ذخیره نمی‌شه.
+
+هر دو حالت وارنینگ لاگ می‌کنن. فقط استریم زنده کم می‌شه؛ پیام‌های ذخیره‌شده توی حافظه و اسنپ‌شات ورک‌فلوی اجرا دیتای کامل رو نگه می‌دارن.
+
+برای دورزددن محدودیت:
+
+- نتیجه‌های کوچیک ابزار برگردون، مثل یه آی‌دی یا خلاصه، و دیتای بزرگ رو جدا fetch کن.
+- نتیجه‌های کامل رو بعد از تموم‌شدن استریم از حافظه یا اجرای ورک‌فلو بخون.
+- یه `pubsub` بدون این محدودیت بده، مثل [`RedisStreamsPubSub`](/mastra/reference/pubsub/redis-streams):
+
+```typescript title="src/mastra/index.ts"
+import { createInngestAgent } from '@mastra/inngest'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+
+const durableAgent = createInngestAgent({
+  agent,
+  inngest,
+  pubsub: new RedisStreamsPubSub({ url: 'redis://localhost:6379' }),
+})
+```
+
+## سروکردن فانکشن‌های Inngest
+
+پکیج `@mastra/inngest`، `serve()` و `createServe()` رو فراهم می‌کنه تا فانکشن‌های ورک‌فلوی Inngest رو با فریم‌ورک HTTPات رجیستر کنی.
+
+### `serve(options)`
+
+ورک‌فلو‌های Mastra رو با Hono (فریم‌ورک پیش‌فرض) سرو می‌کنه. همهٔ ورک‌فلو‌های مبتنی‌بر Inngest رو از Mastra جمع می‌کنه و به‌عنوان فانکشن Inngest رجیسترشون می‌کنه.
+
+```typescript
+import { serve } from '@mastra/inngest'
+
+app.use('/inngest/api', async c => {
+  return serve({ mastra, inngest })(c)
+})
+```
+
+### `createServe(adapter)`
+
+فکتوری که هر آداپتر serve در Inngest (`inngest/express`، `inngest/fastify`، `inngest/next` و غیره) رو می‌گیره و یه فانکشن serve برای اون فریم‌ورک برمی‌گردونه.
+
+```typescript title="Express"
+import { createServe } from '@mastra/inngest'
+import { serve } from 'inngest/express'
+
+const serveExpress = createServe(serve)
+app.use('/inngest/api', serveExpress({ mastra, inngest }))
+```
+
+```typescript title="Next.js"
+import { createServe } from '@mastra/inngest'
+import { serve } from 'inngest/next'
+
+const serveNext = createServe(serve)
+export const { GET, POST, PUT } = serveNext({ mastra, inngest })
+```
+
+### گزینه‌های serve
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `mastra` | `Mastra` | اجباری؛ اینستنس Mastra شامل ایجنت‌ها و ورک‌فلو‌های رجیسترشده |
+| `inngest` | `Inngest` | اجباری؛ اینستنس کلاینت Inngest |
+| `functions` | `InngestFunction.Like[]` | اختیاری؛ فانکشن‌های اضافی Inngest برای سروکردن کنار ورک‌فلو‌های Mastra |
+| `registerOptions` | `RegisterOptions` | اختیاری؛ گزینه‌های پاس‌شده به هندلر رجیستر Inngest |
+
+## مرتبط
+
+- [رفرنس DurableAgent](/mastra/reference/agents/durable-agent)
+- [کلاس Agent](/mastra/reference/agents/agent)
+- [راهنمای استقرار Inngest](/mastra/integrations/deploy/inngest)
+- [PubSub](/mastra/server/pubsub)

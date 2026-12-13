@@ -1,0 +1,182 @@
+---
+title: آپ‌استش — Upstash
+description: از Upstash Redis به‌عنوان استوریج سرورلس Mastra با کریدنشیال‌های REST، کلید‌های اسکوپ‌شده بر اساس جدول، ماندگاری بادوام و کانکشن‌های مناسب دیپلوی استفاده کن.
+---
+
+پیاده‌سازی استوریج Upstash یه راه‌حل ذخیره‌سازی مناسب سرورلس با استور کی‌ولوی (key-value) سازگار با Redis شرکت Upstash می‌ده.
+
+> **هشدار — قیمت‌گذاری:** وقتی Mastra رو با Upstash استفاده می‌کنی، مدل پرداخت‌به‌ازای‌مصرف (pay-as-you-go) به خاطر حجم بالای کامند‌های Redis که حین مکالمهٔ ایجنت‌ها تولید می‌شه می‌تونه هزینهٔ زیادی بده. برای هزینهٔ قابل‌پیش‌بینی از یه **پلن قیمت‌گذاری ثابت** استفاده کن. جزئیات رو توی [قیمت‌گذاری Upstash](https://upstash.com/pricing/redis) ببین و کانتکست رو توی [ایشوی گیت‌هاب #5850](https://github.com/mastra-ai/mastra/issues/5850) بخون.
+
+> **هشدار — آبزروِبلیتی پشتیبانی نمی‌شه:** استوریج Upstash از **دامنهٔ آبزروِبلیتی پشتیبانی نمی‌کنه**. تریس‌های `MastraStorageExporter` رو نمی‌تونه توی Upstash ذخیره کنه و قابلیت‌های آبزروِبلیتی [استودیو](/mastra/studio) با Upstash به‌عنوان تنها پروایدر استوریج کار نمی‌کنن. برای فعال کردن آبزروِبلیتی از [استوریج کامپوزیت](/mastra/reference/storage/composite#specialized-storage-for-observability) استفاده کن تا دیتای آبزروِبلیتی رو به یه پروایدر پشتیبانی‌شده مثل ClickHouse روت کنی.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/upstash@latest
+```
+
+## استفاده
+
+URL و توکن REST دیتابیس Upstash Redis رو توی `.env` کپی کن:
+
+```bash title=".env"
+UPSTASH_REDIS_REST_URL=https://your-db.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your-token
+```
+
+`UpstashStore` فقط آپشن‌هایی رو می‌خونه که خودت بهش می‌دی. این‌طوری به‌عنوان `storage` روی اینستنس Mastra رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { UpstashStore } from '@mastra/upstash'
+
+export const mastra = new Mastra({
+  storage: new UpstashStore({
+    id: 'upstash-storage',
+    url: process.env.UPSTASH_REDIS_REST_URL!,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+  }),
+})
+```
+
+### اضافه کردن حافظه به یه ایجنت
+
+برای اضافه کردن حافظهٔ Upstash به یه ایجنت از کلاس `Memory` استفاده کن و یه کلید `storage` جدید با `UpstashStore` و یه کلید `vector` جدید با `UpstashVector` بساز. کانفیگ می‌تونه به یه سرویس ریموت یا یه ستاپ لوکال پوینت کنه.
+
+```typescript title="src/mastra/agents/example-upstash-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { UpstashStore } from '@mastra/upstash'
+
+export const upstashAgent = new Agent({
+  id: 'upstash-agent',
+  name: 'Upstash Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new UpstashStore({
+      id: 'upstash-agent-storage',
+      url: process.env.UPSTASH_REDIS_REST_URL!,
+      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+    }),
+    options: {
+      generateTitle: true, // Explicitly enable automatic title generation
+    },
+  }),
+})
+```
+
+### استفاده از ایجنت
+
+با `memory.options` ریکال رو روی درخواست فالوآپ اسکوپ کن. `messageHistory: { maxTokens: 8000 }` تاریخچهٔ بازیابی‌شده رو توی بودجهٔ ۸٬۰۰۰ توکن نگه می‌داره. ریکال معنایی همچنین نیاز به یه استور وکتوری و یه امبدر روی `Memory` داره. برای اضافه کردنشون [Upstash Vector](/mastra/integrations/vectors/upstash) رو ببین.
+
+```typescript title="src/test-upstash-agent.ts"
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('upstashAgent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## چک کردن ستاپ
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور رجیسترشده ذخیره کنه، دوباره بخونه و پاک کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه خطا داد، `UPSTASH_REDIS_REST_URL` و `UPSTASH_REDIS_REST_TOKEN` رو چک کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `url` | `string` | URL مربوط به Upstash Redis | بله |
+| `token` | `string` | توکن احراز هویت Upstash Redis | بله |
+
+## نکته‌های تکمیلی
+
+### ساختار کلید
+
+پیاده‌سازی استوریج Upstash از یه ساختار کی‌ولوی استفاده می‌کنه. هر کلید با اسم جدول شروع می‌شه و بعدش فیلد‌های کلیدی رکورد می‌آن:
+
+- کلید ترد‌ها: `mastra_threads:id:{threadId}`
+- کلید پیام‌ها: `mastra_messages:threadId:{threadId}:id:{messageId}`
+
+### مزیت‌های سرورلس
+
+استوریج Upstash به‌خصوص برای دیپلوی‌های سرورلس مناسبه:
+
+- نیاز به مدیریت کانکشن نداره
+- قیمت‌گذاری پرداخت‌به‌ازای‌درخواست
+- آپشن‌های رپلیکیشن سراسری
+- سازگار با اج (edge)
+
+### ماندگاری دیتا
+
+Upstash این‌ها رو می‌ده:
+
+- ماندگاری خودکار دیتا
+- بازیابی در نقطه‌ای از زمان (point-in-time recovery)
+- آپشن‌های رپلیکیشن بین مناطق (cross-region)
+
+### نکته‌های پرفورمنس
+
+برای پرفورمنس بهینه:
+
+- برای هر اپلیکیشنی که نباید دیتا اشتراک بذاره یه دیتابیس Redis جدا استفاده کن. کلید‌ها پیش‌وند قابل‌پیکربندی ندارن، پس دو تا اپلیکیشن توی یه دیتابیس می‌تونن رکورد‌های هم رو بخونن و بنویسن
+- مصرف حافظهٔ Redis رو مانیتور کن
+- اگه لازم شد سیاست‌های انقضای دیتا رو در نظر بگیر

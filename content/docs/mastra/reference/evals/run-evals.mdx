@@ -1,0 +1,415 @@
+---
+title: اجرای ارزیابی‌ها — runEvals
+description: با runEvals می‌تونی چند تست رو هم‌زمان روی اسکورر‌ها اجرا کنی و ایجنت‌ها و ورک‌فلو‌ها رو دسته‌ای ارزیابی کنی.
+---
+
+تابع `runEvals` ارزیابی دسته‌ای ایجنت‌ها و ورک‌فلو‌ها رو ممکن می‌کنه؛ چند تست رو به‌صورت هم‌زمان روی اسکورر‌ها اجرا می‌کنه. برای تست سیستماتیک، تحلیل عملکرد و اعتبارسنجی سیستم‌های AI ضروریـه.
+
+## مثال استفاده
+
+```typescript
+import { runEvals } from '@mastra/core/evals'
+import { mastra } from './mastra'
+
+const result = await runEvals({
+  target: mastra.getAgent('myAgent'),
+  data: [
+    { input: 'What is machine learning?' },
+    { input: 'Explain neural networks' },
+    { input: 'How does AI work?' },
+  ],
+  scorers: [mastra.getScorer('myScorer1'), mastra.getScorer('myScorer2')],
+  targetOptions: { maxSteps: 5 },
+  concurrency: 2,
+  onItemComplete: ({ item, targetResult, scorerResults }) => {
+    console.log(`Completed: ${item.input}`)
+    console.log(`Scores:`, scorerResults)
+  },
+})
+
+console.log(`Average scores:`, result.scores)
+console.log(`Processed ${result.summary.totalItems} items`)
+```
+
+`target` رو از نمونه `Mastra` با `mastra.getAgent()` یا `mastra.getWorkflow()` پیدا کن، نه اینکه ایجنت یا ورک‌فلو رو مستقیم import کنی. یه target که مستقیم import شده نمونه Mastra وصل‌شده نداره؛ پس lookup‌های registry حین اجرا (یه گام که `mastra.getAgent()` صدا می‌کنه، یه ورک‌فلوی فرزند، یه رفرنس `.agent('agent-id')`، یه tool که `mastra.getWorkflow()` صدا می‌کنه) fail می‌شن، امتیاز‌ها ذخیره نمی‌شن و استخراج trajectory بر اساس trace در دسترس نیست. وقتی target ثبت نشده باشه `runEvals` هشدار لاگ می‌کنه.
+
+### ارزیابی چند‌نوبتی
+
+```typescript
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+import { mastra } from './mastra'
+
+const result = await runEvals({
+  target: mastra.getAgent('weatherAgent'),
+  data: [
+    {
+      inputs: [
+        'What is the weather in Brooklyn?',
+        'What about tomorrow?',
+        'Compare the two forecasts.',
+      ],
+    },
+  ],
+  scorers: [checks.calledTool('get_weather', { times: 2 }), checks.includes('Brooklyn')],
+})
+```
+
+### با gate و threshold
+
+```typescript
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+import { mastra } from './mastra'
+
+const result = await runEvals({
+  target: mastra.getAgent('weatherAgent'),
+  data: [{ input: 'What is the weather in Brooklyn?' }],
+  gates: [checks.calledTool('get_weather'), checks.noToolErrors()],
+  scorers: [
+    { scorer: mastra.getScorer('faithfulnessScorer'), threshold: 0.7 },
+    checks.includes('Brooklyn'),
+  ],
+})
+
+result.verdict // 'passed' | 'scored' | 'failed'
+result.gateResults // [{ id, passed, score }]
+result.thresholdResults // [{ id, passed, averageScore, threshold }]
+```
+
+## پارامتر‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `target` | `Agent \| Workflow` | بله | ایجنت یا ورک‌فلوی ارزیابی‌شونده |
+| `data` | `RunEvalsDataItem[]` | بله | آرایه تست‌ها با داده ورودی و ground truth اختیاری |
+| `scorers` | `ScorerEntry[] \| AgentScorerConfig \| WorkflowScorerConfig` | نه | اسکورر‌های استفاده‌شونده. هر ورودی یا یه `MastraScorer` خامـه یا `{ scorer, threshold }` برای ردیابی threshold. یه آبجکت `AgentScorerConfig` اسکورر‌های سطح ایجنت و trajectory رو جدا می‌کنه. یه آبجکت `WorkflowScorerConfig` اسکورر‌های ورک‌فلو، گام‌های تکی و trajectory رو مشخص می‌کنه. وقتی حداقل یه gate داری اختیاریـه (اجرا‌های gate-only). |
+| `gates` | `MastraScorer[]` | نه | اسکورر‌هایی که باید 1.0 بگیرن تا اجرا قبول بشه. اگه هر gate روی آیتم‌های داده میانگینش زیر 1.0 بشه، verdict می‌شه `failed`. gate‌ها قبل از اسکورر‌های معمولی روی هر آیتم اجرا می‌شن. وقتی داده بشن، `scorers` رو می‌تونی ندی. |
+| `targetOptions` | `AgentExecutionOptions \| WorkflowRunOptions` | نه | آپشن‌هایی که حین اجرا به target فوروارد می‌شن. برای ایجنت‌ها: آپشن‌های پاس‌شده به `agent.generate()` (مثل `maxSteps`، `modelSettings`، `instructions`). برای ورک‌فلو‌ها: آپشن‌های پاس‌شده به `run.start()` (مثل `perStep`، `outputOptions`، `initialState`). برای اجرا‌های چند‌نوبتی ایجنت (`inputs`/`turns`)، `runEvals` یه thread و resource مشترک می‌سازه و تزریق می‌کنه؛ پس `memory.thread` اختیاریـه؛ `memory.resource` رو بده تا resource خاصی رو دوباره استفاده کنی. |
+| `concurrency` | `number` | نه | چند تست هم‌زمان اجرا بشن. پیش‌فرض: `1` |
+| `onItemComplete` | `function` | نه | کال‌بک بعد از تموم شدن هر تست؛ `item`، نتیجه target و نتیجه اسکورر‌ها رو می‌گیره. |
+
+## ساختار آیتم داده
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `input` | `string \| string[] \| CoreMessage[] \| any` | نه | داده ورودی target. برای ایجنت‌ها: پیام‌ها یا رشته‌ها. برای ورک‌فلو‌ها: داده ورودی ورک‌فلو. وقتی `inputs` بدی اختیاریـه. |
+| `inputs` | `(string \| string[] \| CoreMessage[] \| any)[]` | نه | ورودی‌های چند‌نوبتی. هر ورودی یه نوبته (همون شکل `input`) که پشت سر هم روی همون thread به ایجنت فرستاده می‌شه. اسکورر‌ها خروجی انباشته همه نوبت‌ها رو می‌بینن. فقط برای targetهای Agent. وقتی داده بشه `input` رو می‌تونی ندی. با `turns` متقابلاً انحصاریـه. |
+| `turns` | `EvalTurn[]` | نه | مکالمه چند‌نوبتی با assert برای هر نوبت. هر نوبت یه آبجکت `{ input, gates?, scorers? }`ـه که پشت سر هم روی همون thread فرستاده می‌شه؛ `gates`/`scorers` اون فقط ورودی و خروجی همون نوبت رو ارزیابی می‌کنن. نتیجه هر نوبت توی `turnResults` گزارش می‌شه و توی verdict کلی تا می‌خوره. فقط برای targetهای Agent. با `input` و `inputs` متقابلاً انحصاریـه. |
+| `groundTruth` | `any` | نه | خروجی موردانتظار یا مرجع برای مقایسه حین امتیازدهی. |
+| `expectedTrajectory` | `TrajectoryExpectation` | نه | کانفیگ trajectory موردانتظار برای امتیازدهی trajectory. شامل گام‌های موردانتظار، ترتیب، بودجه کارایی، blacklistها و تحمل خطای tool. به‌عنوان `run.expectedTrajectory` به اسکورر‌های trajectory پاس داده می‌شه. پیش‌فرض‌های استاتیک سازنده اسکورر رو override می‌کنه. |
+| `requestContext` | `RequestContext` | نه | Request Context که حین اجرا به target پاس داده می‌شه. |
+| `tracingContext` | `TracingContext` | نه | Tracing context برای observability و دیباگ. |
+| `startOptions` | `WorkflowRunOptions` | نه | آپشن اجرای ورک‌فلو برای هر آیتم (مثل `initialState`، `perStep`، `outputOptions`). روی `targetOptions` merge می‌شه؛ پس مقدار هر آیتم precedence داره. فقط وقتی target ورک‌فلوئه. |
+
+## کانفیگ اسکورر ایجنت
+
+برای ایجنت‌ها از `AgentScorerConfig` استفاده کن تا اسکورر‌های سطح ایجنت رو از اسکورر‌های trajectory جدا کنی:
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `agent` | `MastraScorer[]` | نه | اسکورر‌هایی که خروجی خام ایجنت (`MastraDBMessage[]`) رو می‌گیرن. برای ارزیابی کیفیت پاسخ، محتوا و غیره. |
+| `trajectory` | `MastraScorer[]` | نه | اسکورر‌هایی که یه آبجکت Trajectory از پیش استخراج‌شده می‌گیرن. وقتی storage کانفیگ شده باشه، پایپ‌لاین یه trajectory سلسله‌مراتبی از trace‌های observability استخراج می‌کنه (شامل tool call‌های تودرتو و تولید‌های مدل). وگرنه به استخراج tool call‌ها از پیام‌های ایجنت برمی‌گرده. |
+
+## کانفیگ اسکورر ورک‌فلو
+
+برای ورک‌فلو‌ها از `WorkflowScorerConfig` استفاده کن تا اسکورر‌ها رو توی سطح‌های مختلف مشخص کنی:
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `workflow` | `MastraScorer[]` | نه | اسکورر‌هایی برای ارزیابی کل خروجی ورک‌فلو. |
+| `steps` | `Record<string, MastraScorer[]>` | نه | آبجکتی که آیدی گام‌ها رو به آرایه اسکورر‌ها برای ارزیابی خروجی گام‌های تکی map می‌کنه. |
+| `trajectory` | `MastraScorer[]` | نه | اسکورر‌هایی که Trajectory از پیش استخراج‌شده از اجرای ورک‌فلو می‌گیرن. وقتی storage کانفیگ شده باشه، پایپ‌لاین یه trajectory سلسله‌مراتبی از trace‌های observability استخراج می‌کنه (شامل اجرا‌های تودرتوی ایجنت و tool call‌های داخل گام‌های ورک‌فلو). وگرنه به استخراج نتیجه گام‌ها از خروجی ورک‌فلو برمی‌گرده. |
+
+## خروجی
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `scores` | `Record<string, any>` | نه | میانگین امتیاز‌ها روی همه تست‌ها، سازمان‌دهی‌شده بر اساس نام اسکورر. |
+| `summary` | `object` | نه | اطلاعات خلاصه درباره اجرای آزمایش. |
+| `summary.totalItems` | `number` | نه | کل تست‌های پردازش‌شده. |
+| `summary.notScorable` | `Record<string, number>` | نه | تعداد اجراهایی که هر اسکورر یا gate با `notScorable()` غیر‌قابل‌امتیازدهی اعلام کرده، بر اساس آیدی. اون اجرا‌ها از `scores`، میانگین‌های gate و threshold و verdict بیرون می‌مونن. فقط وقتی حداقل یه اجرا غیر‌قابل‌امتیازدهی بوده حاضر می‌شه. |
+| `verdict` | `'passed' \| 'scored' \| 'failed'` | نه | وقتی حاضر می‌شه که حداقل یه gate یا threshold کانفیگ‌شده (سطح بالا یا هر نوبت) امتیاز عددی داده باشه. وقتی هیچ‌کدوم ندادن حذف می‌شه، شامل وقتی همه assertها `notScorable()` برگردوندن. `passed` = همه gateها و threshold‌ها برآورده شدن. `scored` = gateها رد شدن ولی یه threshold جا افتاد. `failed` = حداقل یه gate امتیاز 1.0 نگرفت. |
+| `gateResults` | `GateResult[]` | نه | نتیجه هر gate میانگین‌شده روی همه آیتم‌های داده. هر ورودی `id`، `passed` (بولی) و `score` (0 تا 1) داره. |
+| `thresholdResults` | `ThresholdResult[]` | نه | نتیجه هر اسکورر دارای threshold میانگین‌شده روی همه آیتم‌های داده. هر ورودی `id`، `passed`، `averageScore` و `threshold` داره. |
+| `turnResults` | `TurnResult[]` | نه | وقتی هر آیتم داده‌ای از `turns` استفاده کنه حاضر می‌شه. هر ورودی `index` (نوبت صفر‌مبنا)، `gateResults` اختیاری، `thresholdResults` و `scores` (میانگین اسکورر‌های خام بر اساس آیدی اسکورر) داره که بر اساس ایندکس نوبت روی آیتم‌های داده تجمیع شدن. |
+
+## EvalTurn
+
+یه نوبت تکی توی آرایه `turns`. `gates`/`scorers` اون فقط ورودی و خروجی همون نوبت رو ارزیابی می‌کنن:
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `input` | `string \| string[] \| CoreMessage[] \| any` | نه | ورودی فرستاده‌شده به ایجنت برای این نوبت. |
+| `gates` | `MastraScorer[]` | نه | gate‌هایی که باید برای این نوبت 1.0 بگیرن. gate ردشده یه نوبت verdict کلی رو `failed` می‌کنه. |
+| `scorers` | `ScorerEntry[]` | نه | اسکورر‌هایی (اختیاراً با threshold) که فقط نسبت به این نوبت ارزیابی می‌شن. threshold از دست‌رفته هر نوبت (با gate‌های ردشده) verdict رو `scored` می‌کنه. |
+
+## ScorerEntry
+
+یه ورودی اسکورر توی آرایه `scorers` می‌تونه اسکورر خام باشه یا اسکورر با threshold:
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `scorer` | `MastraScorer` | نمونه اسکورر. |
+| `threshold` | `number \| { min?: number; max?: number }` | عدد یعنی حداقل threshold (امتیاز برابر یا بالاتر رد می‌شه). برای چک‌های بازه‌ای از `{ min, max }` استفاده کن؛ مثلاً `{ max: 0.3 }` برای اسکورر‌هایی مثل hallucination که امتیاز بالا توشون بده. هر دو `min` و `max` باید بین 0 و 1 باشن. |
+
+## مثال‌ها
+
+### gate و verdict
+
+از `gates` برای نیاز‌های سفت قبولی/ردی و از `{ scorer, threshold }` برای معیار‌های کیفیت ردیابی‌شونده استفاده کن:
+
+```typescript
+import { runEvals } from '@mastra/core/evals'
+import { checks } from '@mastra/evals/checks'
+
+const result = await runEvals({
+  target: mastra.getAgent('weatherAgent'),
+  data: [{ input: 'What is the weather in Brooklyn?' }],
+  gates: [checks.calledTool('get_weather'), checks.noToolErrors()],
+  scorers: [
+    { scorer: faithfulnessScorer, threshold: 0.7 }, // min threshold (number shorthand)
+    { scorer: hallucinationScorer, threshold: { max: 0.3 } }, // max threshold (high = bad)
+    { scorer: toneScorer, threshold: { min: 0.5, max: 0.9 } }, // range threshold
+    checks.includes('Brooklyn'), // bare scorer, no threshold
+  ],
+})
+
+if (result.verdict === 'failed') {
+  console.log(
+    'Gate failures:',
+    result.gateResults?.filter(g => !g.passed),
+  )
+} else if (result.verdict === 'scored') {
+  console.log(
+    'Threshold misses:',
+    result.thresholdResults?.filter(t => !t.passed),
+  )
+}
+```
+
+### ارزیابی ایجنت
+
+```typescript
+import { createScorer, runEvals } from '@mastra/core/evals'
+
+const myScorer = createScorer({
+  id: 'my-scorer',
+  description: "Check if Agent's response contains ground truth",
+  type: 'agent',
+}).generateScore(({ run }) => {
+  const response = run.output[0]?.content || ''
+  const expectedResponse = run.groundTruth
+  return response.includes(expectedResponse) ? 1 : 0
+})
+
+const result = await runEvals({
+  target: mastra.getAgent('chatAgent'),
+  data: [
+    {
+      input: 'What is AI?',
+      groundTruth: 'AI is a field of computer science that creates intelligent machines.',
+    },
+    {
+      input: 'How does machine learning work?',
+      groundTruth: 'Machine learning uses algorithms to learn patterns from data.',
+    },
+  ],
+  scorers: [relevancyScorer],
+  concurrency: 3,
+})
+```
+
+### ارزیابی trajectory ایجنت
+
+از `AgentScorerConfig` استفاده کن تا هم پاسخ ایجنت و هم trajectory صدا زدن tool‌هاش رو ارزیابی کنی:
+
+```typescript
+import { runEvals } from '@mastra/core/evals'
+import { createTrajectoryAccuracyScorerCode } from '@mastra/evals/scorers/prebuilt'
+
+const trajectoryScorer = createTrajectoryAccuracyScorerCode()
+
+const result = await runEvals({
+  target: mastra.getAgent('chatAgent'),
+  data: [
+    {
+      input: 'What is the weather in London?',
+      expectedTrajectory: {
+        steps: [{ stepType: 'tool_call', name: 'weatherTool' }],
+      },
+    },
+  ],
+  scorers: {
+    // agent: [responseQualityScorer], // Optional: add agent-level scorers
+    trajectory: [trajectoryScorer],
+  },
+})
+
+// result.scores.agent — average agent-level scores
+// result.scores.trajectory — average trajectory scores
+```
+
+### ایجنت با `targetOptions`
+
+آپشن‌های اجرا مثل `maxSteps` یا `modelSettings` رو بده تا رفتار ایجنت حین ارزیابی رو سفارشی کنی:
+
+```typescript
+const result = await runEvals({
+  target: mastra.getAgent('chatAgent'),
+  data: [{ input: 'Summarize this article' }, { input: 'Translate to French' }],
+  scorers: [relevancyScorer],
+  targetOptions: {
+    maxSteps: 5,
+    modelSettings: { temperature: 0 },
+  },
+})
+```
+
+### ارزیابی ورک‌فلو
+
+ورک‌فلو رو با `mastra.getWorkflow()` پیدا کن تا گام‌هایی که `mastra.getAgent()` صدا می‌کنن یا ورک‌فلو‌های فرزند اجرا می‌کنن به registry برسن:
+
+```typescript
+const workflowResult = await runEvals({
+  target: mastra.getWorkflow('myWorkflow'),
+  data: [
+    { input: { query: 'Process this data', priority: 'high' } },
+    { input: { query: 'Another task', priority: 'low' } },
+  ],
+  scorers: {
+    workflow: [outputQualityScorer],
+    steps: {
+      'validation-step': [validationScorer],
+      'processing-step': [processingScorer],
+    },
+  },
+  onItemComplete: ({ item, targetResult, scorerResults }) => {
+    console.log(`Workflow completed for: ${item.input.query}`)
+    if (scorerResults.workflow) {
+      console.log('Workflow scores:', scorerResults.workflow)
+    }
+    if (scorerResults.steps) {
+      console.log('Step scores:', scorerResults.steps)
+    }
+  },
+})
+```
+
+### ارزیابی trajectory ورک‌فلو
+
+امتیازدهی trajectory رو به ارزیابی‌های ورک‌فلو اضافه کن تا ترتیب اجرای گام‌ها رو تأیید کنی:
+
+```typescript
+const workflowResult = await runEvals({
+  target: mastra.getWorkflow('myWorkflow'),
+  data: [
+    {
+      input: { query: 'Process this data' },
+      expectedTrajectory: {
+        steps: [
+          { stepType: 'workflow_step', name: 'validate' },
+          { stepType: 'workflow_step', name: 'process' },
+          { stepType: 'workflow_step', name: 'output' },
+        ],
+      },
+    },
+  ],
+  scorers: {
+    workflow: [outputQualityScorer],
+    steps: {
+      validate: [validationScorer],
+    },
+    trajectory: [trajectoryScorer],
+  },
+})
+
+// result.scores.trajectory — workflow trajectory scores
+```
+
+### ورک‌فلو با `startOptions` برای هر آیتم
+
+از `startOptions` روی آیتم‌های تکی داده استفاده کن تا هر اجرای ورک‌فلو رو سفارشی کنی. مقدار هر آیتم روی `targetOptions` مقدمه:
+
+```typescript
+const result = await runEvals({
+  target: mastra.getWorkflow('myWorkflow'),
+  data: [
+    {
+      input: { query: 'hello' },
+      startOptions: { initialState: { counter: 1 } },
+    },
+    {
+      input: { query: 'world' },
+      startOptions: { initialState: { counter: 2 } },
+    },
+  ],
+  scorers: [outputQualityScorer],
+  targetOptions: { perStep: true },
+})
+```
+
+### ارزیابی مکالمه چند‌نوبتی
+
+از `inputs` استفاده کن تا نوبت‌های پشت سر هم رو روی یه thread مشترک بفرستی. اسکورر‌ها خروجی انباشته همه نوبت‌ها رو می‌بینن:
+
+```typescript
+const result = await runEvals({
+  target: mastra.getAgent('chatAgent'),
+  data: [
+    {
+      inputs: ['My favorite city is Brooklyn.', 'What is the weather in my favorite city?'],
+    },
+  ],
+  gates: [checks.calledTool('get_weather')],
+  scorers: [{ scorer: checks.similarity('Brooklyn weather forecast'), threshold: 0.5 }],
+})
+
+// result.verdict: 'passed' | 'scored' | 'failed'
+```
+
+هر نوبت `agent.generate()` رو با همون `threadId` اجرا می‌کنه تا ایجنت به تاریخچه کامل مکالمه دسترسی داشته باشه. `runEvals` یه `resourceId` هم تزریق می‌کنه (حافظه Mastra پیام‌ها رو بر اساس resource + thread اسکوپ می‌کنه) که پیش‌فرضش thread ساخته‌شده‌ست. `targetOptions.memory.resource` رو بده تا یه resource خاص رو پین کنی. یادآوری بین نوبتی نیاز داره ایجنت یه memory store کانفیگ‌شده داشته باشه؛ وگرنه نوبت‌ها جدا اجرا می‌شن. آیتم‌های تک‌نوبتی (`input`) و چند‌نوبتی (`inputs`) رو می‌تونی توی همون آرایه `data` قاطی کنی. وقتی از `inputs` استفاده می‌کنی، `input` رو می‌تونی ندی.
+
+امتیازدهی از خروجی انباشته همه نوبت‌ها به‌عنوان `run.output` استفاده می‌کنه، ولی فقط نوبت اول به‌عنوان `run.input`. برای چند‌نوبتی اسکورر‌های خروجی‌محور (`checks.includes`، `checks.calledTool`، `checks.similarity`) رو ترجیح بده. اسکورر‌های وابسته به ورودی (مثل faithfulness) فقط ورودی نوبت اول رو می‌بینن. اسکورر‌های trajectory که از trace می‌خونن (`AgentScorerConfig.trajectory`) نسبت به span آخرین نوبت resolve می‌شن. چک‌های tool call که `run.output` رو می‌خونن (مثل `checks.calledTool`) باز هم همه نوبت‌ها رو می‌بینن.
+
+### assert برای هر نوبت
+
+از `turns` استفاده کن تا `gates`/`scorers` رو به نوبت‌های تکی وصل کنی. هر assert هر نوبتی فقط ورودی و خروجی همون نوبت رو می‌بینه؛ پس رگرسیون نوبت‌های بعدی رو نوبت قبلی نمی‌تونه قایم کنه:
+
+```typescript
+const result = await runEvals({
+  target: mastra.getAgent('chatAgent'),
+  data: [
+    {
+      turns: [
+        {
+          input: 'What is the weather in Brooklyn?',
+          gates: [checks.calledTool('get_weather')],
+        },
+        {
+          input: 'What about tomorrow?',
+          gates: [checks.calledTool('get_weather')], // must call again this turn
+          scorers: [{ scorer: checks.similarity('tomorrow forecast'), threshold: 0.5 }],
+        },
+      ],
+    },
+  ],
+})
+
+result.verdict // folds in per-turn gate/threshold outcomes
+result.turnResults // [{ index, gateResults, thresholdResults, scores }]
+```
+
+gate/scorerهای هر نوبت فقط اون نوبت رو ارزیابی می‌کنن (`run.input`/`run.output` مال همون نوبتن). gate ردشده یه نوبت verdict رو `failed` می‌کنه. threshold از‌دست‌رفته یه نوبت (با gate‌های ردشده) اون رو `scored` می‌کنه. `scorers`/`gates` سطح بالا باز هم مکالمه انباشته رو به‌صورت یه کل نمره می‌دن. `turns` فقط برای Agentـه و با `input` یا `inputs` نمی‌تونه ترکیب بشه.
+
+## مرتبط
+
+- [ارزیابی‌های چند‌نوبتی](/mastra/evals/multi-turn): راهنمای مفهومی ارزیابی چند‌نوبتی
+- [gate‌ها و verdict‌ها](/mastra/evals/gates-and-verdicts): راهنمای مفهومی معنای شدت
+- [چک‌های سریع](/mastra/reference/evals/checks): میکرو‌اسکورر‌های ترکیب‌پذیر بدون LLM
+- [createScorer()](/mastra/reference/evals/create-scorer): ساخت اسکورر‌های سفارشی برای آزمایش‌ها
+- [MastraScorer](/mastra/reference/evals/mastra-scorer): ساختار و متد‌های اسکورر
+- [دقت trajectory](/mastra/reference/evals/trajectory-accuracy): اسکورر‌های آماده ارزیابی trajectory
+- [ابزار‌های اسکورر](/mastra/reference/evals/scorer-utils): تابع‌های کمکی برای استخراج داده trajectory
+- [اسکورر‌های سفارشی](/mastra/evals/custom-scorers): راهنمای ساخت منطق ارزیابی
+- [مروری بر اسکورر‌ها](/mastra/evals): فهم مفاهیم اسکورر

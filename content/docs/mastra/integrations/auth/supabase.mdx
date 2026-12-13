@@ -1,0 +1,156 @@
+---
+title: سوپابیس — Supabase
+description: با Mastra Connect ابزار‌های Supabase رو به ایجنت‌ها بده و درخواست‌های سرور Mastra رو با Supabase Auth و MastraClient احراز هویت کن.
+---
+
+می‌تونی Supabase رو دو راه با Mastra استفاده کنی:
+
+- **ابزار‌های ایجنت**: ایجنت می‌تونه از طریق [Mastra Connect](/mastra/mastra-platform/connect) جدول‌ها رو کوئری بگیره، توابع دیتابیس رو صدا بزنه و استوریج و کاربر‌های auth رو توی Supabase مدیریت کنه.
+- **[احراز هویت سرور](#server-authentication)**: درخواست‌های سرور Mastra‌ت رو با Supabase بررسی می‌کنه، با پکیج `@mastra/auth-supabase`.
+
+## Connect
+
+قبل از شروع، [راه‌اندازی Connect](/mastra/mastra-platform/connect#get-started) رو کامل کن تا `@mastra/connect` نصب بشه و پروژه‌ی پلتفرمت تنظیم بشه.
+
+## احراز هویت سرور
+
+پکیج `@mastra/auth-supabase` احراز هویت Mastra رو با Supabase Auth فراهم می‌کنه. درخواست‌های ورودی رو با سیستم احراز هویت Supabase بررسی می‌کنه و با گزینه‌ی `auth` به سرور Mastra وصل می‌شه.
+
+### پیش‌نیاز‌ها
+
+این مثال از Supabase Auth استفاده می‌کنه. مطمئن شو اعتبارنامه‌های Supabase رو توی فایل `.env` گذاشتی و پروژه‌ی Supabase‌ت درست تنظیم شده:
+
+```bash title=".env"
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your-anon-key
+```
+
+> **نکته:** تنظیمات Row Level Security (RLS) توی Supabase رو چک کن تا کنترل دسترسی به داده‌ها درست باشه.
+
+### نصب
+
+قبل از اینکه بتونی از کلاس `MastraAuthSupabase` استفاده کنی، باید پکیج `@mastra/auth-supabase` رو نصب کنی:
+
+```bash npm2yarn
+npm install @mastra/auth-supabase@latest
+```
+
+### مثال استفاده
+
+```typescript {2,6-9} title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraAuthSupabase } from '@mastra/auth-supabase'
+
+export const mastra = new Mastra({
+  server: {
+    auth: new MastraAuthSupabase({
+      url: process.env.SUPABASE_URL,
+      anonKey: process.env.SUPABASE_ANON_KEY,
+    }),
+  },
+})
+```
+
+> **نکته:** متد پیش‌فرض `authorizeUser` ستون `isAdmin` رو توی جدول `users` در اسکیمای `public` چک می‌کنه. برای سفارشی‌کردن دسترسی کاربر، موقع ساختن provider یه تابع `authorizeUser` سفارشی بده.
+>
+> همه‌ی گزینه‌های تنظیمات رو توی [MastraAuthSupabase](/mastra/reference/auth/supabase) می‌بینی.
+
+### تنظیمات سمت کلاینت
+
+وقتی از احراز هویت Supabase استفاده می‌کنی، باید access token رو سمت کلاینت از Supabase بگیری و توی درخواست‌های Mastra بفرستی.
+
+#### گرفتن access token
+
+با کلاینت Supabase کاربر‌ها رو احراز هویت کن و access token‌شون رو بگیر:
+
+```typescript title="lib/auth.ts"
+import { createClient } from '@supabase/supabase-js'
+
+const supabase = createClient('<supabase-url>', '<supabase-key>')
+
+const authTokenResponse = await supabase.auth.signInWithPassword({
+  email: "<user's email>",
+  password: "<user's password>",
+})
+
+const accessToken = authTokenResponse.data?.session?.access_token
+```
+
+> **نکته:** روش‌های دیگه‌ی احراز هویت مثل OAuth و magic link رو توی [مستندات Supabase](https://supabase.com/docs/guides/auth) ببین.
+
+### پیکربندی `MastraClient`
+
+وقتی `auth` فعاله، همه‌ی درخواست‌های `MastraClient` باید یه access token معتبر Supabase توی هدر `Authorization` داشته باشن:
+
+```typescript {6} title="lib/mastra/mastra-client.ts"
+import { MastraClient } from '@mastra/client-js'
+
+export const mastraClient = new MastraClient({
+  baseUrl: 'https://<mastra-api-url>',
+  headers: {
+    Authorization: `Bearer ${accessToken}`,
+  },
+})
+```
+
+> **نکته:** access token باید با پیشوند `Bearer` توی هدر `Authorization` بیاد.
+>
+> گزینه‌های بیشتر تنظیمات رو توی [Mastra Client SDK](/mastra/server/mastra-client) ببین.
+
+#### فرستادن درخواست احراز‌شده
+
+وقتی `MastraClient` رو با access token تنظیم کردی، می‌تونی درخواست‌های احراز‌شده بفرستی:
+
+### React
+
+```tsx title="src/components/test-agent.tsx"
+import { mastraClient } from '../../lib/mastra-client'
+
+export const TestAgent = () => {
+  async function handleClick() {
+    const agent = mastraClient.getAgent('weatherAgent')
+
+    const response = await agent.generate("What's the weather like in New York")
+
+    console.log(response)
+  }
+
+  return <button onClick={handleClick}>Test Agent</button>
+}
+```
+
+### cURL
+
+```bash
+curl -X POST http://localhost:4111/api/agents/weatherAgent/generate \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <your-supabase-access-token>" \
+  -d '{
+    "messages": "Weather in London"
+  }'
+```
+
+### بررسی تنظیمات
+
+1. سرور توسعه‌ی Mastra رو استارت کن:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+2. یه روت محافظت‌شده رو بدون اعتبارنامه صدا بزن:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   جواب `401 Unauthorized` می‌گیری.
+
+3. درخواست رو با یه access token از Supabase از مسیر `session.access_token` تکرار کن (بخش [گرفتن access token](#retrieving-the-access-token) رو ببین):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   جواب `200 OK` با یه آبجکت JSON از ایجنت‌هات می‌گیری. با `authorizeUser` پیش‌فرض، کاربری که مقدار `isAdmin`ـش `true` نباشه `403 Forbidden` می‌گیره.

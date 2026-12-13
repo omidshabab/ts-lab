@@ -1,0 +1,544 @@
+---
+title: ذخیره‌بردار Postgres — PG
+description: با PgVector داخل PostgreSQL سرچ شباهت pgvector بزن؛ با ایندکس HNSW یا IVFFlat، فیلتر متادیتا و دسترسی مستقیم به pool.
+---
+
+`PgVector` embedding‌ها رو تو [PostgreSQL](https://www.postgresql.org/) با اکستنشن [pgvector](https://github.com/pgvector/pgvector) ذخیره می‌کنه، پس می‌تونی سرچ برداری رو تو دیتابیسی بزنی که همین حالا مدیریت می‌کنی. با Mastra ثبتش کن و سند‌های خودت رو سرچ کن، یا به `Memory` بدیش تا ایجنتت یادآوری معنایی داشته باشه. جزئی از پکیج `@mastra/pg`ـه و فیلتر متادیتا رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash
+npm install @mastra/pg@latest
+```
+
+## استفاده
+
+### کانکشن رو تنظیم کن
+
+یه سرور PostgreSQL می‌خوای که اکستنشن pgvector روش در دسترس باشه. `PgVector` تو اولین استفاده `CREATE EXTENSION IF NOT EXISTS vector` رو اجرا می‌کنه. کاربر دیتابیس باید اجازه‌ی ساخت اکستنشن رو داشته باشه، یا یه ادمین قبلش بسازدش. بیشتر ارائه‌دهنده‌های managed مثل Neon و Supabase، pgvector رو دارن.
+
+`PgVector` تنظیمات کانکشن رو به‌عنوان آپشن کانستراکتور می‌گیره و خودش متغیر محیطی نمی‌خونه. این راهنما یه connection string رو از `.env` می‌خونه:
+
+```bash title=".env"
+DATABASE_URL=postgresql://user:password@localhost:5432/mydb
+```
+
+اگه می‌خوای `host`، `port`، `database`، `user` و `password` رو جدا بده، ببین [مثال‌های کانستراکتور](#constructor-examples).
+
+### ذخیره‌بردار رو ثبت کن
+
+استور رو بساز و زیر `vectors` روی نمونه‌ی `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PgVector } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  vectors: {
+    pgVector: new PgVector({
+      id: 'pg-vector',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+  },
+})
+```
+
+هرجا نمونه‌ی `Mastra` رو داری، با `mastra.getVector('pgVector')` استور رو بگیر.
+
+### بردار ذخیره و کوئری کن
+
+یه ایندکس بساز که بُعدش با مدل embedding تو یکی باشه، بردار‌ها رو با متادیتا upsert کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('pgVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+نام ایندکس فقط می‌تونه حرف، عدد و `_` داشته باشه و نمی‌تونه با عدد شروع بشه.
+
+### برای یادآوری معنایی استفاده‌ش کن
+
+اگه می‌خوای ایجنت پیام‌های قبلی رو بر اساس معنا یادآوری کنه، استور رو همراه یه embedder به `Memory` بده. `Memory` یه storage adapter هم می‌خواد. اگه آپشن `storage` رو ندی، وقتی ایجنت رو زیر `agents` روی همون نمونه‌ی `Mastra` ثبت کنی، از storage همون نمونه استفاده می‌کنه. اگه اون نمونه `storage` نداره، اونجا چیزی مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن یا `storage` رو مستقیم به `Memory` بده. برای ایجنتی که برای هر دوِ storage و بردار‌ها از PostgreSQL استفاده می‌کنه و embedding‌ها لوکال‌اند، ببین [embedding‌های لوکال با fastembed](#local-embeddings-with-fastembed).
+
+```bash
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/pg-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { PgVector } from '@mastra/pg'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new PgVector({
+      id: 'pg-vector',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### embedding‌های لوکال با fastembed
+
+embedding‌ها بردار‌های عددی‌ان که `semanticRecall` حافظه ازشون استفاده می‌کنه تا پیام‌های مرتبط رو بر اساس معنا بازیابی کنه — نه کلیدواژه. این تنظیم از `@mastra/fastembed` برای ساخت embedding برداری استفاده می‌کنه.
+
+برای شروع، `fastembed` رو نصب کن:
+
+```bash
+npm install @mastra/fastembed@latest
+```
+
+این‌ها رو به ایجنتت اضافه کن:
+
+```typescript title="src/mastra/agents/example-pg-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { PostgresStore, PgVector } from '@mastra/pg'
+import { fastembed } from '@mastra/fastembed'
+
+export const pgAgent = new Agent({
+  id: 'pg-agent',
+  name: 'PG Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new PostgresStore({
+      id: 'pg-agent-storage',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    vector: new PgVector({
+      id: 'pg-agent-vector',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    embedder: fastembed,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 3,
+        messageRange: 2,
+      },
+    },
+  }),
+})
+```
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه بردار upsert می‌کنه، کوئریش می‌کنه و ایندکس رو حذف می‌کنه. از بردار سه‌بعدی استفاده می‌کنه، پس به مدل embedding نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('pgVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجه‌ی مطابق چاپ می‌کنه. اگه خطا داد، `DATABASE_URL` رو چک کن و مطمئن شو اکستنشن pgvector روی سرور در دسترسه.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `id` | `string` | شناسه‌ی یکتای این نمونه‌ی ذخیره‌بردار. | — |
+| `connectionString` | `string` | **اختیاری.** URL کانکشن PostgreSQL. | — |
+| `host` | `string` | **اختیاری.** هاست سرور PostgreSQL. | — |
+| `port` | `number` | **اختیاری.** پورت سرور PostgreSQL. | — |
+| `database` | `string` | **اختیاری.** نام دیتابیس PostgreSQL. | — |
+| `user` | `string` | **اختیاری.** کاربر PostgreSQL. | — |
+| `password` | `string` | **اختیاری.** پسورد PostgreSQL. | — |
+| `ssl` | `boolean \| ConnectionOptions` | **اختیاری.** SSL رو فعال کن یا پیکربندی سفارشی SSL بده. | — |
+| `schemaName` | `string` | **اختیاری.** نام schema‌ای که می‌خوای ذخیره‌بردار استفاده کنه. اگه ندی، schema پیش‌فرض استفاده می‌شه. | — |
+| `max` | `number` | **اختیاری.** حداکثر تعداد کانکشن pool. | 20 |
+| `idleTimeoutMillis` | `number` | **اختیاری.** تایم‌اوت کانکشن بی‌کار بر حسب میلی‌ثانیه. | 30000 |
+| `pgPoolOptions` | `PoolConfig` | **اختیاری.** آپشن‌های اضافی پیکربندی pool در pg. | — |
+| `disableInit` | `boolean` | **اختیاری.** وقتی `true`ـه، ساخت خودکار DDL (schema، اکستنشن، جدول و ایندکس) داخل `createIndex` رد می‌شه. برای پایپ‌لاین‌های CI/CD مفیده، جایی که schema و ایندکس‌ها جدا مدیریت می‌شن و رول دیتابیس runtime اجازه‌ی DDL نداره. با متغیر محیطی `MASTRA_DISABLE_STORAGE_INIT` هم می‌تونی فعالش کنی. | `false` |
+
+## مثال‌های کانستراکتور
+
+### Connection string
+
+```ts
+import { PgVector } from '@mastra/pg'
+
+const vectorStore = new PgVector({
+  id: 'pg-vector',
+  connectionString: 'postgresql://user:password@localhost:5432/mydb',
+})
+```
+
+### پیکربندی host، port و database
+
+```ts
+const vectorStore = new PgVector({
+  id: 'pg-vector',
+  host: 'localhost',
+  port: 5432,
+  database: 'mydb',
+  user: 'postgres',
+  password: 'password',
+})
+```
+
+### پیکربندی پیشرفته
+
+```ts
+const vectorStore = new PgVector({
+  id: 'pg-vector',
+  connectionString: 'postgresql://user:password@localhost:5432/mydb',
+  schemaName: 'custom_schema',
+  max: 30,
+  idleTimeoutMillis: 60000,
+  pgPoolOptions: {
+    connectionTimeoutMillis: 5000,
+    allowExitOnIdle: true,
+  },
+})
+```
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که ساخته می‌شه. | — |
+| `dimension` | `number` | بُعد بردار؛ باید با مدل embedding تو یکی باشه. | — |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct' \| 'hamming' \| 'jaccard'` | **اختیاری.** متریک فاصله برای سرچ شباهت. `'hamming'` و `'jaccard'` فقط با `vectorType: 'bit'` معتبرن و `'jaccard'` به ایندکس HNSW نیاز داره. | `'cosine'` (`'hamming'` وقتی `vectorType` برابر `'bit'`ـه) |
+| `vectorType` | `'vector' \| 'halfvec' \| 'bit' \| 'sparsevec'` | **اختیاری.** تایپ ذخیره‌سازی pgvector برای embedding‌ها. | `vector` |
+| `indexConfig` | `IndexConfig` | **اختیاری.** پیکربندی ایندکس. | `{ type: 'ivfflat' }` |
+| `buildIndex` | `boolean` | **اختیاری.** ایندکس ساخته بشه یا نه. | `true` |
+| `metadataIndexes` | `string[]` | **اختیاری.** آرایه‌ی نام فیلد‌های متادیتا که روشون ایندکس btree ساخته می‌شه. وقتی با این فیلد‌ها فیلتر می‌کنی، عملکرد کوئری بهتر می‌شه. | — |
+
+#### `IndexConfig`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `type` | `'flat' \| 'hnsw' \| 'ivfflat'` | تایپ ایندکس: `flat` = اسکن ترتیبی بدون ایندکس و سرچ جامع، `ivfflat` = خوشه‌بندی بردار‌ها در لیست‌ها برای سرچ تقریبی، `hnsw` = ایندکس گراف‌محور با سرچ سریع و recall بالا. | `ivfflat` |
+| `ivf` | `IVFConfig` | **اختیاری.** پیکربندی IVF. | — |
+| `ivf.lists` | `number` | **اختیاری.** تعداد لیست‌ها. اگه داده نشه، بر اساس اندازه‌ی دیتاست خودکار محاسبه می‌شه. حداقل 100، حداکثر 4000. | — |
+| `hnsw` | `HNSWConfig` | **اختیاری.** پیکربندی HNSW. | — |
+| `hnsw.m` | `number` | **اختیاری.** حداکثر تعداد کانکشن برای هر نود. | 8 |
+| `hnsw.efConstruction` | `number` | **اختیاری.** پیچیدگی زمان ساخت. | 32 |
+
+#### نیاز حافظه
+
+ایندکس‌های HNSW موقع ساخت به حافظه‌ی اشتراکی زیادی نیاز دارن. برای 100K بردار:
+
+- بُعد‌های کوچیک (64d): ~60MB با تنظیمات پیش‌فرض
+- بُعد‌های متوسط (256d): ~180MB با تنظیمات پیش‌فرض
+- بُعد‌های بزرگ (384d+): ~250MB+ با تنظیمات پیش‌فرض
+
+مقادیر بالاتر `m` یا `efConstruction` نیاز حافظه رو خیلی زیاد می‌کنن. اگه لازم شد، محدودیت‌های حافظه‌ی اشتراکی سیستمت رو تنظیم کن.
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار‌ها داخلش upsert می‌شن. | — |
+| `vectors` | `number[][]` | آرایه‌ی بردار‌های embedding. | — |
+| `metadata` | `Record<string, any>[]` | **اختیاری.** متادیتای هر بردار. | — |
+| `ids` | `string[]` | **اختیاری.** شناسه‌های بردار دلخواه؛ اگه ندی، خودکار تولید می‌شن. | — |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که کوئری می‌گیری. | — |
+| `queryVector` | `number[]` | بردار کوئری. | — |
+| `topK` | `number` | **اختیاری.** تعداد نتیجه‌هایی که برگردونده می‌شن. | `10` |
+| `filter` | `Record<string, any>` | **اختیاری.** فیلتر‌های متادیتا. | — |
+| `includeVector` | `boolean` | **اختیاری.** بردار تو نتیجه بیاد یا نه. | `false` |
+| `minScore` | `number` | **اختیاری.** حداقل آستانه‌ی امتیاز شباهت. | `-1` |
+| `ef` | `number` | **اختیاری.** پارامتر سرچ HNSW. مقدار بالاتر دقت رو بهتر می‌کنه ولی سرعت رو کم می‌کنه. | — |
+| `probes` | `number` | **اختیاری.** پارامتر سرچ IVFFlat. تعداد لیست‌هایی که موقع سرچ بازدید می‌شن. | — |
+
+### `listIndexes()`
+
+آرایه‌ای از نام ایندکس‌ها به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که توصیف می‌کنی. |
+
+برمی‌گردونه:
+
+```typescript
+interface PGIndexStats {
+  dimension: number
+  count: number
+  metric: 'cosine' | 'euclidean' | 'dotproduct' | 'hamming' | 'jaccard'
+  type: 'flat' | 'hnsw' | 'ivfflat'
+  vectorType: 'vector' | 'halfvec' | 'bit' | 'sparsevec'
+  config: {
+    m?: number
+    efConstruction?: number
+    lists?: number
+    probes?: number
+  }
+}
+```
+
+`count` یه `SELECT COUNT(*)` دقیقـه که کل جدول رو اسکن می‌کنه، پس روی مسیر داغِ (hot path) یه ایندکس بزرگ، `describeIndex()` رو صدا نزن. خواندن و نوشتن هیچ‌وقت هزینه‌ش رو نمی‌دن: اون‌ها فقط از متادیتای ایندکس استفاده می‌کنن که از کاتالوگ Postgres میاد.
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که حذف می‌کنی. |
+
+### `truncateIndex()`
+
+همه‌ی بردار‌های یه ایندکس رو حذف می‌کنه ولی خود ایندکس رو نگه می‌داره.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که خالی می‌کنی. |
+
+```typescript
+await vectorStore.truncateIndex({ indexName: 'my_vectors' })
+```
+
+### `updateVector()`
+
+یه بردار تنها رو با ID یا فیلتر متادیتا به‌روز کن. یا `id` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار داخلشه. |
+| `id` | `string` | **اختیاری.** ID برداری که به‌روز می‌کنی (متقابلاً انحصاری با filter). |
+| `filter` | `Record<string, any>` | **اختیاری.** فیلتر متادیتا برای شناسایی بردار(های) به‌روزرسانی‌شونده (متقابلاً انحصاری با id). |
+| `update` | `{ vector?: number[]; metadata?: Record<string, any>; }` | آبجکتی که بردار و/یا متادیتای به‌روزرسانی رو داره. |
+
+یه بردار موجود رو با ID یا فیلتر به‌روز می‌کنه. تو آبجکت update حداقل یکی از vector یا metadata باید داده بشه.
+
+```typescript
+// Update by ID
+await pgVector.updateVector({
+  indexName: 'my_vectors',
+  id: 'vector123',
+  update: {
+    vector: [0.1, 0.2, 0.3],
+    metadata: { label: 'updated' },
+  },
+})
+
+// Update by filter
+await pgVector.updateVector({
+  indexName: 'my_vectors',
+  filter: { category: 'product' },
+  update: {
+    metadata: { status: 'reviewed' },
+  },
+})
+```
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار داخلشه. |
+| `id` | `string` | ID برداری که حذف می‌کنی. |
+
+یه بردار تنها رو با ID از ایندکس مشخص‌شده حذف می‌کنه.
+
+```typescript
+await pgVector.deleteVector({ indexName: 'my_vectors', id: 'vector123' })
+```
+
+### `deleteVectors()`
+
+چند بردار رو با ID‌ها یا فیلتر متادیتا حذف کن. یا `ids` یا `filter` باید داده بشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار‌های حذف‌شونده داخلشن. |
+| `ids` | `string[]` | **اختیاری.** آرایه‌ی ID بردار‌هایی که حذف می‌شن (متقابلاً انحصاری با filter). |
+| `filter` | `Record<string, any>` | **اختیاری.** فیلتر متادیتا برای شناسایی بردار‌های حذف‌شونده (متقابلاً انحصاری با ids). |
+
+### `disconnect()`
+
+pool کانکشن دیتابیس رو می‌بنده. وقتی کارت با استور تموم شد، صداش بزن.
+
+### `buildIndex()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که تعریف می‌کنی. | — |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct' \| 'hamming' \| 'jaccard'` | **اختیاری.** متریک فاصله برای سرچ شباهت. | `cosine` |
+| `indexConfig` | `IndexConfig` | پیکربندی تایپ ایندکس و پارامترهاش. | — |
+
+یه ایندکس رو با متریک و پیکربندی مشخص می‌سازه یا از نو می‌سازه. قبل از ساخت ایندکس جدید، هر ایندکس موجود رو می‌ندازه.
+
+```typescript
+// Define HNSW index
+await pgVector.buildIndex('my_vectors', 'cosine', {
+  type: 'hnsw',
+  hnsw: {
+    m: 8,
+    efConstruction: 32,
+  },
+})
+
+// Define IVF index
+await pgVector.buildIndex('my_vectors', 'cosine', {
+  type: 'ivfflat',
+  ivf: {
+    lists: 100,
+  },
+})
+
+// Define flat index
+await pgVector.buildIndex('my_vectors', 'cosine', {
+  type: 'flat',
+})
+```
+
+## تایپ‌های پاسخ
+
+نتایج کوئری در این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## مدیریت خطا
+
+استور نمونه‌های `MastraError` از `@mastra/core/error` پرت می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_PG_QUERY_FAILED'
+    console.log(error.domain) // 'MASTRA_VECTOR'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## راهنمای پیکربندی ایندکس
+
+### بهینه‌سازی عملکرد
+
+#### تنظیم IVFFlat
+
+- **پارامتر lists**: بذارش روی `sqrt(n) * 2` که n تعداد بردار‌ها‌ست.
+- لیست‌های بیشتر = دقت بهتر ولی زمان ساخت کندتر
+- لیست‌های کمتر = ساخت سریع‌تر ولی در بعضی موارد دقت کمتر
+
+#### تنظیم HNSW
+
+- **پارامتر m**:
+  - 8-16: دقت متوسط، حافظه کمتر
+  - 16-32: دقت بالا، حافظه متوسط
+  - 32-64: دقت بالا، حافظه بالا
+- **efConstruction**:
+  - 32-64: ساخت سریع، کیفیت خوب
+  - 64-128: ساخت کندتر، کیفیت بهتر
+  - 128-256: کندترین ساخت، بهترین کیفیت
+
+### رفتار بازسازی ایندکس
+
+سیستم تغییرات پیکربندی رو خودکار تشخیص می‌ده و فقط وقتی لازم باشه ایندکس‌ها رو از نو می‌سازه:
+
+- پیکربندی یکسان: ایندکس نگه داشته می‌شه (بازسازی نمی‌شه)
+- پیکربندی تغییرکرده: ایندکس انداخته و از نو ساخته می‌شه
+- این کار جلوی مشکلات عملکردی بازسازی‌های غیرضروری ایندکس رو می‌گیره
+
+## بهترین تمرین‌ها
+
+- پیکربندی ایندکست رو ارزیابی کن تا عملکرد بهینه داشته باشی.
+- پارامترهایی مثل `lists` و `m` رو بر اساس اندازه‌ی دیتاست و نیاز‌های کوئری تنظیم کن.
+- **عملکرد ایندکس رو مانیتور کن** با `describeIndex()` تا استفاده رو ردیابی کنی؛ ولی روی ایندکس بزرگ تو hot path صداش نزن.
+- ایندکس‌ها رو دوره‌ای از نو بساز تا کارایی حفظ بشه، مخصوصاً بعد از تغییرات قابل‌توجه داده.
+
+## دسترسی مستقیم به pool
+
+کلاس `PgVector`، pool کانکشن PostgreSQL زیرینش رو به‌عنوان یه فیلد public در معرض می‌ذاره:
+
+```typescript
+pgVector.pool // instance of pg.Pool
+```
+
+دسترسی مستقیم به pool از عملیات پیشرفته‌ای مثل کوئری مستقیم SQL، تراکنش‌ها یا مانیتورینگ وضعیت pool پشتیبانی می‌کنه. وقتی مستقیم از pool استفاده می‌کنی:
+
+- تو مسئولی بعد از استفاده کلاینت‌ها رو آزاد کنی (`client.release()`).
+- pool بعد از `disconnect()` هم در دسترس می‌مونه، ولی کوئری‌های جدید fail می‌شن.
+- دسترسی مستقیم هر اعتبارسنجی یا منطق تراکنش متد‌های PgVector رو دور می‌زنه.
+
+این طراحی از کیس‌های پیشرفته پشتیبانی می‌کنه، ولی مدیریت دقیق منابع رو از تو می‌خواد.
+
+## مطالب مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

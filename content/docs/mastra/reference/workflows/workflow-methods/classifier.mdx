@@ -1,0 +1,96 @@
+---
+title: کلاسیفایر در ورک‌فلو — Workflow.classifier()
+description: با Workflow.classifier() داده‌ی ورک‌فلو رو با یه کلاسیفایر تنظیم‌شده ارزیابی کن و جواب‌های تایپ‌دار و مصرف توکن بگیر.
+---
+
+متد `.classifier()` یه [`Classifier`](/mastra/reference/classifier/classifier) تنظیم‌شده رو به‌عنوان یه step اظهاری ورک‌فلو اضافه می‌کنه و ورک‌فلو رو برای chaining برمی‌گردونه. step یه آبجکت امن برای JSON به شکل `{ answers, usage }` خروجی می‌ده که step‌های بعدی و متد‌های کنترل جریان موجود مثل [`.branch()`](/mastra/reference/workflows/workflow-methods/branch) می‌تونن مصرفش کنن.
+
+## مثال استفاده
+
+```typescript filename="src/mastra/workflows/ticket-triage.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+const workflow = createWorkflow({
+  id: 'ticket-triage',
+  inputSchema: z.object({ message: z.string() }),
+  outputSchema: z.any(),
+})
+  .map({ message: { initData: true, path: 'message' } })
+  .classifier(router)
+  .branch([
+    [async ({ inputData }) => inputData.answers.route.choice === 'billing', billingStep],
+    [async ({ inputData }) => inputData.answers.route.choice === 'support', supportStep],
+    [async () => true, fallbackStep],
+  ])
+  .commit()
+```
+
+وقتی یه نمونه‌ی کلاسیفایر بدی، کلید‌های سؤال و لیترال‌های انتخاب توی step‌های بعدی infer می‌شن. کلاسیفایر باید سؤال‌هایی داشته باشه که توی سازنده تنظیم شدن.
+
+## پارامتر‌ها
+
+| پارامتر | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `classifierOrId` | `Classifier<QUESTIONS> \| string` | بله | یه نمونه‌ی کلاسیفایر تنظیم‌شده، یا آیدی یه کلاسیفایر ثبت‌شده روی نمونه‌ی Mastra. رفرنس‌های رشته‌ای موقع اجرا resolve می‌شن. |
+| `options` | `ClassifierStepOptions` | نه | گزینه‌های کلاسیفایر و step، شامل `maxRetries` کال مدل، `providerOptions`، retry‌های ورک‌فلو، متادیتا و یه `id` اختیاری. |
+| `stepOptions` | `{ id?: string }` | نه | آیدی call-site مربوط به step داخل ورک‌فلو. پیش‌فرضش آیدی کلاسیفایره. این مقدار روی `options.id` اولویت داره. |
+
+## بازگشتی
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `workflow` | `Workflow` | نمونه‌ی ورک‌فلو برای chaining متد‌ها |
+
+## مپ‌کردن ورودی
+
+کلاسیفایر کل خروجی step قبلی رو ارزیابی می‌کنه. قبل از `.classifier()`، [`.map()`](/mastra/reference/workflows/workflow-methods/map) بذار تا ورودی‌ش رو انتخاب یا reshape کنی:
+
+```typescript
+workflow
+  .map({
+    message: { initData: true, path: 'message' },
+    locale: { initData: true, path: 'locale' },
+  })
+  .classifier(router)
+```
+
+مپینگ‌ها از همون گرامر مسیر validate‌شده‌ی بقیه‌ی step‌های ورک‌فلو استفاده می‌کنن و توی گراف‌های سریالایز‌شده‌ی ورک‌فلو می‌مونن.
+
+## خروجی
+
+- جواب‌های choice، مقدار `answers.<question>.choice` رو اکسپوز می‌کنن و ممکنه `probabilities` داشته باشن.
+- جواب‌های score، مقدار `answers.<question>.score` رو اکسپوز می‌کنن و ممکنه `probabilities` داشته باشن.
+- جواب‌های boolean مقدار خام `P(true)` رو به‌عنوان `answers.<question>.probability` اکسپوز می‌کنن. موقع روتینگ یه آستانه‌ی صریح اعمال کن.
+- سؤال‌های ردشده (رفیوزال) به‌شکل `{ type: 'refusal' }` هستن و هیچ `choice`، `score` یا `probability` ندارن.
+- `usage` شامل مصرف توکن نرمالایزشده‌ست.
+
+## ریتری و خطا‌ها
+
+`maxRetries` ریتری کال مدل کلاسیفایر رو کنترل می‌کنه. `retries` ریتری step ورک‌فلو رو کنترل می‌کنه. سیگنال abort ورک‌فلو به کلاسیفایر فوروارد می‌شه. خطا‌های کلاسیفایر step رو fail می‌کنن. `.classifier()` رفتار fail-open اعمال نمی‌کنه.
+
+## رفرنس‌دادن به کلاسیفایر با آیدی
+
+کلاسیفایر رو روی همون نمونه‌ی `Mastra` ثبت کن که ورک‌فلو رو اجرا می‌کنه:
+
+```typescript filename="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  classifiers: { router },
+  workflows: { workflow },
+})
+```
+
+برای یه رفرنس رشته‌ای تایپ‌دار، نوع سؤال تنظیم‌شده رو صریح بده:
+
+```typescript
+workflow.classifier<typeof router.questions>('router')
+```
+
+## مرتبط
+
+- [Classifier](/mastra/reference/classifier/classifier)
+- [کلاس Step](/mastra/reference/workflows/step)
+- [`Workflow.branch()`](/mastra/reference/workflows/workflow-methods/branch)
+- [تعریف داینامیک ورک‌فلو](/mastra/reference/workflows/dynamic-workflow-definition)

@@ -1,0 +1,565 @@
+---
+title: وکتور استور Convex — Convex Vector Store
+description: امبدینگ‌ها رو توی Convex ذخیره کن و از Mastra با شباهت کسینوسی و فیلتر متادیتا کوئری بگیر، برای سرچ در مقیاس توسعه.
+---
+
+`ConvexVector` امبدینگ‌ها رو توی [Convex](https://convex.dev) ذخیره می‌کنه و سرچ شباهت کسینوسی رو توی آداپتر Mastra اجرا می‌کنه. رجیسترش کن با Mastra تا داکیومنت‌های خودت رو سرچ کنی، یا به `Memory` بده تا به ایجنت ریکال معنایی بدی. بخشی از پکیج `@mastra/convex`ـه، که `ConvexNativeVector` رو هم برای ورک‌لود‌های پروداکشن می‌ده.
+
+> **هشدار:** سرچ در مقیاس توسعه — `ConvexVector` وکتور‌های مچ‌شده رو از راه هندلر استوریج Mastra می‌خونه و توی JavaScript فیلترشون می‌کنه. بعد شباهت کسینوسی رو حساب می‌کنه و نتیجه‌ها رو مرتب می‌کنه تا بهترین مچ‌ها رو برگردونه. برای توسعهٔ لوکال و تست‌ها و دیتاست‌های کوچیک ازش استفاده کن. برای سرچ وکتوری پروداکشن روی Convex، از `ConvexNativeVector` استفاده کن؛ از API نیتیو `vectorSearch` در Convex استفاده می‌کنه، که یه ایندکس وکتوری دیپلوی‌شدهٔ Convex و یه اکشن Convex لازم داره.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/convex@latest
+```
+
+## استفاده
+
+### تنظیم اتصال
+
+`ConvexVector` هندلر استوریج Mastra رو توی دیپلوی Convex خودت صدا می‌زنه، پس اول اسکیمای Convex و هندلر رو ستاپ کن. مرحله‌های [راه‌اندازی Convex](/mastra/integrations/databases/convex#convex-setup) رو برو، بعد با `npx convex deploy` دیپلوی‌شون کن.
+
+URL دیپلوی و یه کلید ادمین رو از [داشبورد Convex](https://dashboard.convex.dev/) کپی کن. `ConvexVector` اون‌ها رو به‌عنوان آپشن کانستراکتور می‌گیره و خودش متغیر محیطی نمی‌خونه. این گاید اون‌ها رو از `.env` می‌خونه:
+
+```bash title=".env"
+CONVEX_URL=https://your-project.convex.cloud
+CONVEX_ADMIN_KEY=your-admin-key
+```
+
+### رجیسترکردن وکتور استور
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { ConvexVector } from '@mastra/convex'
+
+export const mastra = new Mastra({
+  vectors: {
+    convexVector: new ConvexVector({
+      id: 'convex-vectors',
+      deploymentUrl: process.env.CONVEX_URL!,
+      adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، با `mastra.getVector('convexVector')` استور رو بگیر.
+
+### ذخیره و کوئری‌کردن وکتور‌ها
+
+یه ایندکس بساز که بعدش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا آپسرت کن و با شباهت کوئری بگیر:
+
+```typescript
+const store = mastra.getVector('convexVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { metadata: { category: 'A' } }, // optional metadata filter
+})
+```
+
+### استفاده برای ریکال معنایی
+
+تا ایجنت بتونه پیام‌های قبلی رو بر اساس معنا یادش بیاره، استور رو همراه یه امبدِر به `Memory` بده. Memory یه آداپتر استوریج هم لازم داره. بدون آپشن `storage`، از استوریج اینستنس `Mastra` استفاده می‌کنه، به شرطی که ایجنت رو زیر `agents` روی همون اینستنس رجیستر کنی. اگه اینستنس `storage` نداشت، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) رجیستر کن، یا `storage` رو به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/convex-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { ConvexVector } from '@mastra/convex'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new ConvexVector({
+      id: 'convex-vectors',
+      deploymentUrl: process.env.CONVEX_URL!,
+      adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## بررسی راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه وکتور آپسرت می‌کنه، برش می‌گردونه و ایندکس رو حذف می‌کنه. از یه وکتور سه‌بعدی استفاده می‌کنه، پس به مدل امبدینگ نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('convexVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مچ‌شده چاپ می‌کنه. اگه خطا داد، `CONVEX_URL` و `CONVEX_ADMIN_KEY` رو چک کن و این‌که هندلر استوریج Mastra رو با `npx convex deploy` دیپلوی کردی.
+
+## سرچ وکتوری نیتیو
+
+برای ورک‌لود‌های وکتوری پروداکشن از `ConvexNativeVector` استفاده کن. وکتور‌ها رو توی یه جدول اختصاصی Convex ذخیره می‌کنه و یه ایندکس وکتوری Convex که توی اسکیما تعریف شده رو کوئری می‌گیره.
+
+توی `convex/schema.ts`، برای هر ایندکس وکتوری Mastra یه جدول اختصاصی تعریف کن:
+
+```typescript title="convex/schema.ts"
+import { defineSchema } from 'convex/server'
+import { defineMastraNativeVectorTable } from '@mastra/convex/schema'
+
+export default defineSchema({
+  docs_vectors: defineMastraNativeVectorTable({
+    dimensions: 1536,
+  }),
+})
+```
+
+توی `convex/mastra/nativeVector.ts`، هندلر‌های وکتوری نیتیو رو اکسپورت کن:
+
+```typescript title="convex/mastra/nativeVector.ts"
+import {
+  mastraNativeVectorAction,
+  mastraNativeVectorMutation,
+  mastraNativeVectorQuery,
+} from '@mastra/convex/server'
+
+export const query = mastraNativeVectorAction
+export const read = mastraNativeVectorQuery
+export const write = mastraNativeVectorMutation
+```
+
+توی اپ Mastra خودت، `ConvexNativeVector` رو با جدول و ایندکس وکتوری دیپلوی‌شده کانفیگ کن:
+
+```typescript title="src/mastra/index.ts"
+import { ConvexNativeVector } from '@mastra/convex'
+
+const vectorStore = new ConvexNativeVector({
+  id: 'convex-native-vectors',
+  deploymentUrl: process.env.CONVEX_URL!,
+  adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+  indexes: {
+    docs: {
+      tableName: 'docs_vectors',
+      vectorIndexName: 'by_embedding',
+      dimension: 1536,
+    },
+  },
+})
+
+const results = await vectorStore.query({
+  indexName: 'docs',
+  queryVector: embedding,
+  topK: 10,
+})
+```
+
+برای پشتیبانی نیتیو از فیلتر، فیلد‌های فیلتر رو توی اسکیمای Convex خودت تعریف کن. هندلر‌های وکتوری نیتیو وقتی وکتور‌ها نوشته می‌شن، فیلد‌های متادیتای مچ‌شده رو به فیلد‌های سطح‌بالای داکیومنت کپی می‌کنن.
+
+```typescript title="convex/schema.ts"
+import { defineSchema, defineTable } from 'convex/server'
+import { v } from 'convex/values'
+
+export default defineSchema({
+  docs_vectors: defineTable({
+    id: v.string(),
+    embedding: v.array(v.float64()),
+    metadata: v.optional(v.any()),
+    tenantId: v.string(),
+  })
+    .index('by_record_id', ['id'])
+    .vectorIndex('by_embedding', {
+      vectorField: 'embedding',
+      dimensions: 1536,
+      filterFields: ['tenantId'],
+    }),
+})
+```
+
+```typescript title="src/mastra/index.ts"
+const vectorStore = new ConvexNativeVector({
+  id: 'convex-native-vectors',
+  deploymentUrl: process.env.CONVEX_URL!,
+  adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+  indexes: {
+    docs: {
+      tableName: 'docs_vectors',
+      dimension: 1536,
+      filterFields: ['tenantId'],
+    },
+  },
+})
+
+await vectorStore.upsert({
+  indexName: 'docs',
+  ids: ['chunk-1'],
+  vectors: [embedding],
+  metadata: [{ tenantId: 'acme', text: 'Account setup guide' }],
+})
+
+const results = await vectorStore.query({
+  indexName: 'docs',
+  queryVector: embedding,
+  filter: { tenantId: 'acme' },
+})
+```
+
+`ConvexNativeVector` شکل‌های فیلتر وکتوری نیتیو Convex رو پشتیبانی می‌کنه: یه فیلد برابری، یا `$or` از فیلد‌های برابری. کوئری فقط-متادیتا و آپدیت بر اساس فیلتر و حذف بر اساس فیلتر رو پشتیبانی نمی‌کنه. برای آپدیت و حذف، از آیدی وکتور‌ها استفاده کن.
+
+## تابع استوریج دلخواه
+
+وقتی هندلر استوریج Mastra روی مسیری غیر از `mastra/storage:handle` زندگی می‌کنه، `storageFunction` رو بده:
+
+```ts
+const vectorStore = new ConvexVector({
+  id: 'convex-vectors',
+  deploymentUrl: 'https://your-project.convex.cloud',
+  adminAuthToken: 'your-admin-token',
+  storageFunction: 'custom/path:handler',
+})
+```
+
+## پارامتر‌های ConvexVector
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | — | شناسهٔ یکتای این اینستنس وکتور استور |
+| `deploymentUrl` | `string` | — | URL دیپلوی Convex (مثلاً https://your-project.convex.cloud) |
+| `adminAuthToken` | `string` | — | توکن احراز هویت ادمین Convex |
+| `storageFunction` | `string` | `'mastra/storage:handle'` | مسیر تابع میوتیشن استوریج (اختیاری) |
+
+## پارامتر‌های ConvexNativeVector
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | — | شناسهٔ یکتای این اینستنس وکتور استور |
+| `deploymentUrl` | `string` | — | URL دیپلوی Convex (مثلاً https://your-project.convex.cloud) |
+| `adminAuthToken` | `string` | — | توکن احراز هویت ادمین Convex |
+| `indexes` | `Record<string, ConvexNativeVectorIndexConfig>` | — | مقدار‌های `indexName` در Mastra رو به جدول‌ها و ایندکس‌های وکتوری دیپلوی‌شدهٔ Convex مپ می‌کنه؛ فیلد‌های ایندکس رو پایین ببین |
+| `nativeVectorAction` | `string` | `'mastra/nativeVector:query'` | مسیر اکشن وکتوری نیتیو دیپلوی‌شده (اختیاری) |
+| `nativeVectorQuery` | `string` | `'mastra/nativeVector:read'` | مسیر کوئری وکتوری نیتیو دیپلوی‌شده (اختیاری) |
+| `nativeVectorMutation` | `string` | `'mastra/nativeVector:write'` | مسیر میوتیشن وکتوری نیتیو دیپلوی‌شده (اختیاری) |
+| `describeCountLimit` | `number` | `'10000'` | حداکثر تعداد داکیومنتی که موقع تخمین‌زدن `describeIndex().count` خونده می‌شه (اختیاری) |
+| `storageFunction` | `string` | `'mastra/storage:handle'` | مسیر تابع میوتیشن استوریج (اختیاری) |
+
+هر ورودی توی `indexes` این‌ها رو قبول می‌کنه:
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `tableName` | `string` | — | جدول Convex که این ایندکس وکتوری رو ذخیره می‌کنه |
+| `dimension` | `number` | — | تعداد بعدهایی که توی ایندکس وکتوری Convex کانفیگ شده |
+| `vectorIndexName` | `string` | `'by_embedding'` | اسم ایندکس وکتوری Convex روی `tableName` (اختیاری) |
+| `idField` | `string` | `'id'` | فیلدی که آیدی وکتوری Mastra رو نگه می‌داره (اختیاری) |
+| `idIndexName` | `string` | `'by_record_id'` | ایندکس دیتابیس Convex که برای پیدا‌کردن رکورد‌ها با `idField` استفاده می‌شه (اختیاری) |
+| `vectorField` | `string` | `'embedding'` | فیلدی که امبدینگ رو نگه می‌داره (اختیاری) |
+| `metadataField` | `string` | `'metadata'` | فیلدی که متادیتا رو نگه می‌داره (اختیاری) |
+| `filterFields` | `string[]` | — | فیلد‌های متادیتای سطح‌بالا که موقع نوشتن روی داکیومنت کپی می‌شن تا فیلتر‌های وکتوری نیتیو Convex بتونن ازشون استفاده کنن (اختیاری) |
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که می‌سازی |
+| `dimension` | `number` | — | بعد وکتور (باید با مدل امبدینگت مچ بشه) |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | `'cosine'` | متریک فاصله برای سرچ شباهت؛ فعلاً فقط cosine پشتیبانی می‌شه (اختیاری) |
+
+```typescript
+await vectorStore.createIndex({
+  indexName: 'my_vectors',
+  dimension: 1536,
+})
+```
+
+### `upsert()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توش آپسرت می‌کنی |
+| `vectors` | `number[][]` | — | آرایهٔ وکتور‌های امبدینگ |
+| `metadata` | `Record<string, any>[]` | — | متادیتای هر وکتور (اختیاری) |
+| `ids` | `string[]` | — | آیدی‌های اختیاری وکتور (اگه ندی خودکار ساخته می‌شه) |
+
+```typescript oxfmt:false
+await vectorStore.upsert({
+  indexName: "my_vectors",
+  vectors: [[0.1, 0.2, 0.3, ...]],
+  metadata: [{ label: "example" }],
+  ids: ["vec-1"],
+});
+```
+
+### `query()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که کوئری می‌گیری |
+| `queryVector` | `number[]` | — | وکتور کوئری |
+| `topK` | `number` | `10` | تعداد نتیجه‌ای که برمی‌گرده (اختیاری) |
+| `filter` | `{ metadata?: Record<string, any> }` | — | شرط‌های فیلتر متادیتا، تو‌در‌تو زیر `metadata` (اختیاری) |
+| `includeVector` | `boolean` | `false` | این‌که وکتور توی نتیجه بیاد یا نه (اختیاری) |
+
+```typescript oxfmt:false
+const results = await vectorStore.query({
+  indexName: "my_vectors",
+  queryVector: [0.1, 0.2, 0.3, ...],
+  topK: 5,
+  filter: { metadata: { category: "documents" } },
+});
+```
+
+### `listIndexes()`
+
+آرایه‌ای از اسم ایندکس‌ها رو به‌صورت رشته برمی‌گردونه.
+
+```typescript
+const indexes = await vectorStore.listIndexes()
+// ["my_vectors", "embeddings", ...]
+```
+
+### `describeIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توصیف می‌کنی |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که حذف می‌کنی |
+
+ایندکس و همهٔ وکتور‌هایش رو حذف می‌کنه.
+
+```typescript
+await vectorStore.deleteIndex({ indexName: 'my_vectors' })
+```
+
+### `truncateIndex()`
+
+همهٔ وکتور‌های یه ایندکس رو حذف می‌کنه و خود ایندکس رو نگه می‌داره. ردیف‌ها دسته‌ای حذف می‌شن تا هر میوتیشن توی سقف زمانی per-mutation در Convex بمونه. این متد روی `ConvexVector` در دسترسه؛ `ConvexNativeVector` به‌جاش از عملیات جدول خود Convex استفاده می‌کنه.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که خالی می‌کنی |
+
+```typescript
+await vectorStore.truncateIndex({ indexName: 'my_vectors' })
+```
+
+### `updateVector()`
+
+یه وکتور رو با آیدی آپدیت کن، یا همهٔ وکتور‌هایی که با فیلتر متادیتا مچ می‌شن رو. باید یکی از `id` یا `filter` رو بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور توشه |
+| `id` | `string` | — | آیدی وکتوری که آپدیت می‌کنی (با filter ناسازگاره، اختیاری) |
+| `filter` | `{ metadata?: Record<string, any> }` | — | فیلتر متادیتا برای مشخص‌کردن وکتور(های) آپدیت‌شونده (با id ناسازگاره، اختیاری) |
+| `update` | `{ vector?: number[]; metadata?: Record<string, any>; }` | — | شیئی که وکتور و/یا متادیتای آپدیت‌شونده رو داره |
+
+```typescript
+// Update by ID
+await vectorStore.updateVector({
+  indexName: 'my_vectors',
+  id: 'vector123',
+  update: {
+    vector: [0.1, 0.2, 0.3],
+    metadata: { label: 'updated' },
+  },
+})
+
+// Update by filter
+await vectorStore.updateVector({
+  indexName: 'my_vectors',
+  filter: { metadata: { category: 'product' } },
+  update: {
+    metadata: { status: 'reviewed' },
+  },
+})
+```
+
+### `deleteVector()`
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور توشه |
+| `id` | `string` | — | آیدی وکتوری که حذف می‌کنی |
+
+```typescript
+await vectorStore.deleteVector({ indexName: 'my_vectors', id: 'vector123' })
+```
+
+### `deleteVectors()`
+
+چند وکتور رو با آیدی یا با فیلتر متادیتا حذف کن. باید یکی از `ids` یا `filter` رو بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور‌های حذف‌شونده توشن |
+| `ids` | `string[]` | — | آرایهٔ آیدی‌های وکتوری که حذف می‌شن (با filter ناسازگاره، اختیاری) |
+| `filter` | `{ metadata?: Record<string, any> }` | — | فیلتر متادیتا برای مشخص‌کردن وکتور‌های حذف‌شونده (با ids ناسازگاره، اختیاری) |
+
+```typescript
+// Delete by IDs
+await vectorStore.deleteVectors({
+  indexName: 'my_vectors',
+  ids: ['vec1', 'vec2', 'vec3'],
+})
+
+// Delete by filter
+await vectorStore.deleteVectors({
+  indexName: 'my_vectors',
+  filter: { metadata: { status: 'archived' } },
+})
+```
+
+## تایپ‌های پاسخ
+
+نتیجه‌های کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## فیلترکردن با متادیتا
+
+`ConvexVector` فیلتر متادیتا رو با عملگر‌ها پشتیبانی می‌کنه. این فیلتر‌ها بعد از لودشدن وکتور‌ها از Convex، توسط آداپتر اعمال می‌شن. شرط‌های فیلتر رو زیر `metadata` بذار، که با تایپ `filter`ای که `ConvexVector` تعریف می‌کنه مچ می‌شه.
+
+```typescript
+// Simple equality
+const results = await vectorStore.query({
+  indexName: 'my_vectors',
+  queryVector: embedding,
+  filter: { metadata: { category: 'documents' } },
+})
+
+// Comparison operators
+const results = await vectorStore.query({
+  indexName: 'my_vectors',
+  queryVector: embedding,
+  filter: {
+    metadata: {
+      price: { $gt: 100 },
+      status: { $in: ['active', 'pending'] },
+    },
+  },
+})
+
+// Logical operators
+const results = await vectorStore.query({
+  indexName: 'my_vectors',
+  queryVector: embedding,
+  filter: {
+    metadata: {
+      $and: [{ category: 'electronics' }, { price: { $lte: 500 } }],
+    },
+  },
+})
+```
+
+### عملگر‌های فیلتر پشتیبانی‌شده
+
+| عملگر | توضیح |
+| --- | --- |
+| `$ne` | برابر نیست |
+| `$gt` | بزرگ‌تر از |
+| `$gte` | بزرگ‌تر یا مساوی |
+| `$lt` | کوچک‌تر از |
+| `$lte` | کوچک‌تر یا مساوی |
+| `$in` | داخل آرایه |
+| `$nin` | داخل آرایه نیست |
+| `$and` | AND منطقی |
+| `$or` | OR منطقی |
+
+## معماری
+
+`ConvexVector` هر ایندکس رو توی جدول خودش با اسم `mastra_vector_{indexName}` ذخیره می‌کنه. شکل هر رکورد اینه:
+
+- `id`: شناسهٔ یکتای وکتور
+- `embedding`: دادهٔ وکتور (آرایه‌ای از عدد‌های اعشاری)
+- `metadata`: متادیتای JSON اختیاری
+
+سرچ شباهت وکتوری با شباهت کسینوسی توی آداپتر Mastra انجام می‌شه. این‌طوری ستاپ انعطاف‌پذیر می‌مونه، ولی برای کالکشن‌های وکتوری بزرگ پروداکشن طراحی نشده.
+
+`ConvexNativeVector` هر ایندکس وکتوری Mastra رو توی یه جدول اختصاصی Convex ذخیره می‌کنه. کوئری‌هاش یه اکشن Convex رو صدا می‌زنن که از `ctx.vectorSearch` استفاده می‌کنه، بعد داکیومنت‌های مچ‌شده رو از راه یه کوئری Convex لود می‌کنه. این از مدل سرچ وکتوری نیتیو Convex پیروی می‌کنه:
+
+- ایندکس‌های وکتوری توی `convex/schema.ts` تعریف می‌شن.
+- سرچ وکتوری از یه اکشن Convex اجرا می‌شه.
+- `topK` باید بین `1` و `256` باشه.
+- فیلتر‌ها باید فیلدهایی رو هدف بگیرن که توی `filterFields` ایندکس وکتوری Convex لیست شدن.
+- برای هر ایندکس وکتوری Mastra از یه جدول اختصاصی استفاده کن تا نتیجه‌های بین‌ایندکسی نگیری.
+
+وقتی به ساخت ایندکس در زمان اجرا نیاز داری، یا به کوئری فقط-متادیتا، یا عملگر‌های فیلتر پیچیده، یا آپدیت و حذف گروهی بر اساس فیلتر، یا سقف نتیجه‌های بالاتر از سقف سرچ وکتوری نیتیو Convex، از یه دیتابیس وکتوری خارجی استفاده کن.
+
+## مرتبط
+
+- [استوریج Convex](/mastra/integrations/databases/convex)
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)
+- [داکیومنت‌های Convex](https://docs.convex.dev/)

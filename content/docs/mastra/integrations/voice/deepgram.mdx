@@ -1,0 +1,151 @@
+---
+title: صدا با Deepgram — Deepgram
+description: متن‌به‌گفتار و گفتاربه‌متن Deepgram رو با مدل‌ها و صدا‌های قابل‌تنظیم، ساخت گفتار و رونویسی استریمینگ به Mastra اضافه کن.
+---
+
+پیاده‌سازی صدای Deepgram توی Mastra قابلیت‌های متن‌به‌گفتار (TTS) و گفتاربه‌متن (STT) رو با API Deepgram می‌ده. چند مدل صدا و زبان رو پشتیبانی می‌کنه و برای ساخت گفتار و رونویسی آپشن‌های قابل‌تنظیم داره.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/voice-deepgram@latest
+```
+
+## استفاده
+
+### کلید API رو تنظیم کن
+
+`DeepgramVoice` وقتی `speechModel.apiKey` یا `listeningModel.apiKey` رو نداده باشی، `DEEPGRAM_API_KEY` رو می‌خونه. اگه هیچ کلیدی نباشه، سازنده خطا می‌ده.
+
+```bash title=".env"
+DEEPGRAM_API_KEY=your-deepgram-api-key
+```
+
+### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { DeepgramVoice } from '@mastra/voice-deepgram'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new DeepgramVoice(),
+})
+```
+
+برای انتخاب مدل‌ها یا یه صدای پیش‌فرض، توی سازنده بده؛ مثلاً `new DeepgramVoice({ speechModel: { name: 'aura' }, listeningModel: { name: 'nova-2' }, speaker: 'asteria-en' })`.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### جواب‌های ایجنت رو بگو
+
+صدای ایجنت رو با `getVoice()` بگیر، یه جواب بساز و با `speak()` به صوت تبدیلش کن؛ `speak()` یه استریم صوتی خواندنی برمی‌گردونه. این مثال صوت رو توی یه فایل ذخیره می‌کنه:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+### صوت رو رونویسی کن
+
+`DeepgramVoice.listen()` یه آبجکت با `transcript`، `words` و پاسخ خام Deepgram برمی‌گردونه، نه یه رشته‌ی ساده. روی یه نمونه‌ی `DeepgramVoice` صدا بزن تا این فیلد‌ها رو بخونی:
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { DeepgramVoice } from '@mastra/voice-deepgram'
+import { mastra } from './mastra'
+
+const voice = new DeepgramVoice()
+const { transcript } = await voice.listen(createReadStream('./recording.mp3'))
+
+const response = await mastra.getAgent('voiceAgent').generate(transcript)
+console.log(response.text)
+```
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه جمله رو از طریق صدای ایجنت به گفتار تبدیل کنه و بایت‌های صوتی برگشتی رو بشماره:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+اسکریپت `Voice works: received <n> bytes of audio` رو چاپ می‌کنه. اگه خطا داد، `DEEPGRAM_API_KEY` رو چک کن.
+
+## پارامتر‌های سازنده
+
+- `speechModel` (`DeepgramVoiceConfig`، اختیاری، پیش‌فرض `{ name: 'aura' }`): کانفیگ متن‌به‌گفتار.
+  - `name` (`DeepgramModel`، اختیاری): مدل Deepgram مورد استفاده.
+  - `apiKey` (`string`، اختیاری): کلید API Deepgram. اگه نباشه، از متغیر محیطی `DEEPGRAM_API_KEY` می‌خونه.
+  - `properties` (`Record<string, any>`، اختیاری): پراپرتی‌های اضافی که به API Deepgram پاس داده می‌شن.
+- `listeningModel` (`DeepgramVoiceConfig`، اختیاری، پیش‌فرض `{ name: 'nova' }`): کانفیگ گفتاربه‌متن.
+  - `name` (`DeepgramModel`، اختیاری): مدل Deepgram مورد استفاده.
+  - `apiKey` (`string`، اختیاری): کلید API Deepgram. اگه نباشه، از متغیر محیطی `DEEPGRAM_API_KEY` می‌خونه.
+  - `properties` (`Record<string, any>`، اختیاری): پراپرتی‌های اضافی که به API Deepgram پاس داده می‌شن.
+  - `language` (`string`، اختیاری): کد زبان مدل.
+- `speaker` (`DeepgramVoiceId`، اختیاری، پیش‌فرض `'asteria-en'`): صدای پیش‌فرض برای متن‌به‌گفتار.
+
+## متد‌ها
+
+### `speak()`
+
+متن رو با مدل گفتار و صدای کانفیگ‌شده به گفتار تبدیل می‌کنه.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی که باید به گفتار تبدیل بشه. اگه استریم باشه، اول به متن تبدیل می‌شه.
+- `options` (`object`، اختیاری):
+  - `speaker` (`string`، اختیاری): صدای پیش‌فرض رو برای همین درخواست اورراید می‌کنه.
+
+برمی‌گردونه: `Promise<NodeJS.ReadableStream>`
+
+### `listen()`
+
+گفتار رو با مدل شنیداری کانفیگ‌شده به متن تبدیل می‌کنه.
+
+- `audioStream` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+- `options` (`object`، اختیاری): آپشن‌های اضافی که به API Deepgram پاس داده می‌شن.
+
+برمی‌گردونه: `Promise<object>` با `transcript` (متن رونویسی‌شده)، `words` (نتایج سطح کلمه از Deepgram) و `raw` (پاسخ کامل Deepgram). اگه `diarize: true` رو به `listen()` بدی و Deepgram نتایج سطح کلمه برگردونه، آبجکت `speakerSegments` رو هم داره؛ لیستی از `{ word, speaker, start, end }`. اگه Deepgram هیچ آلترناتیو رونویسی‌ای برنگردونه، `listen()` یه `transcript` خالی و `words` بدون `speakerSegments` برمی‌گردونه، حتی با `diarize`. ست‌کردن `diarize` فقط توی `listeningModel.properties`، تشخیص گوینده رو توی Deepgram فعال می‌کنه ولی `speakerSegments` رو اضافه نمی‌کنه.
+
+### `getSpeakers()`
+
+یه لیست از گزینه‌های صدای موجود برمی‌گردونه:
+
+- `voiceId` (`string`، اجباری): شناسه‌ی یکتای صدا.

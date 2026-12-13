@@ -1,0 +1,208 @@
+---
+title: فیلتر داده‌های حساس — SensitiveDataFilter
+description: این processor مقدار فیلد‌هایی رو که توی لیست حساسن از اسپن‌ها پاک می‌کنه تا رمز و توکن توی لاگ‌ها نره.
+---
+
+`SensitiveDataFilter` یه پردازشگر خروجی اسپنه که مقدار فیلد‌هایی رو رداکت می‌کنه که اسم‌شون با لیست تنظیم‌شده مچ بشه. [`Observability`](/mastra/reference/observability/tracing/configuration#observabilityregistryconfig) به‌صورت پیش‌فرض روی کانفیگ‌های ساده‌ی observability اجراش می‌کنه.
+
+## مثال استفاده
+
+فیلتر خودکار رو با آپشن سطح‌بالای `sensitiveDataFilter` تنظیم کن. این فیلتر بعد از `spanOutputProcessors`های خودت اجرا می‌شه و مقدار‌هایی رو که اونا اضافه یا expose کردن هم پاک می‌کنه.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+    sensitiveDataFilter: {
+      sensitiveFields: ['password', 'authorization', 'customerSecret'],
+      redactionToken: '[HIDDEN]',
+      redactionStyle: 'full',
+    },
+  }),
+})
+```
+
+وقتی `sensitiveFields` رو بدی، لیست پیش‌فرض جایگزین می‌شه. پس هر فیلد پیش‌فرضی رو که هنوز می‌خوای پاک بشه، خودت اضافه کن.
+
+برای خاموش‌کردن فیلتر خودکار روی همه‌ی کانفیگ‌های ساده، `sensitiveDataFilter` رو `false` کن:
+
+```typescript
+new Observability({
+  configs: {
+    debug: {
+      serviceName: 'debug-service',
+      exporters: [new MastraStorageExporter()],
+    },
+  },
+  sensitiveDataFilter: false,
+})
+```
+
+اگه کانفیگ ساده از قبل یه `SensitiveDataFilter` توی `spanOutputProcessors` داشته باشه، `Observability` از همون نمونه استفاده می‌کنه و دومی اضافه نمی‌کنه. مقدار‌های `ObservabilityInstance` که از قبل ساخته شدن دست‌کاری نمی‌شن؛ اگه فیلتر می‌خوای، موقع ساختن‌شون processor رو خودت اضافه کن.
+
+## سازنده
+
+```typescript oxfmt:false
+new SensitiveDataFilter(options?: SensitiveDataFilterOptions)
+```
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `sensitiveFields` | `string[]` | `['password', 'token', 'secret', 'key', 'apikey', 'auth', 'authorization', 'bearer', 'bearertoken', 'jwt', 'credential', 'clientsecret', 'privatekey', 'refresh', 'ssn']` | لیست کامل اسم فیلد‌هایی که پاک می‌شن. مچ‌کردن case-insensitiveـه و جداکننده‌ها رو نادیده می‌گیره. اگه بدیش، لیست پیش‌فرض رو جایگزین می‌کنه. اختیاریه. |
+| `redactionToken` | `string` | `'[REDACTED]'` | مقداری که جایگزین می‌شه؛ توی رداکشن کامل و برای مقدار‌های کوتاه توی رداکشن جزئی استفاده می‌شه. اختیاریه. |
+| `redactionStyle` | `'full' \| 'partial' \| 'indexed'` | `'full'` | مشخص می‌کنه مقدار‌های مچ‌شده چطور رداکت بشن. اختیاریه. |
+
+```typescript
+interface SensitiveDataFilterOptions {
+  sensitiveFields?: string[]
+  redactionToken?: string
+  redactionStyle?: RedactionStyle
+}
+
+type RedactionStyle = 'full' | 'partial' | 'indexed'
+```
+
+## سبک‌های رداکشن
+
+### رداکشن کامل
+
+هر مقدار primitive مچ‌شده با `redactionToken` جایگزین می‌شه.
+
+```jsonc oxfmt:false
+// Before
+{ "apiKey": "sk-abc123xyz789", "userId": "user_123" }
+
+// After
+{ "apiKey": "[REDACTED]", "userId": "user_123" }
+```
+
+### رداکشن جزئی
+
+سه کاراکتر اول و آخر حفظ می‌شن. مقدار‌های شش کاراکتری یا کوتاه‌تر به‌جاش `redactionToken` می‌گیرن. مقدار‌های primitive غیررشته‌ای قبل از رداکشن به رشته تبدیل می‌شن.
+
+```typescript
+const filter = new SensitiveDataFilter({
+  redactionStyle: 'partial',
+})
+```
+
+```jsonc oxfmt:false
+// Before
+{ "apiKey": "sk-abc123xyz789" }
+
+// After
+{ "apiKey": "sk-…789" }
+```
+
+### رداکشن ایندکس‌دار
+
+هر مقدار یکتا با توکن پایداری جایگزین می‌شه که از اولین اسم فیلدی ساخته شده که باهاش مچ شده؛ مثلاً `[APIKEY_1]`. همون مقدار توی همه‌ی اسپن‌های یه تریس همون توکن رو می‌گیره، تا وقتی مپینگ تریس نگه داشته بشه؛ این‌طوری مقدار‌های رداکت‌شده قابل‌پگیری می‌مونن ولی مقدار خام لو نمی‌ره. وقوع‌های بعدی زیر فیلد‌های حساس دیگه، همون توکن اول رو reuse می‌کنن.
+
+```typescript
+const filter = new SensitiveDataFilter({
+  redactionStyle: 'indexed',
+})
+```
+
+```jsonc oxfmt:false
+// Before (two spans in the same trace)
+[{ "apiKey": "sk-alice-key" }, { "apiKey": "sk-bob-key" }]
+
+// After
+[{ "apiKey": "[APIKEY_1]" }, { "apiKey": "[APIKEY_2]" }]
+```
+
+مپینگ per-traceـه. شماره‌گذاری برای هر تریس از نو شروع می‌شه، پس توکن‌های تریس‌های مختلف به هم لینک نمی‌شن.
+
+وضعیت توی دو جا محدوده: فیلتر مپینگ‌های ۱۰۰۰ تریس اخیر رو نگه می‌داره. قدیمی‌ترین تریس از اون به بعد evict می‌شه و اسپن‌هایی که برای تریس evict‌شده میاد مپینگ تازه شروع می‌کنن، پس مقدار‌های بعدی ممکنه توکن تازه بگیرن. هر تریس هم تا ۱۰۰۰ مقدار یکتا رو track می‌کنه. وقتی به این سقف رسیدی، مقدار‌های track‌شده توکن‌شون رو نگه می‌دارن و مقدار‌های جدید با `redactionToken` رداکت می‌شن.
+
+مقدار‌های غیررشته‌ای قبل از گرفتن توکن به رشته تبدیل می‌شن.
+
+## مچ‌کردن فیلد‌ها
+
+اسم فیلد‌ها قبل از مقایسه lowercase می‌شن و کاراکتر‌های غیرالفبایی‌عددی ازشون حذف می‌شه:
+
+- `api-key`، `api_key`، `Api Key` و `apiKey` همه نرمالایز می‌شن به `apikey`.
+- مچ‌کردن بعد از نرمال‌سازی دقیقـه. `token` با `Token` مچ می‌شه، ولی با `promptTokens`، `tokenCount` یا `authToken` مچ نمی‌شه.
+
+وقتی فیلد مچ‌شده آبجکت یا آرایه داشته باشه، فیلتر توش می‌ره و فیلد‌های حساس داخلش رو رداکت می‌کنه، به‌جای اینکه کل ساختار رو جایگزین کنه.
+
+## رفتار پردازش
+
+`process()` این فیلد‌های سطح‌بالای اسپن رو جدا جدا فیلتر می‌کنه:
+
+- `attributes`
+- `metadata`
+- `input`
+- `output`
+- `errorInfo`
+- `requestContext`
+
+داخل هر فیلد، processor این کار‌ها رو می‌کنه:
+
+- آبجکت‌ها و آرایه‌های توکار رو traverse می‌کنه.
+- رشته‌های JSONای که آبجکت یا آرایه دارن رو پارس و فیلتر می‌کنه، بعد مقدار فیلترشده رو serialize می‌کنه.
+- رشته‌های JSON نامعتبر رو دست‌نخورده می‌ذاره.
+- نمونه‌های `Date` رو نگه می‌دارد.
+- رفرنس‌های تکراری آبجکت رو با `[Circular Reference]` جایگزین می‌کنه.
+
+اگه فیلترکردن یه جایی از یه فیلد سطح‌بالا fail بشه، کل اون فیلد با این مارکر جایگزین می‌شه:
+
+```typescript
+{
+  error: {
+    processor: 'sensitive-data-filter'
+  }
+}
+```
+
+## متد‌ها
+
+### پردازش
+
+#### `process(span)`
+
+فیلد‌های پشتیبانی‌شده روی اسپن داده‌شده رو in-place رداکت می‌کنه و همون اسپن رو برمی‌گردونه.
+
+```typescript
+import type { AnySpan } from '@mastra/core/observability'
+import { SensitiveDataFilter } from '@mastra/observability'
+
+const filter = new SensitiveDataFilter()
+
+export function redactSpan(span: AnySpan): AnySpan {
+  return filter.process(span)
+}
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `span` | `AnySpan` | اسپنی که attributes، metadata، input، output، اطلاعات خطا و request contextـش فیلتر می‌شه. |
+
+برمی‌گردونه: `AnySpan`
+
+### چرخه‌ی عمر
+
+#### `shutdown()`
+
+خاموش‌شدن processor رو کامل می‌کنه و وضعیت per-trace رداکشن ایندکس‌دار رو پاک می‌کنه.
+
+```typescript
+await filter.shutdown()
+```
+
+برمی‌گردونه: `Promise<void>`
+
+## پراپرتی‌ها
+
+| نام | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `name` | `string` | `'sensitive-data-filter'` | شناسه‌ی processor. |

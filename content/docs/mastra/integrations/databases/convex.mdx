@@ -1,0 +1,254 @@
+---
+title: کانوکس — Convex
+description: داده‌های اپلیکیشن Mastra رو با تعریف اسکیما، دیپلوی هندلر‌های استوریج، تنظیم کلاینت و فعال‌کردن ماندگاری سرورلس ریِل‌تایم توی Convex ذخیره کن.
+---
+
+پیاده‌سازی استوریج Convex یه راه‌حل استوریج سرورلس با [Convex](https://convex.dev) می‌ده؛ یه پلتفرم دولوپمنت فول‌استک تایپ‌اسکریپت با سینک ریِل‌تایم و کش خودکار.
+
+> **هشدار:** استوریج Convex **دامنهٔ observability رو پشتیبانی نمی‌کنه**. تریس‌های `MastraStorageExporter` رو نمی‌شه توی Convex ذخیره کرد و قابلیت‌های observability در [Studio](/mastra/studio) با Convex به‌عنوان تنها پرووایدر استوریج کار نمی‌کنن. برای فعال‌کردن observability، از [استوریج ترکیبی](/mastra/reference/storage/composite#specialized-storage-for-observability) استفاده کن تا داده‌های observability رو به یه پرووایدر پشتیبانی‌شده مثل ClickHouse روت کنی.
+
+> **هشدار:** Convex یه **حداکثر سایز رکورد 1 MiB** اعمال می‌کنه. این لیمیت وقتی پیام‌هایی با اتچمنت‌های base64 مثل عکس ذخیره می‌کنی رد می‌شه. برای راه‌حل‌های کاری مثل آپلود اتچمنت‌ها به استوریج خارجی مثل S3، Cloudflare R2 یا [فایل استوریج Convex](https://docs.convex.dev/file-storage) ببین [مدیریت اتچمنت‌های بزرگ](/mastra/memory/memory-processors#handling-large-attachments).
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/convex@latest
+```
+
+## راه‌اندازی Convex
+
+قبل از استفاده از `ConvexStore`، اسکیمای Convex و هندلر استوریج رو توی پروژهٔ Convexت ستاپ کن. مثال اسکیمای پایین ستاپ کامل `ConvexStore` و `ConvexServerCache` رو شامل می‌شه. اگه فقط از `ConvexStore` استفاده می‌کنی، `mastraCacheTable` و `mastraCacheListItemsTable` رو حذف کن؛ اگه از `ConvexServerCache` استفاده می‌کنی، اون جدول‌ها رو بذار و هندلر کش رو بساز.
+
+### ۱. ستاپ اسکیمای Convex
+
+توی `convex/schema.ts`:
+
+```typescript
+import { defineSchema } from 'convex/server'
+import {
+  mastraThreadsTable,
+  mastraMessagesTable,
+  mastraResourcesTable,
+  mastraWorkflowSnapshotsTable,
+  mastraScoresTable,
+  mastraObservationalMemoryTable,
+  mastraVectorIndexesTable,
+  mastraVectorsTable,
+  mastraCacheTable,
+  mastraCacheListItemsTable,
+  mastraDocumentsTable,
+} from '@mastra/convex/schema'
+
+export default defineSchema({
+  mastra_threads: mastraThreadsTable,
+  mastra_messages: mastraMessagesTable,
+  mastra_resources: mastraResourcesTable,
+  mastra_workflow_snapshots: mastraWorkflowSnapshotsTable,
+  mastra_scorers: mastraScoresTable,
+  mastra_observational_memory: mastraObservationalMemoryTable,
+  mastra_vector_indexes: mastraVectorIndexesTable,
+  mastra_vectors: mastraVectorsTable,
+  mastra_cache: mastraCacheTable,
+  mastra_cache_list_items: mastraCacheListItemsTable,
+  mastra_documents: mastraDocumentsTable,
+})
+```
+
+### ۲. ساخت هندلر استوریج
+
+توی `convex/mastra/storage.ts`:
+
+```typescript
+import { mastraStorage } from '@mastra/convex/server'
+
+export const handle = mastraStorage
+```
+
+اگه از `ConvexServerCache` استفاده می‌کنی، `convex/mastra/cache.ts` رو بساز:
+
+```typescript
+import { mastraCache } from '@mastra/convex/server'
+
+export const handle = mastraCache
+```
+
+### ۳. دیپلوی روی Convex
+
+```bash
+npx convex dev
+# or for production
+npx convex deploy
+```
+
+## استفاده
+
+URL دیپلوی و یه deploy key برای اون دیپلوی، هر دو از داشبورد Convex، رو به `.env` اضافه کن:
+
+```bash title=".env"
+CONVEX_URL=https://your-project.convex.cloud
+CONVEX_ADMIN_KEY=your-deploy-key
+```
+
+`ConvexStore` فقط آپشن‌هایی رو می‌خونه که پاس می‌دی. ثبتش کن به‌عنوان `storage` روی نمونهٔ Mastra و اگه هندلر کش رو ستاپ کردی، `ConvexServerCache` رو به‌عنوان `cache` پاس بده:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { ConvexServerCache, ConvexStore } from '@mastra/convex'
+
+export const mastra = new Mastra({
+  storage: new ConvexStore({
+    id: 'convex-storage',
+    deploymentUrl: process.env.CONVEX_URL!,
+    adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+  }),
+  // Optional: requires convex/mastra/cache.ts
+  cache: new ConvexServerCache({
+    deploymentUrl: process.env.CONVEX_URL!,
+    adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+  }),
+})
+```
+
+## وریفای تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `CONVEX_URL`، `CONVEX_ADMIN_KEY` و این‌که `convex/mastra/storage.ts` دیپلوی شده رو چک کن.
+
+## پارامتر‌های `ConvexStore`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `deploymentUrl` | `string` | URL دیپلوی Convex (مثلاً https://your-project.convex.cloud). لازم |
+| `adminAuthToken` | `string` | توکن احراز هویت ادمین Convex برای دسترسی بک‌اند. لازم |
+| `storageFunction` | `string` | مسیر تابع میوتیشن استوریج (پیش‌فرض: `mastra/storage:handle`). اختیاری |
+
+## پارامتر‌های `ConvexServerCache`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `deploymentUrl` | `string` | URL دیپلوی Convex (مثلاً https://your-project.convex.cloud). لازم |
+| `adminAuthToken` | `string` | توکن احراز هویت ادمین Convex برای دسترسی بک‌اند. لازم |
+| `cacheFunction` | `string` | مسیر تابع میوتیشن کش برای ConvexServerCache (پیش‌فرض: `mastra/cache:handle`). اختیاری |
+| `requestTimeoutMs` | `number` | تایم‌اوت ریکوئست‌های میوتیشن کش Convex به میلی‌ثانیه. برای غیرفعال‌کردن تایم‌اوت سمت کلاینت روی ۰ ست کن. پیش‌فرض: 30000. اختیاری |
+| `keyPrefix` | `string` | پیشوند اعمال‌شده به کلید‌های ConvexServerCache. `clear()` ردیف‌هایی رو که پیشوند ذخیره‌شده‌شون دقیقاً با این مقدار مچ بشه حذف می‌کنه. پیش‌فرض: `mastra:cache:`. اختیاری |
+| `ttlMs` | `number` | TTL پیش‌فرض ConvexServerCache به میلی‌ثانیه. برای غیرفعال‌کردن انقضا روی ۰ ست کن. پیش‌فرض: 300000. اختیاری |
+
+## مثال‌های سازنده
+
+```ts
+import { ConvexServerCache, ConvexStore } from '@mastra/convex'
+
+// Basic configuration
+const store = new ConvexStore({
+  id: 'convex-storage',
+  deploymentUrl: 'https://your-project.convex.cloud',
+  adminAuthToken: 'your-admin-token',
+})
+
+// With custom storage function path
+const storeCustom = new ConvexStore({
+  id: 'convex-storage',
+  deploymentUrl: 'https://your-project.convex.cloud',
+  adminAuthToken: 'your-admin-token',
+  storageFunction: 'custom/path:handler',
+})
+
+// Server cache for durable stream replay and response caching
+const cache = new ConvexServerCache({
+  deploymentUrl: 'https://your-project.convex.cloud',
+  adminAuthToken: 'your-admin-token',
+  cacheFunction: 'mastra/cache:handle',
+})
+```
+
+## کش سرور
+
+`ConvexServerCache` کانترکت کش سرور Mastra رو با Convex پیاده می‌کنه. وقتی می‌خوای وضعیت کش ماندگار برای قابلیت‌هایی مثل استریم‌های ایجنت ماندگارِ ریزومبل، ری‌پلی استریم ورک‌فلو یا کش پاسخ داشته باشی، ازش استفاده کن.
+
+`ConvexServerCache` ورودی‌های لیست رو به‌صورت داکیومنت‌های جدای Convex ذخیره می‌کنه. این‌طوری یه لیست ری‌پلی استریم داخل یه داکیومنت رشد نمی‌کنه و کمک می‌کنه داخل لیمیت سایز رکورد Convex بمونی.
+
+هر مقدار کش اسکالر و هر آیتم لیست به‌صورت یه ردیف Convex ذخیره می‌شه و باید داخل لیمیت‌های سایز ردیف Convex بمونه. لیست‌های بزرگ موقع ری‌پلی یه بازه، همچنان به لیمیت‌های کوئری Convex مقیدان.
+
+پاکسازی کش و `clear()` در بچ‌های محدود اجرا می‌شن. یه کال کلاینت می‌تونه تا ۱٬۰۰۰ میوتیشن Convex رو لوپ کنه و هر میوتیشن تا ۲۵ آیتم لیست رو هندل می‌کنه. کلیدی که `clear()` داره تمیزش می‌کنه، تا تموم‌شدن پاکسازی موقع رید نتایج خالی برمی‌گردونه.
+
+برای نیم‌اسپیس‌های کش بزرگ، افزایشی پاک کن یا از پیشوند‌های باریک‌تر استفاده کن تا از عملیات‌های پاکسازی طولانی‌مدت جلوگیری کنی.
+
+حین پاکسازی بچ‌شده، متادیتای کش می‌تونه موقتاً از وضعیت داخلی `deleted` استفاده کنه. پاس بعدی پاکسازی اون ردیف‌ها رو حذف می‌کنه. تا تموم‌شدن `clear()`، از نوشتن مقادیر جدید با همون پیشوند خودداری کن.
+
+`clear()` فقط ردیف‌هایی رو حذف می‌کنه که `keyPrefix` ذخیره‌شده‌شون دقیقاً با `keyPrefix` کانفیگ‌شده مچ بشه. با مچینگ پیشوند رشته‌ای، پیشوند‌های توکار رو پاک نمی‌کنه. هر `listPush()`، TTL لیست رو با `ttlMs` کانفیگ‌شدهٔ کش رفرش می‌کنه.
+
+از یه `keyPrefix` غیرخالی استفاده کن، مگر این‌که عمداً بخوای `clear()` همهٔ کلید‌های کش توی دیپلوی رو حذف کنه. ردیف‌های لیست منقضی‌شده موقع رید‌ها و رایت‌ها به‌صورت افزایشی بازیابی می‌شن. `clear()` همهٔ ردیف‌های مربوط به اون پیشوند رو حذف می‌کنه.
+
+`ConvexServerCache` برای ری‌پلی ماندگارِ رویداد‌های با فرکانس متوسط بهترینه. برای استریم‌های توکن با فرکانس بالا، بچ‌کردن رویداد‌ها یا یه بک‌اند کش کم‌تأخیرتر رو ترجیح بده.
+
+`ConvexServerCache` جایگزین یه ترانسپورت pub/sub توزیع‌شده نیست. اگه اپت به تحویل رویداد زندهٔ بین‌پروسی نیاز داره، یه بک‌اند pub/sub پروداکشن رو جدا کانفیگ کن.
+
+## نکته‌های اضافه
+
+### مدیریت اسکیما
+
+پیاده‌سازی استوریج برای هر دامنهٔ Mastra جدول‌های تایپ‌دار Convex رو استفاده می‌کنه:
+
+| دامنه | جدول Convex | کاربرد |
+| - | - | - |
+| Threads | `mastra_threads` | ترد‌های مکالمه |
+| Messages | `mastra_messages` | پیام‌های چت |
+| Resources | `mastra_resources` | حافظهٔ کاری کاربر |
+| Observational Memory | `mastra_observational_memory` | جنریشن‌های حافظهٔ مشاهداتی |
+| Workflows | `mastra_workflow_snapshots` | وضعیت ورک‌فلو |
+| Scorers | `mastra_scorers` | داده‌های ارزیابی |
+| Cache | `mastra_cache` | مقدار‌های کش، کانتر‌ها و متادیتای لیست |
+| Cache Items | `mastra_cache_list_items` | ورودی‌های لیست کش |
+| Fallback | `mastra_documents` | جدول‌های ناشناخته |
+
+### حافظهٔ مشاهداتی
+
+`ConvexStore` از [حافظهٔ مشاهداتی](/mastra/memory/observational-memory) پشتیبانی می‌کنه. `mastraObservationalMemoryTable` رو به اسکیمای Convex اضافه کن و با `npx convex deploy` ری‌دیپلوی کن تا فعال بشه. دیپلوی‌های موجودی که قبل از اضافه‌شدن این جدول ساخته شدن، به همون آپدیت اسکیما نیاز دارن.
+
+### معماری
+
+همهٔ جدول‌های تایپ‌دار یه فیلد `id` برای آی‌دی رکورد Mastra دارن (متمایز از `_id` خودکار Convex). بیشترشون یه ایندکس `by_record_id` هم برای لوکاپ کارآمد با آی‌دی Mastra دارن. `mastraVectorsTable` به‌جاش از یه ایندکس `by_index_id` روی اسم ایندکس و آی‌دی رکورد استفاده می‌کنه.
+
+آداپتر داده رو توی یه لی‌اوت سازگار با کانترکت استوریج Mastra ذخیره می‌کنه و از ایندکس‌گذاری خودکار و قابلیت‌های ریِل‌تایم Convex استفاده می‌کنه.
+
+### متغیر‌های محیطی
+
+این متغیر‌های محیطی رو برای دیپلوی‌ت ست کن:
+
+- `CONVEX_URL`: URL دیپلوی Convexت
+- `CONVEX_ADMIN_KEY`: توکن احراز هویت ادمین (از داشبورد Convex بگیر)
+
+## مرتبط
+
+- [وکتور استور Convex](/mastra/integrations/vectors/convex)
+- [داکیومنت Convex](https://docs.convex.dev/)

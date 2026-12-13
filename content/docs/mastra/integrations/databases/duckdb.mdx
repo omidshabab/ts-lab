@@ -1,0 +1,151 @@
+---
+title: داک‌دی‌بی — DuckDB
+description: دیتای observability و متریک‌های Mastra رو توی DuckDB توکار برای آنالیتیکس لوکال ذخیره کن؛ تکی یا به‌عنوان دامین تخصصی کامپوزیت.
+---
+
+[DuckDB](https://duckdb.org/) یه دیتابیس آنالیتیک توکار و این‌پروسسه. پکیج `@mastra/duckdb` یه استور observability مبتنی بر OLAP برای توسعه لوکاله؛ برای تریس‌ها، لاگ‌ها، متریک‌ها، اسکور‌ها و فیدبک بدون اجرای سرویس خارجی.
+
+برای وکتور سرچ، [مرجع وکتور استور DuckDB](/mastra/integrations/vectors/duckdb) رو ببین که یه API جداست توی همون پکیج.
+
+## کِی از DuckDB استفاده کنی
+
+برای توسعه لوکال فیچر‌های observability. DuckDB توکاره و فایل‌محوره، پس سرور نمی‌خواد و فوری استارت می‌شه. همون سیگنال‌های observabilityـی رو ساپورت می‌کنه که ClickHouse داره؛ برای تست داشبورد‌ها و کاوش تریس‌ها قبل از دیپلوی روی بک‌اند پروداکشن مفیده.
+
+DuckDB فعلاً فقط دامین `observability` رو پیاده می‌کنه. برای `memory` و `workflows` با یه آداپتور استوریج دیگه، مثل [LibSQL](/mastra/integrations/databases/libsql)، توی یه ستاپ [استوریج کامپوزیت](/mastra/reference/storage/composite) جفتش کن.
+
+> **هشدار:** DuckDB برای توسعه‌ست و برای پروداکشن توصیه نمی‌شه. این‌پروسس اجرا می‌شه، روی یه فایل لوکال ذخیره می‌شه و روی پلتفرم‌هایی با فایل‌سیستم موقت کار نمی‌کنه، مثل Railway، Fly.io، Render، Heroku یا کانتینر‌های سرورلس. برای observability پروداکشن از [ClickHouse](/mastra/integrations/databases/clickhouse) استفاده کن.
+
+## نصب
+
+```bash
+npm install @mastra/duckdb@latest
+```
+
+مثال کامپوزیت پایین برای دامین‌های دیگه LibSQL و برای اکسپورت استوریج از `@mastra/observability` استفاده می‌کنه:
+
+```bash
+npm install @mastra/libsql@latest @mastra/observability@latest
+```
+
+## استفاده
+
+### به‌عنوان دامین observability توی استور کامپوزیت
+
+این ستاپ استاندارد توسعه لوکاله. LibSQL دامین‌های دیگه رو هندل می‌کنه و DuckDB observability رو.
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { LibSQLStore } from '@mastra/libsql'
+import { DuckDBStore } from '@mastra/duckdb'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new LibSQLStore({
+      id: 'mastra-storage',
+      url: 'file:./mastra.db',
+    }),
+    domains: {
+      observability: new DuckDBStore().observability,
+    },
+  }),
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'mastra',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+اکسسور `.observability` استور دامین observability رو مستقیم برمی‌گردونه. فرم جنریک معادلش `getStore()`ـه که برای هر آداپتور استوریج سبک کامپوزیت کار می‌کنه:
+
+```typescript
+const observability = await new DuckDBStore().getStore('observability')
+```
+
+### تکی
+
+وقتی فقط استوریج observability بیرون از کامپوزیت `Mastra` لازم داری، `DuckDBStore` رو مستقیم اینستنشییت کن و به دامین observability دسترسی پیدا کن:
+
+```typescript
+import { DuckDBStore } from '@mastra/duckdb'
+
+const duckdb = new DuckDBStore({ path: './traces.duckdb' })
+const observability = duckdb.observability
+await observability.init()
+```
+
+### دیتابیس این‌مموری
+
+`:memory:` رو بده تا از یه اینستنس موقت DuckDB استفاده کنی. دیتا موقع خروج پردازه از بین می‌ره؛ برای یونیت تست‌ها و اسکریپت‌های کوتاه‌مدت مناسبه.
+
+```typescript
+const duckdb = new DuckDBStore({ path: ':memory:' })
+```
+
+## تنظیمات رو وریفای کن
+
+DuckDB کریدنشال نمی‌خواد. سرور توسعه رو استارت کن و توی استودیو به هر ایجنتی پیام بفرست:
+
+```bash
+npx mastra dev
+```
+
+**Traces** رو توی استودیو باز کن و اجرا رو انتخاب کن. تریس و اسپن‌هاش از DuckDB میان. اگه اجرا نیست، چک کن `observability` روی اینستنس Mastra شامل `MastraStorageExporter` باشه و استور کامپوزیت دامین `observability` رو به `DuckDBStore` روت کنه.
+
+## کانفیگ
+
+### آپشن‌های `DuckDBStore`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+|---|---|---|---|
+| `id` | `string` | آی‌دی یکتای این اینستنس استوریج | `'duckdb'` |
+| `path` | `string` | مسیر فایل دیتابیس DuckDB؛ برای دیتابیس این‌مموری موقت از `:memory:` استفاده کن | `'mastra.duckdb'` |
+| `memoryLimit` | `string` | حداکثر مموری که DuckDB می‌تونه استفاده کنه، مثل `'2GB'` یا `'512MB'`؛ عملیات بزرگ‌تر از مموری برای دیتابیس‌های فایل‌محور روی دیسک spill می‌شن. برای ورک‌لود‌های آنالیتیک اختصاصی ببرش بالا | `'2GB'` |
+| `threads` | `number` | تعداد تردهایی که DuckDB می‌تونه استفاده کنه؛ کمش کن تا کوئری‌ها همه هسته‌های یه سرور اپلیکیشن اشتراکی رو نگیرن | یه ترد به‌ازای هر هسته CPU |
+
+### تایپ‌های لول پایین‌تر
+
+`@mastra/duckdb` تایپ `DuckDBConnection` رو هم اکسپورت می‌کنه تا یه دیتابیس زیرین واحد رو بین چند اینستنس استوریج Mastra شیر کنی، و تایپ متناظر `DuckDBStorageConfig` رو هم. بیشتر اپلیکیشن‌ها مستقیم لازمشون نمی‌شه.
+
+## دامین‌های پشتیبانی‌شده
+
+DuckDB فعلاً یه دامین استوریج رو پیاده می‌کنه:
+
+| دامین | پشتیبانی می‌شه؟ |
+|---|---|
+| `observability` | بله |
+| `memory` | نه |
+| `workflows` | نه |
+| `scores` | نه |
+| `agents` | نه |
+
+برای یه راه‌حل کامل استوریج، `DuckDBStore` رو با یه آداپتوری که دامین‌های جاافتاده رو پوشش می‌ده کامپوز کن؛ معمولاً [LibSQL](/mastra/integrations/databases/libsql) برای توسعه لوکال.
+
+## اینیشیالایزیشن
+
+وقتی از طریق `MastraCompositeStore` به `Mastra` داده می‌شه، دامین observability موقع اولین استفاده خودش رو اینیشالایز می‌کنه. برای اجرای صریح اینیشیالایزیشن بیرون از `Mastra`، روی استور observability متد `init()` رو صدا بزن:
+
+```typescript
+import { DuckDBStore } from '@mastra/duckdb'
+
+const duckdb = new DuckDBStore({ path: './traces.duckdb' })
+await duckdb.observability.init()
+```
+
+## استراتژی observability
+
+DuckDB استراتژی `event-sourced`ـی رو ساپورت می‌کنه که `MastraStorageExporter` استفاده می‌کنه؛ اسپن‌ها رو توی مموری بافر می‌کنه و ایونت‌های کامل‌شده رو بچ‌بچ رایت می‌کنه. برای ترافیک در حد توسعه مناسبه. برای ورک‌لود‌های پرحجم پروداکشن، [پشتیبانی پرووایدر استوریج `MastraStorageExporter`](/mastra/observability/integrations/exporters/mastra-storage#storage-provider-support) رو ببین.
+
+## مرتبط
+
+- [مرور کلی استوریج](/mastra/reference/storage)
+- [استوریج کامپوزیت](/mastra/reference/storage/composite)
+- [استوریج ClickHouse](/mastra/integrations/databases/clickhouse): بک‌اند observability پروداکشن
+- [وکتور استور DuckDB](/mastra/integrations/vectors/duckdb): وکتور سرچ با همون پکیج
+- [مرور کلی observability](/mastra/observability)

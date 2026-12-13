@@ -1,0 +1,287 @@
+---
+title: MongoDB — MongoDB
+description: داده‌های اپلیکیشن Mastra و وکتور‌ها رو توی MongoDB ذخیره کن، اتصال و کالکشن‌ها رو تنظیم کن و حافظهٔ ماندگار به‌ایجنتت بده.
+---
+
+پیاده‌سازی ذخیره‌سازی MongoDB یه راه‌حل پرظرفیت می‌ده که هم ذخیرهٔ داکیومنت داره هم عملیات وکتوری. برای اپ‌هایی که داده‌های Mastra مثل پیام‌ها، ترد‌ها و اجرا‌ها رو نگه می‌داری و می‌خوای semantic recall هم داشته باشی، این گزینه کارت رو راه می‌ندازه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/mongodb@latest
+```
+
+## استفاده
+
+یه نمونهٔ [MongoDB Atlas Local (via Docker)](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/) یا [MongoDB Atlas Cloud](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-getting-started/) داشته باش. MongoDB 7.0+ توصیه می‌شه. برای storage لازم نیست MongoDB Search داشته باشی؛ برای semantic recall با [MongoDB Vector](/mastra/integrations/vectors/mongodb) لازمش داری.
+
+کانکشن استرینگ و اسم دیتابیس رو توی `.env` بذار:
+
+```bash title=".env"
+MONGODB_URI=mongodb+srv://user:password@cluster.mongodb.net
+MONGODB_DB_NAME=mastra
+```
+
+`MongoDBStore` فقط آپشن‌هایی رو می‌خونه که پاس می‌دی. ثبتش کن به‌عنوان `storage` روی نمونهٔ Mastra:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MongoDBStore } from '@mastra/mongodb'
+
+export const mastra = new Mastra({
+  storage: new MongoDBStore({
+    id: 'mongodb-storage',
+    uri: process.env.MONGODB_URI!,
+    dbName: process.env.MONGODB_DB_NAME!,
+  }),
+})
+```
+
+### جای‌گذاری Knowledge scope
+
+جای‌گذاری Knowledge scope وقتی ترنزکشن می‌خواد که یه رول `none` که به والد وصله، با یه principal که run داره مچ بشه. MongoDB رو به‌صورت replica set یا یه دپلوی ترنزکشن‌پذیر دیگه اجرا کن، با اتصالی که بر پایهٔ کلاینت باشه. کانفیگ `connectorHandler` نمی‌تونه ترنزکشن بده، حتی روی replica set. بدون پشتیبانی ترنزکشن، Core این جای‌گذاری‌ها رو با `KnowledgeUnsupportedCapabilityError` رد می‌کنه، قبل از این‌که scope یا والد کاندیدش رو بسازه. جای‌گذاری‌های دیگهٔ scope نیازمندی‌های دیپلوی فعلی‌شون رو نگه می‌دارن. ببین [اعلان‌های scope](/mastra/reference/knowledge/scope-declarations#deny-a-principal-with-none).
+
+### اضافه‌کردن حافظه به‌ایجنت
+
+برای اضافه‌کردن حافظهٔ MongoDB به‌ایجنت، از کلاس `Memory` استفاده کن و یه کلید `storage` جدید بساز با `MongoDBStore`. کانفیگ هم نمونهٔ محلی رو پشتیبانی می‌کنه هم ریموت رو:
+
+```typescript title="src/mastra/agents/example-mongodb-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { MongoDBStore } from '@mastra/mongodb'
+
+export const mongodbAgent = new Agent({
+  id: 'mongodb-agent',
+  name: 'mongodb-agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new MongoDBStore({
+      id: 'mongodb-storage',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    options: {
+      generateTitle: true,
+    },
+  }),
+})
+```
+
+### استفاده از ایجنت
+
+با `memory.options` دایرهٔ recall رو توی ریکوئست بعدی مشخص کن. `messageHistory: { maxTokens: 8000 }` تاریخچهٔ ریکال‌شده رو توی بودجهٔ ۸٬۰۰۰ توکن نگه می‌داره. semantic recall همچنین به یه وکتور استور و embedder روی `Memory` نیاز داره. برای اضافه‌کردنشون ببین [MongoDB](/mastra/integrations/vectors/mongodb).
+
+```typescript title="src/test-mongodb-agent.ts"
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('mongodbAgent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## تست تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `MONGODB_URI` رو چک کن و این‌که کاربرت می‌تونه توی `MONGODB_DB_NAME` کالکشن بسازه یا نه.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | شناسهٔ یکتای این نمونهٔ استوریج |
+| `uri` | `string` | کانکشن استرینگ MongoDB (مثلاً `mongodb+srv://user:password@cluster.mongodb.net`) |
+| `url` | `string` | منسوخ‌شده. به‌جاش `uri` رو استفاده کن. کانکشن استرینگ MongoDB (برای سازگاری عقب‌رو نگه داشته شده). اختیاری |
+| `dbName` | `string` | اسم دیتابیسی که استوریج باید استفاده کنه |
+| `options` | `MongoClientOptions` | آپشن‌های کلاینت MongoDB برای کانفیگ پیشرفته (SSL، connection pooling و غیره). ببین [Connection Options](https://www.mongodb.com/docs/drivers/node/current/fundamentals/connection/connection-options/). اختیاری |
+| `disableInit` | `boolean` | وقتی `true` است، مقداردهی خودکار (ساخت کالکشن‌ها) غیرفعاله. برای پایپ‌لاین‌های CI/CD خوبه که مهاجرت‌ها رو دستی اجرا می‌کنی. وقتی `true` است باید `storage.init()` رو دستی صدا بزنی. اختیاری |
+| `skipDefaultIndexes` | `boolean` | وقتی `true` است، ایندکس‌های پیش‌فرض موقع مقداردهی ساخته نمی‌شن. برای وقتی خوبه که ایندکس‌ها رو جدا مدیریت می‌کنی یا فقط ایندکس سفارشی می‌خوای. با ایندکس پیش‌فرض غیرفعال، نوتیفیکیشن‌هایی که با یه `idempotencyKey` یکسان فرستاده می‌شن فقط وقتی collapse می‌شن که sendها هم‌زمان نباشن. یه ایندکس یکتا روی `{ threadId: 1, id: 1 }` توی کالکشن notifications این گارانتی رو برای sendهای هم‌زمان برمی‌گردونه. اختیاری |
+| `indexes` | `MongoDBIndexConfig[]` | ایندکس‌های سفارشی که موقع مقداردهی ساخته می‌شن. هر ایندکس باید کالکشن، کلید‌ها و آپشن‌های اختیاری ایندکس رو مشخص کنه. ببین [Indexes](https://www.mongodb.com/docs/manual/indexes/). اختیاری |
+| `connectorHandler` | `ConnectorHandler` | هندلر اتصال سفارشی برای مدیریت پیشرفتهٔ اتصال. جایگزین دادن مستقیم `uri`/`dbName`. اختیاری |
+
+> **نکته:** پارامتر `url` منسوخ‌شده ولی هنوز برای سازگاری عقب‌رو پشتیبانی می‌شه. توی همهٔ کد‌های جدید به‌جاش `uri` رو استفاده کن.
+
+## مثال‌های سازنده
+
+`MongoDBStore` رو می‌تونی این‌طوری بسازی:
+
+```ts
+import { MongoDBStore } from '@mastra/mongodb'
+
+// Basic connection without custom options
+const store1 = new MongoDBStore({
+  id: 'mongodb-storage-01',
+  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
+  dbName: 'mastra_storage',
+})
+
+// Using connection string with options
+const store2 = new MongoDBStore({
+  id: 'mongodb-storage-02',
+  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
+  dbName: 'mastra_storage',
+  options: {
+    retryWrites: true,
+    maxPoolSize: 10,
+    serverSelectionTimeoutMS: 5000,
+    socketTimeoutMS: 45000,
+  },
+})
+
+// With custom indexes
+const store3 = new MongoDBStore({
+  id: 'mongodb-storage-03',
+  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
+  dbName: 'mastra_storage',
+  indexes: [
+    { collection: 'mastra_threads', keys: { 'metadata.type': 1 } },
+    { collection: 'mastra_messages', keys: { 'metadata.status': 1 }, options: { sparse: true } },
+  ],
+})
+
+// For CI/CD with explicit initialization
+const store4 = new MongoDBStore({
+  id: 'mongodb-storage-04',
+  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
+  dbName: 'mastra_storage',
+  disableInit: true, // Disable auto-init
+})
+await store4.init() // Call init explicitly
+```
+
+## نکته‌های اضافه
+
+### مدیریت کالکشن‌ها
+
+پیاده‌سازی استوریج ساخت و مدیریت کالکشن‌ها رو خودکار انجام می‌ده. این کالکشن‌ها رو می‌سازه:
+
+- `mastra_workflow_snapshot`: وضعیت ورک‌فلو و داده‌های اجرا رو نگه می‌داره
+- `mastra_evals`: نتایج ارزیابی و متادیتا رو نگه می‌داره
+- `mastra_threads`: ترد‌های مکالمه رو نگه می‌داره
+- `mastra_messages`: پیام‌های تکی رو نگه می‌داره
+- `mastra_ai_spans`: اسپن‌های observability (داده‌های tracing) رو نگه می‌داره
+- `mastra_scorers`: داده‌های اسکورینگ و ارزیابی رو نگه می‌داره
+- `mastra_resources`: داده‌های حافظهٔ کاری ریسورس رو نگه می‌داره
+- `mastra_notifications`: رکورد‌های اینباکس نوتیفیکیشن و متادیتای تحویل رو نگه می‌داره
+
+`MongoDBStore` استوریج نوتیفیکیشن رو از طریق `getStore('notifications')` در دسترس می‌ذاره.
+
+### مقداردهی
+
+وقتی استوریج رو به کلاس Mastra می‌دی، `init()` قبل از هر عملیات استوریج خودکار صدا زده می‌شه:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { MongoDBStore } from '@mastra/mongodb'
+
+const storage = new MongoDBStore({
+  id: 'mongodb-storage',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+})
+
+const mastra = new Mastra({
+  storage, // init() is called automatically
+})
+```
+
+اگه استوریج رو مستقیم بدون Mastra استفاده می‌کنی، باید `init()` رو صریح صدا بزنی تا کالکشن‌ها ساخته بشن:
+
+```typescript
+import { MongoDBStore } from '@mastra/mongodb'
+
+const storage = new MongoDBStore({
+  id: 'mongodb-storage',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+})
+
+// Required when using storage directly
+await storage.init()
+
+// Access domain-specific stores via getStore()
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
+```
+
+> **هشدار:** اگه `init()` صدا زده نشه، کالکشن‌ها ساخته نمی‌شن و عملیات استوریج بی‌صدا فیل می‌شن یا ارور می‌دن.
+
+### مدیریت اتصال
+
+متد `close()` اتصال کلاینت MongoDB رو می‌بنده. موقع خاموش‌کردن اپلیکیشنت صداش بزن:
+
+```typescript
+import { MongoDBStore } from '@mastra/mongodb'
+
+const storage = new MongoDBStore({
+  id: 'mongodb-storage',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+})
+
+// Use storage...
+
+// Clean up on shutdown
+await storage.close()
+```
+
+## قابلیت‌های جست‌وجوی وکتوری
+
+استوریج MongoDB قابلیت جست‌وجوی وکتوری داخلی برای اپ‌های AI داره. برای عملیات وکتوری مفصل شامل ساخت ایندکس، آپسرت امبدینگ‌ها، جست‌وجوی شباهت و فیلتر متادیتا، ببین [مرجع وکتور MongoDB](/mastra/integrations/vectors/mongodb).

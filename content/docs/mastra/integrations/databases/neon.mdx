@@ -1,0 +1,206 @@
+---
+title: Neon Postgres — Neon Postgres
+description: Mastra رو با PostgresStore به Neon Postgres وصل کن، با اتصال‌های pooled پروداکشن، مقداردهی schema، جست‌وجوی وکتوری و ابزار‌های Neon برای‌ایجنت‌ها.
+---
+
+[Neon](https://neon.com) یه سرویس مدیریت‌شدهٔ PostgreSQL است. Mastra از طریق [`PostgresStore`](/mastra/integrations/databases/postgresql) به Neon وصل می‌شه که از درایور `pg` در Node.js استفاده می‌کنه. برای Neon پکیج استوریج جدای Mastra لازم نیست.
+
+می‌تونی به یه ایجنت هم ابزار بدی تا پروژه‌ها و برنچ‌های Neon رو مدیریت کنه، SQL اجرا کنه و مهاجرت‌های schema رو اعمال کنه، از طریق [Mastra Connect](#connect).
+
+## شروع سریع
+
+یه پروژهٔ Neon بساز، بعد [کانکشن استرینگ pooled](https://neon.com/docs/connect/connect-from-any-app) رو کپی کن توی `DATABASE_URL` در `.env`:
+
+```bash title=".env"
+DATABASE_URL=postgresql://user:password@ep-example-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require
+```
+
+پکیج استوریج PostgreSQL رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/pg@latest
+```
+
+کانکشن استرینگ pooled رو به `PostgresStore` بده:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { PostgresStore } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'neon-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
+})
+```
+
+موقع استارت‌آپ، Mastra ‏`storage.init()` رو صدا می‌زنه و جدول‌ها و ایندکس‌هاش رو توی Neon می‌سازه.
+
+### تست تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، چک کن `DATABASE_URL` همون کانکشن استرینگ pooled برای برنچ Neonت باشه.
+
+## راه‌اندازی Neon با CLI
+
+Neon CLI به Node.js 20.19 یا جدیدتر نیاز داره.
+
+[Neon CLI](https://neon.com/docs/cli/install) رو نصب کن:
+
+```bash npm2yarn
+npm install -g neon
+```
+
+از دایرکتوری پروژه‌ات، یه پروژهٔ Neon موجود رو لینک کن یا یکی بساز:
+
+```bash
+neon link
+```
+
+`neon link` تورو ساین‌این می‌کنه و کانتکست پروژه رو می‌نویسه توی `.neon`. همچنین متغیر‌های محیطی برنچ فعلی رو می‌کشه. هر وقت خواستی رفرش‌شون کنی، `neon env pull` رو دوباره اجرا کن:
+
+```bash
+neon env pull
+```
+
+این دستور `DATABASE_URL` و `DATABASE_URL_UNPOOLED` رو می‌نویسه توی `.env.local` یا توی `.env` وقتی اون فایل از قبل هست.
+
+### اضافه‌کردن `neon.ts`
+
+برای مدیریت تنظیمات برنچ توی ریپو، یه فایل [`neon.ts`](https://neon.com/docs/reference/neon-ts) بساز:
+
+```bash
+neon config init
+```
+
+این دستور `@neon/config` و `@neon/env` رو نصب می‌کنه و یه کانفیگ استارتر می‌سازه. مثلاً پالیسی زیر برنچ‌های جدید غیرپیش‌فرض رو بعد از هفت روز منقضی می‌کنه:
+
+```typescript title="neon.ts"
+import { defineConfig } from '@neon/config/v1'
+
+export default defineConfig({
+  branch: branch => {
+    if (branch.isDefault) {
+      return {}
+    }
+
+    if (!branch.exists) {
+      return { ttl: '7d' }
+    }
+
+    return {}
+  },
+})
+```
+
+کانفیگ رو اعمال کن:
+
+```bash
+neon deploy
+```
+
+## نصب اسکیل‌های ایجنت Neon
+
+اسکیل‌های [`neon` و `neon-postgres`](https://neon.com/docs/ai/agent-skills) رو از دایرکتوری پروژه‌ات نصب کن:
+
+```bash npm2yarn
+npx skills add neondatabase/agent-skills --skill neon --skill neon-postgres -y
+```
+
+این اسکیل‌ها به‌ایجنت‌های کدنویسی سازگار، دستورالعمل راه‌اندازی Neon و راهنمای مخصوص PostgreSQL می‌دن.
+
+## اتصال‌های پروداکشن
+
+Neon کانکشن استرینگ مستقیم و pooled می‌ده:
+
+- `DATABASE_URL` از اندپوینت pooled Neon استفاده می‌کنه. برای ترافیک عادی اپلیکیشن ازش استفاده کن.
+- `DATABASE_URL_UNPOOLED` مستقیم به Postgres وصل می‌شه. برای کار‌های اداری یا تغییر schema که بیرون اپلیکیشن اجرا می‌شن ازش استفاده کن.
+
+برای بیشتر اپلیکیشن‌ها، از همون `DATABASE_URL` pooled که توی شروع سریع دیدی استفاده کن و بذار Mastra موقع استارت‌آپ schema رو مقداردهی کنه. `PostgresStore` مقداردهی از طریق اتصال transaction-pooled رو پشتیبانی می‌کنه.
+
+### مقداردهی جدای schema
+
+اگه رول دیتابیس زمان اجرا نباید جدول یا ایندکس بسازه، موقع دیپلوی schema رو با اتصال مستقیم مقداردهی کن:
+
+```typescript title="scripts/init-storage.ts"
+import { PostgresStore } from '@mastra/pg'
+
+const storage = new PostgresStore({
+  id: 'neon-storage-init',
+  connectionString: process.env.DATABASE_URL_UNPOOLED!,
+})
+
+try {
+  await storage.init()
+} finally {
+  await storage.close()
+}
+```
+
+بعد از این‌که schema ساخته شد، موقع اجرا از اتصال pooled استفاده کن و مقداردهی خودکار رو غیرفعال کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { PostgresStore } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'neon-storage',
+    connectionString: process.env.DATABASE_URL!,
+    disableInit: true,
+  }),
+})
+```
+
+برای جزئیات ببین [connection pooling در Neon](https://neon.com/docs/connect/connection-pooling).
+
+## جست‌وجوی وکتوری
+
+Neon از اکستنشن [`pgvector`](https://neon.com/docs/extensions/pgvector) پشتیبانی می‌کنه. موقع ساخت اکستنشن و ایندکس‌ها از اتصال مستقیم `DATABASE_URL_UNPOOLED` استفاده کن. بعد از راه‌اندازی، [`PgVector`](/mastra/integrations/vectors/pg) رو با اتصال pooled برای کوئری‌های زمان اجرا کانفیگ کن:
+
+```typescript
+import { PgVector } from '@mastra/pg'
+
+const vector = new PgVector({
+  id: 'neon-vector',
+  connectionString: process.env.DATABASE_URL!,
+  disableInit: true,
+})
+```
+
+گذاشتن `disableInit: true` جلوی این رو می‌گیره که پروسس زمان اجرا اکستنشن، جدول‌ها و ایندکس‌ها رو بسازه یا تغییر بده.
+
+## اتصال ابزار‌های Neon با Mastra Connect
+
+قبل از شروع، [راه‌اندازی Connect](/mastra/mastra-platform/connect#get-started) رو کامل کن تا `@mastra/connect` نصب بشه و پروژهٔ پلتفرمت کانفیگ بشه. بعد ابزار‌ها از طریق Mastra Connect به‌ایجنتت می‌رسن.

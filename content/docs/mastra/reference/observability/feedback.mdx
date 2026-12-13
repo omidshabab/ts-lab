@@ -1,0 +1,445 @@
+---
+title: بازخورد — Feedback
+description: APIهای بازخورد سیگنال‌های observability با دخالت انسان، مثل امتیاز، لایک، کامنت و اصلاحیه رو ذخیره و کوئری می‌کنن.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.18.0`
+
+APIهای بازخورد سیگنال‌های observability با دخالت انسان مثل امتیاز، لایک، کامنت و اصلاحیه رو ذخیره و کوئری می‌کنن. برای الگو‌های استفاده، [راهنمای بازخورد](/mastra/observability/feedback) رو ببین.
+
+## مثال استفاده
+
+مثال پایین یه امتیاز برای یه تریس persistشده از مسیر ورودی observability ثبت می‌کنه. `addFeedback()` روی ورودی آپشناله، پس قبل از صدازدنش چک کن پیاده‌سازی فعال observability پشتیبانی‌ش می‌کنه:
+
+```typescript
+if (!mastra.observability.addFeedback) {
+  throw new Error('Feedback is not supported by the active observability implementation')
+}
+
+await mastra.observability.addFeedback({
+  traceId: 'trace-123',
+  spanId: 'span-456',
+  feedback: {
+    feedbackSource: 'user',
+    feedbackType: 'rating',
+    value: 1,
+    comment: 'Helpful answer.',
+  },
+})
+```
+
+## ساخت بازخورد
+
+### `addFeedback(args)`
+
+بازخورد دربارهٔ یه تریس یا اسپن رو به exporterهای تنظیم‌شده می‌فرسته.
+
+```typescript
+await mastra.observability.addFeedback?.({
+  traceId: 'trace-123',
+  spanId: 'span-456',
+  feedback: {
+    feedbackSource: 'user',
+    feedbackType: 'rating',
+    value: 1,
+    comment: 'Helpful answer.',
+  },
+})
+```
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `traceId` | `string` | تریسی که هدف بازخورد رو لنگر می‌کنه | نه |
+| `spanId` | `string` | اسپنی که هدف بازخورد رو لنگر می‌کنه | نه |
+| `correlationContext` | `CorrelationContext` | کانتکست زندهٔ اسپن یا تریس برای emitکردن بدون rehydrateکردن هدف از ذخیره‌سازی | نه |
+| `feedback` | `FeedbackInput` | پیلود بازخورد برای اضافه‌کردن | بله |
+
+بدون `correlationContext`، هر exporter هدف تریس یا اسپن رو توی مقصد خودش هندل می‌کنه. `MastraStorageExporter` از ذخیره‌سازی محلی حلش می‌کنه. یه لوکاپ محلی ناموفق جلوی exporterهای دیگه رو نمی‌گیره. `MastraPlatformExporter` به ذخیره‌سازی محلی لازم نداره. برای خالی‌کردن تحویل‌های pending از `flush()` یا `shutdown()` استفاده کن.
+
+لوکاپ محلی زنجیرهٔ والد اسپن هدف تا ریشه‌ش رو لازم داره تا بازخورد تگ‌های درست ریشه رو به ارث ببره. اگه هر جدّی بعد از retryها گمشده بمونه، exporter ذخیره‌سازی یه وارنینگ لاگ می‌کنه و نوشتن محلی رو رد می‌کنه. exporterهای دیگه هنوز بازخورد رو می‌گیرن.
+
+### `createFeedback(args)`
+
+یه رکورد بازخورد رو از مسیر دامنهٔ ذخیره‌سازی observability می‌سازه. تماس‌های سطح ذخیره‌سازی مستقیم توی استور می‌نویسن، پس `timestamp` رو شامل کن.
+
+```typescript
+await observability.createFeedback({
+  feedback: {
+    feedbackId: 'feedback-1',
+    timestamp: new Date(),
+    traceId: 'trace-123',
+    spanId: 'span-456',
+    feedbackSource: 'user',
+    feedbackType: 'rating',
+    value: 1,
+    comment: 'Helpful answer.',
+  },
+})
+```
+
+روت ساخت HTTP و کلاینت SDK بدنهٔ `CreateFeedbackBody` رو قبول می‌کنن که یه `feedback.traceId` غیرخالی می‌خواد و `spanId` اختیاری داره. کلاینت قبل از retryها یه `feedbackId` گمشده و یه `timestamp` از نوع ISO رو پر می‌کنه. تماس‌های مستقیم OSS HTTP می‌تونن اون‌ها رو برای پیش‌فرض‌های سرور حذف کنن. یه `contextMode` سطح بالا و اختیاری، کانتکست داده‌شده یا حل اسپن ذخیره‌شده رو انتخاب می‌کنه. OSS پیش‌فرضش `"provided"` هست. پلتفرم پیش‌فرضش `"resolve"` هست. [آپشن‌های نوشتن سیگنال](/mastra/reference/client-js/observability#signal-write-options) رو ببین:
+
+```typescript
+await mastraClient.createFeedback({
+  feedback: {
+    traceId: 'trace-123',
+    spanId: 'span-456',
+    feedbackSource: 'user',
+    feedbackType: 'rating',
+    value: 1,
+  },
+})
+```
+
+برای ریکوئست‌های OSS HTTP، شناسهٔ کاربر احراز‌شده به‌عنوان `feedbackUserId` اولویت داره. بدون کاربر احراز‌شده، `feedbackUserId` رو صریح بده یا برای بازخورد ناشناس `null` بذارش. `userId` کاربر اسپن رو توصیف می‌کنه و به‌عنوان نویسندهٔ بازخورد HTTP استفاده نمی‌شه. تماس‌های مستقیم ذخیره‌سازی، وقتی `feedbackUserId` داده نشده باشه، alias منسوخ `userId` به‌عنوان نویسنده رو نگه می‌دارن. یه نویسندهٔ صریحاً `null`، `null` می‌مونه.
+
+### `batchCreateFeedback(args)`
+
+چند رکورد بازخورد رو از مسیر دامنهٔ ذخیره‌سازی observability می‌سازه. این متد با روت‌های HTTP یا `@mastra/client-js` expose نمی‌شه.
+
+```typescript
+await observability.batchCreateFeedback({
+  feedbacks: [
+    {
+      feedbackId: 'feedback-1',
+      timestamp: new Date(),
+      traceId: 'trace-123',
+      feedbackSource: 'user',
+      feedbackType: 'rating',
+      value: 1,
+    },
+    {
+      feedbackId: 'feedback-2',
+      timestamp: new Date(),
+      traceId: 'trace-123',
+      feedbackSource: 'qa',
+      feedbackType: 'comment',
+      value: 'Needs a citation before shipping.',
+    },
+  ],
+})
+```
+
+## حذف بازخورد
+
+### `deleteFeedback(args)`
+
+تا ۱۰۰۰ رکورد بازخورد رو با شناسه حذف می‌کنه. عملیات idempotent هست: شناسه‌های ناموجود نادیده گرفته می‌شن و آرایهٔ خالی `feedbackIds` یعنی no-op. وقتی `organizationId` یا `resourceId` داده بشه، فقط رکورد‌های منطبق با همون scope حذف می‌شن.
+
+```typescript
+await mastraClient.deleteFeedback({
+  feedbackIds: ['feedback-1', 'feedback-2'],
+})
+```
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `feedbackIds` | `string[]` | شناسه‌های رکورد‌های بازخورد برای حذف. حداکثر ۱۰۰۰ شناسه قبول می‌کنه | بله |
+| `organizationId` | `string` | حذف رو به رکورد‌های با این شناسهٔ سازمان محدود می‌کنه | نه |
+| `resourceId` | `string` | حذف رو به رکورد‌های با این شناسهٔ ریسورس محدود می‌کنه | نه |
+
+روت HTTP در OSS مقدار `{ success: boolean }` برمی‌گردونه. متد `mastraClient.deleteFeedback()` مقدار `Promise<{ success: boolean } | { accepted: true }>` برمی‌گردونه تا از بک‌اند‌های پلتفرم با حذف بچ صف‌شده هم پشتیبانی کنه. پاسخ accepted یعنی پاک‌سازی صف شده و رکورد‌ها ممکنه تا اجرای پاک‌سازی قابل خوندن بمونن. [هندل‌کردن پاسخ حذف در کلاینت](/mastra/reference/client-js/observability#deleting-traces) رو ببین. متد دامنهٔ ذخیره‌سازی `Promise<void>` برمی‌گردونه. ریکوئست‌های با بیش از ۱۰۰۰ شناسه `400` می‌دن و سروری که `@mastra/core` قدیمی‌تر از `1.66.0` اجرا می‌کنه `501` می‌ده. ClickHouse vNext، PostgreSQL vNext، DuckDB و استور in-memory حذف رو پیاده می‌کنن. هر آداپتر دیگه‌ای، شامل LibSQL و MongoDB، خطای `OBSERVABILITY_STORAGE_DELETE_FEEDBACK_NOT_IMPLEMENTED` پرتاب می‌کنه.
+
+روی ClickHouse، حذف از lightweight delete روی جدول اصلی ایونت‌های بازخورد استفاده می‌کنه تا ردیف‌ها رو از خواندن‌ها، شامل کوئری‌های OLAP، حذف کنه، بدون تضمین حذف فیزیکی فوری؛ پس دیپلویمنت‌های اپن‌سورس باید یه [دورهٔ نگهداری observability](/mastra/reference/storage/retention) تنظیم کنن تا فیزیکی پاک بشن. هر ریکوئست وقتی حذفش موفق بشه applied علامت می‌خوره؛ اگه حذف fail بشه، ریکوئست unapplied می‌مونه، جلوی `updateFeedbackReviewStatus()` روی بازخورد هنوز قابل‌مشاهده رو نمی‌گیره و با صدازدن دوبارهٔ `deleteFeedback()` retry می‌کنی. متد `updateFeedbackReviewStatus()` هم حذف رو retry می‌کنه و اگه retry موفق بشه خطای not-found پرتاب می‌کنه، یا وضعیت جدید رو ذخیره می‌کنه و خطای حذف رو پرتاب می‌کنه اگه دوباره fail بشه. دیپلویمنت‌های اپن‌سورس reconciler پس‌زمینه ندارن. ClickHouse روی ریکوئست‌های حذف TTL اعمال می‌کنه فقط وقتی هر پنج سیگنال نگهداری محدودی داشته باشن. [TTL بومی ClickHouse](/mastra/reference/storage/retention#clickhouse-native-ttl) رو ببین. APIهای حذف جدول جداگونهٔ delta cursor رو دست نخورده می‌ذارن. ردیف‌هاش شناسه دارن، نه پیلود بازخورد، و ظرف دو روز منقضی می‌شن.
+
+### `deleteScores(args)`
+
+تا ۱۰۰۰ رکورد اسکور رو با شناسه حذف می‌کنه. مثل `deleteFeedback()` رفتار می‌کنه با `scoreIds` به‌جای `feedbackIds`، و Oracle Database هم پیاده‌سازیش می‌کنه. آداپتر‌های پشتیبانی‌نشده خطای `OBSERVABILITY_STORAGE_DELETE_SCORES_NOT_IMPLEMENTED` پرتاب می‌کنن.
+
+```typescript
+await mastraClient.deleteScores({
+  scoreIds: ['score-1', 'score-2'],
+})
+```
+
+## گرفتن بازخورد
+
+### `getFeedback(feedbackId)`
+
+یه رکورد بازخورد رو با شناسه برمی‌گردونه. فیلد `feedback` توی پاسخ وقتی رکوردی منطبق نباشه `null` هست.
+
+```typescript
+const { feedback } = await mastraClient.getFeedback('feedback-1')
+```
+
+ذخیره‌سازی observability همین لوکاپ رو به‌صورت `await storage.getFeedbackById(feedbackId)` expose می‌کنه که به `FeedbackRecord` یا `null` رزالو می‌شه. `PostgresStoreVNext`، `ClickhouseStoreVNext` و استور‌های observability مربوط به DuckDB و in-memory پشتیبانی‌ش می‌کنن. استور‌های دیگه، شامل `PostgresStore` و `ClickhouseStore` قدیمی و LibSQL، خطای `OBSERVABILITY_STORAGE_GET_FEEDBACK_BY_ID_NOT_IMPLEMENTED` پرتاب می‌کنن و ریکوئست کلاینت به‌جای `null` fail می‌شه.
+
+## لیست بازخورد‌ها
+
+### `listFeedback(args?)`
+
+رکورد‌های بازخورد رو توی حالت page یا حالت delta برمی‌گردونه.
+
+```typescript
+const response = await mastraClient.listFeedback({
+  filters: {
+    feedbackType: 'rating',
+    feedbackSource: 'studio',
+  },
+  pagination: { page: 0, perPage: 20 },
+  orderBy: { field: 'timestamp', direction: 'DESC' },
+})
+```
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `mode` | `'page' \| 'delta'` | حالت لیست. پیش‌فرض `'page'` | نه |
+| `filters` | `FeedbackFilter` | فیلتر‌های رکورد‌های بازخورد | نه |
+| `pagination` | `{ page?: number; perPage?: number }` | صفحه‌بندی حالت page. `page` از صفر شروع می‌شه | نه |
+| `orderBy` | `{ field?: 'timestamp'; direction?: 'ASC' \| 'DESC' }` | کانفیگ مرتب‌سازی حالت page | نه |
+| `after` | `string` | کرسر دلتا برای پولینگ افزایشی. فقط توی حالت delta معتبره | نه |
+| `limit` | `number` | حداکثر تعداد آپدیت برگشتی توی حالت delta | نه |
+
+## کوئری‌های OLAP
+
+کوئری‌های OLAP بازخورد روی فیلد‌های عددی `value` کار می‌کنن.
+
+### `getFeedbackAggregate(args)`
+
+یه مقدار تجمیعی بازخورد برمی‌گردونه.
+
+```typescript
+const response = await mastraClient.getFeedbackAggregate({
+  feedbackType: 'rating',
+  feedbackSource: 'user',
+  aggregation: 'avg',
+  comparePeriod: 'previous_day',
+})
+```
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `feedbackType` | `string` | تایپ بازخورد برای تجمیع | بله |
+| `feedbackSource` | `string` | منبع بازخورد برای تجمیع | نه |
+| `aggregation` | `'sum' \| 'avg' \| 'min' \| 'max' \| 'count' \| 'count_distinct' \| 'last'` | تجمیع اعمال‌شده | بله |
+| `filters` | `FeedbackFilter` | فیلتر‌های اضافه | نه |
+| `comparePeriod` | `'previous_period' \| 'previous_day' \| 'previous_week'` | مقایسهٔ اختیاری دوره‌به‌دوره | نه |
+
+### `getFeedbackBreakdown(args)`
+
+مقادیر بازخورد رو گروه‌بندی‌شده بر اساس ابعاد برمی‌گردونه.
+
+```typescript
+const response = await mastraClient.getFeedbackBreakdown({
+  feedbackType: 'rating',
+  groupBy: ['entityName'],
+  aggregation: 'avg',
+})
+```
+
+### `getFeedbackTimeSeries(args)`
+
+مقادیر بازخورد رو دسته‌بندی‌شده بر اساس بازه برمی‌گردونه.
+
+```typescript
+const response = await mastraClient.getFeedbackTimeSeries({
+  feedbackType: 'rating',
+  interval: '1h',
+  aggregation: 'avg',
+  groupBy: ['feedbackSource'],
+})
+```
+
+### `getFeedbackPercentiles(args)`
+
+مقادیر درصدی رو دسته‌بندی‌شده بر اساس بازه برمی‌گردونه.
+
+```typescript
+const response = await mastraClient.getFeedbackPercentiles({
+  feedbackType: 'rating',
+  percentiles: [0.5, 0.95],
+  interval: '1d',
+})
+```
+
+## تایپ‌ها
+
+### `FeedbackRecord`
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `feedbackId` | `string \| null` | شناسهٔ یکتای این ایونت بازخورد. روت سرور وقتی داده نشده باشه یه دونه می‌سازه | نه |
+| `timestamp` | `Date` | زمانی که بازخورد ثبت شده | بله |
+| `traceId` | `string \| null` | تریسی که هدف بازخورد رو لنگر می‌کنه، وقتی در دسترس باشه | نه |
+| `spanId` | `string \| null` | اسپنی که هدف بازخورد رو لنگر می‌کنه، وقتی در دسترس باشه | نه |
+| `feedbackSource` | `string \| null` | متادیتای منبع اختیاری، مثل `'user'`، `'qa'`، `'studio'` یا `'system'` | نه |
+| `source` | `string \| null` | alias منسوخ `feedbackSource` | نه |
+| `feedbackType` | `string` | تایپ بازخورد، مثل `'rating'`، `'thumbs'`، `'comment'` یا `'correction'` | بله |
+| `value` | `number \| string` | مقدار بازخورد. مقدار‌های عددی از کوئری‌های aggregate، breakdown، time series و percentile پشتیبانی می‌کنن | بله |
+| `comment` | `string \| null` | کامنت یا کانتکست اضافه برای بازخورد | نه |
+| `feedbackUserId` | `string \| null` | کاربری که بازخورد رو داده | نه |
+| `sourceId` | `string \| null` | شناسهٔ رکورد منبعی که این بازخورد بهش لینک شده، مثل شناسهٔ نتیجهٔ آزمایش | نه |
+| `metadata` | `Record<string, unknown> \| null` | متادیتای تعریف‌شده توسط کاربر برای رکورد بازخورد | نه |
+
+### فیلد‌های کانتکست مشترک
+
+رکورد‌های بازخورد می‌تونن فیلد‌های کانتکست مشترک observability رو داشته باشن برای فیلتر، گروه‌بندی و correlation با تریس‌ها، لاگ‌ها، متریک‌ها و اسکور‌ها.
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `entityType` | `EntityType \| null` | تایپ entityای که سیگنال رو تولید کرده | نه |
+| `entityId` | `string \| null` | شناسهٔ entityای که سیگنال رو تولید کرده | نه |
+| `entityName` | `string \| null` | نام entityای که سیگنال رو تولید کرده | نه |
+| `parentEntityType` | `EntityType \| null` | تایپ entity والد | نه |
+| `parentEntityId` | `string \| null` | شناسهٔ entity والد | نه |
+| `parentEntityName` | `string \| null` | نام entity والد | نه |
+| `rootEntityType` | `EntityType \| null` | تایپ entity ریشه | نه |
+| `rootEntityId` | `string \| null` | شناسهٔ entity ریشه | نه |
+| `rootEntityName` | `string \| null` | نام entity ریشه | نه |
+| `userId` | `string \| null` | کاربر انسانی نهایی که اجرا رو تریگر کرده | نه |
+| `organizationId` | `string \| null` | سازمان یا حساب multi-tenant | نه |
+| `resourceId` | `string \| null` | کانتکست ریسورس گسترده‌تر | نه |
+| `runId` | `string \| null` | شناسهٔ اجرای اجرا | نه |
+| `sessionId` | `string \| null` | شناسهٔ session برای گروه‌بندی تریس‌ها | نه |
+| `threadId` | `string \| null` | شناسهٔ ترد مکالمه | نه |
+| `requestId` | `string \| null` | شناسهٔ ریکوئست HTTP برای correlation | نه |
+| `environment` | `string \| null` | محیط دیپلویمنت | نه |
+| `serviceName` | `string \| null` | نام سرویس | نه |
+| `scope` | `Record<string, unknown> \| null` | متادیتای پکیج، نسخهٔ اپ یا دیپلویمنت | نه |
+| `entityVersionId` | `string \| null` | شناسهٔ نسخهٔ entityای که سیگنال رو تولید کرده | نه |
+| `parentEntityVersionId` | `string \| null` | شناسهٔ نسخهٔ entity والد | نه |
+| `rootEntityVersionId` | `string \| null` | شناسهٔ نسخهٔ entity ریشه | نه |
+| `experimentId` | `string \| null` | شناسهٔ آزمایش یا اجرای eval | نه |
+| `executionSource` | `string \| null` | منبع اجرا، مثل local، cloud یا CI | نه |
+| `tags` | `string[] \| null` | لیبل‌ها برای فیلتر | نه |
+
+### `FeedbackInput`
+
+از `FeedbackInput` با `mastra.observability.addFeedback()`، `recordedTrace.addFeedback()` و `recordedSpan.addFeedback()` استفاده کن.
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `feedbackSource` | `string` | متادیتای منبع اختیاری برای بازخورد | نه |
+| `source` | `string` | alias منسوخ `feedbackSource` | نه |
+| `feedbackType` | `string` | تایپ بازخورد برای ثبت | بله |
+| `value` | `number \| string` | مقدار بازخورد برای ثبت | بله |
+| `comment` | `string` | کامنت یا کانتکست اضافه | نه |
+| `feedbackUserId` | `string` | کاربری که بازخورد رو داده | نه |
+| `userId` | `string` | alias منسوخ `feedbackUserId` | نه |
+| `metadata` | `Record<string, unknown>` | متادیتای اضافهٔ خاص بازخورد | نه |
+| `experimentId` | `string` | منسوخ شده. آزمایش از تریس یا اسپن هدف میاد. به‌جاش `correlationContext.experimentId` رو روی ایونت اکسپورت‌شده بخون | نه |
+| `sourceId` | `string` | شناسهٔ رکورد منبعی که این بازخورد بهش لینک شده | نه |
+
+### `FeedbackFilter`
+
+از `FeedbackFilter` توی `listFeedback()` و فیلد `filters` کوئری‌های OLAP استفاده کن.
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `timestamp` | `{ start?: Date; end?: Date; startExclusive?: boolean; endExclusive?: boolean }` | فیلتر بر اساس بازهٔ زمانی | نه |
+| `traceId` | `string` | فیلتر بر اساس شناسهٔ تریس | نه |
+| `spanId` | `string` | فیلتر بر اساس شناسهٔ اسپن | نه |
+| `feedbackType` | `string \| string[]` | فیلتر بر اساس یه تایپ یا چند تایپ بازخورد | نه |
+| `feedbackSource` | `string` | فیلتر بر اساس منبع بازخورد | نه |
+| `source` | `string` | alias منسوخ `feedbackSource` | نه |
+| `feedbackUserId` | `string` | فیلتر بر اساس کاربری که بازخورد رو داده | نه |
+| `reviewStatus` | `'needs-review' \| 'reviewed'` | فیلتر بر اساس وضعیت بررسی | نه |
+| `entityType` | `EntityType` | فیلتر بر اساس تایپ entity | نه |
+| `entityName` | `string` | فیلتر بر اساس نام entity | نه |
+| `entityVersionId` | `string` | فیلتر بر اساس شناسهٔ نسخهٔ entity | نه |
+| `parentEntityType` | `EntityType` | فیلتر بر اساس تایپ entity والد | نه |
+| `parentEntityName` | `string` | فیلتر بر اساس نام entity والد | نه |
+| `parentEntityVersionId` | `string` | فیلتر بر اساس شناسهٔ نسخهٔ entity والد | نه |
+| `rootEntityType` | `EntityType` | فیلتر بر اساس تایپ entity ریشه | نه |
+| `rootEntityName` | `string` | فیلتر بر اساس نام entity ریشه | نه |
+| `rootEntityVersionId` | `string` | فیلتر بر اساس شناسهٔ نسخهٔ entity ریشه | نه |
+| `userId` | `string` | فیلتر بر اساس شناسهٔ کاربر انسانی نهایی | نه |
+| `organizationId` | `string` | فیلتر بر اساس شناسهٔ سازمان | نه |
+| `resourceId` | `string` | فیلتر بر اساس شناسهٔ ریسورس | نه |
+| `runId` | `string` | فیلتر بر اساس شناسهٔ اجرا | نه |
+| `sessionId` | `string` | فیلتر بر اساس شناسهٔ session | نه |
+| `threadId` | `string` | فیلتر بر اساس شناسهٔ ترد | نه |
+| `requestId` | `string` | فیلتر بر اساس شناسهٔ ریکوئست | نه |
+| `serviceName` | `string` | فیلتر بر اساس نام سرویس | نه |
+| `environment` | `string` | فیلتر بر اساس محیط | نه |
+| `executionSource` | `string` | فیلتر بر اساس منبع اجرا | نه |
+| `experimentId` | `string` | فیلتر بر اساس شناسهٔ آزمایش یا اجرای eval | نه |
+| `tags` | `string[]` | فیلتر بر اساس تگ‌ها. رکورد‌های منطبق باید همهٔ تگ‌های مشخص‌شده رو داشته باشن | نه |
+
+## جایگزینی بازخورد
+
+مسیر `PUT /api/observability/feedback/:feedbackId` یه جایگزینی کامل `{ feedback: { ... } }` قبول می‌کنه. `feedbackId`، `traceId` و `timestamp` اصلی رو نگه دار و هر فیلدی که می‌خوای نگه داری رو شامل کن. فیلد‌های اختیاری حذف‌شده پاک می‌شن. شناسه‌های URL و بدنه باید یکی باشن. [مثال کلاینت](/mastra/reference/client-js/observability#replacing-feedback) رو ببین.
+
+OSS قبل از برگردوندن موفقیت توی ذخیره‌سازی تنظیم‌شده‌ش می‌نویسه و exporterهای پشتیبانی‌کننده رو مستقل notify می‌کنه. `contextMode` همون معنای حالت ساخت داره. توی حالت `"resolve"`، تریس یا اسپن محلی باید وجود داشته باشه. رکورد بازخورد گمشده از جایگزینی کامل ساخته می‌شه. عوض‌کردن trace یا timestamp یه رکورد موجود `409` می‌ده.
+
+ذخیره‌سازی‌های in-memory، PostgreSQL vNext، DuckDB و ClickHouse vNext از جایگزینی پشتیبانی می‌کنن. روی سرور `capabilities.feedbackReplacement` رو چک کن. نسخه‌های پشتیبانی‌نشده `501` می‌دن. retryهای پشت‌سرهم ساخت HTTP اصلی جایگزینی رو خنثی نمی‌کنن. تماس‌های مستقیم `createFeedback()` روی ذخیره‌سازی رفتار upsert رو نگه می‌دارن. برای نگه‌داشتن رکورد موجود، `onConflict: 'ignore'` بده.
+
+پشتیبانی ClickHouse از اسکیمای موجود بدون مهاجرت استفاده می‌کنه. نوشتن‌های هم‌زمان از پروسه‌های جدا می‌تونن race کنن، پس ترتیب بین ساخت‌ها و جایگزینی‌های هم‌پوشان رو تضمین نمی‌کنه. وقتی از این آداپتر استفاده می‌کنی، ویرایش‌های یه رکورد بازخورد یکسان رو سریال کن.
+
+برای فرستادن یه جایگزینی به exporterهای تنظیم‌شده، بدون وابستگی به ذخیره‌سازی محلی، از ورودی observability استفاده کن:
+
+```typescript
+await mastra.observability.replaceFeedback?.({
+  traceId: 'trace-123',
+  feedback: {
+    feedbackId: 'feedback-1',
+    timestamp: new Date('2026-11-11T12:00:00.123Z'),
+    feedbackType: 'thumbs',
+    value: -1,
+  },
+})
+```
+
+هر exporter مقصدش رو مستقل هندل می‌کنه. `MastraStorageExporter` وقتی لازم باشه کانتکست اسپن محلی رو حل می‌کنه و `MastraPlatformExporter` یه PUT به پلتفرم می‌فرسته. exporterهایی بدون هندلر جایگزینی، ایونت رو رد می‌کنن. متد‌های `flush()` و `shutdown()` منتظر تحویل‌های pending می‌مونن.
+
+## آپدیت وضعیت بررسی
+
+برای عوض‌کردن وضعیت بررسی توی مقصد‌های exporter تنظیم‌شده، شناسهٔ بازخورد و یا `"reviewed"` یا `"needs-review"` رو بده:
+
+```typescript
+await mastra.observability.updateFeedbackReviewStatus?.({
+  feedbackId: 'feedback-123',
+  reviewStatus: 'reviewed',
+})
+await mastra.observability.flush()
+```
+
+آپدیت‌های بررسی به هر exporteri که پشتیبانی‌شون کنه می‌رن، حتی وقتی بازخورد محلی ذخیره نشده باشه. برای صبرکردن روی تحویل‌های pending، `flush()` یا `shutdown()` رو صدا بزن.
+
+## روت‌های HTTP
+
+این روت‌ها به یه ران‌تایم Mastra تعلق دارن و از ذخیره‌سازی observability تنظیم‌شده‌ش استفاده می‌کنن. جدا از [API بدون نسخهٔ بازخورد پلتفرم Mastra](/mastra/mastra-platform/api#feedback-api) هستن که روت ساخت بازخورد نداره.
+
+| متد | مسیر | کاربرد | دسترسی |
+| --- | --- | --- | --- |
+| `GET` | `/api/observability/feedback` | لیست رکورد‌های بازخورد | `observability:read` |
+| `GET` | `/api/observability/feedback/:feedbackId` | گرفتن یه رکورد بازخورد | `observability:read` |
+| `POST` | `/api/observability/feedback` | ساخت یه رکورد بازخورد | `observability:write` |
+| `PUT` | `/api/observability/feedback/:feedbackId` | جایگزینی کامل یه رکورد بازخورد | `observability:write` |
+| `DELETE` | `/api/observability/feedback` | حذف رکورد‌های بازخورد با شناسه | `observability:delete` |
+| `DELETE` | `/api/observability/scores` | حذف رکورد‌های اسکور با شناسه | `observability:delete` |
+| `PATCH` | `/api/observability/feedback/:feedbackId/review-status` | آپدیت وضعیت بررسی | `observability:write` |
+| `POST` | `/api/observability/feedback/aggregate` | برگردوندن یه مقدار تجمیعی | `observability:read` |
+| `POST` | `/api/observability/feedback/breakdown` | گروه‌بندی بازخورد بر اساس ابعاد | `observability:read` |
+| `POST` | `/api/observability/feedback/timeseries` | دسته‌بندی بازخورد بر اساس بازه | `observability:read` |
+| `POST` | `/api/observability/feedback/percentiles` | برگردوندن سری درصدی | `observability:read` |
+
+### پارامتر‌های کوئری لیست
+
+مسیر `GET /api/observability/feedback` آرگومان‌هاش رو به‌صورت پارامتر‌های کوئری URL می‌گیره. [API بازخورد پلتفرم Mastra](/mastra/mastra-platform/api#feedback-api) همون پارامتر‌ها رو روی endpoint مربوط به `GET /feedback` قبول می‌کنه.
+
+```bash
+curl -sS "http://localhost:4111/api/observability/feedback?traceId=trace-123&environment=production&feedbackType=rating&page=0&perPage=20"
+```
+
+هر فیلد [`FeedbackFilter`](#feedbackfilter) به‌عنوان پارامتر کوئری سطح بالا با همون نام قبول می‌شه، مثل `traceId`، `spanId`، `feedbackType`، `feedbackSource`، `feedbackUserId`، `reviewStatus`، `entityName`، `environment`، `experimentId` یا `tags`. یه پارامتر رو تکرار کن تا چند مقدار بدی جایی که فیلتر آرایه قبول می‌کنه، مثل `feedbackType=rating&feedbackType=thumbs`. فیلتر‌های با مقدار آبجکتی مثل `timestamp` رو به‌صورت JSON بده، مثلاً `timestamp={"start":"2026-01-01T00:00:00Z"}` به‌صورت URL-encoded.
+
+بقیهٔ پارامتر‌ها صفحه‌بندی و پولینگ دلتا رو کنترل می‌کنن:
+
+| نام | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `mode` | `'page' \| 'delta'` | حالت لیست. پیش‌فرض `'page'` | نه |
+| `page` | `number` | شمارهٔ صفحه از صفر. فقط حالت page. پیش‌فرض: `0` | نه |
+| `perPage` | `number` | رکورد در هر صفحه، از ۱ تا ۱۰۰. فقط حالت page. پیش‌فرض: `10` | نه |
+| `field` | `'timestamp'` | فیلد مرتب‌سازی. فقط حالت page. پیش‌فرض: `'timestamp'` | نه |
+| `direction` | `'ASC' \| 'DESC'` | جهت مرتب‌سازی. فقط حالت page. پیش‌فرض: `'DESC'` | نه |
+| `after` | `string` | کرسر دلتای مات برگشته از پاسخ دلتای قبلی. فقط حالت delta | نه |
+| `limit` | `number` | حداکثر تعداد آپدیت برگشتی، از ۱ تا ۱۰۰. فقط حالت delta | نه |
+
+ریکوئست‌هایی که حالت‌ها رو قاطی می‌کنن `400` می‌دن، مثلاً `page` یا `perPage` با `mode=delta`، یا `after` یا `limit` بدون اون. روت‌های تحلیل همون بدنه‌های JSON [`getFeedbackAggregate()`](#getfeedbackaggregateargs)، [`getFeedbackBreakdown()`](#getfeedbackbreakdownargs)، [`getFeedbackTimeSeries()`](#getfeedbacktimeseriesargs) و [`getFeedbackPercentiles()`](#getfeedbackpercentilesargs) رو می‌گیرن.
+
+## مرتبط
+
+- [راهنمای بازخورد](/mastra/observability/feedback)
+- [رفرنس observability در کلاینت SDK](/mastra/reference/client-js/observability)
+- [کانفیگ observability](/mastra/reference/observability/tracing/configuration)

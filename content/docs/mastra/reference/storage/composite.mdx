@@ -1,0 +1,375 @@
+---
+title: ذخیره‌سازی کامپوزیت — Composite storage
+description: با MastraCompositeStore دامنه‌های ذخیره‌سازی از providerهای متفاوت رو کنار هم می‌چینی، مثلاً برای هر کاری یه دیتابیس جدا.
+---
+
+`MastraCompositeStore` می‌تونه دامنه‌های ذخیره‌سازی از providerهای متفاوت رو کامپوز کنه. وقتی برای کار‌های متفاوت دیتابیس‌های متفاوت لازم داری ازش استفاده کن؛ مثلاً LibSQL برای حافظه و PostgreSQL برای ورک‌فلو‌ها.
+
+## نصب
+
+`MastraCompositeStore` توی `@mastra/core`ـه:
+
+```bash
+npm install @mastra/core@latest
+```
+
+باید providerهای ذخیره‌سازی‌ای رو هم نصب کنی که می‌خوای کامپوز کنی:
+
+```bash
+npm install @mastra/pg@latest @mastra/libsql@latest @mastra/mongodb@latest
+```
+
+## دامنه‌های ذخیره‌سازی
+
+Mastra ذخیره‌سازی رو به دامنه‌هایی تقسیم می‌کنه که هر کدوم یه تایپ دادهٔ مشخص رو هندل می‌کنن. هر دامنه می‌تونه با یه آداپتر متفاوت پشتیبانی بشه و کلاس‌های دامنه از هر پکیج ذخیره‌سازی export می‌شن.
+
+| دامنه | توضیح |
+| --- | --- |
+| `memory` | ماندگاری مکالمه برای ایجنت‌ها: ترد‌ها (نشست‌های مکالمه)، پیام‌ها، resource‌ها (هویت‌های کاربر) و working memory (context ماندگار بین مکالمه‌ها) |
+| `workflows` | وضعیت اجرای ورک‌فلو. وقتی ورک‌فلو برای ورودی انسانی، رویداد خارجی یا ازسرگیری زمان‌بندی‌شده suspend می‌شه، وضعیتش اینجا ذخیره می‌شه تا بعد از ری‌استارت سرور هم ازسرگیری ممکن باشه |
+| `scores` | نتایج ارزیابی از سیستم evalهای Mastra. اسکور‌ها و متریک‌ها اینجا برای تحلیل و مقایسه در طول زمان ذخیره می‌شن |
+| `observability` | دادهٔ تله‌متری شامل trace‌ها و span‌ها. تعامل‌های ایجنت، صدای toolها و درخواست‌های LLM اسپن تولید می‌کنن که توی trace‌ها جمع می‌شن برای دیباگ و تحلیل کارایی |
+| `agents` | پیکربندی ایجنت‌ها برای ایجنت‌های ذخیره‌شده؛ ایجنت‌ها رو می‌تونی سر ران‌تایم بدون دیپلو‌ی کد تعریف و آپدیت کنی |
+| `datasets` | دیتاست‌های ارزیابی برای اجرا‌های آزمایش: تعریف دیتاست، schema‌ها و آیتم‌های نسخه‌دار |
+| `experiments` | اجرا‌های آزمایش و نتایج per-item که به دیتاست‌ها و targetها لینک شدن |
+
+> **نکته:** `MastraCompositeStore` همهٔ کلید‌های دامنهٔ بالا رو قبول می‌کنه، ولی پشتیبانی آداپتر‌های ذخیره‌سازی بر حسب پکیج فرق می‌کنه. می‌تونی آداپتر‌ها رو بر حسب دامنه قاطی کنی، ولی فقط برای دامنه‌هایی که اون آداپتر‌ها پیاده کرده و export کرده باشن. مثلاً `memory: new MemoryLibSQL(...)` و `workflows: new WorkflowsPG(...)` درسته چون هر دو پکیج این کلاس‌های دامنه رو export می‌کنن.
+
+## استفاده
+
+### کامپوز پایه
+
+کلاس‌های دامنه رو مستقیم از هر پکیج استور ایمپورت کن و کامپوزشون کن:
+
+```typescript title="src/mastra/index.ts"
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { WorkflowsPG, ScoresPG } from '@mastra/pg'
+import { MemoryLibSQL } from '@mastra/libsql'
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite',
+    domains: {
+      memory: new MemoryLibSQL({ url: 'file:./local.db' }),
+      workflows: new WorkflowsPG({ connectionString: process.env.DATABASE_URL }),
+      scores: new ScoresPG({ connectionString: process.env.DATABASE_URL }),
+    },
+  }),
+})
+```
+
+### با یه ذخیره‌سازی پیش‌فرض
+
+با `default` یه فال‌بک مشخص کن، بعد دامنه‌های خاص رو override کن:
+
+```typescript title="src/mastra/index.ts"
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { PostgresStore } from '@mastra/pg'
+import { MemoryLibSQL } from '@mastra/libsql'
+import { Mastra } from '@mastra/core'
+
+const pgStore = new PostgresStore({
+  id: 'pg',
+  connectionString: process.env.DATABASE_URL,
+})
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite',
+    default: pgStore,
+    domains: {
+      memory: new MemoryLibSQL({ url: 'file:./local.db' }),
+    },
+  }),
+})
+```
+
+### بک‌اند‌های ترکیبی
+
+از کلاس‌های دامنهٔ هر پکیج ذخیره‌سازی استفاده کن تا دامنه‌های متفاوت رو به بک‌اند‌های متفاوت بفرستی. مثال زیر حافظه و وضعیت ورک‌فلو رو توی MongoDB نگه می‌داره، بعد observability رو به ClickHouse می‌فرسته:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { ObservabilityStorageClickhouse } from '@mastra/clickhouse'
+import { MemoryStorageMongoDB, WorkflowsStorageMongoDB } from '@mastra/mongodb'
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite',
+    domains: {
+      memory: new MemoryStorageMongoDB({
+        uri: process.env.MONGODB_URI,
+        dbName: 'mastra_memory',
+      }),
+      workflows: new WorkflowsStorageMongoDB({
+        uri: process.env.MONGODB_URI,
+        dbName: 'mastra_workflows',
+      }),
+      observability: new ObservabilityStorageClickhouse({
+        url: process.env.CLICKHOUSE_URL,
+        username: process.env.CLICKHOUSE_USERNAME,
+        password: process.env.CLICKHOUSE_PASSWORD,
+      }),
+    },
+  }),
+})
+```
+
+### سیگنال‌های در انتظار و دامنهٔ memory
+
+ایجنت‌های evented، [سیگنال‌های در انتظار](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent) یه اجرای فعال رو توی دامنهٔ `memory` نگه می‌دارن، پس توی هر استوری زندگی می‌کنن که اون دامنه رو فراهم می‌کنه. وقتی حافظهٔ یه ایجنت ذخیره‌سازی خودش رو داشته باشه، به‌جاش توی دامنهٔ `memory` اون ذخیره‌سازی زندگی می‌کنن. دامنه‌های `memory` در `@mastra/pg` (`MemoryPG`)، `@mastra/libsql` (`MemoryLibSQL`) و `InMemoryStore` سیگنال‌های در انتظار رو نگه می‌دارن. با یه memory store دیگه، مثل `MemoryStorageMongoDB` توی مثال قبل، ایجنت‌های evented این سیگنال‌ها رو توی حافظهٔ پروسه نگه می‌دارن، پس به گام‌هایی که توی پروسهٔ دیگه اجرا می‌شن نمی‌رسن. برای اجرای ایجنت‌های evented روی چند پروسه، `memory` رو به استوری بده که سیگنال‌های در انتظار رو بین پروسه‌ها شیر می‌کنه، مثل `MemoryPG`.
+
+### خاموش‌کردن یه دامنه
+
+یه دامنه رو `false` بذار تا خاموش بشه. دامنهٔ خاموش به `default` فال‌بک نمی‌کنه، پس دادهٔ اون دامنه ذخیره نمی‌شه:
+
+```typescript title="src/mastra/index.ts"
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { PostgresStore } from '@mastra/pg'
+import { Mastra } from '@mastra/core'
+
+const pgStore = new PostgresStore({
+  id: 'pg',
+  connectionString: process.env.DATABASE_URL,
+})
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite',
+    default: pgStore,
+    domains: {
+      // don't persist traces and spans
+      observability: false,
+    },
+  }),
+})
+```
+
+## آپشن‌ها
+
+| آپشن | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | بله | شناسهٔ یکتای این نمونهٔ ذخیره‌سازی |
+| `default` | `MastraCompositeStore` | نه | آداپتر ذخیره‌سازی پیش‌فرض؛ دامنه‌هایی که توی `domains` صریح مشخص نشدن، از دامنه‌های این storage به‌عنوان فال‌بک استفاده می‌کنن |
+| `editor` | `MastraCompositeStore` | نه | آداپتر ذخیره‌سازی برای دامنه‌های مالِ Editor، شامل agentها، prompt blockها، scorerها، کلاینت‌ها و سرور‌های MCP، workspaceها و skillها. از ذخیره‌سازی پیش‌فرض جلوتره، ولی نه از overrideهای صریح دامنه |
+| `disableInit` | `boolean` | نه | وقتی `true`ـه، مقداردهی خودکار خاموشه؛ باید `init()` رو صریح صدا بزنی |
+| `domains` | `object` | نه | overrideهای جداگانهٔ دامنه؛ هر دامنه می‌تونه از یه آداپتر متفاوت بیاد و از هر دو `editor` و `default` جلوتره. یه دامنه رو `false` بذار تا کامل خاموش بشه؛ دامنهٔ خاموش به `editor` یا `default` فال‌بک نمی‌کنه |
+
+دامنه‌های داخل `domains`:
+
+| کلید دامنه | تایپ | توضیح |
+| --- | --- | --- |
+| `memory` | `MemoryStorage` | ذخیره‌سازی ترد‌ها، پیام‌ها و resource‌ها |
+| `workflows` | `WorkflowsStorage` | ذخیره‌سازی اسنپ‌شات‌های ورک‌فلو |
+| `scores` | `ScoresStorage` | ذخیره‌سازی اسکور‌های ارزیابی |
+| `observability` | `ObservabilityStorage` | ذخیره‌سازی trace‌ها و span‌ها |
+| `agents` | `AgentsStorage` | ذخیره‌سازی پیکربندی ایجنت‌های ذخیره‌شده |
+| `datasets` | `DatasetsStorage` | metadata، آیتم‌ها و نسخه‌های دیتاست |
+| `experiments` | `ExperimentsStorage` | اجرا‌های آزمایش و نتایج per-item |
+| `workflowDefinitions` | `WorkflowDefinitionsStorage` | تعریف‌های ورک‌فلوی ذخیره‌شده |
+| `promptBlocks` | `PromptBlocksStorage` | prompt blockهای ذخیره‌شده و نسخه‌هاشون |
+| `scorerDefinitions` | `ScorerDefinitionsStorage` | تعریف‌های scorer ذخیره‌شده و نسخه‌هاشون |
+| `mcpClients` | `MCPClientsStorage` | پیکربندی کلاینت‌های MCP ذخیره‌شده و نسخه‌هاشون |
+| `mcpServers` | `MCPServersStorage` | پیکربندی سرور‌های MCP ذخیره‌شده و نسخه‌هاشون |
+| `workspaces` | `WorkspacesStorage` | پیکربندی workspaceهای ذخیره‌شده و نسخه‌هاشون |
+| `skills` | `SkillsStorage` | تعریف‌های skill ذخیره‌شده و نسخه‌هاشون |
+| `favorites` | `FavoritesStorage` | علاقه‌مندی‌های کاربر روی entityهای ذخیره‌شده |
+| `blobs` | `BlobStore` | ذخیره‌سازی content-addressable برای محتوای فایل‌هایی که versioning اسکیل‌ها استفاده می‌کنه (skillها) |
+| `backgroundTasks` | `BackgroundTasksStorage` | وضعیت تسک‌های پس‌زمینه |
+| `schedules` | `SchedulesStorage` | زمان‌بندی‌هایی که scheduler فایرشون می‌کنه |
+| `channels` | `ChannelsStorage` | نصب و پیکربندی کانال‌ها |
+| `harness` | `HarnessStorage` | نشست‌های harness |
+| `toolProviderConnections` | `ToolProviderConnectionsStorage` | اتصال‌های مجاز tool provider |
+| `notifications` | `NotificationsStorage` | نوتیفیکیشن‌ها و وضعیت تحویلشون |
+| `threadState` | `ThreadStateStorage` | وضعیت per-thread ایجنت، مثل فهرست تسک‌ها و هدف‌ها |
+| `knowledge` | `KnowledgeStorage` | نود‌ها و رکورد‌های knowledge. آزمایشی |
+
+## مقداردهی اولیه
+
+`MastraCompositeStore` هر دامنهٔ تنظیم‌شده رو مستقل راه‌اندازی می‌کنه. وقتی به کلاس Mastra بدی‌اش، `init()` خودکار صدا زده می‌شه:
+
+```typescript title="src/mastra/index.ts"
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { MemoryPG, WorkflowsPG, ScoresPG } from '@mastra/pg'
+import { Mastra } from '@mastra/core'
+
+const storage = new MastraCompositeStore({
+  id: 'composite',
+  domains: {
+    memory: new MemoryPG({ connectionString: process.env.DATABASE_URL }),
+    workflows: new WorkflowsPG({ connectionString: process.env.DATABASE_URL }),
+    scores: new ScoresPG({ connectionString: process.env.DATABASE_URL }),
+  },
+})
+
+export const mastra = new Mastra({
+  storage, // init() called automatically
+})
+```
+
+اگه داری مستقیم از storage استفاده می‌کنی، `init()` رو صریح صدا بزن:
+
+```typescript
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { MemoryPG } from '@mastra/pg'
+
+const storage = new MastraCompositeStore({
+  id: 'composite',
+  domains: {
+    memory: new MemoryPG({ connectionString: process.env.DATABASE_URL }),
+  },
+})
+
+await storage.init()
+
+// Access domain-specific stores via getStore()
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
+```
+
+## بستن اتصال‌ها
+
+`close()` اتصال‌های استورهایی رو آزاد می‌کنه که کامپوزیت استفاده می‌کنه، شامل استور‌های `default` و `editor` و هر دامنه‌ای با کلاینت خودش. هر استور فقط یه بار بسته می‌شه، حتی اگه چند دامنه رو پشتیبانی کنه. وقتی کامپوزیت رو به کلاس Mastra بدی، `shutdown()`، `close()` رو صدا می‌زنه:
+
+```typescript title="src/mastra/index.ts"
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { PostgresStore } from '@mastra/pg'
+import { Mastra } from '@mastra/core'
+
+const pgStore = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+})
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({ id: 'composite', default: pgStore }),
+})
+
+process.on('SIGTERM', async () => {
+  // Releases the Postgres pool, so the process can exit
+  await mastra.shutdown()
+})
+```
+
+یه استوری که فقط برای فراهم‌کردن یه دامنه ساخته باشی، از طریق کامپوزیت در دسترس نیست. یه رفرنس نگه دار و خودت ببندش:
+
+```typescript title="src/mastra/index.ts"
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { ClickhouseStore } from '@mastra/clickhouse'
+import { PostgresStore } from '@mastra/pg'
+import { Mastra } from '@mastra/core'
+
+const pgStore = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+})
+
+const clickhouseStore = new ClickhouseStore({
+  id: 'clickhouse-storage',
+  url: process.env.CLICKHOUSE_URL,
+  username: process.env.CLICKHOUSE_USERNAME,
+  password: process.env.CLICKHOUSE_PASSWORD,
+})
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite',
+    default: pgStore,
+    domains: { observability: clickhouseStore.stores?.observability },
+  }),
+})
+
+process.on('SIGTERM', async () => {
+  await mastra.shutdown()
+  await clickhouseStore.close()
+})
+```
+
+## کیس‌های استفاده
+
+### دیتابیس‌های جدا برای ورک‌لود‌های متفاوت
+
+برای توسعه از یه دیتابیس محلی استفاده کن و دادهٔ production رو توی یه سرویس managed نگه دار:
+
+```typescript
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { MemoryPG, WorkflowsPG, ScoresPG } from '@mastra/pg'
+import { MemoryLibSQL } from '@mastra/libsql'
+
+const storage = new MastraCompositeStore({
+  id: 'composite',
+  domains: {
+    // Use local SQLite for development, PostgreSQL for production
+    memory:
+      process.env.NODE_ENV === 'development'
+        ? new MemoryLibSQL({ url: 'file:./dev.db' })
+        : new MemoryPG({ connectionString: process.env.DATABASE_URL }),
+    workflows: new WorkflowsPG({ connectionString: process.env.DATABASE_URL }),
+    scores: new ScoresPG({ connectionString: process.env.DATABASE_URL }),
+  },
+})
+```
+
+### ذخیره‌سازی تخصصی برای observability
+
+دادهٔ observability توی production می‌تونه دیتابیس‌های عمومی رو غرق کنه. یه تعامل سادهٔ ایجنت می‌تونه صد‌ها اسپن تولید کنه و اپ‌های پرترافیک می‌تونن روزی هزاران trace تولید کنن.
+
+**[ClickHouse](/mastra/integrations/databases/clickhouse)** برای observability در production توصیه می‌شه چون برای ورک‌لود‌های آنالیتیک پُر حجم و write-heavy بهینه شده. با ذخیره‌سازی کامپوزیت observability رو به ClickHouse بفرست و بقیهٔ داده‌ها رو توی دیتابیس اصلی‌ات نگه دار:
+
+```typescript
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { MemoryPG, WorkflowsPG, ScoresPG } from '@mastra/pg'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+
+const storage = new MastraCompositeStore({
+  id: 'composite',
+  domains: {
+    memory: new MemoryPG({ connectionString: process.env.DATABASE_URL }),
+    workflows: new WorkflowsPG({ connectionString: process.env.DATABASE_URL }),
+    scores: new ScoresPG({ connectionString: process.env.DATABASE_URL }),
+    observability: new ObservabilityStorageClickhouseVNext({
+      url: process.env.CLICKHOUSE_URL,
+      username: process.env.CLICKHOUSE_USERNAME,
+      password: process.env.CLICKHOUSE_PASSWORD,
+    }),
+  },
+})
+```
+
+> **نکته:** `ObservabilityStorageClickhouseVNext` پیاده‌سازی فعلی دامنهٔ observabilityـه. کلاس legacy با نام `ObservabilityStorageClickhouse` هم export می‌شه و برای پروژه‌هایی که مهاجرت نکردن پشتیبانی می‌شه. جزئیات رو توی [مرجع ذخیره‌سازی ClickHouse](/mastra/integrations/databases/clickhouse) ببین.
+
+### ClickHouseِ رپلیکیت‌شده برای کلاستر‌های چندرپلیکایی
+
+برای کلاستر‌های ClickHouse خودمدیریت‌شده با چند رپلیکا، `replication` رو ست کن تا Mastra موتور‌های `ReplicatedMergeTree` منتشر کنه و `ON CLUSTER` رو روی DDL اعمال کنه:
+
+```typescript
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { MemoryPG, WorkflowsPG, ScoresPG } from '@mastra/pg'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+
+const storage = new MastraCompositeStore({
+  id: 'composite',
+  domains: {
+    memory: new MemoryPG({ connectionString: process.env.DATABASE_URL }),
+    workflows: new WorkflowsPG({ connectionString: process.env.DATABASE_URL }),
+    scores: new ScoresPG({ connectionString: process.env.DATABASE_URL }),
+    observability: new ObservabilityStorageClickhouseVNext({
+      url: process.env.CLICKHOUSE_URL,
+      username: process.env.CLICKHOUSE_USERNAME,
+      password: process.env.CLICKHOUSE_PASSWORD,
+      replication: {
+        cluster: 'production_cluster',
+        // Optional (defaults shown):
+        // zookeeperPath: '/clickhouse/tables/{shard}/{database}/{table}',
+        // replicaName: '{replica}',
+      },
+    }),
+  },
+})
+```
+
+روی ClickHouse Cloud، `replication` رو ست نکن. Cloud، `MergeTree` رو سرورساید به `SharedMergeTree` بازنویسی می‌کنه. شکل کامل کانفیگ و نکته‌های اپراتور رو توی [مرجع ذخیره‌سازی ClickHouse](/mastra/integrations/databases/clickhouse) ببین.
+
+> **نکته:** این روش وقتی هم لازم می‌شه که از providerهای ذخیره‌سازی‌ای استفاده کنی که observability رو پشتیبانی نمی‌کنن (مثل Convex، DynamoDB یا Cloudflare). فهرست کامل providerهای پشتیبانی‌شده رو توی [مستندات MastraStorageExporter](/mastra/observability/integrations/exporters/mastra-storage#storage-provider-support) ببین.

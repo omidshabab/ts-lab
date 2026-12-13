@@ -1,0 +1,334 @@
+---
+title: اتصال Mastra به Astro — Astro
+description: یه ایجنت Mastra ابزار‌صدا‌زن توی Astro بساز، روت‌های سرور و چت اضافه کن، AI SDK UI و AI Elements رو وصل کن و تجربهٔ چت تعاملی رو تست کن.
+---
+
+توی این راهنما یه ایجنت هوش مصنوعی ابزار‌صدا‌زن با Mastra می‌سازی، بعد با import و صدا‌زدن مستقیم ایجنت از روت‌هات وصلش می‌کنی به Astro.
+
+برای ساختن یه تجربهٔ چت زیبا و تعاملی از [AI SDK UI](https://ai-sdk.dev/docs/ai-sdk-ui/overview) و [AI Elements](https://ai-sdk.dev/elements) استفاده می‌کنی.
+
+> **نکته:** این راهنما نشونت می‌ده چطور با React و رندر کامل سمت سرور (SSR) از Astro استفاده کنی، ولی راه‌های زیادی برای استفاده از Astro با Mastra هست. می‌تونی [SSR رو به‌صورت per-file فعال کنی](https://docs.astro.build/en/guides/on-demand-rendering/#enabling-on-demand-rendering) و از فریم‌ورک‌های دیگه‌ای مثل Svelte، Vue، Solid یا Preact استفاده کنی. همچنین می‌تونی با Astro یه اینترفیس چت بسازی و endpoint‌ها رو [به‌صورت native توی Astro](https://docs.astro.build/en/recipes/call-endpoints/) صدا بزنی.
+
+## قبل از شروع
+
+- به یه کلید API از یه [پروایدر مدل](https://mastra.ai/models) پشتیبانی‌شده نیاز داری. برای دسترسی به جدیدترین مدل‌ها، [Mastra Gateway](/mastra/mastra-platform/gateway/quickstart) توصیه می‌شه. با یه کلید Mastra Gateway به OpenAI، Anthropic، Google و پروایدر‌های دیگه دسترسی داری.
+- Node.js نسخهٔ `v22.13.0` یا بالاتر رو نصب کن.
+
+## ساخت یه اپ جدید Astro (اختیاری)
+
+اگه از قبل یه اپ Astro داری، برو مرحلهٔ بعدی. اپ Astro‌ت باید این‌طوری ستاپ شده باشه:
+
+- از SSR استفاده کنه (`output: "server"` توی `astro.config.mjs`)
+- از [اینتیگریشن React](https://docs.astro.build/en/guides/integrations-guide/react/) استفاده کنه
+- Tailwind نصب باشه
+
+این راهنما برای پشتیبانی از [رندر on-demand](https://docs.astro.build/en/guides/on-demand-rendering/) از [اداپتور Node.js](https://docs.astro.build/en/guides/integrations-guide/node/) استفاده می‌کنه، ولی هر اداپتور سرور پشتیبانی‌شده‌ای کار می‌کنه.
+
+```bash npm2yarn
+npm create astro@latest mastra-astro -- --add node --add react --add tailwind --install --skip-houston --template minimal --git
+```
+
+این یه پروژه به نام `mastra-astro` می‌سازه، ولی می‌تونی با هر اسمی که خواستی جاش بذاری.
+
+`cd` کن به پروژه‌ات و فایل `astro.config.mjs` رو ویرایش کن تا [تنظیم `output`](https://docs.astro.build/en/reference/configuration-reference/#output) رو روی `"server"` بذاری:
+
+```js title="astro.config.mjs {10}
+// @ts-check
+import { defineConfig } from 'astro/config'
+
+import node from '@astrojs/node'
+import react from '@astrojs/react'
+import tailwindcss from '@tailwindcss/vite'
+
+// https://astro.build/config
+export default defineConfig({
+  output: 'server',
+  adapter: node({
+    mode: 'standalone',
+  }),
+
+  integrations: [react()],
+
+  vite: {
+    plugins: [tailwindcss()],
+  },
+})
+```
+
+فایل `tsconfig.json` رو ویرایش کن تا path‌ها resolve بشن:
+
+```jsonc title="tsconfig.json"
+{
+  "compilerOptions": {
+    // ...
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"],
+    },
+    // ...
+  },
+}
+```
+
+## مقداردهی اولیهٔ Mastra
+
+[`mastra init`](/mastra/reference/cli/mastra#mastra-init) رو اجرا کن. وقتی ازت خواست، یه پروایدر انتخاب کن (مثل OpenAI) و کلیدت رو وارد کن:
+
+```bash npm2yarn
+npx mastra@latest init
+```
+
+این دستور تعاملی همچنین می‌پرسه آیا Mastra Observability رو فعال کنی یا نه، که اگه آره بگی یه ورود به مرورگر باز می‌کنه. برای ردکردن پرامپت‌ها، مثلاً وقتی یه ایجنت کدنویسی ستاپ رو اجرا می‌کنه، آپشن‌ها رو به‌صورت فلگ بده که ورود رو هم رد می‌کنه. `<provider>` رو با پروایدر مدل‌ات جایگزین کن (مثل `openai`). این دستور یه کلید placeholder توی `.env.example` می‌نویسه. اون متغیر رو با کلید API خودت به `.env` اضافه کن:
+
+```bash npm2yarn
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
+```
+
+برای استفاده از Mastra Gateway، این دستور رو با `--llm openai` اجرا کن. بعد `MASTRA_GATEWAY_API_KEY` رو به `.env` اضافه کن و `model` رو توی `src/mastra/agents/weather-agent.ts` به `'mastra/__GATEWAY_OPENAI_MODEL__'` عوض کن.
+
+این یه پوشهٔ `src/mastra` می‌سازه با یه ایجنت نمونهٔ آب‌وهوا و فایل‌های زیر:
+
+- `index.ts`: پیکربندی Mastra، شامل ذخیره‌سازی و observability
+- `tools/weather-tool.ts`: ابزاری برای گرفتن آب‌وهوای یه موقعیت
+- `agents/weather-agent.ts`: یه ایجنت آب‌وهوا با مموری و یه پرامپت که از ابزار استفاده می‌کنه
+
+توی مرحله‌های بعدی `weather-agent.ts` رو از روت‌های Astro صدا می‌زنی.
+
+## نصب AI SDK UI و AI Elements
+
+AI SDK UI رو همراه با اداپتور Mastra نصب کن:
+
+```bash npm2yarn
+npm install @mastra/ai-sdk@latest @ai-sdk/react ai
+```
+
+بعد AI Elements رو مقداردهی اولیه کن. وقتی ازت خواست یه کتابخانهٔ کامپوننت انتخاب کنی، **Radix UI** رو انتخاب کن، بعد برای بقیهٔ پرامپت‌ها پیش‌فرض‌ها رو قبول کن:
+
+```bash npm2yarn
+npx ai-elements@latest
+```
+
+> **نکته:** دستور `ai-elements`، `shadcn add` رو علیه رجیستری AI Elements اجرا می‌کنه که در حال حاضر فقط کامپوننت‌های Radix UI منتشر می‌کنه. نصب اون‌ها توی یه پروژهٔ Base UI خطای TypeScript تولید می‌کنه که توی [ai-elements#383](https://github.com/vercel/ai-elements/issues/383) پیگیری می‌شه.
+>
+> پرامپت کتابخانهٔ کامپوننت فقط وقتی نشون داده می‌شه که پروژه‌ات `components.json` نداشته باشه. اگه از قبل یکی داری، قبل از اجرای دستور چک کن که `style`ـش یه آپشن Radix باشه، مثل `new-york` یا یه استایل `radix-*`، و نه یه استایل `base-*`.
+
+این کار کل کتابخانهٔ کامپوننت AI Elements رو توی پوشهٔ `@/components/ai-elements` دانلود می‌کنه.
+
+## ساخت روت چت
+
+فایل `src/pages/api/chat.ts` رو بساز:
+
+```ts title="src/pages/api/chat.ts"
+import type { APIRoute } from 'astro'
+import { handleChatStream } from '@mastra/ai-sdk'
+import { toAISdkV5Messages } from '@mastra/ai-sdk/ui'
+import { createUIMessageStreamResponse } from 'ai'
+import { mastra } from '@/mastra'
+
+const THREAD_ID = 'weather-chat'
+// Replace with the signed-in user's ID from your auth provider
+const RESOURCE_ID = 'example-user-id'
+
+export const POST: APIRoute = async ({ request }) => {
+  const params = await request.json()
+  const stream = await handleChatStream({
+    mastra,
+    agentId: 'weather-agent',
+    params: {
+      ...params,
+      memory: {
+        ...params.memory,
+        thread: THREAD_ID,
+        resource: RESOURCE_ID,
+      },
+    },
+  })
+
+  return createUIMessageStreamResponse({ stream })
+}
+
+export const GET: APIRoute = async () => {
+  const memory = await mastra.getAgentById('weather-agent').getMemory()
+  let response = null
+
+  try {
+    response = await memory?.recall({
+      threadId: THREAD_ID,
+      resourceId: RESOURCE_ID,
+    })
+  } catch {
+    console.log('No previous messages found.')
+  }
+
+  const uiMessages = toAISdkV5Messages(response?.messages || [])
+
+  return Response.json(uiMessages)
+}
+```
+
+روت `POST` یه پرامپت رو قبول می‌کنه و پاسخ ایجنت رو به‌صورت استریم در قالب AI SDK برمی‌گردونه. روت `GET` هم تاریخچهٔ پیام‌ها رو از مموری می‌گیره تا وقتی کلاینت reload می‌کنه، UI بتونه hydrate بشه.
+
+`THREAD_ID` مکالمه رو مشخص می‌کنه و `RESOURCE_ID` کاربری رو که صاحب اون مکالمه‌ست. هر دو اینجا ثابت‌ان، پس اپ یه مکالمهٔ مشترک واحد داره. توی یه اپ واقعی، resource ID رو از احراز هویت‌ت بگیر (مثلاً آیدی کاربر لاگین‌شده) و برای هر مکالمه یه thread ID جدا بساز. توی پروداکشن برای همهٔ کاربر‌ها از یه resource ID استفاده نکن، وگرنه همهٔ کاربر‌ها یه مموری مشترک دارن. روت `GET` باید از همون آیدی‌های روت `POST` استفاده کنه تا تاریخچهٔ درست رو لود کنه.
+
+## ساخت کامپوننت چت
+
+فایل `src/components/chat.tsx` رو بساز:
+
+```tsx title="src/components/chat.tsx"
+import '@/styles/global.css'
+import { useEffect, useState } from 'react'
+import { DefaultChatTransport, type ToolUIPart } from 'ai'
+import { useChat } from '@ai-sdk/react'
+
+import {
+  PromptInput,
+  PromptInputBody,
+  PromptInputTextarea,
+} from '@/components/ai-elements/prompt-input'
+
+import {
+  Conversation,
+  ConversationContent,
+  ConversationScrollButton,
+} from '@/components/ai-elements/conversation'
+
+import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message'
+
+import { Tool, ToolHeader, ToolContent, ToolInput, ToolOutput } from '@/components/ai-elements/tool'
+
+function Chat() {
+  const [input, setInput] = useState<string>('')
+
+  const { messages, setMessages, sendMessage, status } = useChat({
+    transport: new DefaultChatTransport({
+      api: '/api/chat',
+    }),
+  })
+
+  useEffect(() => {
+    const fetchMessages = async () => {
+      const res = await fetch('/api/chat')
+      const data = await res.json()
+      setMessages([...data])
+    }
+    fetchMessages()
+  }, [setMessages])
+
+  const handleSubmit = async () => {
+    if (!input.trim()) return
+
+    sendMessage({ text: input })
+    setInput('')
+  }
+
+  return (
+    <div className="relative size-full h-screen w-full p-6">
+      <div className="flex h-full flex-col">
+        <Conversation className="h-full">
+          <ConversationContent>
+            {messages.map(message => (
+              <div key={message.id}>
+                {message.parts?.map((part, i) => {
+                  if (part.type === 'text') {
+                    return (
+                      <Message key={`${message.id}-${i}`} from={message.role}>
+                        <MessageContent>
+                          <MessageResponse>{part.text}</MessageResponse>
+                        </MessageContent>
+                      </Message>
+                    )
+                  }
+
+                  if (part.type?.startsWith('tool-')) {
+                    return (
+                      <Tool key={`${message.id}-${i}`}>
+                        <ToolHeader
+                          type={(part as ToolUIPart).type}
+                          state={(part as ToolUIPart).state || 'output-available'}
+                          className="cursor-pointer"
+                        />
+                        <ToolContent>
+                          <ToolInput input={(part as ToolUIPart).input || {}} />
+                          <ToolOutput
+                            output={(part as ToolUIPart).output}
+                            errorText={(part as ToolUIPart).errorText}
+                          />
+                        </ToolContent>
+                      </Tool>
+                    )
+                  }
+
+                  return null
+                })}
+              </div>
+            ))}
+            <ConversationScrollButton />
+          </ConversationContent>
+        </Conversation>
+
+        <PromptInput onSubmit={handleSubmit} className="mt-20">
+          <PromptInputBody>
+            <PromptInputTextarea
+              onChange={e => setInput(e.target.value)}
+              className="md:leading-10"
+              value={input}
+              placeholder="Type your message..."
+              disabled={status !== 'ready'}
+            />
+          </PromptInputBody>
+        </PromptInput>
+      </div>
+    </div>
+  )
+}
+
+export default Chat
+```
+
+این کامپوننت [`useChat()`](https://ai-sdk.dev/docs/reference/ai-sdk-ui/use-chat) رو به endpoint `api/chat` وصل می‌کنه؛ پرامپت‌ها رو اونجا می‌فرسته و پاسخ رو به‌صورت تکه‌تکه استریم می‌کنه.
+
+متن پاسخ رو با کامپوننت [`<MessageResponse>`](https://ai-sdk.dev/elements/components/message#messageresponse-) رندر می‌کنه و هر فراخوانی ابزار رو با کامپوننت [`<Tool>`](https://ai-sdk.dev/elements/components/tool) نشون می‌ده.
+
+## رندر کامپوننت چت
+
+قدم آخر اینه که کامپوننت چت رو روی صفحهٔ ایندکس‌ت رندر کنی. فایل `src/pages/index.astro` رو ویرایش کن:
+
+```html title="src/pages/index.astro" {2,14}
+---
+import Chat from '@/components/chat';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="generator" content="{Astro.generator}" />
+    <title>Astro</title>
+  </head>
+  <body>
+    <Chat client:load />
+  </body>
+</html>
+```
+
+کامپوننت `Chat` رو import کن و با [دایرکتیو](https://docs.astro.build/en/reference/directives-reference/#client-directives) `client:load` به بدنه اضافه‌ش کن تا سمت کلاینت اجرا بشه.
+
+## تست ایجنت
+
+1. اپ Astro‌ت رو با `npm run dev` اجرا کن
+2. چت رو توی [http://localhost:4321](http://localhost:4321) باز کن
+3. امتحان کن و دربارهٔ آب‌وهوا بپرس. اگه کلید API‌ت درست ستاپ شده باشه، پاسخ می‌گیری
+
+## قدم‌های بعدی
+
+از اینجا می‌تونی پروژه رو با ابزار‌ها و منطق خودت گسترش بدی:
+
+- بیشتر دربارهٔ [ایجنت‌ها](/mastra/agents) یاد بگیر
+- به ایجنت‌ت [ابزار‌های](/mastra/agents/tools) خودش رو بده
+- [مموری](/mastra/memory) شبیه انسان به ایجنت‌ت اضافه کن
+
+وقتی آماده بودی، بیشتر بخون که چطور Mastra با AI SDK UI یکپارچه می‌شه و چطور ایجنت‌ت رو هرجایی deploy کنی:
+
+- Mastra رو با [AI SDK UI](/mastra/integrations/agentic-ui/ai-sdk-ui) یکپارچه کن
+- ایجنت‌ت رو [هرجایی](/mastra/deployment) deploy کن

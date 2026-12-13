@@ -1,0 +1,652 @@
+---
+title: سشن — Session
+
+description: با Session توی AgentController می‌تونی هویت هر مکالمه، ترد، حالت، مدل، اجرای جاری، grant‌ها و snapshot نمایشی رو جدا و ایزوله مدیریت کنی.
+---
+
+`Session` runtime ایزوله‌ایه که زیر یه `session id` ثبت می‌شه. چند سشن می‌تونن یه `resource` رو شریک بشن؛ `resource` ترد‌های ذخیره‌شده و حافظه‌ی محدود به resource رو نگه می‌داره. خود سشن مالک `event bus`، اتصال ترد، state، انتخاب mode و model، کنترل اجرا، approval‌ها، suspension‌ها، follow-up‌ها و state نمایشی خودشه. [`AgentController`](/mastra/reference/agent-controller/agent-controller-class) ایجنت‌های مشترک، کانفیگ، storage، workspace‌ها و سرویس‌ها رو می‌ده.
+
+سشن‌ها رو با `controller.createSession()` بساز. ساختن مستقیم و متد‌های وایرینگ کنترلر API اپلیکیشن نیستن. برای شروع مفهومی [نمای کلی AgentController](/mastra/harness/agent-controller) رو ببین.
+
+## مثال استفاده
+
+```typescript
+await controller.init()
+
+const session = await controller.createSession({ resourceId: 'project-42' })
+const unsubscribe = session.subscribe(event => {
+  if (event.type === 'display_state_changed') {
+    render(event.displayState)
+  }
+})
+
+await session.sendMessage({ content: 'Review the current project.' })
+unsubscribe()
+
+```
+
+## پراپرتی‌ها
+
+هر زیرابجکت یه دامنه از state هر مکالمه رو داره.
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `identity` | `SessionIdentity` | هویت پایدار سشن، مالک و resource. متد‌های identity پایین. |
+| `thread` | `SessionThread` | اتصال ترد فعال و خوندن ترد/پیام‌ها. متد‌های thread پایین. |
+| `mode` | `SessionMode` | انتخاب mode فعال. متد‌های mode پایین. |
+| `model` | `SessionModel` | انتخاب مدل فعال؛ برای هر ترد persist می‌شه و با عوض‌شدن mode هم می‌مونه. متد‌های model پایین. |
+| `om` | `SessionOM` | تنظیمات مدل observer و reflector برای حافظه‌ی مشاهده‌ای. |
+| `permissions` | `SessionPermissions` | پالیسی‌های permission برای tool‌ها و دسته‌ها توی state سشن. |
+| `subagents` | `SessionSubagents` | انتخاب مدل subagent سراسری و per-`agentType`. |
+| `run` | `SessionRun` | هویت run و trace و state قطع برای اجرای در حال انجام. متد‌های run پایین. |
+| `stream` | `SessionStream` | اشتراک زنده به استریم ترد ایجنت. متد‌های stream پایین. |
+| `suspensions` | `SessionSuspensions` | فراخوانی‌های tool تعاملی پارک‌شده منتظر resume. متد‌های suspensions پایین. |
+| `followUps` | `SessionFollowUps` | صف پیام‌های فرستاده‌شده موقع اجرای run. متد‌های follow-up پایین. |
+| `approval` | `SessionApproval` | گیت در انتظار تأیید tool. متد‌های approval پایین. |
+| `displayState` | `SessionDisplayState` | snapshot کانونی `AgentControllerDisplayState` که UI از روش رندر می‌گیره. متد‌هایش پایین. |
+| `state` | `AgentControllerRequestState<TState>` | state مالکیت سشن، اعتبارسنجی‌شده با schema. متد‌های state پایین. |
+| `browser` | `MastraBrowser \| undefined` | نمونه‌ی اتوماسیون مرورگر این سشن؛ موقع ساخت با `createSession` یا از پیش‌فرض کانفیگ `AgentController`. بدون کانفیگ مرورگر `undefined`. |
+
+## متد‌ها
+
+### هویت و رویداد‌ها
+
+#### `getTags()`
+
+یه کپی از tag‌های موقع ساخت سشن برمی‌گردونه: `session.getTags()` ← `Record<string, string>`.
+
+#### `subscribe(listener)`
+
+به `event bus` ایزوله‌ی سشن مشترک می‌شی و یه تابع unsubscribe می‌گیری.
+
+```typescript
+const unsubscribe = session.subscribe(event => {
+  console.log(event.type)
+})
+
+unsubscribe()
+
+```
+
+برمی‌گردونه: `() => void`
+
+وقتی processorی مثل چرخش مدل Mastra Code بعد از انتقال درخواست به مدل fallback بخش `data-mastracode-model-fallback` منتشر می‌کنه، پاسخ اون بخش رو زیر همون `message ID` می‌گیره که باهاش ذخیره می‌شه. بخش تا رسیدن `step-start` پاسخ نگه داشته می‌شه؛ پس اگه استریم قبلش تموم بشه فرستاده نمی‌شه. اگه پاسخ هنوز شروع نشده، بخش توی `message_start` می‌رسه؛ وگرنه توی `message_update` از نوع `part` با ایندکسش. داده‌اش `from` و `to` (هرکدوم با `entryId` و `label`)، `reason` (`'pool-exhausted'` یا `'persistent-outage'`)، `at` و `failure.kind` اختیاری داره. kind ذخیره‌شده رو توی runtime با `PROVIDER_FAILURE_KINDS` از `@mastra/core/error` چک کن:
+
+```typescript
+import { PROVIDER_FAILURE_KINDS, type ProviderFailureKind } from '@mastra/core/error'
+
+const isFailureKind = (value: string): value is ProviderFailureKind =>
+  (PROVIDER_FAILURE_KINDS as readonly string[]).includes(value)
+
+```
+
+#### `initialStateEvents()`
+
+چیزی رو برمی‌گردونه که مشترکِ وسط اجرا جا افتاده، به شکل رویداد‌های عادی که خود سشن هرگز منتشر نمی‌کنه: یه `message_start` برای پاسخ در حال انجام، آخرین `om_status` ترد فعال و یه `usage_update` با `total` برابر جمع توکن ترد. درست قبل از `subscribe()` و توی همون بلوک هم‌زمان تحویلشون بده تا رویداد زنده‌ای بین‌شون نیفته. برمی‌گردونه: `AgentControllerEvent[]`
+
+```typescript
+for (const event of session.initialStateEvents()) send(event)
+const unsubscribe = session.subscribe(send)
+
+```
+
+### حافظه
+
+#### `getMemory({ requestContext? }?)`
+
+حافظه‌ی مؤثر ایجنت mode جاری رو بدون شروع اجرا resolve می‌کنه. فکتوری‌های داینامیک حافظه ترد انتخاب‌شده، resource و تنظیمات جاری سشن رو از همون request context یه turn می‌گیرن. برای آماده‌سازی قبل از اولین پیام استفاده‌اش کن و بعد از عوض‌کردن ترد، mode یا تنظیمات حافظه دوباره resolveش کن. یه پیاده‌سازی حافظه می‌تونه موقع آماده‌سازی خودش فراخوانی مدل بزنه؛ `getMemory()` فقط نمونه رو resolve می‌کنه. `requestContext` کانتکست اضافه‌ای‌ه که با کانتکست متصل به سشن merge می‌شه، مثل `sendMessage()`. برمی‌گردونه: `Promise<MastraMemory | undefined>`؛ بدون حافظه `undefined`.
+
+```typescript
+const memory = await session.getMemory()
+if (memory) {
+  console.log(memory.getMergedThreadConfig())
+}
+
+```
+
+### پیام‌ها و کنترل اجرا
+
+#### `sendMessage({ content, files?, requestContext?, author? })`
+
+یه پیام کاربر می‌فرسته و اگه ترد فعالی نباشه اول یه ترد می‌سازه. وقتی هاست فرستنده رو احراز کرده `author` رو پاس بده.
+
+```typescript
+await session.sendMessage({
+  content: 'Summarize this file.',
+  files: [{ data: fileContents, mediaType: 'text/plain', filename: 'notes.txt' }],
+  author: { id: 'user-123' },
+})
+
+```
+
+نویسنده زیر `content.metadata.signal.author` persist می‌شه؛ با `getMessageAuthor(message)` از `@mastra/core/agent` بخونش. اگه `author` رو ندی و `requestContext` کلید `MASTRA_MESSAGE_AUTHOR_KEY` رو داشته باشه، سشن از اون مقدار استفاده می‌کنه. [کلید‌های رزرو‌شده](/mastra/server/request-context#reserved-keys) رو ببین.
+
+#### `queueMessage({ content, files?, requestContext?, author? })`
+
+پیام رو برای اجرای بعدی صف می‌کنه، یا وقتی سشن منتظره همون لحظه می‌فرسته. فراداده‌ی نویسنده با پیام صف‌شده می‌مونه.
+
+#### `queueSignal(signal, { requestContext?, tracingContext?, tracingOptions? }?)`
+
+یه سیگنال تایپ‌دار رو برای اجرای بعدی صف می‌کنه، یا موقع انتظار همون لحظه می‌فرسته. سیگنال `type`، `tagName` و `attributes` خودش رو نگه می‌داره. برای ثبت نویسنده `signal.author` رو ست کن؛ چون سشن برخلاف `queueMessage()` از `requestContext` روش نمی‌زنه.
+
+```typescript
+await session.queueSignal({
+  type: 'reactive',
+  tagName: 'skill',
+  attributes: { name: 'triage' },
+  contents: 'Triage the new issue.',
+})
+
+```
+
+#### `steer({ content, files?, requestContext?, author? })`
+
+اجرای فعال رو abort می‌کنه، بعد `content` رو پیام جدید می‌فرسته: `await session.steer({ content: 'Focus on the failing tests.' })`. `files` همون شکل `sendMessage()` رو داره: `{ data, mediaType, filename? }`؛ `data` برای متن خام یا data URL به‌صورت base64 و برای باینری base64.
+
+#### `followUp({ content, files?, requestContext? })`
+
+موقع اجرای فعال follow-up صف می‌کنه، یا موقع انتظار همون لحظه می‌فرسته. `files` رو مثل `steer()` پاس بده:
+
+```typescript
+await session.followUp({
+  content: 'Then compare against this screenshot.',
+  files: [{ data: screenshotBase64, mediaType: 'image/png', filename: 'expected.png' }],
+})
+
+```
+
+#### `getCurrentRunId()`
+
+شناسه‌ی اجرای فعال استریم یا اجرای tracking‌شده رو برمی‌گردونه؛ موقع انتظار `null`: `string | null`.
+
+#### `abort()`
+
+اجرای فعال رو abort می‌کنه و state نمایشی suspension در انتظار رو پاک می‌کنه. پرامیس وقتی resolve می‌شه که فراخوانی‌های منتظر approval یا پارک‌شده توی `suspend()` به‌عنوان denied ذخیره بشن، پس درست بعد از `await session.abort()` می‌تونی ترد رو بخونی. هیچ‌وقت reject نمی‌کنه: `Promise<void>`.
+
+### ورک‌اسپیس
+
+#### `getWorkspace()`
+
+ورک‌اسپیس resolve‌شده‌ی سشن رو با حفظ override‌های سطح سشن برمی‌گردونه: `Workspace | undefined`. ورک‌اسپیس اختیاریه؛ اگه نه سشن و نه `AgentController` یکی کانفیگ کرده باشن، سشن بدون فایل‌سیستم یا sandbox هم اجرا می‌شه. قبل از استفاده نتیجه رو چک کن:
+
+```typescript
+const workspace = session.getWorkspace()
+const skill = await workspace?.skills?.get('code-review')
+
+```
+
+### grant‌های سشن
+
+grant‌ها tool‌ها رو بدون پرامپت خودکار تأیید می‌کنن؛ برای یه ترد یا کل سشن.
+
+وقتی کاربر به پرامپت تأیید «Always allow» می‌ده، سشن دسته‌ی tool رو روی همون ترد grant می‌کنه. اون grant توی فراداده‌ی ترد ذخیره می‌شه و هر وقت سشنی اون ترد رو load کنه، روی هر هاستی، restore می‌شه. تا لغوش کنی یا Auto-approve رو وقتی اون ترد بازه خاموش کنی سر جاش می‌مونه؛ و چون [قانون‌های permission](#permissions) ترد رو عوض نمی‌کنه، لغوش پالیسی قبلی دسته رو برمی‌گردونه.
+
+grant‌هایی که کدت با `grantCategory()` یا `grantTool()` اضافه می‌کنه توی حافظه‌ان و با rebuild سشن ریست می‌شن؛ برای کانفیگ هاستن و هر بار ساخت سشن باید دوباره اعمالشون کنی.
+
+#### `grantCategory(category, threadId?)`
+
+یه دسته‌ی tool رو grant می‌کنه و tool‌های اون دسته خودکار تأیید می‌شن. با `threadId` به اون ترد محدودش کن، بدونش برای همه‌ی ترد‌های سشنه.
+
+#### `grantTool(toolName, threadId?)`
+
+یه tool مشخص رو برای یه ترد یا کل سشن grant می‌کنه.
+
+#### `getGrants(threadId?)`
+
+دسته‌ها و tool‌های grant‌شده‌ی قابل‌اعمال برای یه ترد رو برمی‌گردونه (پیش‌فرض ترد جاری)؛ هم grant‌های اون ترد، هم سراسری سشن.
+
+#### `hasCategoryGrant(category, threadId?)`
+
+برمی‌گردونه دسته‌ای برای یه ترد grant شده یا نه (پیش‌فرض ترد جاری): `boolean`.
+
+#### `revokeCategoryGrant(category, threadId?)`
+
+grant دسته رو از یه ترد لغو می‌کنه، شامل grant ذخیره‌شده‌ی «Always allow»؛ grant سراسری سشن دست‌نخورده می‌مونه. وقتی ترد grant رو داشته `true` و وقتی نداشته `false` resolve می‌کنه: `Promise<boolean>`.
+
+#### `hasToolGrant(toolName)`
+
+برمی‌گردونه toolی grant درون‌حافظه‌ای سشن داره یا نه: `boolean`.
+
+```typescript
+session.grantCategory('edit')
+session.grantTool('mastra_workspace_execute_command')
+const grants = session.getGrants()
+// { categories: string[], tools: string[] }
+const allowed = session.hasCategoryGrant('edit')
+const revoked = await session.revokeCategoryGrant('edit')
+const allowedTool = session.hasToolGrant('write_file')
+
+```
+
+### تأیید tool‌ها
+
+#### `resolveToolApproval(toolName, scope?)`
+
+پالیسی مؤثر رو بعد از قانون‌های صریح tool، grant‌های سشن و قانون‌های دسته برمی‌گردونه: `PermissionPolicy`. قانون‌ها مال هر تردن. `RequestContext` یه اجرا رو به‌عنوان `scope` پاس بده تا قانون و grant ترد اون اجرا استفاده بشه. thread ID به‌عنوان `scope` grant‌های اون ترد رو در برابر قانون‌های ترد جاری چک می‌کنه. بدون `scope` ترد جاریه:
+
+```typescript
+const policy = session.resolveToolApproval('execute_command')
+const policyForRun = session.resolveToolApproval('write_file', requestContext)
+
+```
+
+#### `respondToToolApproval({ decision, toolCallId, requestContext?, declineContext? })`
+
+به تأیید tool در انتظار جواب می‌ده؛ اونی که رویداد `tool_approval_required` بلندش کرده. `toolCallId` اجباریه و فراخوانی پارک‌شده رو مشخص می‌کنه، پس از رویداد پاسش بده. با `always_allow_category` کل دسته‌ی tool هم برای ترد گیت grant می‌شه.
+
+```typescript
+session.respondToToolApproval({ decision: 'approve', toolCallId: event.toolCallId })
+session.respondToToolApproval({ decision: 'decline', toolCallId: event.toolCallId })
+session.respondToToolApproval({ decision: 'always_allow_category', toolCallId: event.toolCallId })
+
+```
+
+گیت تأیید توی حافظه‌ست. برای تأییدی که توی این پروسس گیت نداره، مثلاً قبل از ری‌استارت یا روی نمونه‌ی سرور دیگه بلند شده، از [`respondToPersistedToolApproval()`](#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-) استفاده کن.
+
+#### `hasPersistedToolApproval(toolCallId)`
+
+برمی‌گردونه اجرای معلق روی ترد جاری منتظر تأیید برای `toolCallId` هست یا نه: `Promise<boolean>`. قبل از resume اجرا برای ردکردن تصمیم قدیمی استفاده‌اش کن: `const pending = await session.hasPersistedToolApproval(toolCallId)`.
+
+#### `respondToPersistedToolApproval({ toolCallId, approved, alwaysAllowCategory?, requestContext? })`
+
+درباره‌ی تأیید ذخیره‌شده با یه اجرای معلق که روی این سشن گیت نداره تصمیم می‌گیره؛ بعد از ری‌استارت پروسس یا وقتی نمونه‌ی دیگه‌ای بلندش کرده. اجرای معلق منتظر روی ترد جاری رو پیدا و با mode، مدل، tool‌ها و بودجه‌ی step همون اجرا resume می‌کنه. اگه هیچ اجرای معلقی منتظر اون فراخوانی نباشه خطا می‌ده.
+
+سشن رو روی ترد بلندکننده‌ی تأیید باز کن. lookup از ترد جاری و resource سشن استفاده می‌کنه و فقط اجرای‌های ایجنت mode جاری رو می‌بینه. اگه mode‌هات ایجنت‌های متفاوت دارن، اول با [`session.mode.switch()`](#sessionmodeswitch-modeid-) به mode بلندکننده سوییچ کن؛ mode‌های با ایجنت مشترک نیازی ندارن:
+
+```typescript
+const session = await controller.createSession({ id: sessionId, resourceId, threadId })
+
+if (session.approval.isArmed({ toolCallId })) {
+  session.respondToToolApproval({ toolCallId, decision: 'approve' })
+} else if (await session.hasPersistedToolApproval(toolCallId)) {
+  await session.respondToPersistedToolApproval({ toolCallId, approved: true })
+}
+
+```
+
+با `approved: false` رد کن. با تأیید و `alwaysAllowCategory: true` دسته‌ی tool به ترد grant می‌شه، مثل `always_allow_category`.
+
+وقتی چند caller هم‌زمان تصمیم می‌گیرن، ایجنت قبل از resume اجرا رو توی storage claim می‌کنه؛ tool یه بار اجرا می‌شه و بقیه reject می‌شن. caller بازنده بسته به زمان‌بندی `AGENT_RESUME_ALREADY_CLAIMED` یا `No suspended run is waiting on tool call` می‌گیره؛ تصمیم دیررسیده بعد از resume هم دومی رو می‌گیره. `hasPersistedToolApproval()` فقط وجود رو چک می‌کنه و رزرو نمی‌کنه، پس هر دو خطا رو هندل کن. claim بین پروسس‌ها فقط وقتی کار می‌کنه که workflow store آپدیت هم‌زمان پشتیبانی کنه (in-memory و PostgreSQL)؛ بقیه فقط duplicate داخل یه پروسس رو reject می‌کنن.
+
+از طریق سشن تصمیم بگیر، نه `approveToolCall()` مستقیم ایجنت؛ چون سشن request context کنترلر اجرا، ست tool mode و آپشن‌های مشترک اجرا رو restore می‌کنه که فراخوانی مستقیم ردشون می‌کنه.
+
+#### `respondToToolSuspension({ resumeData, address?, toolCallId?, requestContext? })`
+
+یه tool معلق رو با داده‌ی اپلیکیشن resume می‌کنه. برای پرامپت ترد فعال `toolCallId` بده. بعد از سوییچ ترد، آدرس کامل برگشتی از `session.claimToolSuspension(toolCallId, runId)` رو نگه دار و به جاش پاس بده.
+
+resume با آدرس از mode، مدل و ترجیحات ترد مبدأ استفاده می‌کنه، بدون انتخاب اون ترد یا عوض‌کردن subscription ترد فعال. callback‌های state tool حتی با سوییچ موقع اجرا به مبدأ وصل می‌مونن. state سفارشی هاست و قانون‌های permission مشترک می‌مونن.
+
+بعد از ری‌استارت، آدرس کامل suspension persist‌شده رو از ایجنت‌های کانفیگ‌شده‌ی کنترلر برمی‌گردونه؛ بازیابی به ایجنت مبدأ با شناسه‌ی یکتا و چک‌های مجوز resume موجود نیاز داره. خطای setup پرامپت رو قابل retry می‌ذاره بدون تموم‌کردن اجرای فعال ترد دیگه.
+
+اگه ایجنت دیگه فراخوانی رو نگه نداشته باشه، مثلاً runtime دیگه‌ای resumeش کرده، پرامپت با رویداد `tool_suspension_cancelled` که `reason`ش خطای resume‌ه پس گرفته می‌شه. پرامپت‌های دیگه روی اون اجرا هم وقتی اجرای‌های ذخیره‌شده نشون بدن ایجنت نگهشون نداشته پس گرفته می‌شن؛ اگه lookup خطا بده باز می‌مونن. وقتی هیچ پرامپتی باز نمونه و جواب دیگه‌ای resume نکرده باشه، اجرا با `error` تموم می‌شه و پیام بعدی اجرای تازه‌ای شروع می‌کنه. پرامپت‌های اجرا‌های دیگه باز می‌مونن.
+
+```typescript
+await session.respondToToolSuspension({
+  toolCallId: event.toolCallId,
+  resumeData: ['src'],
+})
+
+```
+
+برای `submit_plan` مقدار `{ action: 'approved' }` یا `{ action: 'rejected', feedback }` رو پاس بده. تأیید می‌تونه قبل از resume به modeای که `transitionsTo` کانفیگ کرده سوییچ کنه.
+
+### مصرف توکن
+
+#### `getTokenUsage()`
+
+یه کپی از جمع مصرف توکن در حال اجرای ترد فعال برمی‌گردونه. اجرای در حال انجام با تموم‌شدن هر step مصرف رو توی ترد خودش ذخیره می‌کنه، شامل اجرا‌های resume‌شده وقتی ترد دیگه‌ای انتخاب شده. اگه storage خطا بده، مالک اجرا مصرف اندازه‌گیری‌شده رو نگه می‌داره و با step بعدی retryش می‌کنه. سشنِ فقط-مشترک‌شده جمع ذخیره‌شده رو نمایش می‌ده، بدون شمارش دوباره‌ی step‌های replay‌شده یا ذخیره‌ی مصرف:
+
+```typescript
+const usage = session.getTokenUsage()
+// { promptTokens, completionTokens, totalTokens, ... }
+
+```
+
+## هویت
+
+`session.identity` هاست سشنِ محلی‌پروسی رو مشخص می‌کنه: `resourceId` و `session id` به‌علاوه‌ی `ownerId`. `id` و `ownerId` برای عمر هاست پایدارن و با سوییچ `resourceId` عوض نمی‌شن. `AgentController` سشن زنده رو persist نمی‌کنه و این مقدار‌ها رو به `SessionRecord` mirror نمی‌کنه.
+
+- `session.identity.getId()` — شناسه‌ی پایدار سشن: `const sessionId = session.identity.getId()`.
+- `session.identity.getOwnerId()` — شناسه‌ی پایدار مالک هاست محلی‌پروسی؛ مالک بادوام ترد نیست: `const ownerId = session.identity.getOwnerId()`.
+- `session.identity.getResourceId()` — `resourceId` جاری: `const resourceId = session.identity.getResourceId()`.
+- `session.identity.getDefaultResourceId()` — `resourceId` موقع ساخت: `const defaultResourceId = session.identity.getDefaultResourceId()`.
+
+برای عوض‌کردن resource از [`controller.setResourceId()`](/mastra/reference/agent-controller/agent-controller-class#setresourceidsession--resourceid-) استفاده کن؛ ترد فعال رو هم پاک می‌کنه. `id` و `ownerId` از سوییچ resource اثر نمی‌گیرن.
+
+## ترد
+
+`session.thread` مالک اتصال ترد فعال و عملیات تردی محدود به resource‌ه. ترد‌ها و پیام‌های ذخیره‌شده با کانفیگ storage از بازسازی کنترلر جون سالم به در می‌برن. تنظیمات مکالمه مثل mode، مدل، سطح thinking، مصرف توکن، اجرا‌های در انتظار و مالکیت موقع ساخت یا سوییچ ترد از ترد فعال restore می‌شن. سشن زنده و `event bus`اش persist نمی‌شن.
+
+ترد‌های جدید `ownerId` هاست Session رو توی `metadata.ownerId` و `metadata.createdBy` می‌ذارن. کلون‌ها برای هر دو از هاست Session کلون‌کننده استفاده می‌کنن. ترد‌های بدون `metadata.ownerId` بدون backfill به‌عنوان متعلق به هاست Session جاری خونده می‌شن.
+
+### `session.thread.create({ title?, id?, requestContext? })`
+
+ترد می‌سازه، سشن رو بهش bind می‌کنه و استریم رویداد‌هاش رو باز می‌کنه؛ `Promise<AgentControllerThread>`. وقتی حافظه تابعی‌ه که کاربر لاگین‌کرده رو می‌خونه `requestContext` رو پاس بده.
+
+برای سشن با `createInitialThread: false`، انتخاب‌های صریح mode، مدل و ترجیحات ترد قبل از اولین bind، اولین ترد جدید رو seed می‌کنن؛ برای `ensureId()` و اولین پیام هم همین‌طور. ساخت ناموفق انتخاب‌ها رو برای retry نگه می‌داره.
+
+بعد از اولین bind، هر ترد جدید از پیش‌فرض‌های کنترلر استفاده می‌کنه نه انتخاب‌های مکالمه‌ی قبلی، حتی اگه bind رو پاک یا حذف کنی. بازکردن ترد موجود تنظیمات خود اون ترد رو restore می‌کنه، به جای انتخاب‌های unbound موقع استارت‌آپ.
+
+```typescript
+const thread = await session.thread.create({
+  id: 'thread-7',
+  title: 'Investigate login failure',
+})
+
+```
+
+### `session.thread.rename({ title })`
+
+اسم ترد ذخیره‌شده‌ی فعال رو عوض می‌کنه: `await session.thread.rename({ title: 'Fix login failure' })`.
+
+### `session.thread.clone({ sourceThreadId?, title?, resourceId?, metadata?, options?, requestContext? })`
+
+یه ترد مالکیت‌شده و پیام‌هاش رو کلون و سشن رو به کلون bind می‌کنه؛ `Promise<AgentControllerThread>`. وقتی حافظه تابعی‌ه که کاربر لاگین‌کرده رو می‌خونه `requestContext` رو پاس بده.
+
+```typescript
+const clone = await session.thread.clone({
+  sourceThreadId: 'thread-7',
+  title: 'Alternative approach',
+})
+
+```
+
+با `metadata` فراداده‌ی کلون رو ست کن. با `options` انتخاب کن کدوم پیام‌ها کپی بشن؛ همون `messageFilter`، `messageLimit` و `contextWindowOnly`‌ه که `memory.cloneThread()` می‌گیره. کلون حافظه‌ی مشاهده‌ای و working memory مبدأ رو نگه می‌داره. بدون `options` همه‌ی پیام‌ها کپی می‌شن. با `options: { contextWindowOnly: true }` فقط پیام‌های بعد از `lastObservedAt`، یعنی داخل context window، کپی می‌شن. فیلتر بدون پیام، حافظه رو بدون مکالمه کلون می‌کنه:
+
+```typescript
+const clone = await session.thread.clone({
+  sourceThreadId: 'thread-7',
+  metadata: { clonedFrom: 'thread-7' },
+  options: { messageFilter: { startDate: new Date() } },
+})
+
+```
+
+### `session.thread.cloneToCurrentResource({ threadId, expectedResourceId, expectedProjectPath, metadata?, options?, requestContext? })`
+
+یه ترد از resource دیگه رو توی resource سشن کلون و bind می‌کنه؛ `Promise<AgentControllerThread>`. عنوان مبدأ رو نگه می‌داره. اگه مبدأ نباشه، به `expectedResourceId` تعلق نداشته باشه، `projectPath`ش غیر از `expectedProjectPath` باشه یا از قبل مال resource سشن باشه، خطای `Thread not found` می‌ده. `metadata` جایگزین فراداده‌ی مبدأ می‌شه؛ `options` مثل `session.thread.clone()` انتخاب می‌کنه کدوم پیام‌ها کپی بشن.
+
+```typescript
+const clone = await session.thread.cloneToCurrentResource({
+  threadId: 'thread-7',
+  expectedResourceId: 'old-resource',
+  expectedProjectPath: '/projects/app',
+  metadata: { projectPath: '/projects/app-copy' },
+  options: { contextWindowOnly: true },
+})
+
+```
+
+### `session.thread.branch({ sourceThreadId?, branchPointMessageId, title?, metadata? })`
+
+یه ترد مالکیت‌شده رو در یه پیام به ترد فرزند با تاریخچه‌ی مشترک branch می‌کنی و سشن رو بهش bind می‌کنی. branch مکالمه‌ی مبدأ رو تا خود `branchPointMessageId` شریک می‌شه و فقط دُم واگراش ذخیره می‌شه. `sourceThreadId` پیش‌فرض ترد فعاله. برمی‌گردونه `Promise<AgentControllerBranch>` با `thread` و `branch`؛ فیلد `branch` فراداده‌ی fork رو داره: `{ parentThreadId, branchPointMessageId, branchPointCreatedAt, branchCreatedAt }`.
+
+```typescript
+const branch = await session.thread.branch({
+  branchPointMessageId: 'msg-42',
+  title: 'Try a different approach',
+})
+
+```
+
+branching به حافظه‌ای با `supportsThreadBranching` نیاز داره؛ وگرنه ساخت branch خطای `BRANCHING_UNSUPPORTED` می‌ده و accessor‌های دودمان پایین‌تر `null` یا لیست خالی می‌دن.
+
+- `session.thread.getParent({ threadId? })` — والد ترد فعال یا داده‌شده، یا `null` برای ریشه: `Promise<AgentControllerThread | null>`.
+- `session.thread.listBranches({ threadId?, page?, perPage? })` — branch‌های مستقیم با فراداده‌ی نقطه‌ی fork: `Promise<PaginationInfo & { branches: AgentControllerBranch[] }>`؛ مثلاً `await session.thread.listBranches({ perPage: false })`.
+- `session.thread.getBranchInfo({ threadId? })` — فراداده‌ی نقطه‌ی fork فعال یا داده‌شده، یا `null` برای ریشه (`Promise<AgentControllerBranch['branch'] | null>`)؛ از لیست branch‌های والد مشتق می‌شه تا نمای branch نشون بده از کجا fork شده.
+
+### `session.thread.switch({ threadId, emitEvent?, requestContext? })`
+
+به ترد ذخیره‌شده‌ی مالکیت‌شده سوییچ و mode، مدل و تنظیمات حافظه‌ی مشاهده‌ای‌اش رو hydrate می‌کنه. وقتی حافظه تابعی‌ه که کاربر لاگین‌کرده رو می‌خونه `requestContext` رو پاس بده.
+
+دورشدن، اجرای محلی در حال اجرا رو فقط وقتی کنسل می‌کنه که همین سشن شروعش کرده باشه. سشنِ شنونده‌ی اجرای سشن دیگه بدون کنسل detach می‌کنه. ملاک initiator اکشن جاریه، نه مالکیت ترد. پرامپت‌های tool پارک‌شده برای resume بعدی می‌مونن:
+
+```typescript
+await session.thread.switch({ threadId: 'thread-8' })
+
+```
+
+### `session.thread.delete({ threadId, requestContext? })`
+
+ترد مالکیت‌شده رو حذف می‌کنه. حذف ترد فعال اول از اجراش می‌خواد بایسته و تا پنج ثانیه صبر می‌کنه تموم بشه، بعد bind جاری رو پاک می‌کنه. وقتی حافظه تابعی‌ه که کاربر لاگین‌کرده رو می‌خونه `requestContext` رو پاس بده: `await session.thread.delete({ threadId: 'thread-8' })`.
+
+### بقیه‌ی متد‌های ترد
+
+- `session.thread.getId()` — شناسه‌ی ترد فعال یا `null` وقتی bind نشده: `const threadId = session.thread.getId()`.
+- `session.thread.ensureId({ requestContext? })` — شناسه‌ی فعال؛ اگه bind نشده ترد جدید می‌سازه و bind می‌کنه. فراخوانی‌های هم‌زمان یه ترد رو شریک می‌شن. برای سشن‌های `createInitialThread: false`‌ه: `const threadId = await session.thread.ensureId()`.
+- `session.thread.getOwner({ threadId? })` — مالک بادوام ترد (پیش‌فرض فعال)؛ بدون ترد انتخاب‌شده `undefined` و ترد قدیمی بدون مالک `ownerId` هاست Session رو بدون backfill برمی‌گردونه: `Promise<string | undefined>`.
+- `session.thread.list(options?)` — ترد‌ها از storage؛ پیش‌فرض فقط resource جاری و ترد‌های موقت forkشده‌ی subagent پنهون‌ان:
+
+```typescript
+const threads = await session.thread.list()
+const allThreads = await session.thread.list({ allResources: true })
+const everything = await session.thread.list({ includeForkedSubagents: true })
+
+```
+
+- `session.thread.getById({ threadId })` — یه ترد با ID یا `null`: `await session.thread.getById({ threadId: 'thread-abc123' })`.
+- `session.thread.listActiveMessages(options?)` — پیام‌های ترد فعال؛ بدون bind آرایه‌ی خالی: `await session.thread.listActiveMessages({ limit: 50 })`.
+- `session.thread.listMessages({ threadId, limit? })` — پیام‌های یه ترد مشخص: `await session.thread.listMessages({ threadId: 'thread-abc123' })`.
+
+متد‌های `listActiveMessages`، `listMessages` و `firstUserMessage` آبجکت‌های `MastraDBMessage` برمی‌گردونن و `firstUserMessages` یه `Map<string, MastraDBMessage>` با کلید thread ID. هر پیام `role`، `id`، `createdAt` و `content` با `content.format` و آرایه‌ی `content.parts` داره. متن، reasoning، فراخوانی tool و ضمیمه‌ها رو از `content.parts` بخون. سیگنال‌هایی مثل system reminder و notification پیام‌های جدا با `role: 'signal'`‌ان.
+
+- `session.thread.firstUserMessage({ threadId })` — اولین پیام کاربر یا `null`.
+- `session.thread.firstUserMessages({ threadIds })` — اولین پیام چند ترد یه‌جا، به‌صورت map:
+
+```typescript
+const firstMsg = await session.thread.firstUserMessage({
+  threadId: 'thread-abc123',
+})
+const firstByThread = await session.thread.firstUserMessages({
+  threadIds: ['thread-a', 'thread-b'],
+})
+
+```
+
+- `session.thread.getSetting({ key })` — تنظیم از فراداده‌ی ترد فعال: `await session.thread.getSetting({ key: 'omThreshold' })`.
+- `session.thread.setSetting({ key, value })` — نوشتن تنظیم توی فراداده‌ی فعال: `await session.thread.setSetting({ key: 'omThreshold', value: 0.8 })`.
+- `session.thread.deleteSetting({ key })` — حذف تنظیم از فراداده‌ی فعال: `await session.thread.deleteSetting({ key: 'omThreshold' })`.
+
+### `session.thread.transferOwnership({ toOwnerId, threadId? })`
+
+`toOwnerId` رو توی `metadata.ownerId` می‌ذاره و `thread_owner_changed` منتشر می‌کنه؛ `metadata.createdBy` اصلی عوض نمی‌شه. بدون `threadId` ترد فعال منتقل می‌شه؛ با `threadId` اون تردِ resource سشن و ترد فعال ثابت می‌مونه. برمی‌گردونه: `Promise<void>`.
+
+```typescript
+await session.thread.transferOwnership({
+  toOwnerId: 'user-456',
+  threadId: 'thread-123',
+})
+
+```
+
+انتقال‌ها داخل یه پروسس سریالایز می‌شن. اپ storage-backed که compare-and-set بادوام بین پروسسی می‌خواد، باید اول توی استورش خودش انجامش بده، بعد این متد رو برای mirror صدا بزنه. تغییر موفق رویدادی با این شکل منتشر می‌کنه:
+
+```typescript
+const event = {
+  type: 'thread_owner_changed',
+  threadId: 'thread-7',
+  fromOwnerId: 'user-123',
+  toOwnerId: 'user-456',
+}
+
+```
+
+اجرا‌ها مالکیت رو موقع شروع snapshot می‌گیرن. داخل tool‌های ایجنت و توابع داینامیک runtime، `AgentControllerRequestContext.threadOwnerId` برای عمر اجرا ثابته و انتقال روی اجرای بعدی دیده می‌شه. `AgentControllerRequestContext.session.ownerId` همچنان هاست سشن محلی‌پروسی رو مشخص می‌کنه.
+
+## Mode
+
+`session.mode` مالک انتخاب mode فعاله.
+
+- `session.mode.get()` — شناسه‌ی mode فعال: `const modeId = session.mode.get()`.
+- `session.mode.resolve()` — آبجکت کامل `AgentControllerMode` فعال، resolve‌شده در برابر mode‌های کانفیگ کنترلر: `const mode = session.mode.resolve()`.
+- `session.mode.switch({ modeId })` — سوییچ به mode دیگه، persist روی ترد فعال و انتشار `mode_changed`. مدل فعال همون می‌مونه مگر جداگانه سوییچش کنی؛ وقتی هاست mode‌های مختلف رو به مدل‌های متفاوت می‌ده لازمه: `await session.mode.switch({ modeId: 'build' })`.
+
+## مدل
+
+`session.model` مالک انتخاب تک‌مدل فعال سشنه.
+
+- `session.model.get()` — شناسه‌ی مدل فعال: `const modelId = session.model.get()`.
+- `session.model.displayName()` — آخرین سگمنت شناسه‌ی مدل فعال به‌عنوان اسم کوتاه نمایشی؛ بدون انتخاب `'unknown'`: `const name = session.model.displayName()`.
+- `session.model.hasSelection()` — آیا مدلی انتخاب شده یا نه:
+```typescript
+if (session.model.hasSelection()) {
+  // Ready to send messages
+}
+```
+- `session.model.set({ modelId })` — ست‌کردن مدل توی حافظه بدون persist، گزارش مصرف یا رویداد `model_changed`: `session.model.set({ modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__' })`.
+
+### `session.model.switch(modelId, options?)`
+
+مدل فعال رو عوض می‌کنه. شناسه به‌عنوان `currentModelId` ترد persist و با اون ترد restore می‌شه. انتخاب به `modelUseCountTracker` کنترلر گزارش و رویداد `model_changed` منتشر می‌شه.
+
+با آرگومان دوم `{ thinkingLevel }` هر دو مقدار رو یه‌جا سوییچ و persist کن. سطح باید `'off'`، `'low'`، `'medium'`، `'high'`، `'xhigh'` یا `'max'` باشه و `stateSchema` کنترلر قبولش کنه. هر دو مقدار زنده قبل از انتشار رویداد‌ها آپدیت می‌شن. ندادن آپشن، override سطح thinking موجود رو حفظ می‌کنه. هر `model_changed` شامل `{ modelId, thinkingLevel }` جاریه، حتی بدون تغییر سطح؛ بدون override سطح `undefined` هست.
+
+```typescript
+await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
+  thinkingLevel: 'high',
+})
+
+```
+
+کلاینت SDK همون رو `session.switchModel(modelId, { thinkingLevel })` expose می‌کنه.
+
+یه اجرا مدلی رو نگه می‌داره که باهاش شروع کرده. داخل تابع `model` ایجنت، tool‌ها و توابع داینامیک دیگه، `AgentControllerRequestContext.session.modelId` برای عمر اجرا روی هر سرور ران‌کننده‌ی step ثابت می‌مونه؛ سوییچ روی اجرای بعدی دیده می‌شه.
+
+برای ثابت نگه‌داشتن مقدار دیگه برای یه اجرا، مثل مسیر fallback از تنظیمات قابل‌تغییر کاربر، اولین resolve تابع `model` رو توی `AgentControllerRequestContext.runPins` ذخیره کن. سرور step بعدی یا resume همون مقدار رو می‌خونه. مقدار‌ها باید JSON-قابل-سریالایز باشن.
+
+```typescript
+const agent = new Agent({
+  // ...
+  model: ({ requestContext }) => {
+    const controller = requestContext.get('controller')
+    // `get` returns `unknown`: narrow it to what this function stored.
+    let route = controller.runPins?.get('route') as string[] | undefined
+    if (!route) {
+      route = resolveRoute(controller.session.modelId)
+      controller.runPins?.set('route', route)
+    }
+    return modelFor(route)
+  },
+})
+
+```
+
+## حافظه‌ی مشاهده‌ای
+
+انتخاب مدل حافظه‌ی مشاهده‌ای زیر `session.om.observer` و `session.om.reflector` بر اساس نقش گروه‌بندی شده. هر دو نقش همون متد‌ها رو دارن. نیت انتخاب و شناسه‌ی مدل عینی مؤثر دو مقدار جداان.
+
+- `session.om.observer.model()` / `session.om.reflector.model()` — مدل کانفیگ‌شده‌ی نقش: `'auto' | string | undefined`. `'auto'` از مدل اصلی فعال پیروی می‌کنه؛ هر رشته‌ی دیگه شناسه‌ی صریحه.
+- `session.om.observer.modelId()` / `session.om.reflector.modelId()` — شناسه‌ی مدل عینی مؤثر نقش. برای خودکار، کنترلر `omConfig.resolveAutoModelId` رو با نقش، شناسه‌ی مدل اصلی جاری و state فقط‌خواندنی سشن صدا می‌زنه؛ اگه resolver مدلی برنگردونه یا خطا بده، نقش از fallback عینی `omConfig` استفاده می‌کنه:
+
+```typescript
+const observerModel = session.om.observer.model()
+const reflectorModel = session.om.reflector.model()
+const observer = session.om.observer.modelId()
+const reflector = session.om.reflector.modelId()
+
+```
+
+- `session.om.observer.threshold()` / `session.om.reflector.threshold()` — آستانه‌ی نقش برحسب توکن (observation برای observer، reflection برای reflector) یا `undefined` وقتی ست نشده: `const observationThreshold = session.om.observer.threshold()`.
+- `session.om.observer.switchModel({ modelId })` / `session.om.reflector.switchModel({ modelId })` — سوییچ یه نقش بین خودکار و صریح. `'auto'` پیروی از مدل اصلی فعاله؛ شناسه‌ی عینی نقش رو pin می‌کنه. خودکار شناسه‌ی عینی کهنه‌ی نقش رو پاک می‌کنه، نقش دیگه دست‌نخورده می‌مونه و رویداد `om_model_changed` همچنان `modelId` عینی مؤثر رو داره:
+
+```typescript
+await session.om.observer.switchModel({ modelId: 'auto' })
+await session.om.reflector.switchModel({
+  modelId: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+})
+
+```
+
+- `session.om.observer.resolvedModel()` / `session.om.reflector.resolvedModel()` — resolve شناسه‌ی مدل نقش به نمونه‌ی مدل از گیت‌وی‌های کانفیگ‌شده، یا `undefined` وقتی شناسه‌ای نیست یا resolver کانفیگ نشده: `const observerModel = session.om.observer.resolvedModel()`.
+
+## permission‌ها
+
+`session.permissions` مالک پالیسی تأیید tool نمایش‌داده‌شده توی `session.state`‌ه: قانون‌های per-category و per-tool موقع resolve تأیید. این‌ها از grant‌های بخش [grant‌های سشن](#session-grants) جداان؛ grant‌ها جدا ذخیره می‌شن و هرگز قانون‌ها رو عوض نمی‌کنن. قانون‌ها به فراداده‌ی ترد persist و موقع load ترد توسط سشن restore می‌شن.
+
+- `session.permissions.getRules()` — قانون‌های جاری یا خالی (`{ categories: {}, tools: {} }`) وقتی هیچی ست نشده.
+- `session.permissions.setForCategory({ category, policy })` — پالیسی تأیید (`'allow' | 'ask' | 'deny'`) برای دسته؛ وقتی persist به state سشن شد resolve می‌کنه.
+- `session.permissions.setForTool({ toolName, policy })` — پالیسی تأیید tool مشخص؛ per-tool بر دسته مقدمه و وقتی persist شد resolve می‌کنه:
+
+```typescript
+const rules = session.permissions.getRules()
+// { categories: { execute: 'ask' }, tools: { dangerous_tool: 'deny' } }
+await session.permissions.setForCategory({ category: 'execute', policy: 'ask' })
+await session.permissions.setForTool({ toolName: 'dangerous_tool', policy: 'deny' })
+
+```
+
+## subagent‌ها
+
+`session.subagents` مالک کانفیگ subagent‌ه؛ فعلاً انتخاب مدل subagent رو زیر `session.subagents.model` expose می‌کنه.
+
+- `session.subagents.model.get({ agentType? })` — شناسه‌ی مدل subagent؛ اول per-`agentType`، بعد سراسری، وگرنه `null`: `const modelId = session.subagents.model.get({ agentType: 'explore' })`.
+- `session.subagents.model.set({ modelId, agentType? })` — ست‌کردن شناسه؛ با `agentType` override per-type، بدونش پیش‌فرض سراسری. توی تنظیمات ترد persist و رویداد `subagent_model_changed` منتشر می‌شه:
+
+```typescript
+// Set the global subagent model
+await session.subagents.model.set({ modelId: '__GATEWAY_ANTHROPIC_MODEL_SONNET__' })
+
+// Set a per-type override
+await session.subagents.model.set({
+  modelId: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+  agentType: 'explore',
+})
+
+```
+
+## اجرا، استریم و suspension‌های در انتظار
+
+- `session.run.getRunId()` / `session.run.getTraceId()` — شناسه‌های run و trace ذخیره‌شده‌ی اجرای جاری یا `null` موقع انتظار. `session.run` مالک این دو و state قطع برای اجرای در حال انجامه.
+- `session.run.isRunning()` — آیا اجرایی در جریانه: `if (session.run.isRunning()) { /* … */ }`.
+- `session.stream` مالک اشتراک زنده به استریم ترد ایجنت و کلید dedup اونه: `session.stream.activeRunId()` شناسه‌ی اجرای فعال روی استریم زنده یا `null` بدون استریم باز؛ `session.stream.isActive()` آیا استریم اجرای فعالی داره.
+- `session.suspensions` مالک فراخوانی‌های tool تعاملی پارک‌شده (مثل `ask_user` و `request_access`) منتظر resume‌ه: `session.suspensions.hasPending()` آیا tool معلقی هست؛ `session.suspensions.has({ toolCallId })` آیا فراخوانی مشخص معلقه. resume با [`session.respondToToolSuspension()`](#tool-approvals).
+- `session.followUps` مالک صف FIFO پیام‌های موقع اجرای run‌ه: `session.followUps.count()` تعداد صف‌شده‌ها؛ `session.followUps.isEmpty()` آیا صف خالیه.
+- `session.approval` مالک گیت در انتظار تأیید tool‌ه: `session.approval.isArmed()` آیا toolی منتظر تصمیم تأییده. جواب با [`session.respondToToolApproval()`](#tool-approvals).
+
+## state نمایشی
+
+`session.displayState` مالک snapshot کانونی `AgentControllerDisplayState` که UI ازش رندر می‌گیره و reducer هم‌گام‌کننده‌اش با هر رویداد سشنه.
+
+- `session.displayState.get()` — snapshot جاری برای رندر UI: `const displayState = session.displayState.get()`.
+- `session.displayState.restoreTasks(tasks)` — restore بخش task snapshot بعد از replay تاریخچه‌ی persist‌شده‌ی task tool‌ها توسط UI. آپدیت خالص snapshot‌ه، رویداد منتشر نمی‌کنه؛ بعدش صریحاً re-render کن: `session.displayState.restoreTasks(replayedTasks)`.
+
+بعد از هر رویداد سشن `display_state_changed` رو با آخرین snapshot منتشر می‌کنه. با [`session.subscribe()`](#identity-and-events) مشترک شو یا از `session.displayState.get()` بخون.
+
+## state
+
+`session.state` ترجیحات مالکیت‌ترد مکالمه‌ی فعال رو کنار state مالکیت هاست expose می‌کنه. آپدیت‌ها سریالایز و در برابر `stateSchema` پاس‌شده به `AgentController` اعتبارسنجی می‌شن؛ تغییر دیده‌شده `state_changed` منتشر می‌کنه.
+
+ترجیحات مالکیت‌ترد شامل سطح thinking، notification‌ها، قانون‌های permission، تنظیمات حافظه‌ی مشاهده‌ای و انتخاب مدل subagent‌ه. با ترد persist و موقع سوییچ restore می‌شن. سوییچ ترد فیلد‌های سفارشی مالکیت هاست رو دست‌نخورده می‌ذاره و persistشون نمی‌کنه.
+
+یه نوشتن صف‌شده مبدأ تردش رو در طول آپدیت و اعتبارسنجی async نگه می‌داره. سوییچ A به B با نوشتن در انتظار، ترجیحات A رو روی B اعمال نمی‌کنه. آپدیت فیلد هاست همچنان روی هاست اثر داره. اجرای نگه‌دارنده و نمای فعال همون ترد ترتیب آپدیت رو شریک می‌شن و اجرای resume‌شده ویرایش‌های زمان پارک رو می‌بینه. رویداد‌های بدون آدرس مبدأ که روی نمایش مکالمه اثر دارن فقط وقتی مبدأ فعاله منتشر می‌شن.
+
+داخل request context کنترلر یه tool، `sessionId`، `resourceId` و `threadId` سشن، resource و ترد فعالش رو مشخص می‌کنن. `state` snapshot موقع ساخت کانتکست‌ه؛ برای آخرین state ترد مبدأ بعد از نوشتن از `getState()` یا `session.state.get()` استفاده کن.
+
+- `session.state.get()` — کپی فقط‌خواندنی snapshot جاری: `const state = session.state.get()`.
+- `session.state.set(updates)` — merge آپدیت جزئی؛ صف هم‌زمان‌ها رو به ترتیب اعمال و قبل از `state_changed` با کلید‌های عوض‌شده در برابر schema اعتبارسنجی می‌کنه: `await session.state.set({ yolo: true })`.
+- `session.state.update(updater)` — اجرای updater روی snapshot جاری و اعمال اتمیک نتیجه داخل صف نوشتن؛ برای read-modify-write که باید آخرین state رو ببینه. updater مقدار‌های قابل‌merge به‌نام `updates` و `events` اختیاری برمی‌گردونه، به‌علاوه‌ی `result` که `update()` resolveش می‌کنه:
+
+```typescript
+const added = await session.state.update(current => ({
+  updates: { count: (current.count ?? 0) + 1 },
+  result: (current.count ?? 0) + 1,
+}))
+
+```
+
+## مرز‌های persist
+
+`Session` یه آبجکت runtime زنده‌ست. `event bus`، state سفارشی دل‌خواه، grant‌های اضافه‌شده توسط کدت، follow-up‌ها و استریم فعالش با بازسازی کنترلر یا پروسس خودکار جون سالم به در نمی‌برن. قانون‌های permission و grant‌های «Always allow» روی ترد ذخیره و موقع load سشن restore می‌شن. هاست باید state مالکیت هاست موردنیازش رو خودش restore کنه.
+
+storage کانفیگ‌شده ترد‌ها و پیام‌ها رو کنار مصرف توکن persist می‌کنه و تنظیمات ترد mode، مدل و ترجیحات پشتیبانی‌شده رو restore می‌کنن. تنظیمات restore‌شده می‌تونن سطح thinking، حافظه‌ی مشاهده‌ای و انتخاب مدل subagent با override per-agent-type باشن. اجرا‌های معلق persist‌شده با آدرس کامل suspension و ایجنت مبدأ برمی‌گردن و تأیید‌های ذخیره‌شده‌ی tool با [`respondToPersistedToolApproval()`](#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-) تصمیم گرفته می‌شن. state سفارشی دل‌خواه همچنان persist مدیریت‌شده توسط هاست می‌خواد.
+
+وقتی اجرا نمای ترد مبدأ رو نگه می‌داره، نوشتن‌های موفق ترجیحات درون‌حافظه‌ای موقع برگشت به اون ترد در دسترس می‌مونن، حتی اگه persist best-effort فراداده خطا بده. ری‌استارت سرد فقط تنظیمات persist‌شده و پیش‌فرض‌های کنترلر رو برمی‌گردونه.
+
+یه کانال چت می‌تونه به ترد‌های ذخیره‌شده برگرده، ولی `AgentControllerChannels` state کانال‌به‌سشن و auto-approval رو توی حافظه نگه می‌داره.
+
+## مرتبط
+
+- [کلاس AgentController](/mastra/reference/agent-controller/agent-controller-class)
+- [نمای کلی AgentController](/mastra/harness/agent-controller)
+- [ترد‌ها و state](/mastra/harness/agent-controller#manage-threads-and-state)
+- [تأیید tool‌ها](/mastra/harness/agent-controller#approve-tools-and-resume-suspensions)

@@ -1,0 +1,379 @@
+---
+title: داکر — Docker
+description: دستور‌های ورک‌اسپیس مسترا رو توی کانتینر‌های داکر محلی و طولانی‌عمر اجرا کن؛ با متغیر محیطی، bind mount، پروسس پس‌زمینه و اتصال دوباره.
+---
+
+دستور‌ها رو داخل کانتینر‌های داکر روی ماشین محلی اجرا می‌کنه و برای اجرای دستور از کانتینر‌های طولانی‌عمر با `docker exec` استفاده می‌کنه. برای توسعهٔ محلی، CI/CD، دیپلوی‌های air-gapped و سناریو‌های حساس به هزینه که سندباکس ابری نمی‌خوان ساختنش. برای جزئیات اینترفیس [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) رو ببین.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/docker
+```
+
+روی ماشین هاست باید [Docker Engine](https://docs.docker.com/engine/install/) روشن باشه.
+
+## استفاده
+
+یه `DockerSandbox` به یه ورک‌اسپیس اضافه کن و به یه ایجنت اختصاصش بده:
+
+```typescript title="src/mastra/agents/dev-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { DockerSandbox } from '@mastra/docker'
+
+const workspace = new Workspace({
+  sandbox: new DockerSandbox({
+    image: 'node:22-slim',
+  }),
+})
+
+export const devAgent = new Agent({
+  id: 'dev-agent',
+  name: 'dev-agent',
+  instructions: 'You are a coding assistant working in this workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  workspace,
+})
+```
+
+ایجنت رو روی اینستنس Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
+})
+```
+
+### قالب‌های ریپو
+
+`createDockerRepoTemplate` یه ایمج می‌سازه که از قبل checkout یه ریپو و خروجی دستور setupـش رو داره. یه سشن به‌جای clone سرد، از وابستگی‌های نصب‌شده شروع می‌کنه:
+
+```typescript
+import { DockerSandbox, createDockerRepoTemplate } from '@mastra/docker'
+
+const sandbox = new DockerSandbox({
+  id: sessionId,
+  template: createDockerRepoTemplate({
+    getRepositoryAccess: async () => ({
+      cloneUrl: 'https://github.com/octocat/hello-world.git',
+    }),
+    setupCommand: 'npm ci',
+  }),
+})
+```
+
+`getRepositoryAccess` آدرس clone و برای ریپو‌های خصوصی یه کردنشال کوتاه‌عمر می‌ده. کردنشال به‌عنوان build secret به استپ clone پاس داده می‌شه و هرگز وارد ایمج، لایه‌هاش یا هویت ایمج نمی‌شه. وقتی `getRepositoryAccess` مقدارش `undefined` باشه، ‏`createDockerRepoTemplate` مقدار `undefined` برمی‌گردونه که ایمج پیش‌فرض پروایدر رو انتخاب می‌کنه، بدون یه شرط اضافی سر محل صدازدن.
+
+ریپو توی `<workingDirectory>/<repo>` کلون می‌شه (پیش‌فرض `/workspace`) و همون دایرکتوری کاری سندباکس می‌شه. برای آماده‌کردن یه برنچ، تگ یا کامیت غیر از برنچ پیش‌فرض، `ref` رو پاس بده. درست قبل از بیلد، resolver با `git ls-remote`، ref رو به یه کامیت pin می‌کنه که جزئی از هویت ایمجه: یه برنچ جابه‌جاشده موقع سندباکس جدید بعدی یه ایمج تازه می‌ده و یه برنچ جابه‌جا‌نشده ایمج کش‌شده رو دوباره استفاده می‌کنه. اگه head نتونه resolve بشه، resolver به‌جای کش‌کردن یه clone بدون pin، reject می‌کنه.
+
+`setupCommand` آرایه هم قبول می‌کنه. هر ورودی به‌عنوان استپ بیلد کش‌شدهٔ خودش اجرا می‌شه. یه دستور نمی‌تونه newline خالی داشته باشه، چون یه دستور Dockerfile جدید شروع می‌کنه. یا خط رو با `\` تموم کن یا به‌جاش دستور‌های جدا پاس بده.
+
+#### چند ریپو توی یه ایمج
+
+به‌جای `getRepositoryAccess`، ‏`repos` رو پاس بده تا چند ریپو رو توی یه ایمج کلون کنی، هر کدوم با resolver دسترسی، `ref` و دستور setup خودش (یه رشته یا آرایه، هر ورودی یه استپ بیلد جدا):
+
+```typescript
+const sandbox = new DockerSandbox({
+  id: sessionId,
+  template: createDockerRepoTemplate({
+    repos: [
+      {
+        getRepositoryAccess: async () => ({
+          cloneUrl: 'https://github.com/mastra-ai/template-docs-expert.git',
+        }),
+        setupCommand: 'npm install',
+      },
+      {
+        getRepositoryAccess: async () => ({
+          cloneUrl: 'https://github.com/mastra-ai/good-issue.git',
+        }),
+        ref: 'main',
+      },
+    ],
+    workspaceSetupCommand: 'npm install --global @mastra/mcp-docs-server',
+    continueOnSetupFailure: true,
+    workingDirectory: '/workspace',
+  }),
+})
+```
+
+هر ریپو توی `<workingDirectory>/<repo>` کلون می‌شه و دایرکتوری کاری می‌شه cwd سندباکس. ریپو‌های عمومی قبل از خصوصی‌ها بیلد می‌شن و ترتیب صدازننده داخل هر گروه حفظ می‌شه. هر کردنشال خصوصی فقط به‌عنوان build secret به استپ clone همون ریپو پاس داده می‌شه، پس دستور‌های setup هرگز نمی‌بیننش.
+
+`workspaceSetupCommand` بعد از ستاپ همهٔ ریپو‌ها توی دایرکتوری کاری اجرا می‌شه. ‏`continueOnSetupFailure` (پیش‌فرض `false`) می‌ذاره یه دستور setup ناموفق ریپوش رو توی `.mastra-sandbox/setup-failed` ثبت کنه و ادامه بده به‌جای اینکه بیلد رو fail کنه.
+
+مارکر‌ها به یه سشن می‌گن ایمج چی رو از قبل اجرا کرده: ‏`.mastra-sandbox/repos/<repo>` برای هر ریپو و `.mastra-sandbox/workspace-setup` بعد از دستور‌های ورک‌اسپیس، همه زیر دایرکتوری کاری. با `continueOnSetupFailure` اول ‏`.mastra-sandbox/setup-failed` رو چک کن.
+
+اگه دسترسی یا head یه ورودی نتونه resolve بشه، کل resolve reject می‌شه و `start()` با همون خطا fail می‌شه.
+
+## چک‌کردن ستاپ
+
+از طریق ورک‌اسپیس ایجنت ثبت‌شده، یه دستور توی سندباکس اجرا کن.
+
+Docker Engine باید روی ماشینی که اسکریپت رو اجرا می‌کنه روشن باشه.
+
+سندباکس به کردنشال نیاز نداره، ولی اسکریپت `.env` رو لود می‌کنه. اگه وجود نداشت توی ریشهٔ پروژه بسازش، با کلید API پروایدر مدل ایجنت:
+
+```bash title=".env"
+ANTHROPIC_API_KEY=your-api-key
+```
+
+یه اسکریپت کنار دایرکتوری `src/mastra` بساز:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+اجراش کن:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+اسکریپت ‏`Sandbox works` رو چاپ می‌کنه. ‏`workspace.init()` سندباکس رو استارت می‌کنه و ‏`workspace.destroy()` بعدش حذفش می‌کنه.
+
+## سندباکس‌های ابری داکر
+
+`DockerSandboxesSandbox` دستور‌ها رو به‌جای کانتینر محلی، توی یه microVM ‏Docker Cloud Sandboxes اجرا می‌کنه. یه کلاینت احرازشدهٔ `@docker/sandboxes` بده تا به Docker Cloud Sandboxes دسترسی داشته باشی.
+
+```typescript
+import { Sandboxes, pat } from '@docker/sandboxes'
+import { Workspace } from '@mastra/core/workspace'
+import { DockerSandboxesSandbox } from '@mastra/docker'
+
+const client = new Sandboxes({
+  auth: pat({
+    username: process.env.DOCKER_USERNAME!,
+    personalAccessToken: process.env.DOCKER_PAT!,
+  }),
+})
+const workspace = new Workspace({
+  sandbox: new DockerSandboxesSandbox({
+    id: sessionId,
+    image: 'ubuntu:24.04',
+    environment: { NODE_ENV: 'production' },
+    client,
+  }),
+})
+```
+
+‏`id` به‌عنوان اسم نمایشی سندباکس راه‌دور برای جست‌وجوی اتصال دوباره استفاده می‌شه، پس یه اینستنس جدید با همون `id` به یه microVM موجود وصل می‌شه و اگه متوقف شده باشه ری‌استارتش می‌کنه. هر اینستنس یه کلید idempotency ساخت جدا داره. برای اتصال مستقیم به یه سندباکس راه‌دور مشخص، `sandboxId` رو پاس بده.
+
+دستور‌ها از طریق `sh -lc` اجرا می‌شن، پس رشته‌های دستور می‌تونن pipe، redirect و `&&` داشته باشن. `args`‌های جدا shell-quote می‌شن. ‏`executeCommand` از `timeout`، ‏`abortSignal`، کال‌بک‌های استریمی `onStdout`/`onStderr` و ‏`maxRetainedBytes` (پیش‌فرض ۱ MiB در هر استریم) پشتیبانی می‌کنه. صدازدن `destroy()` سندباکس راه‌دور رو حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `image` | `string` | ایمجی که برای ساختن سندباکس ابری استفاده می‌شه | نه |
+| `id` | `string` | شناسهٔ منطقی پایدار که به‌عنوان اسم نمایشی راه‌دور برای جست‌وجوی اتصال دوباره استفاده می‌شه (پیش‌فرض: خودکار ساخته‌شده) | بله |
+| `sandboxId` | `string` | اسم سندباکس راه‌دور برای اتصال مستقیم | بله |
+| `environment` | `Record<string, string>` | متغیر‌های محیطی که روی یه سندباکس ابری تازه‌ساخته ست می‌شن | بله |
+| `client` | `Sandboxes` | کلاینت احرازشدهٔ Docker Cloud Sandboxes. برای دسترسی به Docker Cloud Sandboxes یکیشو بده؛ کلاینت‌هایی که خودت ساختی موقع ‏`destroy()` بسته نمی‌شن | بله |
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `id` | `string` | شناسهٔ یکتای این اینستنس سندباکس؛ برای اتصال دوباره بر اساس لیبل استفاده می‌شه (پیش‌فرض: خودکار ساخته‌شده) | بله |
+| `name` | `string` | اسم نمایشی کانتینر که با ‏`--name` به داکر پاس داده می‌شه. کاراکتر‌های خارج `[a-zA-Z0-9_.-]` با `-` جایگزین می‌شن و اگه نتیجه با کاراکتر الفانومریک شروع نشه، پیشوند می‌گیره (پیش‌فرض: ‏`id` سندباکس) | بله |
+| `image` | `string` | ایمج داکری که برای کانتینر استفاده می‌شه (پیش‌فرض: `'node:22-slim'`) | بله |
+| `command` | `string[]` | دستور entrypoint کانتینر؛ باید کانتینر رو برای اجرای دستور بر اساس exec زنده نگه داره (پیش‌فرض: ‏`['sleep', 'infinity']`) | بله |
+| `env` | `Record<string, string>` | متغیر‌های محیطی که توی کانتینر ست می‌شن | بله |
+| `volumes` | `Record<string, string>` | bind mount‌های هاست به کانتینر؛ کلید‌ها مسیر هاست و مقدار‌ها مسیر کانتینرن | بله |
+| `network` | `string` | شبکهٔ داکری که بهش وصل بشی | بله |
+| `privileged` | `boolean` | اجرا توی حالت privileged (پیش‌فرض: `false`) | بله |
+| `memory` | `number` | سقف حافظه بر حسب بایت؛ داکر ‏`0` رو نامحدود حساب می‌کنه. به ‏Docker HostConfig.Memory نگاشت می‌شه | بله |
+| `memorySwap` | `number` | مجموع حافظه به‌علاوهٔ سواپ بر حسب بایت. به ‏Docker HostConfig.MemorySwap نگاشت می‌شه | بله |
+| `cpuShares` | `number` | وزن نسبی سهم CPU. به ‏Docker HostConfig.CpuShares نگاشت می‌شه | بله |
+| `cpuQuota` | `number` | سهمیهٔ CPU بر حسب میکروثانیه در هر دوره. به ‏Docker HostConfig.CpuQuota نگاشت می‌شه | بله |
+| `cpuPeriod` | `number` | دورهٔ CPU بر حسب میکروثانیه. به ‏Docker HostConfig.CpuPeriod نگاشت می‌شه | بله |
+| `pidsLimit` | `number` | حداکثر تعداد شناسهٔ پروسس توی کانتینر. به ‏Docker HostConfig.PidsLimit نگاشت می‌شه | بله |
+| `readonlyRootfs` | `boolean` | مانت‌کردن فایل‌سیستم ریشهٔ کانتینر به‌صورت read-only. به ‏Docker HostConfig.ReadonlyRootfs نگاشت می‌شه | بله |
+| `capDrop` | `string[]` | قابلیت‌های لینوکسی که حذف می‌شن. با ‏`['ALL']` همه رو قبل از اضافه‌کردن قابلیت‌های خاص حذف کن. به ‏Docker HostConfig.CapDrop نگاشت می‌شه | بله |
+| `capAdd` | `string[]` | قابلیت‌های لینوکسی که بعد از حذف برمی‌گردونی، مثل ‏NET_BIND_SERVICE. به ‏Docker HostConfig.CapAdd نگاشت می‌شه | بله |
+| `securityOpt` | `string[]` | آپشن‌های امنیتی داکر، مثل ‏`['no-new-privileges:true']`. به ‏Docker HostConfig.SecurityOpt نگاشت می‌شه | بله |
+| `ulimits` | `Array<{ name: string; soft: number; hard: number }>` | ورودی‌های ulimit کانتینر. به ‏Docker HostConfig.Ulimits نگاشت می‌شه | بله |
+| `tmpfs` | `Record<string, string>` | مسیر مانت‌ها و آپشن‌های tmpfs | بله |
+| `workingDirectory` | `string` | دایرکتوری کاری داخل کانتینر؛ پیش‌فرض اجرای دستور وقتی ‏`cwd` جدا داده نشده. یه ‏`cwd` جدا همیشه برنده‌ست (پیش‌فرض: ‏`'/workspace'`) | بله |
+| `workingDir` | `string` | alias منسوخ ‏`workingDirectory`. وقتی هر دو ست بشن، ‏`workingDirectory` برنده‌ست | بله |
+| `labels` | `Record<string, string>` | لیبل‌های اضافهٔ کانتینر؛ لیبل‌های مسترا ‏(mastra.sandbox، mastra.sandbox.id) همیشه شاملن | بله |
+| `timeout` | `number` | تایم‌اوت پیش‌فرض دستور بر حسب میلی‌ثانیه (پیش‌فرض: 300000 یعنی ۵ دقیقه) | بله |
+| `dockerOptions` | `Docker.DockerOptions` | آپشن‌های اتصال dockerode پاس‌ترو برای مسیر ساکت سفارشی، هاست راه‌دور یا گواهی TLS | بله |
+| `instructions` | `string \| function` | دستور‌های سفارشی که روی دستور‌های پیش‌فرض ‏getInstructions()‎ می‌شینن. رشتهٔ خالی بده تا دستور‌ها سرکوب بشن | بله |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+|---|---|---|
+| `id` | `string` | شناسهٔ اینستنس سندباکس |
+| `name` | `string` | اسم پروایدر ‏(`'DockerSandbox'`) |
+| `provider` | `string` | شناسهٔ پروایدر ‏(`'docker'`) |
+| `status` | `ProviderStatus` | ‏`'pending' \| 'starting' \| 'running' \| 'stopping' \| 'stopped' \| 'destroying' \| 'destroyed' \| 'error'` |
+| `container` | `Container` | اینستنس زیربنایی dockerode ‏Container. اگه سندباکس استارت نشده باشه ‏SandboxNotReadyError می‌ده |
+| `processes` | `DockerProcessManager` | منیجر پروسس پس‌زمینه. مرجع [SandboxProcessManager](/mastra/reference/workspace/process-manager) رو ببین |
+
+## پروسس‌های پس‌زمینه
+
+`DockerSandbox` یه منیجر پروسس داخلی داره برای spawn و مدیریت پروسس‌های پس‌زمینه. پروسس‌ها با ‏`docker exec` داخل کانتینر اجرا می‌شن.
+
+```typescript
+const sandbox = new DockerSandbox({ id: 'dev-sandbox' })
+await sandbox.start()
+
+// Spawn a background process
+const handle = await sandbox.processes.spawn('node server.js', {
+  env: { PORT: '3000' },
+  onStdout: data => console.log(data),
+})
+
+// Interact with the process and signal EOF
+console.log(handle.stdout)
+await handle.sendStdin('input\n')
+await handle.closeStdin()
+await handle.wait()
+```
+
+برای API کامل [مرجع ‏`SandboxProcessManager`‏‏](/mastra/reference/workspace/process-manager) رو ببین.
+
+## متغیر‌های محیطی
+
+متغیر‌های محیطی رو در سطح کانتینر با `env` ست کن. متغیر‌های محیطی جدا برای هر دستور رو هم موقع spawn پروسس می‌تونی پاس بدی:
+
+```typescript
+const sandbox = new DockerSandbox({
+  image: 'node:22-slim',
+  env: {
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgres://localhost:5432/mydb',
+  },
+})
+```
+
+## نوشتن فایل‌ها
+
+با ‏`writeFiles` توی یه صدازدن چند فایل آپلود کن. مسیر‌های نسبی زیر دایرکتوری کاری resolve می‌شن. یه ‏`mode` جدا برای هر فایل بنا به نیاز بذار تا پرمیشن‌های POSIX رو کنترل کنی؛ باید عدد صحیح بین ‏`0o001` و ‏`0o777` باشه. وقتی ‏`mode` داده نشه، فایل‌های جدید با ‏`0644` ساخته می‌شن.
+
+```typescript
+await sandbox.writeFiles([
+  { path: 'src/index.js', content: "console.log('hello')\n" },
+  { path: 'run.sh', content: '#!/bin/sh\n', mode: 0o755 },
+])
+```
+
+داکر تنها سندباکس داخلییه که ‏`mode` صریح رو اعمال می‌کنه. پروایدر‌هایی که نمی‌تونن پرمیشن جدا برای هر فایل رو بهش احترام بذارن ‏(Vercel، E2B، Daytona، Cloudflare) یه صدازدن ‏`writeFiles` که ‏`mode` داره رو reject می‌کنن، به‌جای اینکه بی‌صدا بندازنش دور.
+
+## bind mount‌ها
+
+با آپشن ‏`volumes` دایرکتوری‌های هاست رو داخل کانتینر مانت کن:
+
+```typescript
+const sandbox = new DockerSandbox({
+  image: 'node:22-slim',
+  volumes: {
+    '/my/project': '/workspace/project',
+    '/shared/data': '/data',
+  },
+})
+```
+
+bind mount‌ها موقع ساخت کانتینر اعمال می‌شن. مسیر‌های هاست باید قبل از استارت سندباکس وجود داشته باشن.
+
+## سخت‌گیرانه‌کردن
+
+با آپشن‌های ریسورس و hardening اختصاصی داکر، یه کانتینر سندباکس رو محدود کن. مثال زیر حافظه و تعداد پروسس رو سقف می‌ذاره و CPU رو با مقدار‌های منطبق ‏`cpuPeriod` و ‏`cpuQuota` روی یه هسته محدود می‌کنه. قابلیت‌های لینوکس رو حذف می‌کنه و فایل‌سیستم ریشه رو read-only می‌کنه، با ‏`/tmp` که به‌عنوان فضای scratch قابل‌نوشتن مانت شده:
+
+```typescript
+const sandbox = new DockerSandbox({
+  image: 'node:22-slim',
+  memory: 512 * 1024 * 1024,
+  memorySwap: 512 * 1024 * 1024,
+  cpuPeriod: 100_000,
+  cpuQuota: 100_000,
+  pidsLimit: 256,
+  readonlyRootfs: true,
+  capDrop: ['ALL'],
+  capAdd: ['NET_BIND_SERVICE'],
+  securityOpt: ['no-new-privileges:true'],
+  ulimits: [{ name: 'nofile', soft: 1024, hard: 2048 }],
+  tmpfs: {
+    '/tmp': 'rw,noexec,nosuid,size=64m',
+  },
+})
+```
+
+این آپشن‌ها مستقیم به فیلد‌های ‏Docker HostConfig نگاشت می‌شن و تا وقتی پاسشون ندی ست نمی‌شن.
+
+قبل از فعال‌کردن hardening این بده‌بستان‌ها رو مرور کن:
+
+- `readonlyRootfs`: نصب پکیج داخل کانتینر و tool‌هایی که بیرون مسیر‌های مانت‌شده می‌نویسن می‌تونن fail بشن. برای مسیر‌های scratch قابل‌نوشتن مثل ‏`/tmp` ورودی ‏`tmpfs` اضافه کن و وقتی لازمه برای کش‌های پکیج‌منیجر مثل ‏`~/.npm`، tmpfs یا volume مانت کن.
+- `capDrop`: حذف همهٔ قابلیت‌ها دستور‌هایی که به قابلیت‌های لینوکس نیاز دارن رو غیرفعال می‌کنه، از جمله ‏`ping` و عملیات mount. tool‌های مبتنی بر FUSE هم غیرفعال می‌شن. فقط قابلیت‌هایی رو برگردون که workloadت نیاز داره.
+- `memory`: داکر ‏`0` رو نامحدود حساب می‌کنه. ‏`memory` رو حذف کن یا ‏`0` پاس بده فقط وقتی سقف حافظه نمی‌خوای.
+- `memorySwap`: رفتار حافظه و سواپ داکر به کانفیگ هاست و دیمن داکر بستگی داره. وقتی ‏`memory` رو بدون ‏`memorySwap` ست می‌کنی، داکر پیش‌فرض اجازه می‌ده سواپ تا دو برابر سقف حافظه باشه. وقتی می‌خوای سواپ کانتینر رو غیرفعال کنی، ‏`memorySwap` رو برابر ‏`memory` بذار. داکر ‏`-1` رو هم برای سواپ نامحدود قبول می‌کنه.
+- `pidsLimit`: مقدار‌های کم می‌تونن workload‌های ‏`docker exec` رو خراب کنن، چون هر دستور پروسس‌های اضافه‌ای داخل کانتینر طولانی‌عمر استارت می‌کنه.
+- `privileged`: کانتینر‌های privileged کنترل‌های قابلیت و آپشن امنیتی رو دور می‌زنن. ‏`privileged: true` رو با آپشن‌های قابلیت یا امنیتی ترکیب نکن مگه اینکه workload نیاز داشته باشه.
+- اتصال دوباره: ‏`DockerSandbox` وقتی آی‌دی سندباکس مچ بشه یه کانتینر موجود رو دوباره استفاده می‌کنه و اگه مقدار‌های hardening ‏HostConfig بررسی‌شده فرق کنن هشدار می‌ده. سندباکس رو destroy و دوباره بساز تا آپشن‌های hardening تغییرکرده اعمال بشن. داکر می‌تونه مقدار‌های بررسی‌شده رو نرمالایز کنه و تغییر ‏`memorySwap` موقع اتصال دوباره اگه کانتینر اصلی از رفتار پیش‌فرض سواپ داکر استفاده کرده باشه هشدار بده.
+- Docker Desktop: سقف‌های ریسورس روی macOS و Windows داخل ماشین مجازی Docker Desktop اعمال می‌شن، پس ریسورس‌های اختصاص‌داده‌شده به VM می‌تونن چیزی رو که کانتینر‌ها می‌گیرن محدود کنن.
+
+## اتصال دوباره
+
+`DockerSandbox` می‌تونه با مچ‌کردن لیبل‌ها به کانتینر‌های موجود وصل بشه. وقتی ‏`start()` صدا زده بشه، دنبال یه کانتینر با لیبل ‏`mastra.sandbox.id` منطبق با آی‌دی سندباکس می‌گرده. اگه پیدا بشه:
+
+- یه کانتینر در حال اجرا مستقیم دوباره استفاده می‌شه.
+- یه کانتینر متوقف‌شده ری‌استارت می‌شه.
+
+```typescript
+// First run — creates a new container
+const sandbox = new DockerSandbox({ id: 'persistent-sandbox' })
+await sandbox.start()
+
+// Later — reconnects to the existing container
+const sandbox2 = new DockerSandbox({ id: 'persistent-sandbox' })
+await sandbox2.start()
+```
+
+## آپشن‌های اتصال داکر
+
+با ‏`dockerOptions` به هاست‌های راه‌دور داکر وصل شو یا از مسیر‌های ساکت سفارشی استفاده کن:
+
+```typescript
+// Remote Docker host
+const sandbox = new DockerSandbox({
+  dockerOptions: {
+    host: '192.168.1.100',
+    port: 2376,
+    ca: fs.readFileSync('ca.pem'),
+    cert: fs.readFileSync('cert.pem'),
+    key: fs.readFileSync('key.pem'),
+  },
+})
+
+// Custom socket path
+const sandbox = new DockerSandbox({
+  dockerOptions: {
+    socketPath: '/var/run/docker.sock',
+  },
+})
+```
+
+## مرتبط
+
+- [مرجع SandboxProcessManager](/mastra/reference/workspace/process-manager)
+- [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox)
+- [مرجع LocalSandbox](/mastra/reference/workspace/local-sandbox)
+- [مرجع E2BSandbox](/mastra/integrations/sandboxes/e2b)
+- [سندباکس](/mastra/sandbox)

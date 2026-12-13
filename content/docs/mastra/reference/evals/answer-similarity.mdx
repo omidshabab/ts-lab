@@ -1,0 +1,91 @@
+---
+title: اسکورر شباهت پاسخ — Answer similarity scorer
+description: تابع createAnswerSimilarityScorer() اسکورری می‌سازه که می‌سنجد خروجی ایجنت چقدر به جواب مرجع شبیهه.
+---
+
+تابع `createAnswerSimilarityScorer()` اسکورری می‌سازه که ارزیابی می‌کنه خروجی ایجنت چقدر به یه جواب مرجع (ground truth) شبیهه. این اسکورر مخصوص سناریو‌های تست CI/CD طراحی شده؛ وقتی جواب‌های موردانتظار رو داری و می‌خوای سازگاری رو در طول زمان تضمین کنی.
+
+## پارامتر‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | مدل زبانی استفاده‌شده برای ارزیابی شباهت معنایی بین خروجی‌ها و ground truth |
+| `options` | `AnswerSimilarityOptions` | نه | کانفیگ اسکورر |
+| `options.requireGroundTruth` | `boolean` | نه | اینکه ground truth برای ارزیابی لازم باشه یا نه. اگه `false` باشه، نبودن ground truth امتیاز ۰ می‌ده. پیش‌فرض: `true` |
+| `options.semanticThreshold` | `number` | نه | وزن match‌های معنایی در برابر match‌های دقیق (۰ تا ۱). پیش‌فرض: `0.8` |
+| `options.exactMatchBonus` | `number` | نه | بونوس امتیاز اضافی برای match‌های دقیق (۰ تا ۱). پیش‌فرض: `0.2` |
+| `options.missingPenalty` | `number` | نه | جریمه به‌ازای هر مفهوم کلیدی گمشده از ground truth. پیش‌فرض: `0.15` |
+| `options.contradictionPenalty` | `number` | نه | جریمه برای اطلاعات متناقض. مقدار بالا مطمئن می‌شه جواب‌های غلط نزدیک ۰ امتیاز بگیرن. پیش‌فرض: `1.0` |
+| `options.extraInfoPenalty` | `number` | نه | جریمه‌ی خفیف برای اطلاعات اضافی‌ای که توی ground truth نیست (حداکثر ۰٫۲). پیش‌فرض: `0.05` |
+| `options.scale` | `number` | نه | ضریب مقیاس امتیاز. پیش‌فرض: `1` |
+
+این تابع یه نمونه از کلاس `MastraScorer` برمی‌گردونه. متد `.run()` همون ورودی بقیه اسکورر‌ها رو قبول می‌کنه (مرجع [MastraScorer](/mastra/reference/evals/mastra-scorer) رو ببین)، ولی انتظار داره ground truth توی آبجکت اجرا داده شده باشه. وقتی `options.requireGroundTruth` برابر `true` باشه (پیش‌فرض)، یه اجرا بدون ground truth خطا پرتاب می‌کنه. `false` ست کن تا اجرا‌های بدون ground truth امتیاز ۰ بگیرن.
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | آی‌دی اجرا (اختیاری) |
+| `score` | `number` | امتیاز شباهت بین ۰ تا ۱ (یا ۰ تا scale اگه مقیاس سفارشی بدی). امتیاز بالاتر یعنی شباهت بیشتر به ground truth |
+| `reason` | `string` | توضیح خوانا برای انسان از امتیاز، با بازخورد عملی |
+| `preprocessStepResult` | `object` | یونیت‌های معنایی استخراج‌شده از خروجی و ground truth |
+| `analyzeStepResult` | `object` | تحلیل مفصل match‌ها، تناقض‌ها و اطلاعات اضافی |
+| `preprocessPrompt` | `string` | پرامپت استفاده‌شده برای استخراج یونیت معنایی |
+| `analyzePrompt` | `string` | پرامپت استفاده‌شده برای تحلیل شباهت |
+| `generateReasonPrompt` | `string` | پرامپت استفاده‌شده برای ساختن توضیح |
+
+## جزئیات امتیازدهی
+
+اسکورر از یه روند چندمرحله‌ای استفاده می‌کنه:
+
+1. **استخراج**: خروجی و ground truth رو به یونیت‌های معنایی می‌شکنه.
+2. **تحلیل**: یونیت‌ها رو مقایسه می‌کنه و match‌ها، تناقض‌ها و خلأ‌ها رو پیدا می‌کنه.
+3. **امتیاز**: شباهت وزن‌دار رو با جریمه‌ی تناقض‌ها حساب می‌کنه.
+4. **توضیح**: یه توضیح خوانا برای انسان می‌سازه.
+
+محاسبه‌ی امتیاز: `max(0, min(1, base_score - contradiction_penalty - extra_info_penalty)) × scale`
+
+`base_score` مجموع کردیت هر matchـه، من‌های `missingPenalty` به‌ازای هر یونیت گمشده، تقسیم بر `ground_truth_units × (1 + exactMatchBonus)`. وقتی ground truth هیچ یونیتی نداشته باشه، امتیاز ۰ـه.
+
+## مثال
+
+جواب‌های ایجنت رو توی سناریو‌های مختلف از نظر شباهت به ground truth ارزیابی کن:
+
+```typescript title="src/example-answer-similarity.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createAnswerSimilarityScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agent'
+
+const scorer = createAnswerSimilarityScorer({ model: '__GATEWAY_OPENAI_MODEL__' })
+
+const result = await runEvals({
+  data: [
+    {
+      input: 'What is 2+2?',
+      groundTruth: '4',
+    },
+    {
+      input: 'What is the capital of France?',
+      groundTruth: 'The capital of France is Paris',
+    },
+    {
+      input: 'What are the primary colors?',
+      groundTruth: 'The primary colors are red, blue, and yellow',
+    },
+  ],
+  scorers: [scorer],
+  target: myAgent,
+  onItemComplete: ({ scorerResults }) => {
+    console.log({
+      score: scorerResults[scorer.id].score,
+      reason: scorerResults[scorer.id].reason,
+    })
+  },
+})
+
+console.log(result.scores)
+```
+
+برای جزئیات بیشتر `runEvals`، [مرجع runEvals](/mastra/reference/evals/run-evals) رو ببین.
+
+برای اضافه‌کردن این اسکورر به یه ایجنت، راهنمای [مروری بر اسکورر‌ها](/mastra/evals#adding-scorers-to-agents) رو ببین.

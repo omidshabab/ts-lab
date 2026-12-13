@@ -1,0 +1,494 @@
+---
+title: استقرار روی Kubernetes با Helm — Kubernetes (Helm)
+description: Mastra Enterprise رو با چارت رسمی Helm روی Kubernetes دیپلو کن؛ سیکرت‌ها و استوریج رو تنظیم کن، سرویس‌ها رو امن اکسپوز کن و ورک‌لود‌ها رو اسکیل کن.
+---
+
+> **نکته:** این چارت Helm فقط برای مشتری‌های Mastra Enterpriseـه. از یه رجیستری خصوصی توزیع می‌شه: لایسنس Enterpriseت با کردنشال‌های pull کوتاه‌مدت عوض می‌شه. [با Mastra تماس بگیر](https://mastra.ai/contact) تا لایسنس Enterprise بگیری.
+
+پلتفرم Mastra رو که شامل Mastra Server (ران‌تایم ایجنت‌ته) و Mastra Studio (رابط مدیریت) می‌شه، روی هر کلاستر Kubernetes با چارت رسمی Helm از نوع `mastra-projects` دیپلو کن. چارت روی GKE، EKS، AKS و کلاستر‌های جنریک یا لوکال کار می‌کنه و اکسپوژ سرویس، TLS و سیم‌کشی سیکرت‌ها رو برات مدیریت می‌کنه.
+
+چارت دو اصل طراحی داره:
+
+- **ایمیج‌هات رو خودت بیار.** ایمیج پروژهٔ Mastra رو با `mastra build` می‌سازی و توی یه رجیستری پوش می‌کنی. چارت هیچ‌وقت ایمیج نمی‌سازه.
+- **دیتا استور‌هات رو خودت بیار.** چارت رو به دیتابیس PostgreSQLت و در صورت نیاز یه آبجکت استور سازگار با S3 اشاره می‌کنی. هیچ چیز statefulـی باندل نشده.
+
+این راهنما چارت Helm رو پوشش می‌ده که Deploymentها، Serviceها، منابع Ingress یا Gateway و سیکرت‌ها رو برات مدیریت می‌کنه. برای نوشتن مانیفست‌های Kubernetes خودت، یا اجرای چند پاد سرور با pub/sub اشتراکی، [Kubernetes](/mastra/integrations/deploy/kubernetes) رو ببین.
+
+## قبل از شروع
+
+این‌ها رو لازم داری:
+
+- یه کلاستر Kubernetes 1.27+ و [`kubectl`](https://kubernetes.io/docs/tasks/tools/)
+- [Helm](https://helm.sh/docs/intro/install/) 3.8+ (با پشتیبانی رجیستری OCI)
+- یه رجیستری کانتینر که کلاسترت بتونه ازش pull کنه
+- یه دیتابیس PostgreSQL که از کلاستر در دسترس باشه
+- یه کلید لایسنس Mastra Enterprise که هم برای pull کردن چارت و هم موقع ران‌تایم توی پروداکشن لازمه
+- برای حالت `ingress`: یه اینگرس کنترلر، یا بذار چارت یه دونه نصب کنه
+- برای حالت `gateway`: ‏CRDهای Gateway API و یه Gateway کنترلر (مثلاً Gateway مدیریت‌شدهٔ GKE)
+
+## استقرار
+
+> **هشدار:** قبل از بیلد و نصب ایمیج، [احراز هویت](/mastra/auth) رو توی اپلیکیشن Mastraت پیکربندی کن. حالت پیش‌فرض `loadBalancer` سرویس‌های قابل دسترسی از بیرون می‌سازه که بسته به کلاستر و پروایدر کلودت ممکنه Server و Studio رو به اینترنت اکسپوز کنن.
+
+1. پروژهٔ Mastra رو بیلد کن و خروجیش رو کانتینربندی کن. `--studio` رو پاس بده تا همون ایمیج بتونه Server و Studio رو سرو کنه:
+
+   ```bash
+   mastra build --studio
+   ```
+
+   ```dockerfile title="Dockerfile"
+   FROM node:22-slim
+   WORKDIR /app
+   # Install dependencies inside the image: native modules (for example libsql)
+   # are platform-specific, so node_modules built on your machine must not be
+   # copied into the image (see .dockerignore below).
+   COPY .mastra/output/package.json .mastra/output/package-lock.json* ./
+   RUN npm install --force --prefer-offline --no-audit --no-fund
+   COPY .mastra/output ./
+   EXPOSE 4111
+   CMD ["node", "index.mjs"]
+   ```
+
+   ```text title=".dockerignore"
+   .mastra/output/node_modules
+   ```
+
+   > **هشدار:** `node_modules` بیلدشده روی هاست رو `COPY` نکن توی ایمیج. `mastra build` ماژول‌های نیتیو رو برای پلتفرم لوکالت نصب می‌کنه. یه ایمیج ساخته‌شده روی مک Apple Silicon برای یه کلاستر amd64 موقع استارت‌آپ با ارورهایی مثل `Cannot find module '@libsql/linux-x64-gnu'` کرش می‌کنه. نصب وابستگی‌ها داخل ایمیج (مثل بالا) همیشه با پلتفرم مقصد جفت می‌شه.
+
+   ایمیج رو توی رجیستریت پوش کن. اگه معماری ماشینت با نود‌های کلاسترت فرق داره (مثلاً مک arm64 که روی نود‌های amd64 دیپلو می‌شه)، با `--platform` بیلد کن:
+
+   ```bash
+   docker buildx build --platform linux/amd64 \
+     -t your-registry/my-mastra-app:1.0.0 --push .
+   ```
+
+   جزئیات بیلد رو توی [سرور Mastra](/mastra/deployment/mastra-server) ببین.
+
+2. سیکرت‌های اپت رو توی نیم‌اسپیس ریلیز ذخیره کن. چارت کردنشال‌های دیتابیس، لایسنس و پروایدر مدل رو از یه Secret می‌خونه که مال خودته:
+
+   ```bash
+   kubectl create namespace mastra
+   kubectl create secret generic mastra-app-env -n mastra \
+     --from-literal=DATABASE_URL='postgresql://user:pass@host:5432/mastra' \
+     --from-literal=MASTRA_EE_LICENSE='<your-license-key>' \
+     --from-literal=OPENAI_API_KEY='<provider-key>' \
+     --from-literal=CLICKHOUSE_URL='https://your-instance.clickhouse.cloud:8443' \
+     --from-literal=CLICKHOUSE_USERNAME='<clickhouse-username>' \
+     --from-literal=CLICKHOUSE_PASSWORD='<clickhouse-password>'
+   ```
+
+   هر متغیر محیطی دیگه‌ای که ایجنت‌هات نیاز دارن، مثل کلید‌های API پروایدر مدل، رو هم اضافه کن. متغیر‌های `CLICKHOUSE_*` رو حذف کن مگه اینکه برای observability از ClickHouse استفاده کنی.
+
+3. یه فایل values بساز که چارت رو به ایمیج و سیکرتت اشاره می‌کنه:
+
+   ```yaml title="mastra-values.yaml"
+   global:
+     cloud: generic # gke | eks | aks | generic | local
+
+   mastra-server:
+     image:
+       repository: your-registry/my-mastra-app
+       tag: '1.0.0'
+     existingSecret: mastra-app-env
+
+   mastra-studio:
+     image:
+       repository: your-registry/my-mastra-app
+       tag: '1.0.0'
+     existingSecret: mastra-app-env
+   ```
+
+   هر دو کامپوننت به همون Secret اشاره می‌کنن چون این راهنما همون ایمیج اپلیکیشن رو برای Server و Studio اجرا می‌کنه. فقط وقتی از Secretهای جدا استفاده کن که دیپلو Studio روت‌هایی رو اجرا نمی‌کنه که به کردنشال‌های پروایدر اپت نیاز دارن.
+
+   `global.cloud` رو روی پلتفرمت ست کن تا چارت annotationهای درست LoadBalancer و Ingress رو برای اون کلود صادر کنه.
+
+   اگه کلاسترت از قبل به رجیستری ایمیج اپ دسترسی نداره، یه Secret برای pull ایمیج بساز:
+
+   ```bash
+   kubectl create secret docker-registry mastra-registry -n mastra \
+     --docker-server=your-registry \
+     --docker-username='<username>' \
+     --docker-password='<access-token>'
+   ```
+
+   از هر دو کامپوننت رفرنسش بده:
+
+   ```yaml title="mastra-values.yaml"
+   mastra-server:
+     imagePullSecrets:
+       - name: mastra-registry
+
+   mastra-studio:
+     imagePullSecrets:
+       - name: mastra-registry
+   ```
+
+   ایمیج‌ها و رجیستری‌های پابلیک و رجیستری‌هایی که با کلاسترت یکپارچه‌ان به Secret پول ایمیج نیاز ندارن.
+
+   این فقط کانفیگ حداقلیه. بعد از `helm registry login`، دیفالت‌های annotationدار و README نسخهٔ چارت انتخاب‌شده رو برای همهٔ valueهای موجود چک کن:
+
+   ```bash
+   CHART_VERSION=0.2.0
+   CHART=oci://us-central1-docker.pkg.dev/mastra-cloud/mastra-helm-ee/mastra-projects
+
+   helm show values "$CHART" --version "$CHART_VERSION"
+   helm show readme "$CHART" --version "$CHART_VERSION"
+   ```
+
+4. کلید لایسنس Enterpriseت رو با یه توکن دسترسی کوتاه‌مدت رجیستری عوض کن، به رجیستری خصوصی چارت لاگین کن، بعد چارت رو نصب کن:
+
+   ```bash
+   CHART_VERSION=0.2.0
+   CHART=oci://us-central1-docker.pkg.dev/mastra-cloud/mastra-helm-ee/mastra-projects
+
+   TOKEN=$(curl -s https://license.mastra.ai/v1/registry-token \
+     -H "Authorization: Bearer $MASTRA_EE_LICENSE" | jq -r .token)
+
+   printf '%s' "$TOKEN" | helm registry login us-central1-docker.pkg.dev \
+     --username oauth2accesstoken \
+     --password-stdin
+
+   helm install mastra "$CHART" \
+     --version "$CHART_VERSION" \
+     -n mastra -f mastra-values.yaml
+   ```
+
+   توکن‌ها بعد از مدت کوتاهی منقضی می‌شن؛ اگه آپگرید بعدی با ارور احراز هویت fail شد، یه توکن تازه بگیر و دوباره لاگین کن.
+
+   به‌صورت پیش‌فرض هر کامپوننت از طریق یه Service از نوع `LoadBalancer` اکسپوز می‌شه.
+
+## چک کردن ریلیز
+
+صبر کن پاد‌ها بالا بیان، بعد Serviceها رو لیست کن تا آدرس خارجی سرور رو پیدا کنی:
+
+```bash
+kubectl -n mastra rollout status deployment -l app.kubernetes.io/instance=mastra
+kubectl -n mastra get svc
+```
+
+هر دیپلو `successfully rolled out` گزارش می‌کنه. بعد health check سرور رو صدا بزن:
+
+```bash
+curl http://<server-external-ip>:4111/health
+```
+
+یه پاسخ `{"success":true}` یعنی سرور بالاست. آدرس سرویس Studio رو توی مرورگر باز کن تا به رابط Mastra Studio برسی.
+
+## حالت‌های اکسپوژ
+
+چارت سه راه برای اکسپوز Server و Studio داره که با `global.exposure.mode` یه بار انتخاب می‌شن:
+
+| حالت | چی می‌گیری | Valueهای لازم |
+| - | - | - |
+| `loadBalancer` (پیش‌فرض) | یه Service از نوع `LoadBalancer` برای هر کامپوننت با annotationهای مخصوص هر کلود | هیچی |
+| `ingress` | Serviceهای ClusterIP به‌علاوهٔ یه Ingress برای هر کامپوننت | `mastra-server.ingress.host`، ‏`mastra-studio.ingress.host` |
+| `gateway` | Serviceهای ClusterIP، یه Gateway اشتراکی و یه HTTPRoute برای هر کامپوننت | `mastra-server.httpRoute.host`، ‏`mastra-studio.httpRoute.host` |
+
+### Ingress با TLS از cert-manager
+
+از حالت `ingress` با cert-manager استفاده کن تا هر دو کامپوننت روی HTTPS سرو بشن. چارت می‌تونه برات ingress-nginx و cert-manager نصب کنه، یا از کنترلرهایی که از قبل اجرا می‌کنی استفاده کنه:
+
+```yaml title="mastra-values.yaml"
+global:
+  exposure:
+    mode: ingress
+  tls:
+    clusterIssuer: letsencrypt
+
+ingressController:
+  install: true # omit if you already run an ingress controller
+
+tls:
+  certManager:
+    install: true # omit if cert-manager is already installed
+  letsEncrypt:
+    email: ops@example.com
+
+mastra-server:
+  ingress:
+    host: api.example.com
+
+mastra-studio:
+  ingress:
+    host: studio.example.com
+```
+
+وقتی `tls.letsEncrypt.email` ست شده باشه، چارت یه `ClusterIssuer` رندر می‌کنه و هر Ingress رو annotation می‌زنه تا سرتیفیکیت‌ها خودکار صادر بشن. درخواست‌های HTTP به HTTPS ریدایرکت می‌شن.
+
+روی کلاستر‌های `generic` چارت `ingressClassName` نمی‌ذاره مگه اینکه خودت پیکربندی کنی، پس کلاس اینگرس پیش‌فرض کلاسترت اعمال می‌شه.
+
+### Gateway API
+
+از حالت `gateway` روی کلاسترهایی استفاده کن که Gateway API دارن. روی GKE چارت کلاس مدیریت‌شدهٔ `gke-l7-global-external-managed` رو خودکار انتخاب می‌کنه؛ روی بقیهٔ کلود‌ها `global.gateway.className` رو صریح ست کن:
+
+```yaml title="mastra-values.yaml"
+global:
+  exposure:
+    mode: gateway
+  tls:
+    clusterIssuer: letsencrypt
+
+mastra-server:
+  httpRoute:
+    host: api.example.com
+
+mastra-studio:
+  httpRoute:
+    host: studio.example.com
+```
+
+چارت یه Gateway اشتراکی با لیسنر‌های HTTP و HTTPS برای هر کامپوننت می‌سازه. برای وصل شدن به Gateway‌ای که از قبل اجرا می‌کنی، به‌جاش `global.gateway.name` رو ست کن.
+
+## پریست‌های کلود
+
+چارت برای هر پلتفرم یه پریست values داره که `global.cloud` و دیفالت‌های مناسب اون پلتفرم رو ست می‌کنه:
+
+| پلتفرم | پریست | نکته‌ها |
+| - | - | - |
+| GKE | `values-gke.yaml` | ‏Gateway API پیشنهاد می‌شه؛ Workload Identity از طریق `serviceAccount.annotations` پشتیبانی می‌شه |
+| EKS | `values-eks.yaml` | به‌صورت پیش‌فرض NLB؛ ALB از طریق annotationهای ingress؛ IRSA پشتیبانی می‌شه |
+| AKS | `values-aks.yaml` | annotationهای Azure LoadBalancer |
+| لوکال (kind/minikube) | `values-local.yaml` | Ingress روی `api.localhost` / `studio.localhost` |
+
+## آبجکت استوریج
+
+برای وصل کردن یه آبجکت استور سازگار با S3 (‏S3، GCS با اینتراپ HMAC، یا MinIO)، valueهای جنریک آبجکت استور رو روی سرور ست کن:
+
+```yaml title="mastra-values.yaml"
+mastra-server:
+  externalServices:
+    objectStore:
+      endpoint: https://storage.googleapis.com
+      bucket: my-mastra-bucket
+      region: us-central1
+```
+
+`S3_ACCESS_KEY_ID` و `S3_SECRET_ACCESS_KEY` رو توی همون Secret موجودت بذار نه توی values. روی EKS و GKE، به‌جای کلید‌های استاتیک IRSA یا Workload Identity رو ترجیح بده.
+
+## Observability با ClickHouse
+
+برای persist کردن تریس‌ها، لاگ‌ها، متریک‌ها، اسکور‌ها و فیدبک توی ClickHouse، ‏`CLICKHOUSE_URL`، ‏`CLICKHOUSE_USERNAME` و `CLICKHOUSE_PASSWORD` رو به Secretی اضافه کن که `mastra-server.existingSecret` بهش اشاره می‌کنه. مثال Secret بالا این متغیر‌ها رو برای ClickHouse Cloud شامل می‌شه.
+
+چارت این متغیر‌ها رو برای اپلیکیشنت در دسترس می‌ذاره. خودش observability رو پیکربندی نمی‌کنه و تله‌متری نمی‌فرسته. `ObservabilityStorageClickhouseVNext` رو برای دامنهٔ استوریج `observability` پیکربندی کن و `MastraStorageExporter` رو به اپلیکیشن Mastraت اضافه کن. کانفیگ کامل اپلیکیشن رو توی [ClickHouse](/mastra/integrations/databases/clickhouse#observability-with-vnext-recommended) ببین.
+
+وقتی `mastra-workers` رو فعال می‌کنی، پاد‌های ورکر Secret سرور رو مانت می‌کنن. اگه چارت `mastra-workers` رو جدا نصب می‌کنی، `mastra-workers.server.existingSecret` رو روی همون اسم Secret ست کن. چارت `mastra-projects` چک می‌کنه که اسم‌ها مچن.
+
+## اسکیل رپلیکا‌های سرور
+
+چارت به‌صورت پیش‌فرض یه رپلیکای Server استارت می‌کنه. یه HorizontalPodAutoscaler می‌تونه پاد اضافه کنه، ولی state داخل‌پروسس Mastra رو بین‌شون در دسترس نمی‌کنه.
+
+قبل از اینکه `replicaCount` رو بالاتر از یک ببری یا `mastra-server.autoscaling` رو فعال کنی:
+
+- یه بک‌اند استوریج اشتراکی، مثل `PostgresStore`، برای state پایدار ران‌ها پیکربندی کن.
+- یه بک‌اند PubSub توزیع‌شده و کش اشتراکی پیکربندی کن. [راهنمای Kubernetes](/mastra/integrations/deploy/kubernetes#configure-shared-infrastructure) از `RedisStreamsPubSub` و `RedisServerCache` استفاده می‌کنه، با `REDIS_URL` ذخیره‌شده توی Secret اپلیکیشن.
+- از [ایجنت‌های ماندگار](/mastra/harness/durable-agents) برای استریم‌ها، تأیید‌ها و ران‌هایی استفاده کن که باید وقتی درخواست‌ها به پاد‌های مختلف می‌رسن ادامه پیدا کنن.
+- با یه رپلیکا استارت کن تا اسکیمای دیتابیس مقداردهی بشه، بعد اسکیل کن. برای دیپلو‌های سخت‌گیرانه‌تر، اسکیما رو توی یه Kubernetes Job مقداردهی کن و مقداردهی توی هر پاد رو غیرفعال کن.
+- [رول‌های ورکر](/mastra/deployment/workers#select-workers) رو مرور کن. چند اینستنس scheduler امن‌ان، چون هر اتفاق اسکجول رو یه اینستنس claim می‌کنه.
+
+بعد از اینکه این نیازمندی‌ها آماده‌ان، ریکوئست‌های ریسورس بذار و autoscaling رو فعال کن:
+
+```yaml title="mastra-values.yaml"
+mastra-server:
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 80
+```
+
+## ورکر‌های پس‌زمینه
+
+به‌صورت پیش‌فرض سرور ورکر‌های پس‌زمینهٔ Mastra رو داخل پروسس اجرا می‌کنه. ساب‌چارت `mastra-workers` اون‌ها رو به دیپلو‌های جدا می‌بره (یکی برای هر رول) تا ارکستراسیون ورک‌فلو، ورک‌فلو‌های زمان‌بندی‌شده و تسک‌های پس‌زمینه مستقل از API اسکیل بشن. اینکه هر رول چی کار می‌کنه رو توی [Workers](/mastra/deployment/workers) ببین.
+
+ورکر‌ها **اپت‌این‌ان**: هیچی دیپلو نمی‌شه مگه اینکه فعالشون کنی.
+
+### نیازمندی‌ها
+
+قبل از فعال کردن ورکر‌ها:
+
+- **یه بک‌اند PubSub با قابلیت پول** که توی اپلیکیشن Mastraت پیکربندی شده باشه: Redis Streams، Valkey Streams یا Google Cloud Pub/Sub. ورکر‌ها ایونت‌ها رو از بروکر پول می‌کنن، پس بک‌اند‌های فقط request/response کار نمی‌کنن. استرینگ اتصالش (مثلاً `REDIS_URL`) رو توی همون Secretی بذار که Server استفاده می‌کنه.
+- **یه بک‌اند استوریج که دامنهٔ `schedules` رو پشتیبانی کنه**، اگه scheduler رو فعال می‌کنی: PostgreSQL، LibSQL، MySQL، MongoDB، Spanner یا Convex. Redis و ClickHouse پشتیبانی نمی‌کنن و scheduler اسکجول‌های رسیده رو روی اونا پیدا نمی‌کنه.
+- **`mastra-server.workers.splitDeployment: true`.** بدون این، API ورکر‌ها رو داخل پروسس اجرا نگه می‌داره، یعنی هر ورکر کنار دیپلو‌های ورکر توی پاد‌های API هم اجرا می‌شه. چارت اگه ورکر‌ها رو بدون این فعال کنی رندر رو رد می‌کنه.
+
+> **هشدار:** روی Redis یا Valkey، ‏`maxmemory-policy` رو روی `noeviction` بذار. هر پالیسی حذفی زیر فشار مموری state زندهٔ Mastra رو حذف می‌کنه: پالیسی‌های `allkeys-*` ایونت‌های ورک‌فلوی تأییدنشده رو حذف می‌کنن و پالیسی‌های `volatile-*` کلید‌های lease و استریم‌ها رو حذف می‌کنن که به‌صورت پیش‌فرض TTL دارن. اون‌وقت ران‌ها بدون ارور ران گیر می‌کنن. `RedisStreamsPubSub` و `ValkeyStreamsPubSub` بعد از اولین اتصال وقتی پالیسی می‌تونه حذف کنه یه هشدار یک‌باره لاگ می‌کنن. روی Redis مدیریت‌شده این یه تنظیم پارامتر-گروپه و Amazon ElastiCache به‌صورت پیش‌فرض روی `volatile-lru`ـه.
+
+### بیلد آرتیفکت ورکر داخل ایمیجت
+
+ورکر‌ها **همون ایمیج** Server رو اجرا می‌کنن، ولی با یه entrypoint متفاوت داخلش. `mastra build` یه entrypoint ورکر توی مسیری که چارت به‌صورت پیش‌فرض اجرا می‌کنه (`.mastra/worker/index.mjs`) نمی‌نویسه، پس یه بیلد دوم اضافه کن و خروجیش رو ریدایرکت کن:
+
+```bash
+mastra build --studio
+mastra worker build --output-dir .mastra/worker
+```
+
+`--output-dir` لازمه. بدونش، `mastra worker build` توی `.mastra/output` می‌نویسه و **باندل سرور رو overwrite می‌کنه** و یه ایمیج فقط ورکر برات می‌مونه.
+
+باندل‌های ورکر و سرور وابستگی‌های متفاوتی اعلام می‌کنن: ورکر پکیج‌هایی مثل `bufferutil` و `pg` رو پول می‌کنه که باندل سرور لیست نمی‌کنه، یعنی هرکدوم به `npm install` خودش نیاز داره. چون Node ماژول‌ها رو به بالا از entrypoint رزولو می‌کنه، ورکر پکیج‌هاش رو توی `.mastra/worker/node_modules` پیدا می‌کنه:
+
+```dockerfile title="Dockerfile"
+FROM node:22-slim
+WORKDIR /app
+
+# Server bundle and its dependencies.
+COPY .mastra/output/package.json .mastra/output/package-lock.json* ./
+RUN npm install --force --prefer-offline --no-audit --no-fund
+COPY .mastra/output ./
+
+# Worker bundle and its dependencies, which differ from the server's.
+COPY .mastra/worker/package.json .mastra/worker/package-lock.json* ./.mastra/worker/
+RUN cd .mastra/worker && npm install --force --prefer-offline --no-audit --no-fund
+COPY .mastra/worker ./.mastra/worker
+
+EXPOSE 4111
+CMD ["node", "index.mjs"]
+```
+
+```text title=".dockerignore"
+.mastra/output/node_modules
+.mastra/worker/node_modules
+```
+
+سرور هنوز با `CMD ["node", "index.mjs"]` استارت می‌شه و اسِت‌های Studio سر جاشون توی `/app/studio` می‌مونن، پس چیزی توی دیپلو Server یا Studio عوض نمی‌شه. entrypoint ورکر توی `/app/.mastra/worker/index.mjs` نوشته می‌شه که دیفالت چارت برای `mastra-workers.command`ـه. اگه ایمیجت رو متفاوت چیدی، اون value رو اورراید کن تا مچ بشه.
+
+> **هشدار:** برای هر بیلد یه تگ جدید استفاده کن. پیش‌فرض `imagePullPolicy` چارت `IfNotPresent`ـه، پس دوباره پوش کردن یه تگ موجود نود‌ها رو روی دایجست کش‌شده نگه می‌داره و پاد‌های ورکرت روی باندل قدیمی کرش می‌کنن.
+
+### فعال کردن ورکر‌ها
+
+ورکر‌ها **همون ایمیج** Server رو اجرا می‌کنن، با باندل ورکر بخش [بیلد آرتیفکت ورکر داخل ایمیجت](#build-the-worker-artifact-into-your-image). ست کردن `global.image` یه بار همهٔ کامپوننت‌ها رو روی همون بیلد نگه می‌داره:
+
+```yaml title="mastra-values.yaml"
+global:
+  image:
+    repository: your-registry/my-mastra-app
+    tag: '1.0.0'
+
+mastra-server:
+  existingSecret: mastra-app-env
+  # Required: stop the API from also running workers in-process.
+  workers:
+    splitDeployment: true
+
+mastra-workers:
+  enabled: true
+  server:
+    # Must match mastra-server.existingSecret; the chart verifies this.
+    existingSecret: mastra-app-env
+  roles:
+    orchestration:
+      enabled: true
+      replicaCount: 2
+    scheduler:
+      enabled: true
+    backgroundTasks:
+      enabled: true
+```
+
+پاد‌های ورکر ConfigMap و Secret سرور رو مانت می‌کنن به‌جای اینکه خودشون تعریف کنن، پس کانفیگ‌شون ذاتاً با API یکسانه. هیچ‌وقت دو نسخه از یه محیط رو نگه نمی‌داری.
+
+### رول‌ها و اسکیل
+
+| رول | اسکیل می‌شه | نکته‌ها |
+| - | - | - |
+| `orchestration` | آره | تاپیک `workflows` رو مصرف می‌کنه و برای اجرای استپ‌ها برمی‌گرده به API. گروپ مصرف‌کننده کار رو بین رپلیکا‌ها توزیع می‌کنه. |
+| `scheduler` | **نه، همیشه ۱** | استوریج رو برای کرون‌های رسیده پول می‌کنه. چارت روی یه رپلیکا پینش می‌کنه و از استراتژی `Recreate` استفاده می‌کنه. schedulerهای اضافه امن‌ان ولی بدون اضافه کردن throughput لود پولینگ اضافه می‌کنن. |
+| `backgroundTasks` | آره | کال‌های تول ایجنت که با `background: { enabled: true }` علامت خوردن رو بیرون مسیر درخواست اجرا می‌کنه. |
+
+API و رول‌های ورکر autoscaling رو پشتیبانی می‌کنن. تارگت‌های utilization به ریکوئست‌های ریسورس مچ نیاز دارن و چارت اگه بدون اونا autoscaling رو فعال کنی رندر رو fail می‌کنه:
+
+```yaml title="mastra-values.yaml"
+mastra-workers:
+  roles:
+    orchestration:
+      resources:
+        requests:
+          cpu: 200m
+          memory: 512Mi
+      autoscaling:
+        enabled: true
+        minReplicas: 2
+        maxReplicas: 5
+        targetCPUUtilizationPercentage: 80
+```
+
+یوتیلایزیشن CPU یه پراکسی تقریبی برای عمق کیوه. برای اسکیل بر اساس تعداد ایونت‌های در انتظار، از [KEDA](https://keda.sh/) با یه اسکیلر Redis Streams روی همون گروپ مصرف‌کننده استفاده کن.
+
+### ایمیج‌های جدای ورکر
+
+اگه بیلدت به‌جای یه ایمیج با هر دو entrypoint، ایمیج‌های جدا برای API و ورکر تولید می‌کنه، چک پیش‌فرض lockstep چارت این عدم‌تطابق رو رد می‌کنه. صریح اپت‌اوت کن:
+
+```yaml title="mastra-values.yaml"
+mastra-workers:
+  image:
+    tag: worker
+    # Server and workers intentionally run different builds; keeping them on the
+    # same source commit becomes your responsibility.
+    allowServerSkew: true
+  command: ['node', 'index.mjs'] # match your worker image's entrypoint
+```
+
+این گارد وجود داره چون اسکِو نسخه بین API و ورکر‌ها از هر دو طرف سایلنته: ورکر‌ها استارت می‌شن، کیو رو مصرف می‌کنن و کد استپ قدیمی رو روی API جدید اجرا می‌کنن.
+
+### ری‌استارت ورکر‌ها بعد از تغییر کانفیگ
+
+پاد‌های ورکر وقتی ConfigMap یا Secret سرور عوض می‌شه خودکار ری‌استارت نمی‌شن. annotationهای چک‌سام Helm فقط آبجکت‌هایی رو پوشش می‌دن که یه چارت مالک‌شونه و اونا مال `mastra-server`ـان. خودت رول‌شون کن:
+
+```bash
+kubectl rollout restart deploy -n mastra   -l app.kubernetes.io/name=mastra-workers,app.kubernetes.io/instance=mastra
+```
+
+## چک‌لیست پروداکشن
+
+- کردنشال‌ها رو با `existingSecret` رفرنس بده به‌جای مقدار‌های پلین‌تکست.
+- ریکوئست‌های ریسورس رو از طریق `mastra-server.resources` و `mastra-studio.resources` ست کن.
+- نصب‌های جدا برای cert-manager و اینگرس کنترلر رو به‌جای تاگل‌های باندل‌شده ترجیح بده. لایف‌سایکل CRD داخل یه چارت آمبرلا آپگرید‌ها رو پیچیده می‌کنه.
+- چند رپلیکا رو فقط بعد از پیکربندی استوریج اشتراکی، PubSub توزیع‌شده، کش اشتراکی و رول‌های پروسسی لازم فعال کن.
+- وقتی ورکر‌های پس‌زمینه اجرا می‌کنی، `mastra-server.workers.splitDeployment: true` رو ست کن و روی Redis یا Valkey، ‏`maxmemory-policy` رو روی `noeviction` بذار.
+- چارت کانتینر‌های غیرروت با روت فایل‌سیستم read-only، سک‌کامپ `RuntimeDefault` و بدون automount توکن سرویس اکانت اجرا می‌کنه.
+
+## آپگرید و حذف
+
+به نسخهٔ جدید چارت آپگرید کن یا تگ ایمیج جدید رو با همون دستور رول کن:
+
+```bash
+CHART_VERSION=0.2.0
+CHART=oci://us-central1-docker.pkg.dev/mastra-cloud/mastra-helm-ee/mastra-projects
+
+helm upgrade mastra "$CHART" \
+  --version "$CHART_VERSION" \
+  -n mastra -f mastra-values.yaml
+```
+
+چارت محتوای کانفیگ و سیکرت رو هش می‌کنه توی annotationهای پاد، پس تغییر‌های کانفیگ خودکار یه ری‌استارت رولینگ تریگر می‌کنن.
+
+ریلیز رو آن‌اینستال کن:
+
+```bash
+helm uninstall mastra -n mastra
+```
+
+دیتابیس و آبجکت استورت دست‌نخورده می‌مونن، چون چارت هیچ‌وقت سرویس‌های stateful رو مدیریت نمی‌کنه.
+
+## عیب‌یابی
+
+- **`helm install`/`upgrade` با `401 Unauthorized` یا `UNAUTHORIZED` fail می‌شه.** توکن دسترسی رجیستریت نیست یا منقضی شده. از `https://license.mastra.ai/v1/registry-token` با لایسنس Enterpriseت یه توکن تازه بگیر و `helm registry login` رو دوباره اجرا کن.
+- **پاد‌ها با `Cannot find module '@libsql/linux-x64-gnu'` (یا مشابه) کرش می‌کنن.** ایمیج `node_modules` بیلدشده برای یه پلتفرم دیگه رو داره. وابستگی‌ها رو داخل ایمیج نصب کن و `node_modules` بیلدشده روی هاست رو با `.dockerignore` حذف کن، بعد با `--platform` مچ نودهایت دوباره بیلد کن.
+- **پاد‌ها با ارور لایسنس کرش-لوپ می‌کنن.** حالت پروداکشن وقتی فیچر‌های Enterprise پیکربندی شدن به `MASTRA_EE_LICENSE` معتبر توی سیکرتت نیاز داره.
+- **Studio به‌جای UI ای‌پی‌آی سرور رو نشون می‌ده.** ایمیج بدون اسِت‌های Studio بیلد شده. با `mastra build --studio` دوباره بیلد کن.
+- **پاد‌های ورکر با `Cannot find module '/app/.mastra/worker/index.mjs'` کرش-لوپ می‌کنن.** ایمیج بدون آرتیفکت ورکر بیلد شده. `mastra worker build --output-dir .mastra/worker` رو اجرا کن و توی ایمیج کپی کن، یا `mastra-workers.command` رو اورراید کن تا با لی‌آوتت مچ بشه.
+- **ورک‌فلوز بدون ارور گیر می‌کنن.** ورکر ارکستراسیون نمی‌تونه به API برسه، یا Redis ایونت‌های تأییدنشده رو حذف کرده. `mastra-workers.server.port` رو با `mastra-server.service.port` چک کن، مطمئن شو هر NetworkPolicy محدودکننده پاد‌های ورکر رو راه می‌ده و چک کن `maxmemory-policy` روی `noeviction`ـه.
+- **پاد‌های ورکر توی `CreateContainerConfigError` می‌مونن.** اونا ConfigMap و Secret سرور رو مانت می‌کنن، پس `mastra-workers.server.existingSecret` باید با `mastra-server.existingSecret` مچ باشه و `mastra-workers` رو نمی‌شه به‌عنوان ریلیز جدا نصب کرد.
+- **Ingress آدرس نداره.** مطمئن شو یه اینگرس کنترلر در حال اجراست، یا `ingressController.install=true` رو ست کن.
+- **سرتیفیکیت‌ها توی حالت gateway منتظر می‌مونن.** بعضی Gateway کنترلر‌ها تا وقتی سرتیفیکیت لیسنر وجود نداره نمی‌تونن چالش‌های ACME رو سرو کنن. پریست‌های مخصوص هر کلود چارت و ریلیز نوت‌ها رو برای پروسیجر بوت‌استرپ پلتفرمت چک کن.
+
+## مرتبط
+
+- [Kubernetes](/mastra/integrations/deploy/kubernetes): مانیفست‌های دستی و اسکیل چندپادی با pub/sub اشتراکی
+- [سرور Mastra](/mastra/deployment/mastra-server): خروجی بیلد و رفتار سرور
+- [نمای کلی استقرار](/mastra/deployment)
+- [Workers](/mastra/deployment/workers): تقسیم پردازش پس‌زمینه به کانتینر‌های جدا
+- [احراز هویت ورکر](/mastra/auth/workers): امن کردن ارتباط ورکر به API
+- [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows): اعلام کرون اسکجول‌ها روی ورک‌فلو‌ها

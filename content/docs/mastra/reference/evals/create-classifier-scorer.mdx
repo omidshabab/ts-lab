@@ -1,0 +1,199 @@
+---
+title: ساخت اسکورر با Classifier — createClassifierScorer
+description: با createClassifierScorer() می‌تونی یه پرسش پیکربندی‌شده Classifier رو به یه امتیاز عددی برای پایپ‌لاین اسکورر Mastra تبدیل کنی.
+---
+
+تابع `createClassifierScorer()` یه پرسش پیکربندی‌شده‌ی [`Classifier`](/mastra/reference/classifier/classifier) رو به پایپ‌لاین اسکورر Mastra وصل می‌کنه. یه `MastraScorer` معمولی با `score` عددی برمی‌گردونه و جواب انتخاب‌شده، احتمال‌ها، مصرف توکن، هشدار‌ها و متادیتای امن پاسخ رو توی `analyzeStepResult` نگه می‌داره.
+
+هر اجرای اسکورر `Classifier.decide()` رو صدا می‌زنه تا همه پرسش‌های پیکربندی‌شده روی کلسیفایر رو ارزیابی کنه، بعد فقط جواب انتخاب‌شده با گزینه `question` رو به امتیاز بین `0` و `1` تبدیل می‌کنه. گزینه `question` مشخص نمی‌کنه کدوم پرسش‌ها برای مدل فرستاده بشن. این ادپتر پرسش‌ها رو تجمیع نمی‌کنه، آستانه بولین اعمال نمی‌کنه، ترتیب گزینه‌ها رو حدس نمی‌زنه و مدل داور دومی صدا نمی‌زنه.
+
+اگه می‌خوای هر اجرا دقیقاً یه پرسش رو ارزیابی کنه، برای همون پرسش یه کلسیفایر جدا بساز که فقط خودش رو داشته باشه. مثلاً پنج اسکورر روبریک (`rubric`) که یه کلسیفایر پنج‌پرسشه رو مشترکن استفاده می‌کنن، توی هر اجرا هر پنج پرسش رو ارزیابی می‌کنن، نه فقط پرسش انتخاب‌شده خودشون رو.
+
+اجرا‌های اسکورر ایجنت شامل آبجکت‌های پیام‌ان که `Classifier.decide()` مستقیم قبولشون نمی‌کنه، پس `state` لازمه. با `state` متن سازگار با JSON رو استخراج کن؛ مثلاً با هلپر‌های `@mastra/evals/scorers/utils`.
+
+## مثال
+
+```typescript title="src/mastra/scorers/response-quality.ts"
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { createClassifierScorer } from '@mastra/core/evals'
+import {
+  getAssistantMessageFromRunOutput,
+  getUserMessageFromRunInput,
+} from '@mastra/evals/scorers/utils'
+
+const responseJudge = new Classifier({
+  id: 'response-judge',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    quality: {
+      type: 'score',
+      instructions: 'How well does the response answer the request?',
+      criteria: ['Incorrect or irrelevant', 'Partially correct', 'Correct and complete'],
+    },
+    route: {
+      type: 'choice',
+      criteria: {
+        correct: 'The response took the correct route',
+        partiallyCorrect: 'The response took a partly correct route',
+        incorrect: 'The response took the wrong route',
+      },
+    },
+    factual: {
+      type: 'boolean',
+      criteria: { true: 'The response is factual', false: 'The response contains factual errors' },
+    },
+  },
+})
+
+export const qualityScorer = createClassifierScorer({
+  id: 'response-quality',
+  description: 'Scores response quality with the configured classifier',
+  classifier: responseJudge,
+  question: 'quality',
+  type: 'agent',
+  state: ({ run }) => ({
+    input: getUserMessageFromRunInput(run.input) ?? '',
+    output: getAssistantMessageFromRunOutput(run.output) ?? '',
+  }),
+})
+```
+
+این کلسیفایر سه پرسش داره تا مثال‌های بعدی بتونن ازش دوباره استفاده کنن. هر `qualityScorer.run()` هر سه پرسش `quality`، `route` و `factual` رو ارزیابی می‌کنه، ولی فقط جواب `quality` امتیازش رو تعیین می‌کنه. برای اینکه فقط `quality` ارزیابی بشه، `route` و `factual` رو از `questions` این کلسیفایر حذف کن.
+
+برای پرسش امتیازی با `N` معیار، کلسیفایر یه سطح از `0` تا `N - 1` جواب می‌ده و `result.score` اون سطح رو بر `N - 1` تقسیم می‌کنه. با سه معیار، `Partially correct` امتیاز `0.5` می‌گیره.
+
+## پرسش‌های choice
+
+پرسش‌های `choice` به یه نگاشت کامل نیاز دارن که به هر گزینه پیکربندی‌شده یه امتیاز بین `0` و `1` بده؛ بدون ترتیب فرضی و بدون fallback:
+
+```typescript
+const routeScorer = createClassifierScorer({
+  id: 'route-score',
+  classifier: responseJudge,
+  question: 'route',
+  type: 'agent',
+  scores: {
+    correct: 1,
+    partiallyCorrect: 0.5,
+    incorrect: 0,
+  },
+  state: ({ run }) => ({
+    input: getUserMessageFromRunInput(run.input) ?? '',
+    output: getAssistantMessageFromRunOutput(run.output) ?? '',
+  }),
+})
+```
+
+گزینه انتخاب‌شده و توزیع احتمال اختیاریش توی `result.analyzeStepResult.answer` در دسترس می‌مونه.
+
+## پرسش‌های boolean
+
+برای پرسش بولین، `result.score` همون `P(true)` تخمینی کلسیفایره؛ بدون اعمال آستانه و بدون تبدیل احتمال به `0` یا `1`:
+
+```typescript
+const factualityScorer = createClassifierScorer({
+  id: 'factuality',
+  classifier: responseJudge,
+  question: 'factual',
+  type: 'agent',
+  state: ({ run }) => ({
+    input: getUserMessageFromRunInput(run.input) ?? '',
+    output: getAssistantMessageFromRunOutput(run.output) ?? '',
+  }),
+})
+```
+
+## کانتکست درخواست
+
+تابع `state` اجرای اسکورر، شامل `run.requestContext`، رو می‌گیره؛ پس می‌تونی جزئیات هر درخواست، مثل سیاست یه تنانت (`tenant`)، رو به ورودی کلسیفایر اضافه کنی. این‌طوری یه کلسیفایر می‌تونه یه خروجی یکسان رو بسته به اینکه کی درخواست داده، متفاوت داوری کنه:
+
+```typescript
+import { RequestContext } from '@mastra/core/request-context'
+
+export const policyScorer = createClassifierScorer({
+  id: 'policy-factuality',
+  classifier: responseJudge,
+  question: 'factual',
+  type: 'agent',
+  state: ({ run }) => ({
+    policy:
+      (run.requestContext instanceof RequestContext
+        ? run.requestContext.get('policy')
+        : run.requestContext?.policy) ?? null,
+    output: getAssistantMessageFromRunOutput(run.output) ?? '',
+  }),
+})
+```
+
+## کلسیفایر‌های ثبت‌شده
+
+یه آی‌دی کلسیفایر بده تا وقتی اسکورر اجرا می‌شه، از Mastra حل بشه. تایپ کلسیفایر پیکربندی‌شده و پرسش انتخاب‌شده رو به‌صورت جنریک بده، چون TypeScript از یه آیدی رشته‌ای نمی‌تونه حدسشون بزنه:
+
+```typescript
+import { Mastra } from '@mastra/core/mastra'
+
+const registeredScorer = createClassifierScorer<typeof responseJudge, 'quality'>({
+  id: 'registered-response-quality',
+  classifier: 'response-judge',
+  question: 'quality',
+  type: 'agent',
+  state: ({ run }) => ({
+    input: getUserMessageFromRunInput(run.input) ?? '',
+    output: getAssistantMessageFromRunOutput(run.output) ?? '',
+  }),
+})
+
+new Mastra({
+  classifiers: { responseJudge },
+  scorers: { registeredScorer },
+})
+```
+
+اگه قبل از ثبت اسکورر با Mastra، اسکورر با آیدی رو اجرا کنی، با خطایی رد می‌شه که هم آیدی کلسیفایر و هم آیدی اسکورر رو مشخص می‌کنه. برای رد شدن از رزولوشن رجیستری، نمونه کلسیفایر پیکربندی‌شده رو مستقیم پاس بده.
+
+## گزینه‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | بله | شناسه یکتای اسکورر |
+| `classifier` | `Classifier \| string` | بله | کلسیفایری با پرسش‌های پیکربندی‌شده در کانستراکتور، یا آیدی ثبت‌شده‌اش در Mastra |
+| `question` | `keyof classifier.questions` | بله | پرسش پیکربندی‌شده‌ای که جوابش به امتیاز تبدیل می‌شه. توی هر اجرا همه پرسش‌های کلسیفایر ارزیابی می‌شن |
+| `scores` | `Record<ChoiceKey, number>` | نه | نگاشت کامل و الزامی برای پرسش‌های `choice`. هر مقدار باید بین `0` و `1` باشه. برای پرسش‌های امتیازی و بولین رد می‌شه |
+| `type` | `'agent' \| 'trajectory' \| { input: ZodSchema; output: ZodSchema }` | نه | تایپ ورودی و خروجی اسکورر. با `createScorer()` یکیه |
+| `state` | `(context) => ClassifierState \| Promise<ClassifierState>` | بله | استخراج state سازگار با JSON از کانتکست گام اسکورر، شامل `run.input`، `run.output` و `run.requestContext` |
+| `maxRetries` | `number` | نه | تعداد تلاش مجدد مدل کلسیفایر؛ جدا از سیاست تلاش مجدد اسکورر یا بچ |
+| `providerOptions` | `SharedV4ProviderOptions` | نه | گزینه‌های مخصوص پروایدر که به `Classifier.decide()` پاس داده می‌شن |
+| `prepareRun` | `(run: ScorerRun) => ScorerRun \| Promise<ScorerRun>` | نه | تبدیل داده‌های اجرای اسکورر قبل از اجرای پایپ‌لاین |
+
+این فکتوری `name` و `description` رو هم از `createScorer()` می‌گیره.
+
+## خطا‌ها
+
+`createClassifierScorer()` وقتی پیکربندی کلسیفایر داخلی معتبر نباشه، `TypeError` پرتاب می‌کنه:
+
+- کلسیفایر هیچ پرسش پیکربندی‌شده‌ای نداره.
+- پرسش انتخاب‌شده وجود نداره.
+- نگاشت `choice` یه گزینه پیکربندی‌شده رو جا انداخته، یه گزینه ناشناخته داره، یا مقداری داره که عدد متناهی بین `0` و `1` نیست.
+- پرسش امتیازی یا بولین یه نگاشت `scores` گرفته.
+
+خطا‌های حین اجرای اسکورر، `scorer.run()` رو با `ScorerRunError` رد می‌کنن که `failedStep` اون `analyze`ـه و خطای اصلی به‌عنوان `cause` در دسترسه. این‌ها رو پوشش می‌ده:
+
+- ارزیابی کلسیفایر شکست می‌خوره یا برای پرسش انتخاب‌شده جوابی برنمی‌گردونه.
+- مدل تصمیم‌گیر پرسش انتخاب‌شده رو رد می‌کنه. خطا نام کلسیفایر، پرسش و اسکورر رو مشخص می‌کنه.
+- یه آیدی کلسیفایر قبل از ثبت اسکورر با Mastra استفاده شده، یا آیدی توی `classifiers` نیست.
+- یه کلسیفایر ثبت‌شده برای این اسکورر پیکربندی نامعتبر داره.
+
+## شواهد نتیجه
+
+`result.analyzeStepResult` شامل این‌هاست:
+
+- `question`: کلید پرسش انتخاب‌شده
+- `answer`: جواب دقیق تایپ‌دار (`choice`، امتیاز یا بولین)، شامل احتمال‌های اختیاری
+- `usage`: مصرف توکن نرمال‌شده کلسیفایر
+- `warnings`، `rounding` و `providerMetadata`: شواهد برگشتی از مدل تصمیم‌گیر
+- `response`: هویت امن پاسخ با `id`، `timestamp` و `modelId`
+
+بدنه و هدر‌های خام پاسخ پروایدر توی نتیجه‌های اسکورر کپی نمی‌شن. وقتی به پاسخ خام کامل نیاز داری، `Classifier.decide()` رو مستقیم صدا بزن.
+
+ارزیابی کلسیفایر داخل کانتکست تریس فعال اسکورر اجرا می‌شه.

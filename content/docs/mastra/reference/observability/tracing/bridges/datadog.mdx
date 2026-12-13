@@ -1,0 +1,253 @@
+---
+title: بریج دیتاداگ — DatadogBridge
+description: DatadogBridge رو برای انتشار دوطرفهٔ کانتکست بین tracing مسترا و اسپن‌های APM دیتاداگ پیکربندی کن، شامل trace ID و parent ID.
+---
+
+> **هشدار:** بریج دیتاداگ الان **آزمایشی (experimental)**ـه. ممکنه APIها و آپشن‌های پیکربندی توی نسخه‌های بعدی عوض بشن.
+
+`DatadogBridge` یه اتصال دوطرفه بین tracing مسترا و دیتاداگ می‌ده. اسپن‌های APM بومی `dd-trace` رو به‌صورت real time می‌سازه تا عملیات‌های auto-instrumented داخل toolها و processorها درست زیر اسپن والد مستراشون قرار بگیرن. وقتی اسپن‌ها تموم می‌شن، دادهٔ LLM Observability رو از مسیر `dd-trace` می‌فرسته.
+
+## سازنده
+
+```typescript oxfmt:false
+new DatadogBridge(config?: DatadogBridgeConfig)
+```
+
+## `DatadogBridgeConfig`
+
+```typescript
+interface DatadogBridgeConfig extends BaseExporterConfig {
+  apiKey?: string
+  mlApp?: string
+  site?: string
+  service?: string
+  env?: string
+  agentless?: boolean
+  integrationsEnabled?: boolean
+  flushGraceMs?: number
+  requestContextKeys?: string[]
+}
+```
+
+از `BaseExporterConfig` ارث می‌بره که شامل ایناست:
+
+- `logger?: IMastraLogger` - نمونهٔ لاگر
+- `logLevel?: LogLevel | 'debug' | 'info' | 'warn' | 'error'` - سطح لاگ (پیش‌فرض: INFO)
+
+| نام | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `mlApp` | `string` | نه | اسم اپلیکیشن ML برای گروه‌بندی traceهای LLM Observability. اگه `DD_LLMOBS_ML_APP` ست نشده باشه لازمه؛ وگرنه از همون env var می‌خونه. |
+| `apiKey` | `string` | نه | کلید API دیتاداگ. فقط وقتی حالت agentless فعال باشه لازمه. از env var ‏`DD_API_KEY` می‌خونه. |
+| `site` | `string` | نه | سایت دیتاداگ (مثل `'datadoghq.com'`، `'datadoghq.eu'`، `'us3.datadoghq.com'`). از env var ‏`DD_SITE` می‌خونه. پیش‌فرض: `'datadoghq.com'`. |
+| `service` | `string` | نه | اسم سرویس اپلیکیشن. پیش‌فرض از مقدار `mlApp` می‌گیره. |
+| `env` | `string` | نه | اسم محیط (مثل `'production'`، `'staging'`). از env var ‏`DD_ENV` می‌خونه. |
+| `agentless` | `boolean` | نه | ورودی مستقیم HTTPS (‏`true`) یا Datadog Agent لوکال (‏`false`). پیش‌فرض: `false`. بیشتر کاربر‌های بریج بهتره `false` بذارن، چون دادهٔ APM ‏`dd-trace` همیشه از ایجنت رد می‌شه. |
+| `integrationsEnabled` | `boolean` | نه | فعال‌کردن انتگریشن‌های خودکار `dd-trace` (HTTP، دیتابیس و غیره). پیش‌فرض: `true`. بریج به‌صورت پیش‌فرض فعالش می‌کنه چون انتشار کانتکست APM به auto-instrumentation وابسته‌ست. |
+| `requestContextKeys` | `string[]` | نه | کلیدهایی از request context یا attributeهای اسپن که به تگ‌های تخت و قابل‌جست‌وجوی LLM Observability ارتقا پیدا می‌کنن (مثل `tenantId`، `agentId`). کلید‌های ارتقایافته از `annotations.metadata` حذف می‌شن. |
+| `flushGraceMs` | `number` | نه | بعد از تحویل داده به `dd-trace`، `flush()` چند میلی‌ثانیه صبر می‌کنه. `dd-trace` دادهٔ LLM Observability رو پس‌زمینه می‌فرسته و راهی برای await کردن ریکوئست نمی‌ده، پس این صبر نمی‌ذاره پروسسی که درست بعد از `flush()` تموم می‌شه، داده رو قطع کنه. فقط وقتی از آخرین flush چیزی فرستاده شده باشه صبر می‌کنه. برای خاموش‌کردن `0` بذار. پیش‌فرض: `2000`. |
+
+## متد‌ها
+
+### `createSpan`
+
+```typescript oxfmt:false
+createSpan(options: CreateSpanOptions<SpanType>): SpanIds | undefined
+```
+
+توسط نمونهٔ observability مسترا موقع ساخت اسپن صدا زده می‌شه. یه اسپن APM با `dd-trace` از طریق `tracer.startSpan()` زود می‌سازه و آیدی‌های سازگار با مسترا برمی‌گردونه. مسترا توی کل طول عمر اسپن از همین آیدی‌ها استفاده می‌کنه. آبجکت اسپن `dd-trace` داخلی نگه داشته می‌شه و برای فعال‌سازی scope استفاده می‌شه.
+
+**خروجی:** `SpanIds | undefined` - ‏`{ spanId, traceId, parentSpanId }` وقتی والد یه اسپن مستراست، `{ spanId, traceId, externalParentSpanId }` وقتی والد یه اسپن خارجی دیتاداگه، یا `undefined` اگه بریج خاموش باشه.
+
+### `executeInContext`
+
+```typescript oxfmt:false
+executeInContext<T>(spanId: string, fn: () => Promise<T>): Promise<T>
+```
+
+یه تابع async رو داخل کانتکست `dd-trace` یه اسپن مسترا اجرا می‌کنه. عملیات‌های auto-instrumented ‏`dd-trace` که داخل تابع اجرا می‌شن (HTTP، دیتابیس و غیره) به همین اسپن وصل می‌شن.
+
+| نام | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `spanId` | `string` | بله | آیدی اسپن مسترایی که به‌عنوان کانتکست استفاده می‌شه |
+| `fn` | `() => Promise<T>` | بله | تابع async که داخل کانتکست اسپن اجرا می‌شه |
+
+**خروجی:** `Promise<T>` - نتیجهٔ اجرای تابع.
+
+### `executeInContextSync`
+
+```typescript oxfmt:false
+executeInContextSync<T>(spanId: string, fn: () => T): T
+```
+
+یه تابع sync رو داخل کانتکست `dd-trace` یه اسپن مسترا اجرا می‌کنه.
+
+| نام | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `spanId` | `string` | بله | آیدی اسپن مسترایی که به‌عنوان کانتکست استفاده می‌شه |
+| `fn` | `() => T` | بله | تابع sync که داخل کانتکست اسپن اجرا می‌شه |
+
+**خروجی:** `T` - نتیجهٔ اجرای تابع.
+
+### `onFeedbackEvent`
+
+```typescript oxfmt:false
+async onFeedbackEvent(event: FeedbackEvent): Promise<void>
+```
+
+یه رویداد feedback رو به LLM Observability دیتاداگ export می‌کنه. [export فیدبک](#feedback-export) رو ببین.
+
+### `flush`
+
+```typescript oxfmt:false
+async flush(): Promise<void>
+```
+
+هر دادهٔ بافرشدهٔ LLM Observability رو بدون خاموش‌کردن بریج به زور به دیتاداگ flush می‌کنه. توی محیط‌های serverless مفیده، جایی که باید مطمئن بشی داده قبل از تموم‌شدن runtime export شده.
+
+flush به‌صورت best-effortـه: `dd-trace` دادهٔ LLM Observability رو از یه رایتر پس‌زمینه می‌فرسته و راهی برای await کردن ریکوئست نمی‌ده، پس `flush()` بعد از اینکه از `dd-trace` خواست flush کنه، `flushGraceMs` (پیش‌فرض ۲۰۰۰ میلی‌ثانیه) صبر می‌کنه، بعد exporter ‏APM رو flush می‌کنه. هر flushی که دادهٔ جدید فرستاده باشه، همین صبر کامل رو می‌پردازه؛ پس هندلر serverless که هر ریکوئست `flush()` رو await می‌کنه، هر بار همین هزینه رو می‌ده. اگه اسپن‌های پروسس‌های کوتاه‌عمر توی دیتاداگ نیستن، بیشترش کن؛ یا اگه چیز دیگه‌ای پروسس رو زنده نگه می‌داره، `0` بذار تا صبر رو رد کنی.
+
+### `shutdown`
+
+```typescript oxfmt:false
+async shutdown(): Promise<void>
+```
+
+هر اسپن APM رو که تمیز بسته نشده به زور تموم می‌کنه و دادهٔ pending ‏LLM Observability رو flush می‌کنه. بعد انتگریشن رو خاموش می‌کنه و همهٔ وضعیت داخلی رو پاک می‌کنه.
+
+## مثال‌های استفاده
+
+### استفادهٔ پایه
+
+```typescript
+import tracer from 'dd-trace'
+
+tracer.init({
+  service: process.env.DD_SERVICE || 'my-mastra-app',
+  env: process.env.DD_ENV || 'production',
+})
+
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { DatadogBridge } from '@mastra/datadog'
+
+const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-mastra-app',
+        bridge: new DatadogBridge({
+          mlApp: process.env.DD_LLMOBS_ML_APP!,
+        }),
+      },
+    },
+  }),
+  agents: { myAgent },
+})
+```
+
+### حالت agentless (فقط LLM Observability، بدون ایجنت لوکال)
+
+اگه Datadog Agent لوکال نداری و فقط دادهٔ LLM Observability می‌خوای، حالت agentless رو فعال کن:
+
+```typescript
+new DatadogBridge({
+  mlApp: process.env.DD_LLMOBS_ML_APP!,
+  apiKey: process.env.DD_API_KEY!,
+  agentless: true,
+})
+```
+
+> **نکته:** توی حالت agentless نمی‌تونی دادهٔ APM بفرستی. اگه فقط به LLM Observability بدون APM ‏`dd-trace` نیاز داری، [Datadog Exporter](/mastra/reference/observability/tracing/exporters/datadog) انتخاب ساده‌تریه.
+
+### با exporterهای اضافه
+
+می‌تونی بریج رو با exporterهای غیر دیتاداگ ترکیب کنی تا traceها رو به مقصد‌های اضافه هم بفرستی:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+import { DatadogBridge } from '@mastra/datadog'
+
+const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-mastra-app',
+        bridge: new DatadogBridge({
+          mlApp: process.env.DD_LLMOBS_ML_APP!,
+        }),
+        exporters: [
+          new MastraStorageExporter(), // Studio access
+        ],
+      },
+    },
+  }),
+})
+```
+
+> **نکته:** `DatadogBridge` رو توی یه کانفیگ با `DatadogExporter` ترکیب نکن. هر دو به LLM Observability می‌فرستن و نوشتن دوبارهٔ همون داده رو می‌کنن.
+
+## نیازمندی‌های راه‌اندازی
+
+`DatadogBridge` لازم داره `dd-trace` قبل از هر ایمپورت دیگه‌ای initialize شده باشه تا auto-instrumentationش موقع لود، لایبرری‌های HTTP، دیتابیس و فریم‌ورک رو patch کنه.
+
+برای راه‌اندازی کامل، شامل initialize کردن `dd-trace`، ‏externalهای باندلر و پیکربندی ایجنت، [راهنمای DatadogBridge](/mastra/integrations/observability/datadog#bridge) رو ببین.
+
+## نگاشت اسپن‌ها
+
+تایپ‌های اسپن مسترا به kindهای اسپن LLM Observability دیتاداگ نگاشت می‌شن. وقتی نسخه‌های `@mastra/core` و `@mastra/observability`ـت اسپن‌های `MODEL_INFERENCE` ‏(فیچر `model-inference-span`) رو می‌فرستن، `MODEL_INFERENCE` اسپن `llm`ـه و `MODEL_STEP` می‌شه یه اسپن `workflow` که دورش می‌پیچه:
+
+| SpanType مسترا | Kind دیتاداگ |
+| --- | --- |
+| `AGENT_RUN` | `agent` |
+| `MODEL_GENERATION` | `workflow` |
+| `MODEL_STEP` | `llm`، یا `workflow` وقتی اسپن‌های `MODEL_INFERENCE` فرستاده می‌شن |
+| `MODEL_INFERENCE` | `llm` |
+| `TOOL_CALL` | `tool` |
+| `MCP_TOOL_CALL` | `tool` |
+| `PROVIDER_TOOL_CALL` | `tool` |
+| `WORKFLOW_RUN` | `workflow` |
+| بقیهٔ تایپ‌ها | `task` |
+
+## پشتیبانی تگ‌ها
+
+مقدار‌های `tracingOptions.tags` می‌شن تگ‌های ساخت‌یافتهٔ annotation در LLM Observability: ورودی‌های `key:value` به جفت کلید/مقدار تقسیم می‌شن و تگ‌های بدون دونقطه روی `true` ست می‌شن.
+
+```typescript
+const result = await agent.generate('Hello', {
+  tracingOptions: {
+    tags: ['production', 'instance_name:career-scout-api'],
+  },
+})
+```
+
+نتیجه این می‌شه:
+
+```json
+{
+  "production": true,
+  "instance_name": "career-scout-api"
+}
+```
+
+## export فیدبک
+
+فیدبکی که با [`addFeedback()`](/mastra/observability/feedback) ثبت می‌کنی به‌عنوان فیدبک کاربر نهایی به دیتاداگ export می‌شه. فیدبک با `spanId` همون اسپن رو هدف می‌گیره و فیدبک فقط با `traceId` کل trace رو هدف می‌گیره. آیدی trace در LLM Observability دیتاداگ همون آیدی trace مستراست، پس فیدبک دیرهنگام هم به run می‌رسه. رانی که یه trace ‏LLM Observability رو از یه سرویس بالادستی ادامه می‌ده، همون trace رو نگه می‌داره، پس فقط فیدبک با `spanId` بهش می‌رسه. کال‌های HTTP داخل run آیدی trace ‏LLM Observabilityـش رو دارن، پس اسپن‌های سرویس‌های instrument‌شده با دیتاداگ که صدا می‌کنه به run وصل می‌شن. فیلد‌ها دقیقاً مثل [`DatadogExporter`](/mastra/reference/observability/tracing/exporters/datadog#feedback-export) نگاشت می‌شن.
+
+## متغیر‌های محیطی
+
+بریج تنظیماتش رو از این env varها می‌خونه:
+
+| متغیر | توضیح |
+| --- | --- |
+| `DD_API_KEY` | کلید API دیتاداگ (فقط برای حالت agentless لازمه) |
+| `DD_LLMOBS_ML_APP` | اسم اپلیکیشن ML |
+| `DD_SITE` | سایت دیتاداگ |
+| `DD_ENV` | اسم محیط |
+| `DD_LLMOBS_AGENTLESS_ENABLED` | برای فعال‌کردن حالت agentless روی `'true'` یا `'1'` بذار |
+
+## مطالب مرتبط
+
+- [راهنمای DatadogBridge](/mastra/integrations/observability/datadog#bridge) - راهنمای راه‌اندازی با مثال
+- [نمای کلی Tracing](/mastra/observability/tracing) - مفاهیم کلی tracing
+- [مرجع DatadogExporter](/mastra/reference/observability/tracing/exporters/datadog) - فقط LLM Observability، بدون APM ‏`dd-trace`

@@ -1,0 +1,226 @@
+---
+title: فایل‌استوریج Archil — Archil
+description: فایل‌های ورک‌اسپیس Mastra رو روی دیسک‌های کشسان و سرورلس Archil ذخیره کن؛ با عملیات‌های سازگار با S3، دسترسی شل POSIX، اسنپ‌شات و ولوم‌های ماندگار.
+packages:
+  - "@mastra/archil"
+---
+
+فایل‌ها رو روی دیسک‌های کشسان و سرورلس [Archil](https://docs.archil.com) ذخیره می‌کنه. یه API آبجکت سازگار با S3 برای خواندن/نوشتن سریع رو با `exec()` برای عملیات‌های شل POSIX و `diskGrep()` برای سرچ موازی سمت سرور ترکیب می‌کنه. برای جزئیات اینترفیس ببین [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem).
+
+## نصب
+
+```bash
+npm install @mastra/archil@latest
+```
+
+## استفاده
+
+کلید API Archil، ریجن دیسک و آیدی یه دیسک موجود رو به `.env` اضافه کن. اگه می‌خوای به‌جاش دیسک بسازی ببین [ساختن دیسک جدید روی init](#creating-a-new-disk-on-init):
+
+```bash title=".env"
+ARCHIL_API_KEY=your-api-key
+ARCHIL_REGION=aws-us-east-1
+ARCHIL_DISK_ID=dsk-0123456789abcdef
+```
+
+ورک‌اسپیس رو تو یه فایل جدا بساز تا ایجنت‌ها و اسکریپت‌ها بتونن اشتراکش بذارن:
+
+```typescript title="src/mastra/workspace.ts"
+import { Workspace } from '@mastra/core/workspace'
+import { ArchilFilesystem } from '@mastra/archil'
+
+export const workspace = new Workspace({
+  filesystem: new ArchilFilesystem({
+    diskId: process.env.ARCHIL_DISK_ID!,
+    apiKey: process.env.ARCHIL_API_KEY,
+    region: process.env.ARCHIL_REGION,
+  }),
+})
+```
+
+ورک‌اسپیس رو به یه ایجنت اختصاص بده:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
+  id: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  workspace,
+})
+```
+
+ایجنت رو روی اینستنس Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
+})
+```
+
+### ساختن دیسک جدید روی init
+
+اگه دیسک موجود نداری، `createDiskOptions` بده تا خودش به‌صورت خودکار یکی بسازه:
+
+```typescript
+import { ArchilFilesystem } from '@mastra/archil'
+
+const filesystem = new ArchilFilesystem({
+  apiKey: process.env.ARCHIL_API_KEY,
+  region: 'aws-us-east-1',
+  createDiskOptions: {
+    name: 'my-agent-workspace',
+  },
+})
+
+await filesystem.init()
+// filesystem.disk.id now contains the newly created disk ID
+```
+
+### فال‌بک به متغیر‌های محیطی
+
+وقتی `apiKey` و `region` رو ندی، پروایدر از متغیر‌های محیطی می‌خونه:
+
+- `ARCHIL_API_KEY` — کلید API
+- `ARCHIL_REGION` — ریجن (مثلاً `aws-us-east-1`)
+- `ARCHIL_S3_BASE_URL` — اندپوینت سفارشی S3 (اختیاری)
+
+```typescript
+import { ArchilFilesystem } from '@mastra/archil'
+
+// Uses ARCHIL_API_KEY and ARCHIL_REGION from environment
+const filesystem = new ArchilFilesystem({
+  diskId: 'dsk-0123456789abcdef',
+})
+```
+
+## تست راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که با ورک‌اسپیس یه فایل می‌نویسه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+اسکریپت `Filesystem works` رو چاپ می‌کنه. اگه خطا داد، `ARCHIL_API_KEY` رو چک کن، مطمئن شو `ARCHIL_REGION` با ریجن دیسک مچ می‌شه و آیدی دیسک وجود داره.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `diskId` | `string` | — | آیدی دیسک موجود Archil (مثلاً `"dsk-0123456789abcdef"`). متقابلاً انحصاری با `createDiskOptions`. اختیاری. |
+| `createDiskOptions` | `CreateDiskRequest` | — | آپشن‌های ساخت دیسک جدید روی init. متقابلاً انحصاری با `diskId`. اختیاری. |
+| `apiKey` | `string` | — | کلید API Archil. فال‌بک به متغیر محیطی `ARCHIL_API_KEY`. اختیاری. |
+| `region` | `string` | — | ریجن Archil (مثلاً `"aws-us-east-1"`). فال‌بک به `ARCHIL_REGION`. اختیاری. |
+| `baseUrl` | `string` | — | آدرس سفارشی کنترل‌پلین Archil (برای تست یا دیپلوی self-hosted). اختیاری. |
+| `s3BaseUrl` | `string` | — | آدرس سفارشی API سازگار با S3. فال‌بک به `ARCHIL_S3_BASE_URL`. اختیاری. |
+| `id` | `string` | خودکار | شناسه‌ی یکتای این اینستنس فایل‌سیستم. اختیاری. |
+| `displayName` | `string` | — | اسم نمایشی خوش‌خوان برای UI. اختیاری. |
+| `icon` | `FilesystemIcon` | — | شناسه‌ی آیکون برای UI. اختیاری. |
+| `description` | `string` | — | توضیح کوتاه این فایل‌سیستم برای UI. اختیاری. |
+| `readOnly` | `boolean` | `false` | وقتی `true`ـه، همه‌ی عملیات‌های نوشتاری بلاک می‌شن. اختیاری. |
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی اینستنس فایل‌سیستم. |
+| `name` | `string` | اسم پروایدر (`'ArchilFilesystem'`). |
+| `provider` | `string` | شناسه‌ی پروایدر (`'archil'`). |
+| `disk` | `Disk` | دیسک زیرین Archil. آیدیش رو از `disk.id` بخون. قبل از `init()` پرتاب می‌شه اگه صدا بزنی. |
+| `readOnly` | `boolean \| undefined` | این‌که فایل‌سیستم read-onlyـه یا نه. |
+
+## متد‌ها
+
+`ArchilFilesystem` اینترفیس [WorkspaceFilesystem](/mastra/reference/workspace/filesystem) رو پیاده می‌کنه و همه‌ی متد‌های استاندارد فایل‌سیستم رو داره:
+
+- `readFile(path, options?)` — خواندن محتوای فایل
+- `writeFile(path, content, options?)` — نوشتن محتوا تو یه فایل
+- `appendFile(path, content)` — اضافه‌کردن محتوا به فایل
+- `deleteFile(path, options?)` — حذف فایل
+- `copyFile(src, dest, options?)` — کپی فایل
+- `moveFile(src, dest, options?)` — جابه‌جا یا ری‌نیم فایل
+- `mkdir(path, options?)` — ساخت دایرکتوری
+- `rmdir(path, options?)` — حذف دایرکتوری
+- `readdir(path, options?)` — لیست محتوای دایرکتوری
+- `exists(path)` — چک‌کردن وجود مسیر
+- `stat(path)` — گرفتن متادیتای فایل یا دایرکتوری
+
+### `init()`
+
+فایل‌سیستم رو راه‌اندازی می‌کنه. به دیسک موجود وصل می‌شه یا یه دیسک جدید می‌سازه.
+
+```typescript
+await filesystem.init()
+```
+
+### `getInfo()`
+
+متادیتای این اینستنس فایل‌سیستم رو برمی‌گردونه.
+
+```typescript
+const info = filesystem.getInfo()
+// { id: '...', name: 'ArchilFilesystem', provider: 'archil', status: 'ready' }
+```
+
+### متد‌های اختصاصی Archil
+
+#### `exec(command)`
+
+یه کامند شل رو روی دیسک اجرا می‌کنه. کد خروج، stdout و stderr رو برمی‌گردونه.
+
+```typescript
+const result = await filesystem.exec('ls -la /data')
+// { exitCode: 0, stdout: '...', stderr: '' }
+```
+
+#### `diskGrep(options)`
+
+یه سرچ موازی سمت سرور روی فایل‌های دیسک اجرا می‌کنه.
+
+```typescript
+const results = await filesystem.diskGrep({
+  directory: '/logs',
+  pattern: 'ERROR',
+  recursive: true,
+  glob: '*.log',
+})
+// { matches: [...], stoppedReason: null }
+```
+
+#### `share(path, options?)`
+
+یه آدرس امضاشده برای اشتراک‌گذاری یه فایل می‌سازه.
+
+```typescript
+const { url } = await filesystem.share('/reports/output.pdf', {
+  expiresIn: 3600,
+})
+```
+
+## مرتبط
+
+- [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem)
+- [مرجع S3Filesystem](/mastra/integrations/file-storage/amazon-s3)
+- [مرجع GCSFilesystem](/mastra/integrations/file-storage/google-cloud-storage)
+- [مرجع AzureBlobFilesystem](/mastra/integrations/file-storage/azure-blob)
+- [مستندات Archil](https://docs.archil.com)

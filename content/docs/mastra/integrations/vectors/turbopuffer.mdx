@@ -1,0 +1,305 @@
+---
+title: ذخیره‌ساز برداری Turbopuffer — Turbopuffer Vector Store
+description: از داخل Mastra روی Turbopuffer جست‌وجوی شباهت سریع بزن با پیکربندی مبتنی بر schema و فیلتر پیشرفته.
+---
+
+`TurbopufferVector` امبدینگ‌ها را توی [Turbopuffer](https://turbopuffer.com/) ذخیره می‌کنه؛ یه دیتابیس برداری سرورلس که روی object storage ساخته شده. باهاش Mastra سرچ کن اسناد خودت را، یا بدهش به `Memory` تا ایجنتت یادآوری معنایی داشته باشه. جزو پکیج `@mastra/turbopuffer`ـه و فیلتر متادیتا را پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/turbopuffer@latest
+```
+
+## نحوهٔ استفاده
+
+### تنظیم اتصال
+
+توی [داشبورد Turbopuffer](https://turbopuffer.com/dashboard) یه API key بساز. `TurbopufferVector` آن را به‌صورت آپشن سازنده می‌گیره. این راهنما آن را از `.env` می‌خونه:
+
+```bash title=".env"
+TURBOPUFFER_API_KEY=your-api-key
+```
+
+### ثبت ذخیره‌ساز برداری
+
+استور را بساز و زیر `vectors` روی نمونهٔ `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { TurbopufferVector } from '@mastra/turbopuffer'
+
+export const mastra = new Mastra({
+  vectors: {
+    turbopufferVector: new TurbopufferVector({
+      id: 'turbopuffer-vector',
+      apiKey: process.env.TURBOPUFFER_API_KEY!,
+    }),
+  },
+})
+```
+
+هرجا نمونهٔ `Mastra` را داری، با `mastra.getVector('turbopufferVector')` استور را بگیر.
+
+### ذخیره و کوئری بردار‌ها
+
+یه ایندکس بساز که دیمنشنش با مدل امبدینگت یکی باشه، بردار‌ها را با متادیتا آپسرت کن و بر اساس شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('turbopufferVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+هر ایندکس یه namespace توی Turbopufferـه که Turbopuffer موقعی اولین write می‌سازدش. `createIndex()` دیمنشن و متریک را برای کال‌های بعدی ثبت می‌کنه. Turbopuffer متریک‌های `cosine` و `euclidean` را پشتیبانی می‌کنه، نه `dotproduct`.
+
+### استفاده برای یادآوری معنایی
+
+برای اینکه ایجنت پیام‌های قبلی را بر اساس معنا یادآوری کنه، استور را هم‌راه یه امبددر به `Memory` بده. Memory یه آداپتور storage هم لازم داره. بدون آپشن `storage`، از storage نمونهٔ `Mastra` استفاده می‌کنه، به شرط اینکه ایجنت را زیر `agents` روی همون نمونه ثبت کرده باشی. اگه نمونه `storage` نداره، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) ثبتش کن، یا `storage` را مستقیم به `Memory` بده. برای تعریف اتریبیو‌های قابل‌فیلتر برای ایندکس حافظه، [پیکربندی schema](#schema-configuration) را ببین.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/turbopuffer-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { TurbopufferVector } from '@mastra/turbopuffer'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new TurbopufferVector({
+      id: 'turbopuffer-vector',
+      apiKey: process.env.TURBOPUFFER_API_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## چک کردن راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه بردار آپسرت می‌کنه، برمی‌گردونه و ایندکس را پاک می‌کنه. از بردار سه‌بعدی استفاده می‌کنه، پس مدل امبدینگ نمی‌خواد:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('turbopufferVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` و نتیجهٔ پیداشده را چاپ می‌کنه. اگه خطا داد، `TURBOPUFFER_API_KEY` را چک کن و اگه سازمانت از endpoint منطقه‌ای استفاده می‌کنه، آن را به‌صورت `baseUrl` بده.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتا برای این نمونهٔ استور برداری | |
+| `apiKey` | `string` | API key برای احراز هویت با Turbopuffer | |
+| `baseUrl` | `string` | URL پایه برای API توربوپافر (اختیاری) | `https://api.turbopuffer.com` |
+| `connectTimeout` | `number` | تایم‌اوت برقراری اتصال، بر حسب ms؛ فقط توی Node و Deno (اختیاری) | `10000` |
+| `connectionIdleTimeout` | `number` | تایم‌اوت idle سوکت، بر حسب ms؛ فقط توی Node و Deno (اختیاری) | `60000` |
+| `warmConnections` | `number` | تعداد اتصال‌هایی که موقع ساخت کلاینت جدید اول باز می‌شن (اختیاری) | `0` |
+| `compression` | `boolean` | فشرده‌سازی ریکوئست‌ها و قبول پاسخ‌های فشرده (اختیاری) | `true` |
+| `consistency` | `'strong' \| 'eventual'` | سطح سازگاری پیش‌فرض برای کوئری‌ها؛ هر کوئری می‌تونه override کنه. `strong` تضمین می‌کنه کوئری همهٔ داده‌های نوشته‌شده قبل از شروع کوئری را ببینه، به قیمت latency بیشتر. `eventual` latency کمتر می‌ده، ولی دادهٔ اخیرا نوشته‌شده ممکنه هنوز دیده نشه (اختیاری) | `'strong'` |
+| `schemaConfigForIndex` | `function` | کال‌بک که نام ایندکس می‌گیره و آبجکت پیکربندی برمی‌گردونه. می‌تونی برای هر ایندکس schema صریح تعریف کنی (اختیاری) | |
+
+## متد‌ها
+
+### `createIndex()`
+
+Turbopuffer عملیات صریح ساخت ایندکس نداره. `createIndex()` آرگومان‌ها را اعتبارسنجی می‌کنه و دیمنشن و متریک را لوکال ثبت می‌کنه. اولین `upsert()` namespace را توی Turbopuffer می‌سازه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که می‌سازی | |
+| `dimension` | `number` | دیمنشن بردار؛ باید با مدل امبدینگت یکی باشه | |
+| `metric` | `'cosine' \| 'euclidean'` | متریک فاصله برای جست‌وجوی شباهت؛ `dotproduct` پشتیبانی نمی‌شه و خطا می‌ده (اختیاری) | `'cosine'` |
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `vectors` | `number[][]` | آرایهٔ بردار‌های امبدینگ |
+| `metadata` | `Record<string, any>[]` | متادیتای هر بردار (اختیاری) |
+| `ids` | `string[]` | آیدی بردار‌ها؛ اگه ندی خودکار ساخته می‌شه (اختیاری) |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که کوئری می‌زنی | |
+| `queryVector` | `number[]` | بردار کوئری برای پیدا کردن بردار‌های مشابه | |
+| `topK` | `number` | تعداد نتیجهٔ برگشتی (اختیاری) | `10` |
+| `filter` | `Record<string, any>` | فیلتر‌های متادیتا برای کوئری (اختیاری) | |
+| `includeVector` | `boolean` | برگردوندن بردار‌ها توی نتیجه (اختیاری) | `false` |
+| `consistency` | `'strong' \| 'eventual'` | سطح سازگاری برای این کوئری؛ روی مقدار سازنده override می‌کنه. پیش‌فرض `"strong"` (اختیاری) | |
+
+### `listIndexes()`
+
+آرایه‌ای از نام ایندکس‌ها را به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که توصیفش می‌خوای |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که پاکش می‌کنی |
+
+### `updateVector()`
+
+یه بردار را با آیدی به‌روزرسانی می‌کنه، یا همهٔ بردار‌های هم‌خانواده با یه فیلتر متادیتا را. یکی از `id` یا `filter` باید باشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار توش هست |
+| `id` | `string` | آیدی برداری که به‌روزرسانیش می‌کنی؛ با `filter` هم‌زمان نمی‌تونه باشه (اختیاری) |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص کردن بردار‌های به‌روزرسانی؛ با `id` هم‌زمان نمی‌تونه باشه (اختیاری) |
+| `update` | `{ vector?: number[]; metadata?: Record<string, any>; }` | آبجکتی که بردار و/یا متادیتای به‌روزرسانی را داره |
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار توش هست |
+| `id` | `string` | آیدی برداری که پاکش می‌کنی |
+
+### `deleteVectors()`
+
+چند بردار را با آیدی‌ها یا با فیلتر متادیتا پاک کن. یکی از `ids` یا `filter` باید باشه، ولی نه هر دو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار‌های حذف‌شونده توش هستن |
+| `ids` | `string[]` | آرایهٔ آیدی بردار‌های حذف‌شونده؛ با `filter` هم‌زمان نمی‌تونه باشه (اختیاری) |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص کردن بردار‌های حذف‌شونده؛ با `ids` هم‌زمان نمی‌تونه باشه (اختیاری) |
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## پیکربندی schema
+
+آپشن `schemaConfigForIndex` بهت اجازه می‌ده برای ایندکس‌های مختلف schema صریح تعریف کنی:
+
+```typescript
+schemaConfigForIndex: (indexName: string) => {
+  // Mastra's default embedding model and index for memory messages:
+  if (indexName === 'memory_messages_384') {
+    return {
+      dimensions: 384,
+      schema: {
+        thread_id: {
+          type: 'string',
+          filterable: true,
+        },
+      },
+    }
+  } else {
+    throw new Error(`TODO: add schema for index: ${indexName}`)
+  }
+}
+```
+
+## مدیریت خطا
+
+استور از `@mastra/core/error` نمونه‌های `MastraError` پرتاب می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_TURBOPUFFER_QUERY_FAILED'
+    console.log(error.domain) // 'STORAGE'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## مرتبط‌ها
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

@@ -1,0 +1,333 @@
+---
+title: وکتور استور libSQL — libSQL Vector Store
+description: امبدینگ‌ها رو توی دیتابیس لوکال libSQL یا Turso ذخیره کن و با فیلتر متادیتا از Mastra سرچ شباهت بزن.
+---
+
+`LibSQLVector` امبدینگ‌ها رو توی [libSQL](https://github.com/tursodatabase/libsql) ذخیره می‌کنه؛ یه فورک SQLite با اکستنشن‌های وکتوری، یا توی یه فایل لوکال یا توی دیتابیس هاست‌شدهٔ [Turso](https://turso.tech/). با Mastra رجیسترش کن تا روی داکیومنت‌های خودت سرچ کنی، یا به `Memory` بده تا ایجنتت ریکال معنایی داشته باشه. جزو پکیج `@mastra/libsql`ـه و فیلتر متادیتا رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/libsql@latest
+```
+
+## استفاده
+
+### اتصال رو تنظیم کن
+
+`LibSQLVector` جزئیات اتصال رو به‌عنوان آپشن کانستراکتور می‌گیره و خودش متغیر محیطی نمی‌خونه. این گاید اون‌ها رو از `.env` می‌خونه:
+
+```bash title=".env"
+# Local file, created on first use. For a Turso database, use its libsql:// URL.
+DATABASE_URL=file:./vector.db
+# Only needed for Turso
+DATABASE_AUTH_TOKEN=your-turso-auth-token
+```
+
+### وکتور استور رو رجیستر کن
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LibSQLVector } from '@mastra/libsql'
+
+export const mastra = new Mastra({
+  vectors: {
+    libsqlVector: new LibSQLVector({
+      id: 'libsql-vector',
+      url: process.env.DATABASE_URL!,
+      authToken: process.env.DATABASE_AUTH_TOKEN,
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، استور رو با `mastra.getVector('libsqlVector')` بگیر.
+
+### وکتور‌ها رو ذخیره و کوئری کن
+
+ایندکسی بساز که دایمنشنش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا آپسرت کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('libsqlVector')
+
+await store.createIndex({
+  indexName: 'myCollection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'myCollection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'myCollection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+### برای ریکال معنایی ازش استفاده کن
+
+تا ایجنتت تعامل‌های قبلی رو بر اساس معنا یادش بیاره، استور رو همراه یه امبددر به `Memory` بده. این مثال از `@mastra/fastembed` استفاده می‌کنه که امبدینگ‌ها رو لوکال جنریت می‌کنه:
+
+```bash npm2yarn
+npm install @mastra/memory@latest @mastra/fastembed@latest
+```
+
+```typescript title="src/mastra/agents/libsql-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { LibSQLStore, LibSQLVector } from '@mastra/libsql'
+import { fastembed } from '@mastra/fastembed'
+
+export const libsqlAgent = new Agent({
+  id: 'libsql-agent',
+  name: 'libSQL Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new LibSQLStore({
+      id: 'libsql-agent-storage',
+      url: 'file:libsql-agent.db',
+    }),
+    vector: new LibSQLVector({
+      id: 'libsql-agent-vector',
+      url: 'file:libsql-agent.db',
+    }),
+    embedder: fastembed,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 3,
+        messageRange: 2,
+      },
+    },
+  }),
+})
+```
+
+## ستاپ رو تأیید کن
+
+یه اسکریپت کوتاه اجرا کن که ایندکس کوچیکی می‌سازه، یه وکتور آپسرت می‌کنه، برش می‌گردونه و ایندکس رو حذف می‌کنه. وکتورش سه‌بعدیه، پس مدل امبدینگ نمی‌خواد:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('libsqlVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مچ چاپ می‌کنه. اگه خطا داد، `DATABASE_URL` و برای Turso، `DATABASE_AUTH_TOKEN` رو چک کن.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `id` | string | آیندنتیفایر یکتای این اینستنس وکتور استور | |
+| `url` | string | URL دیتابیس libSQL. برای این‌مموری `':memory:'`، برای فایل لوکال `'file:dbname.db'` یا برای رشتهٔ اتصال سازگار با libSQL مثل `'libsql://your-database.turso.io'` استفاده کن | |
+| `authToken` | string | توکن احرازهویت برای دیتابیس‌های ابری Turso | اختیاری |
+| `syncUrl` | string | URL رپلیکیشن دیتابیس (مخصوص Turso) | اختیاری |
+| `syncInterval` | number | فاصلهٔ سینک دیتابیس بر حسب میلی‌ثانیه (مخصوص Turso) | اختیاری |
+| `maxRetries` | number | کل تلاش‌های مجاز برای یه نوشتن که به قفل دیتابیس می‌خوره (`SQLITE_BUSY`، `SQLITE_LOCKED` یا خطای «database is locked»). پیش‌فرض ۵ یعنی یه تلاش به‌علاوهٔ حداکثر چهار retry. حداقل ۱ بذار؛ با ۰ نوشتن هیچ‌وقت تلاش نمی‌شه و کال خطا پرتاب می‌کنه | `5` |
+| `initialBackoffMs` | number | بک‌آف قبل از اولین retry، بر حسب میلی‌ثانیه. هر retry بعدی دو برابر مدت قبلی صبر می‌کنه | `100` |
+| `vectorTopKOverFetchMultiplier` | number | ضریب over-fetch برای کوئری‌های `vector_top_k` با فیلتر متادیتا. مقدار بزرگ‌تر ریکال رو بهتر می‌کنه ولی اسکن ردیف‌ها بیشتر می‌شه. باید عدد صحیح مثبت باشه، وگرنه کانستراکتور خطا پرتاب می‌کنه | `10` |
+
+## متد‌ها
+
+### `createIndex()`
+
+یه کالکشن وکتوری جدید می‌سازه. اسم ایندکس باید با حرف یا `_` شروع بشه و فقط می‌تونه حرف، عدد و `_` داشته باشه. دایمنشن باید عدد صحیح مثبت باشه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکسی که می‌سازی | |
+| `dimension` | number | سایز دایمنشن وکتور (باید با مدل امبدینگت مچ بشه) | |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | متریک فاصله برای سرچ شباهت. توجه: libSQL فعلاً فقط شباهت کسینوسی رو پشتیبانی می‌کنه | `'cosine'` |
+
+### `upsert()`
+
+وکتور‌ها و متادیتاشون رو به ایندکس اضافه یا آپدیت می‌کنه. با ترنزکشن همه رو اتمیک اینسرت می‌کنه؛ اگه هر اینسرتی fail بشه، کل آپریشن rollback می‌شه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکسی که توش اینسرت می‌کنی | |
+| `vectors` | number[][] | آرایه‌ای از وکتور‌های امبدینگ | |
+| `metadata` | `Record<string, any>[]` | متادیتا برای هر وکتور | اختیاری |
+| `ids` | string[] | آیدی‌های آپشنال وکتور (اگه ندی خودکار تولید می‌شن) | اختیاری |
+
+### `query()`
+
+وکتور‌های مشابه رو با فیلتر متادیتای آپشنال سرچ می‌کنه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکسی که توش سرچ می‌کنی | |
+| `queryVector` | number[] | وکتور کوئری برای پیداکردن وکتور‌های مشابه | |
+| `topK` | number | تعداد نتیجه‌هایی که برمی‌گردونی | `10` |
+| `filter` | Filter | فیلتر‌های متادیتا | اختیاری |
+| `includeVector` | boolean | اینکه دیتای وکتور توی نتیجه‌ها بیاد یا نه | `false` |
+| `minScore` | number | حداقل آستانهٔ اسکور شباهت (شباهت کسینوسی بین منفی ۱ تا ۱ـه) | `-1` |
+
+### `describeIndex()`
+
+اطلاعات یه ایندکس رو می‌گیره.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکسی که توصیفش می‌کنی |
+
+خروجی:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+ایندکس و همهٔ دیتاش رو حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکسی که حذفش می‌کنی |
+
+### `listIndexes()`
+
+همهٔ ایندکس‌های وکتوری دیتابیس رو لیست می‌کنه.
+
+خروجی: `Promise<string[]>`
+
+### `truncateIndex()`
+
+همهٔ وکتور‌ها رو از ایندکس حذف می‌کنه ولی ساختار ایندکس رو نگه می‌داره.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکسی که خالیش می‌کنی |
+
+### `updateVector()`
+
+یه وکتور رو با آیدی یا فیلتر متادیتا آپدیت کن. یا `id` یا `filter` رو باید بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور | |
+| `id` | string | آیدی رکورد وکتوری که آپدیتش می‌کنی (با `filter` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص‌کردن وکتور‌هایی که آپدیت می‌شن (با `id` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `update` | object | دیتای آپدیت شامل وکتور و/یا متادیتا | |
+| `update.vector` | number[] | دیتای جدید وکتور برای آپدیت | اختیاری |
+| `update.metadata` | `Record<string, any>` | متادیتای جدید برای آپدیت | اختیاری |
+
+### `deleteVector()`
+
+یه رکورد وکتوری مشخص رو با آیدیش از ایندکس حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور |
+| `id` | string | آیدی رکورد وکتوری که حذفش می‌کنی |
+
+### `deleteVectors()`
+
+چند وکتور رو با آیدی‌ها یا فیلتر متادیتا حذف کن. یا `ids` یا `filter` رو باید بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور‌هایی که حذف می‌شن | |
+| `ids` | string[] | آرایه‌ای از آیدی وکتور‌هایی که حذف می‌شن (با `filter` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص‌کردن وکتور‌هایی که حذف می‌شن (با `ids` نمی‌تونه هم‌زمان باشه) | اختیاری |
+
+### `close()`
+
+کلاینت زیرین libSQL رو می‌بنده و هندل‌های فایلی که این وکتور استور نگه می‌داره رو آزاد می‌کنه. صدا زدنش بیش از یه بار no-opـه.
+
+```typescript
+await store.close()
+```
+
+## تایپ‌های خروجی
+
+نتیجه‌های کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## مدیریت خطا
+
+استور برای کیس‌های مختلف خطا‌های مشخصی پرتاب می‌کنه:
+
+```typescript
+try {
+  await store.query({
+    indexName: 'my-collection',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  // Handle specific error cases
+  if (error.message.includes('Invalid index name format')) {
+    console.error(
+      'Index name must start with a letter/underscore and contain only alphanumeric characters',
+    )
+  } else if (error.message.includes('Table not found')) {
+    console.error('The specified index does not exist')
+  } else {
+    console.error('Vector store error:', error.message)
+  }
+}
+```
+
+خطا‌های رایج:
+
+- فرمت نامعتبر اسم ایندکس
+- دایمنشن‌های وکتوری نامعتبر
+- پیدانشدن جدول/ایندکس
+- مشکل اتصال دیتابیس
+- fail‌شدن ترنزکشن موقع upsert
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

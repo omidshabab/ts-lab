@@ -1,0 +1,297 @@
+---
+title: اینترفیس سندباکس — WorkspaceSandbox
+description: اینترفیس WorkspaceSandbox مشخص می‌کنه ورک‌اسپیس‌ها چطور دستور اجرا می‌کنن و پروسس‌های پس‌زمینه رو مدیریت می‌کنن.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.1.0`
+
+اینترفیس `WorkspaceSandbox` مشخص می‌کنه ورک‌اسپیس‌ها چطور دستور اجرا می‌کنن و پروسس‌های پس‌زمینه رو مدیریت می‌کنن. همهٔ پرووایدر‌های سندباکس این قرارداد رو پیاده می‌کنن.
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `processes` | `SandboxProcessManager` | — | مدیر پروسس پس‌زمینه. اگه پیاده نشده باشه، تول‌های مدیریت پروسس در دسترس نیستن. رفرنس `SandboxProcessManager` رو ببین. اختیاریه. |
+| `computer` | `SandboxComputer` | — | قابلیت کنترل دسکتاپ (computer-use). اگه پیاده نشده باشه، تول‌های کامپیوتر در دسترس نیستن. ببین [قابلیت کامپیوتر](#computer-capability). اختیاریه. |
+| `filesystem` | `WorkspaceFilesystem` | — | دسترسی مستقیم به دیسک سندباکس از طریق API فایل پرووایدر؛ به‌ازای هر عملیات یه ریکوئست، به‌جای یه دستور شل. ببین [فایل‌سیستم نیتیو](#native-filesystem). اختیاریه. |
+
+## متد‌ها
+
+### `start()`
+
+سندباکس رو استارت می‌کنه و `workspace.init()` یا اولین فراخوانی `executeCommand()` به‌صورت خودکار صداش می‌زنه.
+
+```typescript
+const result = await sandbox.start()
+// { outcome: 'created' } — a fresh VM was created
+// { outcome: 'connected' } — reconnected to an existing VM
+// undefined — the provider does not report
+```
+
+**برگشتی:** `void | Promise<SandboxStartResult | void>`
+
+سندباکسی که با یه `id` معلوم ساخته شده باشه، اون آیدی رو روی `start()` resolve می‌کنه: اگه وجود داشته باشه reconnect یا resume می‌کنه، و اگه نباشه می‌سازتش (get-or-create). پرووایدرهایی که پشتیبانی می‌کنن یه `SandboxStartResult` گزارش می‌دن:
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `outcome` | `'created' \| 'connected'` | `'created'` وقتی یه ماشین مجازی (یا دایرکتوری کاری) کاملاً جدید provision شده؛ `'connected'` وقتی فراخوانی به یه سندباکس موجود reconnect یا resume کرده. |
+
+پرووایدر‌های قدیمی‌تر از قرارداد، `void` برمی‌گردونن که کلاس بیس نامعلوم در نظرش می‌گیره.
+
+پرووایدر‌ها چرخهٔ حیات استارت رو با یکی از این روش‌ها پیاده می‌کنن، به ترتیب ترجیح:
+
+1. **primitiveهای acquisition**: `find()` محافظت‌شده (lookup بی‌اثر جانبی با آیدی منطقی، برمی‌گردونه یه هندل نیتیو پرووایدر یا `undefined`)، `connect(handle)` (wake/resume/adopt) و `create()` (provision تازه) رو بدون override کردن `start()` پیاده کن. کلاس بیس خودش find → connect → `{ outcome: 'connected' }`، وگرنه create → `{ outcome: 'created' }` رو ارکستره می‌کنه. outcome از روی شاخه‌ای که اجرا شده به‌دست می‌آد. `E2BSandbox`، `DaytonaSandbox` و `LocalSandbox` از این روش استفاده می‌کنن.
+1. **override کردن `start()` با برگشتی `SandboxStartResult`**: برای پرووایدرهایی که API‌شون یه get-or-create چسبیده‌ست و تجزیه کردنش رفت‌وبرگشت اضافه می‌کنه (`PlatformSandbox`، `RailwaySandbox`).
+1. **override کردن `start()` با برگشتی `void`**: پرووایدر‌های لگاسی، که outcome نامعلومه.
+
+فراخوانی‌های هم‌زمان `start()` روی یه نمونه، روی یه تلاش درحال‌اجرا coalesce می‌شن و کالر‌های join‌شده نتیجهٔ همون تلاش رو می‌گیرن (وقتی تلاش مشترک ماشین رو ساخت، همه `outcome: 'created'` رو می‌بینن). اسلات درحال‌اجرا وقتی تلاش settle می‌شه پاک می‌شه، پس استارت ناموفق رو می‌تونی retry کنی. برای سندباکسی که از قبل توی وضعیت `running` ـه، `start()` بدون صدا زدن دوبارهٔ پرووایدر `{ outcome: 'connected' }` resolve می‌کنه. نتیجه به هوک چرخهٔ حیات `onStart` هم به‌صورت `{ sandbox, outcome }` فوروارد می‌شه.
+
+### `onStart` (آپشن کانستراکتور)
+
+`onStart` داخل چرخهٔ حیات استارت اجرا می‌شه، بعد از اینکه سندباکس به وضعیت `running` رسید و قبل از اینکه mountهای pending پردازش بشن. توی هر استارت اجرا می‌شه، فرقی نداره تریگرش فراخوانی صریح باشه، `ensureRunning()` تنبل از یه دستور باشه، یا revival بعد از اینکه پرووایدر ماشین رو عوض کرد. از این هوک برای ستاپ یک‌بار به‌ازای هر ماشین مجازی استفاده کن: `outcome` رو چک کن تا بفهمی ستاپ رو اجرا کنی یا از قبل انجام شده یا نه.
+
+```typescript
+new E2BSandbox({
+  id: sessionId,
+  onStart: async ({ sandbox, outcome }) => {
+    if (outcome === 'created') {
+      // Fresh VM: run the full setup.
+      await runSetup(sandbox)
+      return
+    }
+    // Reconnected: probe, and self-heal if setup never completed.
+    const probe = await sandbox.executeCommand('test -d ~/repo/.git')
+    if (probe.exitCode !== 0) await runSetup(sandbox)
+  },
+})
+```
+
+رفتار:
+
+- خطایی که پرتاب بشه کشنده‌ست: `start()` با همون خطای هوک reject می‌شه و سندباکس `error` مارک می‌خوره. هیچ‌وقت یه سندباکس `running` که هوک ستاپش fail شده رو نمی‌بینی. چیزی latch نمی‌شه و `start()` بعدی (از جمله استارتی که دستور تنبل بعدی تریگر می‌کنه) هوک رو retry می‌کنه. `onStop` و `onDestroy` ناظر‌های غیرکشنده می‌مونن، چون teardown به‌صورت best-effort جلو می‌ره.
+- `outcome` شاخه‌ها رو جدا می‌کنه: `'created'` یعنی این استارت یه ماشین تازه provision کرده (ستاپ رو اجرا کن)، `'connected'` یعنی reconnect یا resume کرده (ستاپ معمولاً از قبل اجرا شده، پس وقتی هوک باید کرش بین create و کامل شدن ستاپ رو self-heal کنه probe بزن). `undefined` یعنی پرووایدر گزارش نمی‌ده.
+- کار ستاپ رو idempotent نگه دار. هوک هر وقت probe تصمیم بگیره دوباره اجرا می‌شه، و یه ماشین تازهٔ بازیابی‌شده از checkpoint هم `outcome: 'created'` گزارش می‌ده.
+- وضعیت سندباکس قبل از اجرای هوک به `running` برمی‌گرده (هوک دستور‌ها رو از مسیر دستور خود سندباکس اجرا می‌کنه)، پس دستورهایی که هم‌زمان از طریق `ensureRunning()` میان می‌تونن باهاش interleave بشن. کالرهایی که `start()` اصلی رو await می‌کنن همیشه سندباکسی رو می‌بینن که هوکش تموم شده.
+- هوک قبل از پردازش mountهای فایل‌سیستم pending اجرا می‌شه، پس نمی‌تونه روی مسیر‌های mountشده حساب کنه.
+
+### `setOnStart(update)`
+
+بعد از ساخته شدن، یه هوک استارت وصل می‌کنه؛ برای ران‌تایم‌هایی که سندباکسی رو می‌گیرن که خودشون نساختن. بدون این، هر هاستی که سندباکس می‌سازه باید یه هوک قبول کنه و به کانستراکتور پرووایدر بده، و هاستی که فراموش کنه ستاپ رو بدون هیچ خطایی اجرا‌نشده ول می‌کنه.
+
+آپدیتر هوک فعلی نصب‌شده — یا آپشن کانستراکتور `onStart` یا هوکی که فراخوانی قبلی جا گذاشته — رو می‌گیره و هوکی که باید نصب بشه رو برمی‌گردونه. این ترکیب یعنی هیچ‌وقت هوکی که کالر ازش خبر نداشته رو دور نمی‌ندازی:
+
+```typescript
+sandbox.setOnStart?.(previous => async args => {
+  await previous?.(args) // whatever prepared the sandbox runs first
+  await mySetup(args)
+})
+```
+
+رفتار:
+
+- خطا‌ها دقیقاً مثل آپشن کانستراکتور کشنده می‌مونن. چون هر هوک بعدی رو await می‌کنه، یه throw هوک‌های بعدش رو متوقف می‌کنه.
+- ترتیب رو کالر انتخاب می‌کنه. وقتی هوکت به ورک‌اسپیسی که اون آماده می‌کنه نیاز داره، اول `previous` رو await کن؛ وقتی هوک تو آماده‌کننده‌ست، آخر.
+- نادیده گرفتن `previous` یعنی هوک نصب‌شده رو عوض می‌کنی. این پشتیبانی می‌شه و این‌طوریه که کالر ستاپی که یه ران‌تایم نصب کرده رو به‌دست می‌گیره.
+- هر فراخوانی هوک فعلی رو wrap می‌کنه، پس به‌ازای هر نمونهٔ سندباکس فقط یه بار وصل کن. وصل کردن روی مسیری که به‌ازای هر ریکوئست اجرا می‌شه، توی هر استارت کار تکراری رو stack می‌کنه.
+- فقط استارت‌هایی که بعد از فراخوانی شروع می‌شن هوک جدید رو می‌بینن.
+
+### `workingDirectory` (آپشن کانستراکتور)
+
+دایرکتوری پیش‌فرض اجرای دستور و spawn پروسس‌ها رو ست می‌کنه. وقتی دستور `cwd` جداگانه‌ای نده، سندباکس اون رو از این دایرکتوری اجرا می‌کنه. `cwd` جداگانه همیشه برنده‌ست. وقتی هیچ‌کدوم داده نشده باشه، هر پرووایدر پیش‌فرض خودش رو نگه می‌داره (E2B home، Docker `/workspace`، Vercel serverless `/tmp` و غیره).
+
+```typescript
+const sandbox = new E2BSandbox({ workingDirectory: '/home/user/my-repo' })
+await sandbox.executeCommand('pwd') // /home/user/my-repo
+await sandbox.executeCommand('pwd', [], { cwd: '/tmp' }) // /tmp
+```
+
+مقدار مؤثر رو از گتر `sandbox.workingDirectory` می‌تونی بخونی. پرووایدرهایی که مقدارشون رو حساب می‌کنن — مثل probe خودکار Daytona یا پیش‌فرض `/workspace` داکر — دایرکتوری مؤثر رو از همون گتر گزارش می‌دن.
+
+رفتار:
+
+- مقدار عیناً به پرووایدر پاس داده می‌شه و سندباکس دایرکتوری رو نمی‌سازه. مسیر‌های مطلق توصیه می‌شن: مسیر‌های با پیشوند `~` فقط جاهایی کار می‌کنن که پرووایدر گسترشش رو مستند کرده باشه.
+- بعضی پرووایدر‌ها اسم‌های آپشن قدیمی‌تر رو به‌عنوان alias منسوخ‌شده‌ای که همون فیلد رو تغذیه می‌کنن نگه می‌دارن: `workingDir` روی Docker و Apple container، و `workdir` روی Modal. وقتی هم alias و هم `workingDirectory` ست شده باشن، `workingDirectory` برنده‌ست.
+
+### `stop()`
+
+سندباکس رو متوقف می‌کنه.
+
+```typescript
+await sandbox.stop?.()
+```
+
+### `destroy()`
+
+منابع سندباکس رو پاک می‌کنه. `workspace.destroy()` صداش می‌زنه.
+
+```typescript
+await sandbox.destroy()
+```
+
+### `restart()`
+
+محیط سندباکس رو ریبوت می‌کنه و فایل‌هاش رو نگه می‌داره. برای بازیابی از محیطی که انقدر شلوغه که نمی‌تونه به دستور‌ها جواب بده استفاده کن. پروسس‌های درحال‌اجرا و حافظه دور ریخته می‌شن. اختیاریه: سندباکس‌هایی که نمی‌تونن ریبوت کنن این رو ندارن.
+
+```typescript
+await sandbox.restart?.()
+```
+
+وقتی محیط از بین رفته، `restart()` با خطای 404 یا 410 reject می‌شه.
+
+**برگشتی:** `Promise<void>`
+
+### `_reset(options?)`
+
+محیط سندباکس رو عوض می‌کنه و نمونه رو قابل‌استفاده نگه می‌داره. برای بازیابی از محیطی که دیگه جواب نمی‌ده استفاده کن. سندباکس‌هایی که روی `MastraSandbox` ساخته شدن این رو دارن.
+
+`_reset()`، `destroy()` پرووایدر رو صدا می‌زنه و بعد نمونه رو `stopped` ول می‌کنه. دستور بعدی یه محیط تازه استارت می‌کنه و `onStart` دوباره اجرا می‌شه. برخلاف `_destroy()`، محیط رو قبل از صبر کردن روی یه استارت درحال‌اجرا release می‌کنه. استارتی که روی محیط مرده هنگ کرده، به‌جای بلاک کردن ریست، سریع fail می‌شه. نمونه رو هم destroyed مارک نمی‌کنه. محیطی که از قبل رفته (410، یا 404 بدون کد یا `not_found`) releaseشده حساب می‌شه. هر چیزی توی محیط قدیمی که جای دیگه‌ای ذخیره نشده باشه از دست می‌ره.
+
+```typescript
+await sandbox._reset({ timeoutMs: 30_000 })
+```
+
+اگه destroy یا یه استارت درحال‌اجرا ظرف `timeoutMs` (پیش‌فرض ۳۰ ثانیه) settle نشن، یا سندباکس از قبل destroyed شده باشه، `_reset()` reject می‌شه. اگه بعد از اون صبر‌ها سندباکس `destroying` یا `destroyed` باشه هم reject می‌شه — مثلاً چون `_destroy()` وسط ریست اجرا شده.
+
+**برگشتی:** `Promise<void>`
+
+### `snapshot()`
+
+وقتی پرووایدر snapshot پشتیبانی می‌کنه وضعیت فعلی سندباکس رو persist می‌کنه. پرووایدر‌های دیگه بدون انجام کاری resolve می‌شن.
+
+```typescript
+await sandbox.snapshot()
+```
+
+**برگشتی:** `Promise<void>`
+
+### `executeCommand(command, args?, options?)`
+
+یه دستور شل اجرا می‌کنه.
+
+```typescript
+const result = await sandbox.executeCommand('ls', ['-la', '/docs'])
+const result = await sandbox.executeCommand('npm', ['install', 'lodash'])
+```
+
+**پارامتر‌ها:**
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `command` | `string` | — | دستوری که باید اجرا بشه. |
+| `args` | `string[]` | — | آرگومان‌های دستور. اختیاریه. |
+| `options` | `Options` | — | آپشن‌های کانفیگ. اختیاریه. |
+| `options.timeout` | `number` | — | تایم‌اوت اجرا بر حسب میلی‌ثانیه. اختیاریه. |
+| `options.cwd` | `string` | — | دایرکتوری کاری این دستور. پیش‌فرضش `workingDirectory` کانفیگ‌شدهٔ سندباکسه، بعدش پیش‌فرض پرووایدر. اختیاریه. |
+| `options.env` | `Record<string, string>` | — | متغیر‌های محیطی اضافه برای این دستور. این‌ها روی محیط سندباکس فقط برای همین اجرای دستور ارجحیت دارن. اختیاریه. |
+| `options.onStdout` | `(data: string) => void` | — | کال‌بک استریم کردن stdout. اختیاریه. |
+| `options.onStderr` | `(data: string) => void` | — | کال‌بک استریم کردن stderr. اختیاریه. |
+
+### `setEnv(update)`
+
+محیط ران‌تایم سندباکس رو آپدیت می‌کنه. این مقدار‌ها توی هر دستوری که سندباکس اجرا می‌کنه merge می‌شن — از جمله `executeCommand()` و `processes.spawn()` — پس کردنشیال‌هایی که بعد از ساخته‌شدن سندباکس نصب یا روتیت شدن به هر دستور بعدی می‌رسن. اختیاریه، پس پشتیبانی رو چک کن یا از optional chaining استفاده کن.
+
+```typescript
+sandbox.setEnv?.(env => ({ ...env, GH_TOKEN: token }))
+```
+
+آپدیتر یه کپی از محیط فعلی رو می‌گیره و جایگزینش رو برمی‌گردونه، پس یه فراخوانی می‌تونه متغیر‌ها رو ست، unset یا دسته‌ای آپدیت کنه. حذف کردن یه کلید فقط از محیط ران‌تایم سندباکس حذفش می‌کنه، پس مقدارهایی که پرووایدر خودش می‌ده همچنان اعمال می‌شن. مقدار‌های اولیه رو با آپشن کانستراکتور `env` seed کن.
+
+محیط ران‌تایم به دستورهایی اعمال می‌شه که از طریق سندباکس اجرا می‌شن، نه به محیط خود ماشین مجازی؛ پس هیچ‌وقت توی ماشین نوشته نمی‌شه و از pause و resume پرووایدر زنده می‌مونه. وقتی دستوری اجرا می‌شه، اول پیش‌فرض‌های پرووایدر اعمال می‌شن، محیط ران‌تایم سندباکس روشون override می‌کنه، و آپشن `env` جداگانه روی `executeCommand()` روی هر دو برنده‌ست.
+
+**پارامتر‌ها:**
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `update` | `(env: Record<string, string \| undefined>) => Record<string, string \| undefined>` | یه کپی از محیط ران‌تایم فعلی سندباکس رو می‌گیره و جایگزینش رو برمی‌گردونه. |
+
+**برگشتی:** `void`
+
+### `getEnv()`
+
+روی `MastraSandbox` در دسترسه، روی اینترفیس `WorkspaceSandbox` اعلان نشده. یه کپی از محیط ران‌تایم فعلی سندباکس رو برمی‌گردونه؛ چون تغییر دادن آبجکت برگشتی سندباکس رو عوض نمی‌کنه، برای آپدیت از `setEnv()` استفاده کن.
+
+```typescript
+const token = sandbox.getEnv().GH_TOKEN
+```
+
+**برگشتی:** `Record<string, string | undefined>`
+
+### `getInfo()`
+
+وضعیت سندباکس و اطلاعات منابع رو می‌گیره.
+
+```typescript
+const info = await sandbox.getInfo()
+// { status: 'running', resources: { memoryMB: 512, cpuPercent: 5 } }
+```
+
+### `getInstructions(opts?)`
+
+توضیحی برمی‌گردونه که این سندباکس چطور کار می‌کنه. وقتی ورک‌اسپیس به ایجنت داده می‌شه، توی پیام سیستم ایجنت اینجکت می‌شه.
+
+```typescript
+const instructions = sandbox.getInstructions?.()
+// 'Local command execution. Working directory: "/workspace".'
+```
+
+**پارامتر‌ها:**
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `opts.requestContext` | `RequestContext` | — | اگه تابعی برای `instructions` توی کانستراکتور داده شده باشه، بهش فوروارد می‌شه. اختیاریه. |
+
+**برگشتی:** `string`
+
+## فایل‌سیستم نیتیو
+
+سندباکس‌هایی که پرووایدرشون API فایل داره، اون رو روی پراپرتی اختیاری `filesystem` expose می‌کنن. خواندن‌ها، نوشتن‌ها و لیست‌کردن‌ها هر کدوم یه ریکوئست می‌گیرن، جایی که همون کار از طریق `executeCommand()` به‌ازای هر قدم یه دستور می‌گیره. مسیر‌ها داخل سندباکس مطلقن.
+
+کانتینمنت مال پرووایدره: `filesystem` مسیر‌ها یا symlink‌ها رو به یه روت ورک‌اسپیس محدود نمی‌کنه. وقتی پراپرتی غایبه به `executeCommand()` فال‌بک کن:
+
+```typescript
+const pkg = sandbox.filesystem
+  ? await sandbox.filesystem.readFile('/workspace/app/package.json', { encoding: 'utf-8' })
+  : (await sandbox.executeCommand?.('cat', ['/workspace/app/package.json']))?.stdout
+```
+
+`E2BSandbox` همیشه `filesystem` رو expose می‌کنه. با `PlatformSandbox`، این پراپرتی فقط وقتی در دسترسه که پرووایدر `e2b` باشه وگرنه `undefined` برمی‌گردونه. برای استفاده توی `Workspace`، اون رو صریحاً به‌عنوان `filesystem` ورک‌اسپیس پاس بده، یا مستقیم صداش بزن.
+
+## قابلیت کامپیوتر
+
+سندباکس‌هایی که محیط دسکتاپ قابل‌کنترل دارن، اینترفیس اختیاری `SandboxComputer` رو روی پراپرتی `computer` پیاده می‌کنن. وقتی روی یه سندباکس کانفیگ‌شدهٔ استاتیک باشه، فکتوری تول‌های ورک‌اسپیس تول‌های `mastra_workspace_computer_*` رو خودکار ثبت می‌کنه. ببین [تول‌های computer-use](/mastra/sandbox/computer#computer-tools).
+
+مختصات پیکسل‌ان از گوشهٔ بالا-چپ نمایشگر. پرووایدر‌ها سمنتیک SDK خودشون (اسم کلید‌ها، واحد‌های اسکرول) رو روی این سطح نرمال می‌کنن و APIهای نیتیو غنی‌تر رو از طریق اکسسر‌های خودشون expose می‌کنن.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `screenshot()` | `() => Promise<{ data: Uint8Array; mediaType: "image/png" }>` | — | نمایشگر فعلی رو به‌صورت تصویر PNG کپچر می‌کنه. |
+| `leftClick(x, y)` | `(x: number, y: number) => Promise<void>` | — | دکمهٔ چپ رو روی مختصات داده‌شده کلیک می‌کنه. |
+| `rightClick(x, y)` | `(x: number, y: number) => Promise<void>` | — | دکمهٔ راست رو روی مختصات داده‌شده کلیک می‌کنه. |
+| `doubleClick(x, y)` | `(x: number, y: number) => Promise<void>` | — | دکمهٔ چپ رو روی مختصات داده‌شده دوبار کلیک می‌کنه. |
+| `moveMouse(x, y)` | `(x: number, y: number) => Promise<void>` | — | کرسر رو بدون کلیک حرکت می‌ده. |
+| `drag(from, to)` | `(from: ComputerPosition, to: ComputerPosition) => Promise<void>` | — | دکمهٔ چپ رو روی `from` فشار می‌ده، تا `to` درگ می‌کنه و ر‌ها می‌کنه. |
+| `scroll(direction, amount)` | `(direction: 'up' \| 'down', amount: number) => Promise<void>` | — | نمایشگر رو به‌اندازهٔ داده‌شده تیک اسکرول می‌کنه. |
+| `type(text)` | `(text: string) => Promise<void>` | — | متن رو توی المنت فوکوس‌شده تایپ می‌کنه. |
+| `press(key)` | `(key: string \| string[]) => Promise<void>` | — | یه کلید یا ترکیب کلید رو فشار می‌ده. رشته یه کلید رو فشار می‌ده (مثلاً `'Enter'`)؛ آرایه یه chord رو فشار می‌ده (مثلاً `['ctrl', 's']`). |
+| `getScreenSize()` | `() => Promise<{ width: number; height: number }>` | — | ابعاد نمایشگر رو می‌گیره. |
+| `getCursorPosition()` | `() => Promise<{ x: number; y: number }>` | — | موقعیت فعلی کرسر رو می‌گیره. |
+| `streamUrl()` | `() => Promise<string \| null>` | — | یه URL برای ویوی زندهٔ دسکتاپ می‌گیره، مثل noVNC، یا وقتی در دسترس نیست `null`. اختیاریه، همهٔ پرووایدر‌ها ویوئر expose نمی‌کنن. |
+
+با گارد تایپ `supportsComputer()` وجود قابلیت رو چک کن:
+
+```typescript
+import { supportsComputer } from '@mastra/core/workspace'
+
+if (supportsComputer(sandbox)) {
+  const { data } = await sandbox.computer.screenshot()
+}
+```
+
+`DaytonaSandbox` و `E2BDesktopSandbox` این قابلیت رو پیاده می‌کنن. صفحه‌های اینتگریشن [Daytona](/mastra/integrations/sandboxes/daytona#computer-use-desktop) و [E2B Desktop](/mastra/integrations/sandboxes/e2b-desktop) رو ببین.
+
+## مرتبط
+
+- [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager)
+- [سندباکس](/mastra/sandbox)
+- [کلاس Workspace](/mastra/reference/workspace/workspace-class)
+- [اینترفیس فایل‌سیستم](/mastra/reference/workspace/filesystem)

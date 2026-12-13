@@ -1,0 +1,124 @@
+---
+title: اسکورر سازگاری لحن — Tone consistency scorer
+description: با این اسکورر می‌تونی لحن احساسی و سازگاری حس متن رو بسنجی؛ یا با یه لحن مرجع مقایسه‌ش کنی یا پایداری‌ش رو بین جمله‌ها چک کنی.
+---
+
+تابع `createToneScorer()` لحن احساسی و سازگاری حس متن رو ارزیابی می‌کنه. توی دو حالت کار می‌کنه: حس خروجی ایجنت رو با یه `referenceTone` غیرخالی مقایسه می‌کنه، یا پایداری لحن رو بین جمله‌های خروجی ایجنت تحلیل می‌کنه.
+
+## پارامتر‌ها
+
+تابع `createToneScorer()` یه آبجکت کانفیگ اختیاری می‌گیره با این ویژگی‌ها:
+
+| پارامتر | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `referenceTone` | `string` | نه | متن مرجعی که حس خروجی ایجنت با حسش مقایسه می‌شه. اگه حذف بشه یا خالی باشه، اسکورر به‌جاش پایداری حس رو بین جمله‌های خروجی می‌سنجه. |
+
+این تابع یه نمونه از کلاس `MastraScorer` برمی‌گردونه. جزئیات متد `.run()` و ورودی/خروجی‌ش رو توی [رفرنس MastraScorer](/mastra/reference/evals/mastra-scorer) ببین.
+
+## خروجی `.run()`
+
+| فیلد | تایپ | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | آیدی اجرا (اختیاری) |
+| `preprocessStepResult` | `object` | آبجکتی با متریک‌های لحن: ‏`{ score: number, responseSentiment: number, referenceSentiment: number, difference: number }` در حالت مقایسه، یا `{ score: number, avgSentiment: number, sentimentVariance: number }` در حالت پایداری |
+| `score` | `number` | امتیاز سازگاری/پایداری لحن (۰ تا ۱) |
+
+نتیجهٔ `.run()` این شکلی برمی‌گرده:
+
+```typescript oxfmt:false
+{
+  runId: string,
+  preprocessStepResult: {
+    score: number,
+    responseSentiment?: number,
+    referenceSentiment?: number,
+    difference?: number,
+    avgSentiment?: number,
+    sentimentVariance?: number,
+  },
+  score: number
+}
+```
+
+## جزئیات امتیازدهی
+
+این اسکورر سازگاری حس رو با تحلیل الگو‌های لحن و امتیازدهی اختصاصی هر حالت ارزیابی می‌کنه.
+
+### روند امتیازدهی
+
+1. الگو‌های لحن رو تحلیل می‌کنه:
+   - ویژگی‌های حس رو استخراج می‌کنه
+   - امتیاز‌های حس رو حساب می‌کنه
+   - تغییرات لحن رو اندازه می‌گیره
+2. امتیاز اختصاصی حالت رو حساب می‌کنه:
+
+   **سازگاری لحن** (وقتی `referenceTone` غیرخالیه):
+   - حس خروجی رو با حس `referenceTone` مقایسه می‌کنه
+   - تفاوت مطلق حس رو حساب می‌کنه
+   - امتیاز = ‏`max(0, 1 - sentiment_difference)`
+
+   **پایداری لحن** (وقتی `referenceTone` حذف شده یا خالیه):
+   - حس رو بین جمله‌های خروجی تحلیل می‌کنه
+   - واریانس حس رو حساب می‌کنه
+   - امتیاز = ‏`max(0, 1 - sentiment_variance)`
+
+امتیاز نهایی: ‏`mode_specific_score`
+
+### تفسیر امتیاز
+
+(۰ تا ۱)
+
+- 1.0: سازگاری/پایداری لحن عالیه
+- 0.7-0.9: سازگاری قویه با تغییرات جزئی
+- 0.4-0.6: سازگاری متوسطه با جابه‌جایی‌های محسوس
+- 0.1-0.3: سازگاری ضعیفه با تغییر‌های بزرگ لحن
+- 0.0: هیچ سازگاری‌ای نیست؛ لحن‌ها بی‌ربطن
+
+### `preprocessStepResult`
+
+آبجکتی با متریک‌های لحن:
+
+- **responseSentiment:** امتیاز حس پاسخ (حالت مقایسه).
+- **referenceSentiment:** امتیاز حس `referenceTone` (حالت مقایسه).
+- **difference:** تفاوت مطلق بین امتیاز‌های حس (حالت مقایسه).
+- **avgSentiment:** میانگین حس بین جمله‌ها (حالت پایداری).
+- **sentimentVariance:** واریانس حس بین جمله‌ها (حالت پایداری).
+
+## مثال
+
+چک کن پاسخ‌های ایجنت با یه لحن مرجع مثبت جورن یا نه:
+
+```typescript title="src/example-tone-consistency.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createToneScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agent'
+
+const scorer = createToneScorer({
+  referenceTone: 'We are happy to help and glad you had a great experience!',
+})
+
+const result = await runEvals({
+  data: [
+    { input: 'How was your experience with our service?' },
+    { input: 'Tell me about the customer support' },
+  ],
+  scorers: [scorer],
+  target: myAgent,
+  onItemComplete: ({ scorerResults }) => {
+    console.log({
+      score: scorerResults[scorer.id].score,
+    })
+  },
+})
+
+console.log(result.scores)
+```
+
+جزئیات بیشتر دربارهٔ `runEvals` رو توی [رفرنس runEvals](/mastra/reference/evals/run-evals) ببین.
+
+اگه می‌خوای این اسکورر رو به یه ایجنت اضافه کنی، راهنمای [نمای کلی اسکورر‌ها](/mastra/evals#adding-scorers-to-agents) رو ببین.
+
+## مرتبط
+
+- [اسکورر شباهت محتوا](/mastra/reference/evals/content-similarity)
+- [اسکورر سمیت](/mastra/reference/evals/toxicity)

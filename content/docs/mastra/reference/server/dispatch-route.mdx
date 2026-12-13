@@ -1,0 +1,116 @@
+---
+title: اجرای روت سرور درون‌پروسه — dispatchRoute()
+description: با dispatchRoute() هر روت سرور مسترا رو درون‌پروسه و با همون احراز هویت، اعتبارسنجی و پاسخ‌های خطای یه ریکوئست HTTP اجرا می‌کنی.
+---
+
+تابع `dispatchRoute()` یه روت سرور رو به‌عنوان کاربر فراخواننده، درون‌پروسه اجرا می‌کنه. یه request context می‌خواد که احراز هویت سرور مسترا قبلاً تأییدش کرده باشه؛ بعدش همهٔ کار‌هایی رو که یه اداپتر سرور روی ریکوئست HTTP انجام می‌ده روش اعمال می‌کنه: `authorize`، `authorizeUser` و `rules` پروایدر احراز هویتت، اعتبارسنجی اسکیما، مجوز RBAC و مجوزدهی دقیق (FGA). هیچ‌وقت فراخوانی‌ای رو قبول نمی‌کنه که ریکوئست HTTP ردش می‌کرد.
+
+ازش استفاده کن تا روی روت‌های داخلی یه ترنسپورت دیگه بسازی، از جمله روت‌های استریمینگ. برای روت‌های JSON که از یه تول صدا زده می‌شن، [`invokeRoute()`](/mastra/reference/server/invoke-route) API کوچیک‌تریه.
+
+## مثال استفاده
+
+```typescript title="src/server/run-tool.ts"
+import type { Mastra } from '@mastra/core/mastra'
+import type { RequestContext } from '@mastra/core/request-context'
+import { SERVER_ROUTES, dispatchRoute } from '@mastra/server/server-adapter'
+
+const executeTool = SERVER_ROUTES.find(
+  route => route.method === 'POST' && route.path === '/tools/:toolId/execute',
+)!
+
+export async function runWeatherTool(
+  mastra: Mastra,
+  requestContext: RequestContext,
+  request: Request,
+) {
+  const outcome = await dispatchRoute(
+    executeTool,
+    { pathParams: { toolId: 'weather' }, body: { data: { city: 'Paris' } } },
+    { mastra, requestContext, abortSignal: request.signal, request },
+  )
+  if (!outcome.ok) throw new Error(`Tool route failed with status ${outcome.status}`)
+  return outcome.result
+}
+```
+
+## ایمپورت
+
+```typescript
+import { dispatchRoute } from '@mastra/server/server-adapter'
+```
+
+## امضا
+
+```typescript
+function dispatchRoute(
+  route: ServerRoute,
+  input: DispatchRouteInput,
+  context: ServerContext,
+): Promise<DispatchRouteResult>
+```
+
+## پارامتر‌ها
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `route` | `ServerRoute` | روتی که باید اجرا بشه؛ مثلاً یکی از `SERVER_ROUTES`، چیزی که از `@mastra/server/handlers/*` اکسپورت شده، یا چیزی که با [`createRoute()`](/mastra/reference/server/create-route) ساخته شده | نه |
+| `input.pathParams` | `Record<string, unknown>` | پارامتر‌های مسیر، اعتبارسنجی‌شده با `pathParamSchema` روت. هر `:param` توی مسیر روت یه رشتهٔ غیرخالی می‌خواد که `.` یا `..` نباشه | بله |
+| `input.query` | `Record<string, unknown>` | پارامتر‌های کوئری، اعتبارسنجی‌شده با `queryParamSchema` روت | بله |
+| `input.body` | `unknown` | بادی ریکوئست، اعتبارسنجی‌شده با `bodySchema` روت | بله |
+| `context.mastra` | `Mastra` | نمونهٔ مسترایی که روت روش اجرا می‌شه | نه |
+| `context.requestContext` | `RequestContext` | request context فراخواننده، که قبلاً توسط احراز هویت سرور مسترا تأیید شده. کاربر، مجوز‌ها و حالت احراز هویتش تعیین می‌کنن فراخواننده چه‌کاری می‌تونه بکنه | نه |
+| `context.abortSignal` | `AbortSignal` | هندلر روت رو کنسل می‌کنه | نه |
+| `context.request` | `Request` | ریکوئست HTTP فراخواننده؛ هدرهاش به `authorizeUser` پاس داده می‌شن و به هندلر‌های روتی که ریکوئست رو می‌خونن تحویل داده می‌شه | بله |
+| `context.routePrefix` | `string` | پیشوند اداپتر سروری که مسیر‌هاش اعمال می‌شن، مثل `/api`. وقتی هیچ اداپتری ثبت نشده، یا چندتا ثبت شده و request context از هیچ‌کدومشون نیومده، لازمه | بله |
+
+## خروجی
+
+یه `DispatchRouteResult` برمی‌گردونه که یکی از دو شکله:
+
+| فیلد | تایپ | توضیح |
+|---|---|---|
+| `ok` | `boolean` | وقتی هندلر اجرا شده `true`، وقتی یه چک فیل شده یا هندلر پرتاب کرده `false` |
+| `result` | `unknown` | وقتی `ok` برابر `true`ـه: مقدار خام برگشتی هندلر. روت‌های استریمینگ استریمشون رو بدون تبدیل برمی‌گردونن |
+| `status` | `number` | وقتی `ok` برابر `false`ـه: وضعیت HTTP‌ای که یه اداپتر باهاش جواب می‌داد، مثل `400`، `401` یا `403` |
+| `body` | `unknown` | وقتی `ok` برابر `false`ـه: بادی خطایی که یه اداپتر می‌فرستاد. به‌صورت JSON پارس می‌شه، یا وقتی `HTTPException` یه پاسخ غیر-JSON داره، رشته‌ست |
+
+## رفتار
+
+- **احراز هویت دوباره اجرا نمی‌شه.** وقتی احراز هویت سرور یا Studio پیکربندی شده، request context باید از قبل کاربر حل‌شده توسط احراز هویت سرور مسترا رو داشته باشه. وگرنه `dispatchRoute()` برابر `401` برمی‌گردونه، مگه اینکه مسیر روت عمومی باشه.
+- **هک‌های مجوزدهی مسیر HTTP رو می‌بینن.** `authorize()`، `authorizeUser()` و `rules` متد روت و مسیری رو که زیرش سرو می‌شه می‌گیرن: پیشوند اداپتر به‌علاوهٔ مسیر روت با پارامتر‌های مسیر پرشده.
+- **مسیر‌ها و چک‌های اداپتر سروکننده اعمال می‌شن.** هر اداپتر خودش رو به request context‌هایی که می‌سازه بایند می‌کنه، خارج از ورودی‌های کانتکست تا کد ایجنت و تول نتونن بخونن‌ش؛ پس روتی که با اون request context دیسپچ بشه پیشوند و اورراید‌های همون اداپتر رو می‌گیره، حتی وقتی یه اداپتر دیگه همون نمونهٔ مسترا رو زیر همون پیشوند سرو می‌کنه. خارج از یه ریکوئست، تنها اداپتری که نمونهٔ مسترا رو سرو می‌کنه (یا `context.routePrefix`) استفاده می‌شه. اگه نتونن اداپتر رو تشخیص بدن، یا هیچ اداپتری `routePrefix` رو سرو نکنه، `dispatchRoute()` برای فراخوانندهٔ بدون کاربر `401` برمی‌گردونه و در غیر این صورت پرتاب می‌کنه. هیچ‌وقت خودش یکی از چند اداپتر رو انتخاب نمی‌کنه.
+- **پارامتر‌های مسیر مثل یه URL چک می‌شن.** مقدار گمشده، خالی، غیررشته‌ای، `.` یا `..` برابر `400` برمی‌گردونه. یه `:param?` اختیاری رو می‌تونی حذف کنی.
+- **پارامتر‌های مسیر برنده‌ان.** فیلد بادی یا کوئری‌ای که هم‌نام پارامتر مسیره، اورراید می‌شه تا مجوزدهی و هندلر روی ریسورسی عمل کنن که توی مسیر نام برده شده.
+- **پترن‌های محافظت‌شده مسیر‌های دیگه رو باز نمی‌کنن.** با احراز هویت پیکربندی‌شده، یه روت به کاربر نیاز داره مگه اینکه مسیرش عمومی اعلام شده باشه، حتی وقتی خارج از پترن‌های `protected` ـته.
+- **اورراید‌های اداپتر اعمال می‌شن.** یه اورراید `checkRoutePermission()` روی زیرکلاس سروکنندهٔ `MastraServer` برای روت‌های دیسپچ‌شده هم اجرا می‌شه.
+- **`authorizeUser()` یه ریکوئست جانشین می‌گیره.** ریکوئستی برای مسیر و متد روت دیسپچ‌شده می‌گیره که هدر‌های `context.request` رو داره و بادی نداره.
+- **کانتکست سرور نمی‌تونه از ورودی بیاد.** `request`، `routePrefix`، `registeredTools` و `taskStore` فقط از `context` به هندلر می‌رسن، هیچ‌وقت از فیلد‌های بادی یا کوئری هم‌نامشون.
+
+## اداپتر‌های سفارشی
+
+اداپتر‌هایی که `MastraServer` رو اکستند می‌کنن به `dispatchRoute()` می‌گن روت‌ها رو کجا سرو می‌کنن. اداپتری که اکستند نمی‌کنه باید خودش رو ثبت کنه و هندل برگشتی رو به هر request context‌ای که می‌سازه بایند کنه:
+
+```typescript
+import { bindDispatchAdapter, registerDispatchAdapter } from '@mastra/server/server-adapter'
+
+const handle = registerDispatchAdapter(mastra, { prefix: '/api' })
+
+// For each request:
+bindDispatchAdapter(requestContext, handle)
+```
+
+یه اداپتر که `MastraServer` رو اکستند نمی‌کنه می‌تونه بعد از احراز هویت ریکوئست و اعتبارسنجی پارامتر‌هاش، با `authorizeRoute()` چک‌های مجوز روت و FGA اداپتر‌های داخلی رو اجرا کنه. وقتی فراخوانی مجازه `null` برمی‌گردونه، وگرنه یه خطای `403` برمی‌گردونه که باید برگردونی. `checkRouteRBAC()` چک مجوز رو به‌تنهایی اجرا می‌کنه.
+
+```typescript
+import { authorizeRoute } from '@mastra/server/server-adapter'
+
+const denied = await authorizeRoute(mastra, route, params, requestContext)
+if (denied)
+  return Response.json({ error: denied.error, message: denied.message }, { status: denied.status })
+```
+
+## مطالب مرتبط
+
+- [`invokeRoute()`](/mastra/reference/server/invoke-route)
+- [`createRoute()`](/mastra/reference/server/create-route)
+- [روت‌های سرور](/mastra/reference/server/routes)

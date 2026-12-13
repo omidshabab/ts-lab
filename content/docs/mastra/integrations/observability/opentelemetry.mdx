@@ -1,0 +1,872 @@
+---
+title: OpenTelemetry
+description: مشاهد‌پذیری Mastra رو به OpenTelemetry وصل کن؛ با یه exporter برای trace و log یا یه bridge برای وصل شدن به کانتکست‌های trace توزیع‌شده‌ی موجود.
+packages:
+  - '@mastra/observability'
+  - '@mastra/otel-exporter'
+  - '@mastra/otel-bridge'
+---
+
+Mastra از OpenTelemetry (OTEL) از دو راه پشتیبانی می‌کنه: یه exporter برای فرستادن trace‌ها و log‌ها به پلتفرم‌های سازگار با OTEL، و یه bridge برای شرکت کردن توی کانتکست‌های tracing موجود OTEL.
+
+## Exporter
+
+Exporter اوپن‌تل‌متری، trace‌ها و log‌های تو رو با استفاده از [قرارداد‌های معنایی استاندارد OpenTelemetry برای GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/) می‌فرسته. Trace‌ها با پلتفرم‌هایی مثل Agnost AI، Dash0، Datadog، evalship، Laminar، Latitude، MLflow، New Relic، Sazabi، Sentry، SigNoz، telemetry.dev و Traceloop سازگار می‌مونن.
+
+### نصب
+
+هر provider به پکیج‌های پروتکل مخصوص خودش نیاز داره. Exporter پایه رو به‌همراه پکیج پروتکل providerت نصب کن:
+
+#### برای provider‌های HTTP/Protobuf ‏(Agnost AI، evalship، Laminar، Latitude، MLflow، New Relic، Sentry، SigNoz، telemetry.dev)
+
+```bash npm2yarn
+npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-proto @mastra/observability@latest
+```
+
+#### برای provider‌های `gRPC` ‏(Dash0، Datadog)
+
+```bash npm2yarn
+npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-grpc @grpc/grpc-js @mastra/observability@latest
+```
+
+#### برای provider‌های HTTP/JSON ‏(Sazabi، Traceloop)
+
+```bash npm2yarn
+npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-http @mastra/observability@latest
+```
+
+### متغیر‌های محیطی
+
+همه‌ی provider‌ها setup بدون کانفیگ از راه متغیر‌های محیطی رو پشتیبانی می‌کنن. متغیر‌های مناسب رو ست کن و exporter خودش ازشون استفاده می‌کنه:
+
+| Provider | متغیر‌های محیطی |
+| --- | --- |
+| Dash0 | `DASH0_API_KEY` (اجباری)، `DASH0_ENDPOINT` (اجباری)، `DASH0_DATASET` (اختیاری) |
+| Laminar | `LMNR_PROJECT_API_KEY` (اجباری)، `LAMINAR_ENDPOINT` (اختیاری) |
+| New Relic | `NEW_RELIC_LICENSE_KEY` (اجباری)، `NEW_RELIC_ENDPOINT` (اختیاری) |
+| SigNoz | `SIGNOZ_API_KEY` (اجباری)، `SIGNOZ_REGION` (اختیاری)، `SIGNOZ_ENDPOINT` (اختیاری) |
+| Traceloop | `TRACELOOP_API_KEY` (اجباری)، `TRACELOOP_DESTINATION_ID`، `TRACELOOP_ENDPOINT` (اختیاری) |
+
+### کانفیگ provider‌ها
+
+#### Agnost AI
+
+[Agnost AI](https://agnost.ai) trace‌های OTLP/HTTP protobuf رو می‌گیره و گروه‌بندی‌شون می‌کنه توی مکالمه‌ها و کاربر‌ها برای مانیتورینگ ایجنت در پروداکشن. از provider نوع `custom` با شناسه‌ی سازمانت استفاده کن:
+
+```bash title=".env"
+AGNOST_ORG_ID=your-org-id
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: 'https://otel.agnost.ai/v1/traces',
+      protocol: 'http/protobuf',
+      headers: {
+        'X-Agnost-Org-ID': process.env.AGNOST_ORG_ID!,
+      },
+    },
+  },
+  signals: { logs: false },
+})
+```
+
+Agnost AI مقادیر `userId` و `conversationId` (یا `threadId`) رو از `tracingOptions.metadata` می‌خونه تا trace‌ها رو بر اساس کاربر و مکالمه گروه‌بندی کنه. فقط trace ذخیره می‌کنه، پس `signals: { logs: false }` اکسپورت log رو رد می‌کنه. setup کامل رو توی [راهنمای Mastra در Agnost AI](https://docs.agnost.ai/mastra) ببین.
+
+#### Dash0
+
+[Dash0](https://www.dash0.com/) مشاهد‌پذیری بلادرنگ با insight‌های خودکار می‌ده.
+
+##### Setup بدون کانفیگ
+
+متغیر‌های محیطی رو ست کن و exporter رو با کانفیگ خالی استفاده کن:
+
+```bash title=".env"
+# Required
+DASH0_API_KEY=your-api-key
+DASH0_ENDPOINT=ingress.us-west-2.aws.dash0.com:4317
+
+# Optional
+DASH0_DATASET=production
+```
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { OtelExporter } from '@mastra/otel-exporter'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      otel: {
+        serviceName: 'my-service',
+        exporters: [new OtelExporter({ provider: { dash0: {} } })],
+      },
+    },
+  }),
+})
+```
+
+##### کانفیگ صریح
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { OtelExporter } from '@mastra/otel-exporter'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      otel: {
+        serviceName: 'my-service',
+        exporters: [
+          new OtelExporter({
+            provider: {
+              dash0: {
+                apiKey: process.env.DASH0_API_KEY,
+                endpoint: process.env.DASH0_ENDPOINT, // e.g., 'ingress.us-west-2.aws.dash0.com:4317'
+                dataset: 'production', // Optional dataset name
+              },
+            },
+            resourceAttributes: {
+              // Optional OpenTelemetry Resource Attributes for the trace
+              ['deployment.environment']: 'dev',
+            },
+          }),
+        ],
+      },
+    },
+  }),
+})
+```
+
+> **نکته:** endpoint داش‌زیروی تو رو از داشبوردش بگیر. فرمتش باید `ingress.{region}.aws.dash0.com:4317` باشه.
+
+#### Datadog
+
+[Datadog](https://www.datadoghq.com/) APM مانیتورینگ پرفورمنس اپلیکیشن با tracing توزیع‌شده می‌ده. برای فرستادن trace‌ها به Datadog از راه OTLP، Datadog Agent باید با ingestion مربوط به OTLP روشن باشه.
+
+Datadog برای ingestion مربوط به OTLP از gRPC استفاده می‌کنه و برای درست کار کردنش به import‌های صریح و [کانفیگ bundler](/mastra/reference/configuration#bundlerexternals) نیاز داره:
+
+```typescript title="src/mastra/index.ts"
+// Explicitly import gRPC dependencies for the bundler
+import '@grpc/grpc-js'
+import '@opentelemetry/exporter-trace-otlp-grpc'
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { OtelExporter, type ExportProtocol } from '@mastra/otel-exporter'
+
+export const mastra = new Mastra({
+  // Add grpc-js to externals so it's handled at runtime
+  bundler: {
+    externals: ['@grpc/grpc-js'],
+  },
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        exporters: [
+          new OtelExporter({
+            provider: {
+              custom: {
+                endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://localhost:4317',
+                protocol: (process.env.OTEL_EXPORTER_OTLP_PROTOCOL || 'grpc') as ExportProtocol,
+                headers: {},
+              },
+            },
+          }),
+        ],
+      },
+    },
+  }),
+})
+```
+
+> **نکته:** Datadog Agent باید با ingestion مربوط به OTLP کانفیگ شده باشه. این‌ها رو به `datadog.yaml` اضافه کن:
+>
+> ```yaml
+> otlp_config:
+>   receiver:
+>     protocols:
+>       grpc:
+>         endpoint: 0.0.0.0:4317
+> ```
+>
+> وقتی Datadog Agent رو لوکال اجرا می‌کنی، endpoint پیش‌فرض OTLP برابر `http://localhost:4317` هست.
+
+> **هشدار:** import‌های صریح `@grpc/grpc-js` و `@opentelemetry/exporter-trace-otlp-grpc` بالای فایل، به‌همراه کانفیگ [`bundler.externals`](/mastra/reference/configuration#bundlerexternals)، برای اینکه transport مربوط به gRPC درست کار کنه لازم‌ان. بدون این‌ها ممکنه به مشکل کانکشن بخوری.
+
+> **تیپ:** برای قابلیت‌های مخصوص Datadog مثل نگاشت خودکار تایپ span، دسته‌بندی span‌های LLM و setup ساده‌تر بدون کانفیگ gRPC، به‌جاش exporter اختصاصی [`@mastra/datadog`](/mastra/integrations/observability/datadog) رو در نظر بگیر. این یکی با پلتفرم APM دیتاداگ بهینه شده.
+
+#### evalship
+
+[evalship](https://evalship.com) فراخوانی‌های مدلی رو که ایجنت‌هات توی پروداکشن می‌زنن چک می‌کنه و اون‌هایی رو که خراب شدن علامت می‌زنه. trace‌های OTLP/HTTP protobuf رو می‌گیره. از provider نوع `custom` با کلید پروداکشن ریپوت استفاده کن:
+
+```bash title=".env"
+EVALSHIP_PRODUCTION_KEY=your-production-key
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: 'https://evalship.com/api/v1/otlp/v1/traces',
+      protocol: 'http/protobuf',
+      headers: {
+        Authorization: `Bearer ${process.env.EVALSHIP_PRODUCTION_KEY}`,
+      },
+    },
+  },
+  signals: { logs: false },
+})
+```
+
+evalship اسم هر فراخوانی مدل رو از ایجنتش می‌گیره. سشن و کاربر رو از thread حافظه و resource، یا از `threadId` و `userId` توی `tracingOptions.metadata` می‌خونه. فقط trace ذخیره می‌کنه، پس `signals: { logs: false }` اکسپورت log رو رد می‌کنه. setup کامل رو توی [راهنمای Mastra در evalship](https://evalship.com/docs/monitor#already-tracing-with-mastra) ببین.
+
+#### Laminar
+
+[Laminar](https://laminar.sh/) مشاهد‌پذیری و آنالیتیکس تخصصی LLM می‌ده.
+
+##### Setup بدون کانفیگ
+
+```bash title=".env"
+# Required
+LMNR_PROJECT_API_KEY=your-api-key
+
+# Optional
+LAMINAR_ENDPOINT=https://api.lmnr.ai/v1/traces
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({ provider: { laminar: {} } })
+```
+
+##### کانفیگ صریح
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    laminar: {
+      apiKey: process.env.LMNR_PROJECT_API_KEY,
+    },
+  },
+})
+```
+
+> **تیپ:** برای قابلیت‌های مخصوص Laminar مثل رندر نیتیو مسیر‌های span، متادیتا و تگ‌ها توی داشبورد Laminar، به‌جاش exporter اختصاصی [`@mastra/laminar`](/mastra/integrations/observability/laminar) رو در نظر بگیر. این یکی با پلتفرم Laminar بهینه شده.
+
+#### Latitude
+
+[Latitude](https://latitude.so) یه پلتفرم متن‌باز مشاهد‌پذیری و ارزیابی LLM هست که trace‌های OTLP رو می‌گیره. از provider نوع `custom` با HTTP/Protobuf استفاده کن؛ به endpoint ingestion لتیتیود اشاره کن و با کلید API و slug پروژه‌ات احراز هویت کن:
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: 'https://ingest.latitude.so/v1/traces',
+      protocol: 'http/protobuf',
+      headers: {
+        Authorization: `Bearer ${process.env.LATITUDE_API_KEY}`,
+        'X-Latitude-Project': process.env.LATITUDE_PROJECT,
+      },
+    },
+  },
+})
+```
+
+توی [console.latitude.so](https://console.latitude.so/login) ثبت‌نام کن، یا self-host کن و endpoint رو به هاست ingestion خودت اشاره بده.
+
+#### MLflow
+
+[MLflow](https://mlflow.org/docs/latest/genai/tracing/integrations/listing/mastra) از راه endpoint مربوط به OTLP خودش توی `/v1/traces`، tracing نیتیو Mastra رو پشتیبانی می‌کنه. از provider نوع `custom` با HTTP/Protobuf استفاده کن و هدر experiment رو بذار تا trace‌ها به experiment درست MLflow روت بشن:
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: `${process.env.MLFLOW_TRACKING_URI}/v1/traces`,
+      protocol: 'http/protobuf',
+      headers: {
+        'x-mlflow-experiment-id': process.env.MLFLOW_EXPERIMENT_ID,
+      },
+    },
+  },
+})
+```
+
+#### New Relic
+
+[New Relic](https://newrelic.com/) مشاهد‌پذیری کامل با قابلیت‌های مانیتورینگ AI می‌ده.
+
+##### Setup بدون کانفیگ
+
+```bash title=".env"
+# Required
+NEW_RELIC_LICENSE_KEY=your-license-key
+
+# Optional
+NEW_RELIC_ENDPOINT=https://otlp.eu01.nr-data.net  # For EU region
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({ provider: { newrelic: {} } })
+```
+
+##### کانفیگ صریح
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    newrelic: {
+      apiKey: process.env.NEW_RELIC_LICENSE_KEY,
+      // endpoint: 'https://otlp.eu01.nr-data.net', // For EU region
+    },
+  },
+})
+```
+
+#### Sazabi
+
+[Sazabi](https://sazabi.com) یه پلتفرم مشاهد‌پذیری AI-native هست که trace‌های OTLP رو می‌گیره. توی Sazabi، یه log source از نوع Mastra اضافه کن و URL ورودی‌اش رو کپی کن. URL کلید پروژه‌ات رو داره، پس هدر auth لازم نیست:
+
+```bash title=".env"
+SAZABI_INTAKE_URL=https://...
+```
+
+با HTTP/JSON از provider نوع `custom` استفاده کن:
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: process.env.SAZABI_INTAKE_URL!,
+      protocol: 'http/json',
+    },
+  },
+})
+```
+
+setup کامل رو توی [راهنمای Mastra در Sazabi](https://docs.sazabi.com/catalogs/log-sources/send-to-an-endpoint/mastra) ببین.
+
+#### Sentry
+
+[Sentry](https://sentry.io/) trace‌ها و log‌های OpenTelemetry رو از راه endpoint‌های OTLP خودش قبول می‌کنه. توی Sentry، [**Project Settings** > **Client Keys (DSN)**](https://sentry.io/settings/projects/) رو باز کن و endpoint trace‌های OTLP و هدر احراز هویت رو کپی کن. هر دو مقدار رو به محیطت اضافه کن:
+
+```bash title=".env"
+SENTRY_OTLP_ENDPOINT=https://o000000.ingest.sentry.io/api/0000000/integration/otlp/v1/traces
+SENTRY_OTLP_AUTH_HEADER="sentry sentry_key=..."
+```
+
+با HTTP/Protobuf از provider نوع `custom` استفاده کن:
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: process.env.SENTRY_OTLP_ENDPOINT!,
+      protocol: 'http/protobuf',
+      headers: {
+        'x-sentry-auth': process.env.SENTRY_OTLP_AUTH_HEADER!,
+      },
+    },
+  },
+})
+```
+
+برای setup مربوط به endpoint، سیگنال‌های پشتیبانی‌شده و محدودیت‌های فعلی ingestion، [مستند‌های OTLP سِنتری](https://docs.sentry.io/concepts/otlp/) رو ببین.
+
+بر اساس setupت یه exporter انتخاب کن:
+
+- `OtelExporter`: trace‌ها و log‌های خنثی نسبت به vendor رو روی OTLP می‌فرسته. با یه pipeline موجود OpenTelemetry استفاده‌اش کن، یا وقتی portability بک‌اند می‌خوای.
+- [`SentryExporter`](/mastra/integrations/observability/sentry): از Sentry SDK استفاده می‌کنه تا تایپ‌های span مربوط به Mastra رو به operation‌های Sentry نگاشت کنه، attribute‌های مانیتورینگ AI اضافه کنه و خطا‌های span رو به‌صورت issue سِنتری بگیره.
+
+#### SigNoz
+
+[SigNoz](https://signoz.io/) یه جایگزین متن‌باز APM با پشتیبانی داخلی از Tracing هست.
+
+##### Setup بدون کانفیگ
+
+```bash title=".env"
+# Required
+SIGNOZ_API_KEY=your-api-key
+
+# Optional
+SIGNOZ_REGION=us  # 'us' | 'eu' | 'in'
+SIGNOZ_ENDPOINT=https://my-signoz.example.com  # For self-hosted
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({ provider: { signoz: {} } })
+```
+
+##### کانفیگ صریح
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    signoz: {
+      apiKey: process.env.SIGNOZ_API_KEY,
+      region: 'us', // 'us' | 'eu' | 'in'
+      // endpoint: 'https://my-signoz.example.com', // For self-hosted
+    },
+  },
+})
+```
+
+#### telemetry.dev
+
+[telemetry.dev](https://telemetry.dev) trace‌های OTLP/HTTP protobuf رو می‌گیره و قرارداد‌های معنایی GenAI اوپن‌تل‌متری رو به فیلد‌های مدل، provider، token، تأخیر و هزینه نرمال می‌کنه. با کلید API پروژه‌ات از provider نوع `custom` استفاده کن:
+
+```bash title=".env"
+TELEMETRY_DEV_API_KEY=td_live_...
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: 'https://ingest.telemetry.dev/v1/traces',
+      protocol: 'http/protobuf',
+      headers: {
+        Authorization: `Bearer ${process.env.TELEMETRY_DEV_API_KEY}`,
+      },
+    },
+  },
+})
+```
+
+#### Traceloop
+
+[Traceloop](https://www.traceloop.com/) روی مشاهد‌پذیری LLM با tracking خودکار پرامپت تخصص داره.
+
+##### Setup بدون کانفیگ
+
+```bash title=".env"
+# Required
+TRACELOOP_API_KEY=your-api-key
+
+# Optional
+TRACELOOP_DESTINATION_ID=my-destination
+TRACELOOP_ENDPOINT=https://custom.traceloop.com
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({ provider: { traceloop: {} } })
+```
+
+##### کانفیگ صریح
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    traceloop: {
+      apiKey: process.env.TRACELOOP_API_KEY,
+      destinationId: 'my-destination', // Optional
+    },
+  },
+})
+```
+
+#### endpoint‌های سفارشی یا جنریک OTEL
+
+برای بقیه‌ی پلتفرم‌های سازگار با OTEL یا collector‌های سفارشی:
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: 'https://your-collector.example.com/v1/traces',
+      protocol: 'http/protobuf', // 'http/json' | 'http/protobuf' | 'grpc' | 'zipkin'
+      headers: {
+        'x-api-key': process.env.API_KEY,
+      },
+    },
+  },
+})
+```
+
+### سیگنال‌ها
+
+Exporter دو سیگنال OpenTelemetry رو می‌فرسته:
+
+- Trace‌ها: span‌های Mastra که از راه `BatchSpanProcessor` اکسپورت می‌شن.
+- Log‌ها: رویداد‌های log مربوط به Mastra که از راه `BatchLogRecordProcessor` اکسپورت می‌شن. Log‌هایی که `traceId` و `spanId` دارن، با کانتکست نیتیو trace توی رکورد log مربوط به OTEL و attribute‌های `mastra.traceId` و `mastra.spanId` با trace‌ها correlate می‌شن؛ پس بک‌اند‌هایی مثل Datadog، Grafana و Honeycomb می‌تونن log‌ها رو خودکار به trace‌ها وصل کنن.
+
+هر دو سیگنال به‌صورت پیش‌فرض فعال‌ان و کانفیگ provider یکسانی دارن. endpoint مربوط به log از endpoint trace مشتق می‌شه؛ با جایگزینی پسوند `/v1/traces` با `/v1/logs`.
+
+با `protocol: 'zipkin'` فقط trace‌ها اکسپورت می‌شن. Zipkin پشتیبانی از log مربوط به OTLP نداره. Exporter اکسپورت log رو غیرفعال می‌کنه و یه هشدار لاگ می‌زنه. برای اکسپورت log، از `http/json`، `http/protobuf` یا `grpc` استفاده کن.
+
+برای غیرفعال کردن یه سیگنال، آپشن `signals` رو ست کن:
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {/* ... */},
+  signals: {
+    traces: true, // default
+    logs: false, // disable log export
+  },
+})
+```
+
+اکسپورت log نیاز داره پکیج exporter مربوط به OTLP log رو که با پروتکلت جور می‌آد نصب کنی:
+
+```bash npm2yarn
+# HTTP/JSON
+npm install @opentelemetry/exporter-logs-otlp-http
+# HTTP/Protobuf
+npm install @opentelemetry/exporter-logs-otlp-proto
+# gRPC
+npm install @opentelemetry/exporter-logs-otlp-grpc @grpc/grpc-js
+```
+
+اگه پکیج exporter مربوط به log نصب نشده باشه، exporter یه خطا با دستور نصب لاگ می‌کنه، اکسپورت log رو رد می‌کنه و trace‌ها به کارشون ادامه می‌دن.
+
+### چک کردن exporter
+
+1. سرور توسعه‌ی Mastra رو شروع کن:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. [Studio](http://localhost:4111) رو باز کن، یه ایجنت انتخاب کن و بهش یه پیام بفرست.
+
+1. بک‌اند مشاهد‌پذیری‌ات رو باز کن و confirm کن که می‌تونی یه trace برای اجرای ایجنت ببینی؛ با span‌های مدل و tool که زیر span ایجنت تو در تو شدن. اگه چیزی نرسید، روی exporter مقدار `logLevel: 'debug'` بذار و خروجی سرور رو برای خطا‌های اکسپورت چک کن.
+
+Exporter‌ها span‌ها رو دسته‌ای می‌فرستن، پس رسیدن یه trace ممکنه چند ثانیه طول بکشه. توی یه اسکریپت کوتاه‌عمر یا تابع serverless، قبل از خروج پروسس `await mastra.observability.flush()` رو صدا بزن تا span‌های بافرشده فرستاده بشن.
+
+### آپشن‌های کانفیگ
+
+#### کانفیگ کامل
+
+```typescript
+new OtelExporter({
+  // Provider configuration (required)
+  provider: {
+    // Use one of: dash0, laminar, newrelic, signoz, traceloop, custom
+  },
+
+  // Per-signal toggles. Both default to true.
+  signals: {
+    traces: true,
+    logs: true,
+  },
+
+  // Export configuration
+  timeout: 30000, // Export timeout in milliseconds
+  batchSize: 100, // Number of spans/logs per batch
+
+  // Debug options
+  logLevel: 'info', // 'debug' | 'info' | 'warn' | 'error'
+})
+```
+
+### قرارداد‌های معنایی `OpenTelemetry`
+
+Exporter از [OpenTelemetry Semantic Conventions for GenAI v1.41.0](https://github.com/open-telemetry/semantic-conventions/tree/v1.41.0/docs/gen-ai) پیروی می‌کنه. trace‌ها و log‌های اکسپورت‌شده روی OTLP این نسخه رو با schema URL مربوط به `https://opentelemetry.io/schemas/1.41.0` اعلام می‌کنن، پس بک‌اند‌هایی که attribute‌ها رو بر اساس نسخه می‌خونن، درست می‌خونن‌شون. trace‌هایی که از راه یه `exporter` سفارشی فرستاده می‌شن، هیچ نسخه‌ای اعلام نمی‌کنن، چون اون exporter می‌تونه attribute‌ها رو تغییر بده.
+
+این قرارداد‌ها اسم‌ها و attribute‌های span زیر رو پوشش می‌دن:
+
+#### نام‌گذاری span
+
+- **فراخوانی‌های مدل**: `chat {model}`
+- **حلقه‌ی تولید**: `model_generation {model}`، با یه `agent_step {agent_id}` به‌ازای هر نوبت
+- **اجرای Tool**: `execute_tool {tool_name}`
+- **اجرا‌های ایجنت**: `invoke_agent {agent_id}`
+- **اجرا‌های ورک‌فلو**: `invoke_workflow {workflow_id}`
+
+هر نوبت ایجنت یه بار مدل رو صدا می‌زنه. Span مربوط به `chat` همون فراخوانیه و تنها span‌ای هست که `gen_ai.request.model`، پیام‌ها و `gen_ai.usage.*` رو داره؛ پس بک‌اند‌هایی که usage رو روی span‌ها جمع می‌زنن، هر فراخوانی رو یه بار می‌شمرن. Span مربوط به `model_generation` کل حلقه رو در بر می‌گیره و `agent_step` یه نوبت رو (فراخوانی مدل به‌علاوه‌ی اجرای tool). هیچ‌کدوم usage ندارن.
+
+#### attribute‌های کلیدی
+
+- `gen_ai.operation.name` - تایپ عملیات (chat، tool.execute و...)
+- `gen_ai.provider.name` - ‏provider مربوط به AI ‏(openai، anthropic و...)
+- `gen_ai.request.model` - شناسه‌ی مدل
+- `gen_ai.input.messages` - تاریخچه‌ی چتی که به مدل داده شده
+- `gen_ai.output.messages` - پیام‌هایی که مدل برگردونده
+- `gen_ai.usage.input_tokens` - تعداد token‌های ورودی
+- `gen_ai.usage.output_tokens` - تعداد token‌های خروجی
+- `gen_ai.request.temperature` - دمای sampling
+- `gen_ai.response.finish_reasons` - دلایل تموم شدن
+
+### راهنمای انتخاب پروتکل
+
+پکیج پروتکل درست رو بر اساس providerت انتخاب کن:
+
+| Provider | پروتکل | پکیج لازم |
+| --- | --- | --- |
+| Dash0 | gRPC | `@opentelemetry/exporter-trace-otlp-grpc` |
+| Datadog | gRPC | `@opentelemetry/exporter-trace-otlp-grpc` |
+| Laminar | HTTP/Protobuf | `@opentelemetry/exporter-trace-otlp-proto` |
+| New Relic | HTTP/Protobuf | `@opentelemetry/exporter-trace-otlp-proto` |
+| SigNoz | HTTP/Protobuf | `@opentelemetry/exporter-trace-otlp-proto` |
+| Traceloop | HTTP/JSON | `@opentelemetry/exporter-trace-otlp-http` |
+| سفارشی | متفاوت | بستگی به collector تو داره |
+
+> **هشدار:** مطمئن شو پکیج پروتکل درست رو برای providerت نصب کردی. اگه پکیج اشتباه نصب شده باشه، exporter یه پیام خطای مفید می‌ده.
+
+### عیب‌یابی
+
+#### خطای dependency گم‌شده
+
+اگه خطایی شبیه این دیدی:
+
+```text
+HTTP/Protobuf exporter is not installed (required for signoz).
+To use HTTP/Protobuf export, install the required package:
+  npm install @opentelemetry/exporter-trace-otlp-proto
+```
+
+پکیج پیشنهادی رو برای providerت نصب کن.
+
+#### مشکل‌های رایج
+
+1. **پکیج پروتکل اشتباه**: چک کن exporter درست رو برای providerت نصب کردی.
+1. **endpoint نامعتبر**: فرمت endpoint رو با نیازمندی‌های provider چک کن.
+1. **fail شدن احراز هویت**: چک کن کلید‌های API و هدر‌ها درستن.
+
+### مرتبط
+
+- [مروری بر Tracing](/mastra/observability/tracing)
+- [OpenTelemetry Bridge](#bridge)
+- [OpenTelemetry Semantic Conventions for GenAI v1.41.0](https://github.com/open-telemetry/semantic-conventions/tree/v1.41.0/docs/gen-ai)
+- [مرجع OTEL Exporter](/mastra/reference/observability/tracing/exporters/otel)
+
+## Bridge
+
+> **هشدار:** OpenTelemetry Bridge در حال حاضر **experimental** هست. API‌ها و آپشن‌های کانفیگ ممکنه توی نسخه‌های آینده تغییر کنن.
+
+OpenTelemetry (OTEL) Bridge یه یکپارچه‌سازی دوطرفه بین سیستم tracing مربوط به Mastra و زیرساخت موجود OpenTelemetry می‌سازه. برخلاف exporter‌هایی که داده‌های trace رو به پلتفرم‌های خارجی می‌فرستن، bridge span‌های نیتیو OTEL می‌سازه که توی کانتکست tracing توزیع‌شده‌ات شرکت می‌کنن.
+
+### کی bridge رو استفاده کنی
+
+وقتی این‌ها رو داری، از `OtelBridge` استفاده کن:
+
+- instrumentation موجود OTEL توی اپلیکیشن‌ات (سرور‌های HTTP، کلاینت‌های دیتابیس و...)
+- می‌خوای عملیات‌های Mastra به‌صورت span‌های فرزند trace‌های موجود OTELت بیان
+- لازم داری کد instrument‌شده با OTEL داخل tool‌های Mastra، رابطه‌ی parent-child درست رو نگه داره
+- داری یه سیستم توزیع‌شده می‌سازی که کانتکست trace باید بین سرویس‌ها پخش بشه
+
+### چطوری کار می‌کنه
+
+`OtelBridge` یکپارچه‌سازی دوطرفه می‌ده:
+
+**از OTEL به Mastra:**
+
+- کانتکست محیطی OTEL ‏(AsyncLocalStorage) رو خودکار می‌خونه
+- شناسه‌ی trace و شناسه‌ی span والد رو از span‌های فعال OTEL به ارث می‌بره
+- به تصمیم‌های sampling مربوط به OTEL احترام می‌ذاره: اگه یه trace نمونه‌برداری نشده باشه، Mastra براش span نمی‌سازه
+- وقتی auto-instrumentation مربوط به OTEL فعاله، پاس دادن دستی شناسه‌ی trace لازم نیست
+
+**از Mastra به OTEL:**
+
+- برای عملیات‌های Mastra (ایجنت‌ها، فراخوانی‌های LLM، tool‌ها، ورک‌فلو‌ها) span‌های نیتیو OTEL می‌سازه
+- رابطه‌ی parent-child رو توی trace‌های توزیع‌شده نگه می‌داره
+- می‌ذاره کد instrument‌شده با OTEL (کلاینت‌های HTTP، فراخوانی‌های دیتابیس) داخل عملیات‌های Mastra درست تو در تو بشن
+- رویداد‌های log مربوط به Mastra رو به `LoggerProvider` سراسری ثبت‌شده‌ی OTEL فوروارد می‌کنه. Log‌هایی که داخل یه span مربوط به Mastra منشأ می‌گیرن، زیر کانتکست OTEL اون span منتشر می‌شن تا بک‌اند‌ها اون‌ها رو با trace correlate کنن. اگه هیچ `LoggerProvider`ی ثبت نشده باشه، انتشار log یه no-op بی‌صداست.
+
+### نصب
+
+```bash npm2yarn
+npm install @mastra/otel-bridge@latest @mastra/observability@latest
+```
+
+Bridge با setup موجود OpenTelemetry‌ات کار می‌کنه. بر اساس کانفیگت ممکنه به این پکیج‌ها هم نیاز داشته باشی:
+
+- `@opentelemetry/sdk-node` - SDK اصلی Node.js برای OTEL
+- `@opentelemetry/auto-instrumentations-node` - auto-instrumentation برای لایبرری‌های رایج
+- `@opentelemetry/exporter-trace-otlp-proto` - exporter مربوط به OTLP ‏(Protobuf روی HTTP)
+- `@opentelemetry/exporter-trace-otlp-http` - exporter مربوط به OTLP ‏(JSON روی HTTP)
+- `@opentelemetry/exporter-trace-otlp-grpc` - exporter مربوط به OTLP ‏(gRPC)
+- `@opentelemetry/sdk-trace-base` - SDK پایه‌ی tracing (برای `BatchSpanProcessor` و...)
+- `@opentelemetry/core` - یوتیلیتی‌های اصلی (برای `W3CTraceContextPropagator` و...)
+- `@opentelemetry/sdk-logs` و یه exporter مربوط به OTLP log (مثل `@opentelemetry/exporter-logs-otlp-http`) - اگه می‌خوای bridge رویداد‌های log مربوط به Mastra رو هم فوروارد کنه، لازمه
+
+### کانفیگ
+
+استفاده از `OtelBridge` به دو مرحله نیاز داره:
+
+1. کانفیگ instrumentation مربوط به OpenTelemetry توی اپلیکیشن‌ات
+1. اضافه کردن `OtelBridge` به کانفیگ observability مربوط به Mastra
+
+#### مرحله ۱: instrumentation مربوط به OpenTelemetry
+
+یه فایل instrumentation بساز که OTEL رو مقداردهی اولیه کنه. این باید قبل از کد اپلیکیشن‌ات اجرا بشه:
+
+```typescript title="instrumentation.ts"
+import { NodeSDK } from '@opentelemetry/sdk-node'
+import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node'
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base'
+import { W3CTraceContextPropagator } from '@opentelemetry/core'
+
+const sdk = new NodeSDK({
+  serviceName: 'my-service',
+  spanProcessors: [
+    new BatchSpanProcessor(
+      new OTLPTraceExporter({
+        url: process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://localhost:4318/v1/traces',
+      }),
+    ),
+  ],
+  instrumentations: [getNodeAutoInstrumentations()],
+  textMapPropagator: new W3CTraceContextPropagator(),
+})
+
+sdk.start()
+
+export { sdk }
+```
+
+#### مرحله ۲: کانفیگ Mastra
+
+`OtelBridge` رو به کانفیگ observability مربوط به Mastra اضافه کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Observability } from '@mastra/observability'
+import { OtelBridge } from '@mastra/otel-bridge'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        bridge: new OtelBridge(),
+      },
+    },
+  }),
+  agents: {/* your agents */},
+})
+```
+
+وقتی bridge رو استفاده می‌کنی، هیچ exporter مربوط به Mastra لازم نیست. trace‌ها از راه کانفیگ SDK مربوط به OTEL تو فرستاده می‌شن. اگه می‌خوای trace‌ها رو به مقصد‌های اضافی هم بفرستی، می‌تونی به‌دلخواه exporter‌های Mastra اضافه کنی.
+
+#### فوروارد کردن Log‌ها (اختیاری)
+
+Bridge رویداد‌های log مربوط به Mastra رو هم به `LoggerProvider` سراسری ثبت‌شده‌ی OTEL فوروارد می‌کنه. برای اینکه log‌ها رو در کنار trace‌ها وایر کنی، یه log record processor روی `NodeSDK` ثبت کن:
+
+```typescript title="instrumentation.ts"
+import { NodeSDK } from '@opentelemetry/sdk-node'
+import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
+import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs'
+
+const sdk = new NodeSDK({
+  // ...trace config as usual
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({
+      exporter: new OTLPLogExporter({
+        url: process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT || 'http://localhost:4318/v1/logs',
+      }),
+    }),
+  ],
+})
+```
+
+Log‌هایی که داخل یه span مربوط به Mastra منشأ می‌گیرن، زیر کانتکست OTEL اون span منتشر می‌شن، پس بک‌اند‌هایی مثل Datadog، Grafana و Honeycomb اون‌ها رو خودکار با trace اطرافشون correlate می‌کنن. Log‌های بدون کانتکست trace، از کانتکست OTEL فعال فعلی استفاده می‌کنن.
+
+اگه `LoggerProvider` ثبت نکنی، انتشار log یه no-op بی‌صداست. trace‌ها طبق کانفیگ به کارشون ادامه می‌دن.
+
+#### اجرای اپلیکیشن
+
+با فلگ `--import` مطمئن شو instrumentation قبل از اپلیکیشن‌ات لود می‌شه:
+
+```bash
+tsx --import ./instrumentation.ts ./src/index.ts
+```
+
+#### Flush قبل از خروج
+
+`flush()` و `shutdown()` مربوط به Mastra از provider‌های ثبت‌شده‌ی OTEL می‌خوان که flush کنن، ولی یه `BatchSpanProcessor` باز هم می‌تونه یه بچ رو نگه داره که اکسپورتش رو شروع کرده. توی پروسس‌های serverless یا کوتاه‌عمر، بعد از flush مربوط به Mastra هم `await sdk.shutdown()` رو صدا بزن تا وقتی پروسس تموم می‌شه، هیچ spanی توی SDK مربوط به OTELت نمونه. `forceFlush()` خود provider کافی نیست: برای بچ‌ای که exporter داره می‌فرسته صبر نمی‌کنه.
+
+### قرارداد‌های معنایی
+
+`OtelBridge` span‌های Mastra رو با استفاده از [OpenTelemetry Semantic Conventions for GenAI v1.41.0](https://github.com/open-telemetry/semantic-conventions/tree/v1.41.0/docs/gen-ai) اکسپورت می‌کنه. این شامل اسم‌های استاندارد span ‏(`chat {model}`، `execute_tool {tool_name}` و...) و attribute‌ها ‏(`gen_ai.usage.input_tokens`، `gen_ai.request.model` و...) هست.
+
+برای جزئیات نام‌گذاری span و attribute‌ها، [قرارداد‌های معنایی Exporter مربوط به OpenTelemetry](#opentelemetry-semantic-conventions) رو ببین.
+
+### سلسله‌مراتب trace
+
+با `OtelBridge`، trace‌های تو سلسله‌مراتب درست رو بین مرز‌های OTEL و Mastra نگه می‌دارن:
+
+```text
+HTTP POST /api/chat (from Hono middleware)
+└── agent.assistant (from Mastra via OtelBridge)
+    └── model_generation __AI_SDK_OPENAI_MODEL_BASE__ (generation loop)
+        ├── agent_step assistant (turn 1)
+        │   ├── chat __AI_SDK_OPENAI_MODEL_BASE__ (LLM call)
+        │   └── execute_tool search (tool execution)
+        │       └── HTTP GET api.example.com (from OTEL auto-instrumentation)
+        └── agent_step assistant (turn 2)
+            └── chat __AI_SDK_OPENAI_MODEL_BASE__ (follow-up LLM call)
+```
+
+### Tracing توزیع‌شده‌ی چندسرویسی
+
+`OtelBridge` پخش شدن کانتکست trace بین مرز‌های سرویس رو فعال می‌کنه. وقتی Service A از راه HTTP، Service B رو صدا می‌زنه، کانتکست trace خودکار پخش می‌شه:
+
+```text
+Service A: HTTP POST /api/process
+└── HTTP POST service-b/api/analyze (outgoing call)
+
+Service B: HTTP POST /api/analyze (incoming call - same trace!)
+└── agent.analyzer (Mastra agent inherits trace context)
+    └── model_generation __AI_SDK_OPENAI_MODEL_BASE__
+        └── agent_step analyzer
+            └── chat __AI_SDK_OPENAI_MODEL_BASE__
+```
+
+هر دو سرویس باید داشته باشن:
+
+1. instrumentation مربوط به OTEL کانفیگ‌شده
+1. propagator مربوط به W3C Trace Context فعال
+1. ‏Mastra با `OtelBridge` کانفیگ‌شده
+
+یه درخواست `MCPServer` مربوط به Mastra روی HTTP هم از همین قاعده پیروی می‌کنه. با این setup، به trace صدازننده وصل می‌شه. بدون instrumentation مربوط به HTTP روی سرور، هر درخواست trace خودش رو نگه می‌داره. توی هر دو حالت، وقتی یه درخواست یه `traceparent` مربوط به W3C داشته باشه، توی `_meta` یا به‌صورت هدر HTTP، span درخواست به span صدازننده لینک می‌شه و exporter و bridge اون لینک رو به‌صورت یه span link مربوط به OpenTelemetry می‌فرستن. [لینک کردن به trace صدازننده](/mastra/reference/tools/mcp-server#linking-to-the-callers-trace) رو ببین.
+
+### استفاده از تگ‌ها
+
+تگ‌ها کمکت می‌کنن trace‌ها رو توی بک‌اند OTELت دسته‌بندی و فیلتر کنی. موقع اجرای ایجنت‌ها یا ورک‌فلو‌ها تگ اضافه کن:
+
+```typescript
+const result = await agent.generate('Hello', {
+  tracingOptions: {
+    tags: ['production', 'experiment-v2', 'user-request'],
+  },
+})
+```
+
+تگ‌ها به‌صورت یه رشته‌ی JSON توی attribute مربوط به span به اسم `mastra.tags` اکسپورت می‌شن تا با بک‌اند‌های مختلف سازگار باشن. کاربرد‌های رایج شامل این‌هاست:
+
+- لیبل‌های محیط: `"production"`، `"staging"`
+- tracking آزمایش: `"experiment-v1"`، `"control-group"`
+- سطح‌های اولویت: `"priority-high"`، `"batch-job"`
+
+### عیب‌یابی
+
+اگه trace‌ها نمایش داده نمی‌شن یا وصل نمی‌شن:
+
+- چک کن OTEL SDK قبل از Mastra مقداردهی اولیه شده باشه (از فلگ `--import` استفاده کن یا بالای entry point ایمپورت کن)
+- اگه `[OtelBridge] No OpenTelemetry tracer provider is registered globally` رو دیدی، bridge یه tracer provider پیدا نمی‌کنه. بعضی فریم‌ورک‌ها یه provider می‌سازن ولی globally ثبتش نمی‌کنن. اون provider رو مستقیم پاس بده با `new OtelBridge({ tracerProvider })`. [نیازمندی‌های setup](/mastra/reference/observability/tracing/bridges/otel#setup-requirements) رو ببین.
+- مطمئن شو `OtelBridge` به کانفیگ observability اضافه شده
+- چک کن بک‌اند OTELت بالاست و در دسترسه
+
+### چک کردن bridge
+
+1. سرور توسعه‌ی Mastra رو شروع کن:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. [Studio](http://localhost:4111) رو باز کن، یه ایجنت انتخاب کن و بهش یه پیام بفرست.
+
+1. بک‌اند مشاهد‌پذیری‌ات رو باز کن و confirm کن span‌های Mastra برای اجرای ایجنت، بخشی از همون trace مربوط به span‌های HTTP خودکار instrument‌شده‌ان.
+
+Exporter‌ها span‌ها رو دسته‌ای می‌فرستن، پس رسیدن یه trace ممکنه چند ثانیه طول بکشه. توی یه اسکریپت کوتاه‌عمر یا تابع serverless، قبل از خروج پروسس `await mastra.observability.flush()` رو صدا بزن تا span‌های بافرشده فرستاده بشن.
+
+### مرتبط
+
+- [مروری بر Tracing](/mastra/observability/tracing)
+- [مرجع OtelBridge](/mastra/reference/observability/tracing/bridges/otel)

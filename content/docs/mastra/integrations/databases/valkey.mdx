@@ -1,0 +1,118 @@
+---
+title: ول‌کی — Valkey
+description: استوریج و کشینگ Valkey رو برای Mastra از طریق کلاینت GLIDE کانفیگ کن؛ شامل احراز هویت، آپشن‌های اتصال، پرسیستنس و پاک‌سازی.
+---
+
+پیاده‌سازی استوریج Valkey استوریج پایدار و کشینگ سمت سرور می‌ده، از طریق کلاینت [Valkey GLIDE](https://github.com/valkey-io/valkey-glide). وقتی دیپلوی‌ت Valkey اجرا می‌کنه یا به فیچر‌های GLIDE مثل کانفیگ نیتیو Valkey و احراز هویت نیاز داری ازش استفاده کن.
+
+برای دیپلوی‌های Redis با کلاینت رسمی `redis` از [`@mastra/redis`](/mastra/integrations/databases/redis) استفاده کن. هر پکیج جداگانه علیه سرور خودش تست می‌شه.
+
+## نصب
+
+```bash
+npm install @mastra/valkey@latest
+```
+
+## استفاده
+
+هاست، پورت و پسورد Valkey رو به `.env` اضافه کن. برای سرور لوکال بدون احراز هویت، `VALKEY_PASSWORD` رو حذف کن:
+
+```bash
+VALKEY_HOST=localhost
+VALKEY_PORT=6379
+VALKEY_PASSWORD=your-password
+```
+
+`ValkeyStore` فقط آپشن‌هایی رو که می‌دی می‌خونه. به‌عنوان `storage` روی اینستنس Mastra رجیسترش کن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { ValkeyStore } from '@mastra/valkey'
+
+export const mastra = new Mastra({
+  storage: new ValkeyStore({
+    id: 'valkey-storage',
+    host: process.env.VALKEY_HOST!,
+    port: Number(process.env.VALKEY_PORT ?? 6379),
+    password: process.env.VALKEY_PASSWORD,
+  }),
+})
+```
+
+می‌تونی یه کانفیگ نیتیو GLIDE هم بدی:
+
+```typescript
+import { ValkeyStore } from '@mastra/valkey'
+
+const storage = new ValkeyStore({
+  id: 'valkey-storage',
+  config: {
+    addresses: [{ host: 'localhost', port: 6379 }],
+    useTLS: true,
+  },
+})
+```
+
+برای یه `GlideClient` موجود، قبل از دادن به `ValkeyStore` وصلش کن. صداکننده مسئول بستن کلاینت‌های اینجکت‌شده‌ست.
+
+`ValkeyStore` یه سرور Valkey استندالون می‌خواد. Valkey Cluster و `GlideClusterClient` پشتیبانی نمی‌شن.
+
+## تنظیمات رو وریفای کن
+
+```typescript
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، مقادیر `VALKEY_*` رو چک کن و اینکه سرور یه Valkey استندالونه.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+|---|---|---|---|
+| `id` | `string` | آی‌دی یکتای این اینستنس استوریج | - |
+| `host` | `string` | آدرس هاست Valkey؛ با فیلد‌های اتصال مستقیم استفاده کن | - |
+| `port` | `number` | پورت Valkey | `6379` |
+| `username` | `string` | یوزرنیم احراز هویت Valkey | `default` |
+| `password` | `string` | پسورد احراز هویت Valkey | - |
+| `db` | `number` | شماره دیتابیس Valkey | `0` |
+| `useTLS` | `boolean` | فعال‌کردن TLS برای اتصال‌های مستقیم | - |
+| `config` | `GlideClientConfiguration` | کانفیگ نیتیو کلاینت استندالون GLIDE | - |
+| `client` | `GlideClient` | کلاینت استندالون GLIDE از قبل کانفیگ‌شده | - |
+| `disableInit` | `boolean` | غیرفعال‌کردن اینیشیالایزیشن خودکار استوریج | - |
+
+دقیقاً یکی از فرم‌های اتصال رو بده: `client`، `config`، یا `host` با فیلد‌های اختیاری اتصال مستقیمش.
+
+## بستن کانکشن‌ها
+
+کلاینت‌هایی که `ValkeyStore` ساخته رو موقع شات‌داون گرایس‌فول ببند:
+
+```typescript
+await storage.close()
+```
+
+`close()` یه `GlideClient` اینجکت‌شده رو نمی‌بنده.

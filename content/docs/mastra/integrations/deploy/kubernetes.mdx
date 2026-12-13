@@ -1,0 +1,287 @@
+---
+title: استقرار روی Kubernetes — Kubernetes
+description: Mastra رو روی چند پاد Kubernetes با استوریج اشتراکی، ایجنت‌های ماندگار، هماهنگی بیرونی، health check و اینگرس دیپلو و اسکیل کن.
+---
+
+یه اپلیکیشن Mastra رو روی چند پاد [Kubernetes](https://kubernetes.io/) اجرا کن تا پشت یه لود بالانسر به‌صورت افقی اسکیل بشه. چون هر پاد یه پروسس جداست، پاد‌ها باید یه بک‌اند pub/sub و یه دیتابیس اشتراکی داشته باشن، وگرنه کاری که روی یه پاد استارت شده برای بقیه نامرئیه.
+
+> **نکته:** این راهنما، دیپلو [سرور Mastra](/mastra/server) با مانیفست‌های دستی رو پوشش می‌ده. برای دیپلو Mastra Server و Studio با یه چارت مدیریت‌شده به‌جاش، [Kubernetes (Helm)](/mastra/integrations/deploy/kubernetes-helm) رو ببین. اگه از [آداپتر سرور](/mastra/server/server-adapters) یا [فریم‌ورک وب](/mastra/deployment/web-framework) استفاده می‌کنی، همون‌طوری دیپلو کن که معمولاً برای اون فریم‌ورک انجام می‌دی.
+
+> **هشدار:** پشتیبانی چندپادی روی [ایجنت‌های ماندگار](/mastra/harness/durable-agents) تکیه می‌کنه. تا وقتی API پایدار بشه، ممکنه تغییر‌های breaking بدون بامپ نسخهٔ ماژور رخ بدن. قبل از اینکه توی پروداکشن روش تکیه کنی، [محدودیت‌های شناخته‌شده](#known-limitations) رو بخون.
+
+## قبل از شروع
+
+این‌ها رو لازم داری:
+
+- یه [اپلیکیشن Mastra](/mastra)
+- یه کلاستر [Kubernetes](https://kubernetes.io/docs/setup/) و [`kubectl`](https://kubernetes.io/docs/tasks/tools/)
+- یه رجیستری کانتینر که کلاسترت بتونه ازش pull کنه
+- یه اینستنس اشتراکی [Redis](https://redis.io/) که از هر پاد در دسترس باشه
+- یه دیتابیس اشتراکی [PostgreSQL](https://www.postgresql.org/) که از هر پاد در دسترس باشه
+
+## چرا چند پاد به زیرساخت اشتراکی نیاز دارن
+
+یه پاد تنها state ران‌ها رو توی مموری خودش نگه می‌داره. با یه پاد این اوکیه، چون هر درخواست به همون پروسس می‌رسه. بین پاد‌ها می‌شکنه: مرورگر ممکنه از پاد A استریم بگیره درحالی‌که درخواست بعدی کاربر به پاد B روت می‌شه و پاد B از ران روی پاد A رکوردی نداره.
+
+Redis و Postgres این شکاف رو پر می‌کنن:
+
+- **Pub/sub** ایونت‌ها رو بین پاد‌ها حمل می‌کنه. وقتی ایونتی روی یه پاد پابلیش می‌شه، بقیه دریافتش می‌کنن. Mastra از [`RedisStreamsPubSub`](/mastra/reference/pubsub/redis-streams) استفاده می‌کنه که lease ـ تردی رو هم می‌ده که یه پاد واحد رو در هر لحظه صاحب یه مکالمه نگه می‌داره. [PubSub](/mastra/server/pubsub) رو ببین.
+- **استوریج** state ران‌ها رو persist می‌کنه. [ایجنت‌های ماندگار](/mastra/harness/durable-agents) هر ران رو به‌صورت یه اسنپ‌شات ورک‌فلو ذخیره می‌کنن، پس هر پادی می‌تونه بعد از ری‌استارت یا وقتی درخواستی جای دیگه روت می‌شه، ران رو از دیتابیس resume کنه.
+
+## پیکربندی زیرساخت اشتراکی
+
+اینستنس `Mastra` رو به Redis و Postgres اشاره بده. جزئیات اتصال رو از متغیر‌های محیطی بخون تا همون ایمیج توی هر پاد اجرا بشه.
+
+بک‌اند‌ها رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/redis-streams @mastra/pg @mastra/redis ioredis
+```
+
+روی اینستنس `Mastra`، ‏pub/sub، استوریج و یه کش اشتراکی پیکربندی کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { RedisServerCache } from '@mastra/redis'
+import { PostgresStore } from '@mastra/pg'
+import Redis from 'ioredis'
+
+export const mastra = new Mastra({
+  // Carries events between pods, and provides
+  // per-thread leases so one pod owns a conversation at a time.
+  pubsub: new RedisStreamsPubSub({
+    url: process.env.REDIS_URL!,
+  }),
+  // Persists run state so any pod can resume a run.
+  storage: new PostgresStore({
+    id: 'mastra-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
+  // Shared event cache so a reconnecting client can replay missed chunks
+  // from any pod, not only the one that started the run.
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+})
+```
+
+`cache` چیزیه که استریم‌های resumable رو بین پاد‌ها کار می‌اندازه. کلاینتی که دوباره وصل می‌شه ایونت‌های جاافتاده رو از این کش ری‌پلی می‌کنه، پس باید اشتراکی باشه. کش پیش‌فرض این‌مموری فقط ری‌پلی‌ها رو داخل یه پروسس سرو می‌کنه.
+
+## استفاده از ایجنت‌های ماندگار
+
+یه [`Agent`](/mastra/agents) ساده state استریم و تأییدش رو توی مموری یه پاد نگه می‌داره، پس اونا وقتی درخواستی روی پاد دیگه فرود میاد زنده نمی‌مونن. یه [ایجنت ماندگار](/mastra/harness/durable-agents) لوپ ایجنتیک رو داخل یه ورک‌فلو اجرا می‌کنه و stateش رو persist می‌کنه، پس هر پادی می‌تونه همون ران رو مشاهده یا resume کنه.
+
+ایجنت رو با `createDurableAgent()` رپ کن:
+
+```typescript title="src/mastra/agents/assistant.ts"
+import { Agent } from '@mastra/core/agent'
+import { createDurableAgent } from '@mastra/core/agent/durable'
+
+const agent = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+export const durableAssistant = createDurableAgent({ agent })
+```
+
+ایجنت ماندگار رو روی اینستنس `Mastra` بالا رجیستر کن. state رانش الان توی Postgres زندگی می‌کنه و ایونت‌هاش از Redis رد می‌شن، پس ران از هر پادی در دسترسه.
+
+## استقرار
+
+1. سرور Mastra رو بیلد و کانتینربندی کن، بعد ایمیج رو توی رجیستریت پوش کن. برای بیلد راهنمای [سرور Mastra](/mastra/server) رو دنبال کن و مطمئن شو سرور `process.env.PORT` رو می‌خونه و روی `0.0.0.0` گوش می‌ده.
+
+2. استرینگ‌های اتصال اشتراکی رو به‌صورت یه Secret ذخیره کن:
+
+   ```bash
+   kubectl create secret generic mastra-secrets \
+     --from-literal=REDIS_URL='redis://redis:6379' \
+     --from-literal=DATABASE_URL='postgresql://user:pass@postgres:5432/mastra'
+   ```
+
+3. یه Deployment اعمال کن که ایمیج رو اجرا می‌کنه و Secret اشتراکی رو می‌خونه. با یه رپلیکا استارت کن تا اولین پاد اسکیمای دیتابیس رو خودش بسازه، بعد توی قدم بعدی اسکیل کن:
+
+   ```yaml title="deployment.yaml"
+   apiVersion: apps/v1
+   kind: Deployment
+   metadata:
+     name: mastra
+   spec:
+     replicas: 1
+     selector:
+       matchLabels:
+         app: mastra
+       template:
+         metadata:
+           labels:
+             app: mastra
+         spec:
+           containers:
+             - name: mastra
+               image: your-registry/mastra:latest
+               ports:
+                 - containerPort: 8080
+               env:
+                 - name: PORT
+                   value: '8080'
+               envFrom:
+                 - secretRef:
+                     name: mastra-secrets
+               readinessProbe:
+                 tcpSocket:
+                   port: 8080
+               livenessProbe:
+                 tcpSocket:
+                   port: 8080
+               resources:
+                 requests:
+                   cpu: 500m
+                   memory: 512Mi
+   ```
+
+   مقدار `resources.requests.cpu` برای HorizontalPodAutoscaler پایین لازمه. Kubernetes یوتیلایزیشن CPU رو مصرف تقسیم بر مقدار درخواست‌شده حساب می‌کنه، پس بدون ریکوئست CPU اسکیلر نمی‌تونه تارگت حساب کنه و اسکیل نمی‌کنه.
+
+   ```bash
+   kubectl apply -f deployment.yaml
+   ```
+
+   وقتی اولین پاد آماده شد، اسکیل کن:
+
+   ```bash
+   kubectl wait --for=condition=available deployment/mastra
+   kubectl scale deployment/mastra --replicas=3
+   ```
+
+   > **نکته:** هر رپلیکا همون ایمیج رو اجرا می‌کنه و به همون Redis و Postgres وصل می‌شه. اون زیرساخت اشتراکیه، نه تعداد پاد‌ها، که می‌ذاره ران‌ها بین پاد‌ها رد بشن.
+
+4. Deployment رو با یه Service اکسپوز کن:
+
+   ```yaml title="service.yaml"
+   apiVersion: v1
+   kind: Service
+   metadata:
+     name: mastra
+   spec:
+     selector:
+       app: mastra
+     ports:
+       - port: 80
+         targetPort: 8080
+   ```
+
+   ```bash
+   kubectl apply -f service.yaml
+   ```
+
+5. رپلیکا‌ها رو خودکار با یه HorizontalPodAutoscaler اسکیل کن:
+
+   ```yaml title="hpa.yaml"
+   apiVersion: autoscaling/v2
+   kind: HorizontalPodAutoscaler
+   metadata:
+     name: mastra
+   spec:
+     scaleTargetRef:
+       apiVersion: apps/v1
+       kind: Deployment
+       name: mastra
+     minReplicas: 3
+     maxReplicas: 10
+     metrics:
+       - type: Resource
+         resource:
+           name: cpu
+           target:
+             type: Utilization
+             averageUtilization: 70
+   ```
+
+   ```bash
+   kubectl apply -f hpa.yaml
+   ```
+
+   > **نکته:** autoscaling مبتنی بر CPU به [metrics-server](https://github.com/kubernetes-sigs/metrics-server) در حال اجرا توی کلاستر نیاز داره. کلاستر‌های مدیریت‌شده‌ای مثل GKE، EKS و AKS شاملش هستن. کلاستر‌های لوکالی مثل kind و minikube ندارن، پس اونجا اول فعالش کن (مثلاً `minikube addons enable metrics-server`).
+
+> **هشدار:** قبل از اکسپوز پابلیک اندپوینت‌ها [احراز هویت](/mastra/auth) رو راه بنداز.
+
+## چک کردن استقرار
+
+چک کن پاد‌ها در حال اجرن:
+
+```bash
+kubectl get pods -l app=mastra
+```
+
+هر پاد `Running` رو با `1/1` کانتینر آماده نشون می‌ده.
+
+سرویس رو توی یه ترمینال فوروارد کن. این دستور توی فورگراوند می‌مونه:
+
+```bash
+kubectl port-forward service/mastra 8080:80
+```
+
+توی یه ترمینال دوم health check و اندپوینت ایجنت‌ها رو صدا بزن:
+
+```bash
+curl http://localhost:8080/health
+curl http://localhost:8080/api/agents
+```
+
+health check مقدار `{"success":true}` برمی‌گردونه. اندپوینت ایجنت‌ها یه آبجکت JSON برمی‌گردونه که کلیدش ID هر ایجنته، با یه ورودی برای هر ایجنت رجیسترشده، یعنی دیپلو سرو می‌کنه. اگه احراز هویت رو تنظیم کردی، کردنشال‌ت رو به درخواست دوم اضافه کن.
+
+## استریمینگ و اتصال دوباره
+
+یه ایجنت ماندگار چانک‌های استریم رو به یه تاپیک مخصوص هر ران از طریق pub/sub اشتراکی پابلیش می‌کنه. کلاینتی که قطع می‌شه با صدا زدن `observe()` با ID ران دوباره وصل می‌شه و چانک‌های جاافتاده رو از کش اشتراکی ری‌پلی می‌کنه:
+
+```typescript title="src/server/reconnect.ts"
+const { output, detach } = await durableAssistant.observe(runId)
+
+request.signal.addEventListener('abort', detach, { once: true })
+
+if (request.signal.aborted) detach()
+
+for await (const chunk of output.fullStream) {
+  // Chunks from the run, including any missed while disconnected
+}
+```
+
+چون state ران توی Postgresـه و ایونت‌ها توی Redis، درخواست دوباره‌متصل‌شده رو هر پادی می‌تونه سرو کنه، نه فقط پادی که ران رو استارت کرده. [استریم‌های resumable](/mastra/harness/durable-agents#resumable-streams) رو ببین.
+
+چند کلاینت می‌تونن همزمان یه ران رو مشاهده کنن. هر کال `observe()` کل استریم رو می‌گیره، پس کاربری که از دو دستگاه نگاه می‌کنه، یا دو نفری که یه ران رو دنبال می‌کنن، سینک می‌مونن. وقتی یه کلاینت لوپ رو ترک می‌کنه یا `detach()` رو صدا می‌زنه، فقط اون کلاینت دیدن رو متوقف می‌کنه. از یه observer، ‏`cleanup()` رو صدا نزن، چون ایونت‌های کش‌شده‌ای رو پاک می‌کنه که بقیهٔ کلاینت‌ها برای اتصال دوباره نیاز دارن.
+
+## تأیید تول بین پاد‌ها
+
+یه ایجنت ماندگار روی یه کال تول متوقف می‌شه تا یه انسان تأییدش کنه. چون ران suspendشده توی Postgres ذخیره می‌شه، تأیید می‌تونه روی هر پادی برسه، نه فقط پادی که ران رو استارت کرده.
+
+یه رانی استارت کن که به تأیید نیاز داره:
+
+```typescript title="src/server/approval.ts"
+const { runId } = await durableAssistant.stream('Delete the archived records', {
+  requireToolApproval: true,
+  memory: { thread: 'thread-1', resource: 'user-1' },
+})
+```
+
+ران قبل از اجرای تول suspend می‌شه. بعداً، از هر پادی تأییدش کن:
+
+```typescript
+await durableAssistant.resume(runId, { approved: true })
+```
+
+پادی که تأیید رو هندل می‌کنه ران suspendشده رو از Postgres لود می‌کنه. بعد تول تأییدشده رو اجرا می‌کنه و نتیجه رو روی pub/sub اشتراکی پابلیش می‌کنه، پس کلاینتی که ران رو observe می‌کنه ادامه رو دریافت می‌کنه. [تأیید تول](/mastra/harness/durable-agents#tool-approval) رو ببین.
+
+## محدودیت‌های شناخته‌شده
+
+- ستاپ پیش‌فرض داخل پروسس، state ران رو توی مموری یه پاد نگه می‌داره و بین پاد‌ها اشتراک نمی‌ذاره. از [ایجنت‌های ماندگار](/mastra/harness/durable-agents) با Redis و Postgres اشتراکی استفاده کن تا استریمینگ، تأیید‌ها و اتصال دوباره بین پاد‌ها کار کنن.
+- استریمینگ، تأیید‌ها و اتصال دوباره بین پاد‌ها به مسیر ایجنت ماندگار نیاز دارن. یه ایجنت ساده state ران رو توی مموری نگه می‌داره و روی پاد دیگه‌ای resume نمی‌شه.
+- وقتی چند پاد همزمان روی یه دیتابیس مقداردهی‌نشده استارت می‌شن، می‌تونن برای ساخت اسکیما ریس کنن و یه پاد ممکنه استارت نشه. با یه رپلیکا استارت کن تا اسکیما یه بار ساخته بشه، بعد اسکیل کن.
+- برای ستاپ سخت‌گیرانه‌تر، اسکیما رو بیرون اپ مقداردهی کن (مثلاً یه Kubernetes Job یک‌باره) و توی هر پاد روی `PostgresStore` ‏`disableInit: true` رو ست کن.
+
+## مرتبط
+
+- [PubSub](/mastra/server/pubsub)
+- [ایجنت‌های ماندگار](/mastra/harness/durable-agents)
+- [Workers](/mastra/deployment/workers): تقسیم پردازش پس‌زمینه به کانتینر‌های جدا روی Kubernetes
+- [سرور Mastra](/mastra/server)
+- [نمای کلی استقرار](/mastra/deployment)

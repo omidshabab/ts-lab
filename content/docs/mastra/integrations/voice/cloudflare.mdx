@@ -1,0 +1,129 @@
+---
+title: کلودفلر — Cloudflare
+description: با مدل‌های Whisper روی Cloudflare Workers AI تبدیل گفتاربه‌متن رو به Mastra اضافه می‌کنی، هم با REST API و هم با بایندینگ Workers AI.
+---
+
+کلاس `CloudflareVoice` توی Mastra قابلیت گفتاربه‌متن رو با مدل‌های Whisper روی Cloudflare Workers AI می‌ده. می‌تونی از REST API استفاده کنی یا وقتی توی یه Cloudflare Worker اجرا می‌شی، از بایندینگ Workers AI.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/voice-cloudflare@latest
+```
+
+## استفاده
+
+### اعتبارنامه‌ها رو تنظیم کن
+
+یه توکن API کلودفلر با دسترسی Workers AI بساز و آی‌دی اکانتت رو کپی کن. `CloudflareVoice` وقتی `listeningModel.apiKey` ست نشده باشه، `CLOUDFLARE_AI_API_KEY` رو می‌خونه و وقتی به `listen()` آی‌دی اکانت ندی، `CLOUDFLARE_ACCOUNT_ID` رو می‌خونه. سازنده وقتی نه توکن داشته باشه و نه بایندینگ Workers AI، خطا می‌ده.
+
+```bash title=".env"
+CLOUDFLARE_AI_API_KEY=your-cloudflare-api-token
+CLOUDFLARE_ACCOUNT_ID=your-cloudflare-account-id
+```
+
+### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { CloudflareVoice } from '@mastra/voice-cloudflare'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new CloudflareVoice(),
+})
+```
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### صوت رو رونویسی کن
+
+با `listen()` و یه استریم صوتی، رونویسی رو بگیر. `getVoice()` تایپ کلی صدا رو برمی‌گردونه، پس قبل از اینکه نتیجه رو به ایجنت بدی، چک کن که رشته باشه:
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.mp3'))
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+### از بایندینگ Workers AI استفاده کن
+
+توی یه Cloudflare Worker، به‌جای توکن API، بایندینگ Workers AI رو بده:
+
+```typescript
+const voice = new CloudflareVoice({ binding: env.AI })
+```
+
+## راه‌اندازی رو تست کن
+
+چند ثانیه صحبت ضبط کن، توی روت پروژه با اسم `sample.mp3` ذخیره‌ش کن و اسکریپتی اجرا کن که از طریق صدای ایجنت رونویسی‌ش کنه:
+
+```typescript title="src/verify-voice.ts"
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const transcript = await voice.listen(createReadStream('./sample.mp3'))
+  console.log(
+    typeof transcript === 'string' && transcript ? `Voice works: ${transcript}` : 'No transcript',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+اسکریپت `Voice works:` و بعدش رونویسی رو چاپ می‌کنه. اگه خطا داد، `CLOUDFLARE_AI_API_KEY` و `CLOUDFLARE_ACCOUNT_ID` رو چک کن.
+
+## کانفیگ
+
+### پارامتر‌های سازنده
+
+- `listeningModel` (`CloudflareListenOptions`، اختیاری): کانفیگ گفتاربه‌متن.
+  - `model` (`'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'`، اختیاری، پیش‌فرض `'@cf/openai/whisper-large-v3-turbo'`): به‌عنوان اسم مدل صدا ذخیره می‌شه ولی `listen()` ازش استفاده نمی‌کنه؛ مدل رو توی آپشن‌های `listen()` بده.
+  - `apiKey` (`string`، اختیاری): توکن API کلودفلر با دسترسی Workers AI. اگه نباشه، از متغیر محیطی `CLOUDFLARE_AI_API_KEY` می‌خونه. وقتی بایندینگ ندی، اجباریه.
+  - `account_id` (`string`، اختیاری): سازنده نادیده‌ش می‌گیره؛ `account_id` رو توی آپشن‌های `listen()` بده یا متغیر محیطی `CLOUDFLARE_ACCOUNT_ID` رو ست کن.
+- `binding` (`Ai`، اختیاری): بایندینگ Workers AI. وقتی ست بشه، درخواست‌ها به‌جای REST API از بایندینگ می‌رن و توکن API نمی‌خواد.
+
+## متد‌ها
+
+### `listen()`
+
+گفتار رو با مدل Whisper روی Workers AI به متن تبدیل می‌کنه.
+
+- `audioStream` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+- `options` (`CloudflareListenOptions`، اختیاری): `model` برای همین درخواست (پیش‌فرض `@cf/openai/whisper-large-v3-turbo`) و `account_id` (پیش‌فرض `CLOUDFLARE_ACCOUNT_ID`). مدل و آی‌دی اکانت فقط همین‌جا خونده می‌شن.
+
+برمی‌گردونه: `Promise<string>`
+
+## نکته‌ها
+
+- بدون بایندینگ، اگه توکن API ندی و `CLOUDFLARE_AI_API_KEY` ست نباشه، سازنده خطا می‌ده.
+- این پرووایدر فقط از گفتاربه‌متن (STT) پشتیبانی می‌کنه. `speak()` و `getSpeakers()` خطای «هنوز پیاده‌سازی نشده» می‌دن.

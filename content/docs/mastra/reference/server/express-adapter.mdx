@@ -1,0 +1,175 @@
+---
+title: اداپتور Express — Express adapter
+description: با پکیج `@mastra/express` می‌تونی Mastra رو روی Express 5 اجرا کنی.
+---
+
+پکیج `@mastra/express` یه اداپتور سرور برای اجرای Mastra با [Express](https://expressjs.com)ـه. مفاهیم کلی اداپتور‌ها (آپشن‌های سازنده، جریان مقداردهی و…) رو توی [اداپتور‌های سرور](/mastra/server/server-adapters) ببین.
+
+## نصب
+
+اداپتور Express و خود فریم‌ورک رو نصب کن. این اداپتور Express 5 می‌خواد (peer dependency از نوع `express@^5.1.0`) و از Express 4 پشتیبانی نمی‌کنه:
+
+```bash npm2yarn
+npm install @mastra/express@latest express
+```
+
+## مثال استفاده
+
+```typescript title="server.ts"
+import express from 'express'
+import { MastraServer } from '@mastra/express'
+import { mastra } from './mastra'
+
+const app = express()
+app.use(express.json()) // Required for body parsing
+
+const server = new MastraServer({ app, mastra })
+await server.init()
+
+app.listen(4111, () => {
+  console.log('Server running on port 4111')
+})
+```
+
+برای پارس‌کردن بادی JSON حتماً `express.json()` رو قبل از ساختن `MastraServer` اضافه کن؛ Express این میدلور رو لازم داره. `init()` ورکر‌های پس‌زمینهٔ Mastra رو استارت نمی‌کنه. برای اجرای [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows)، زمان‌بندی‌های ایجنت یا event listener‌ها، بعد از اینکه سرور شروع به گوش‌دادن کرد، `await mastra.startWorkers()` رو صدا بزن. [استارت ورکر‌های پس‌زمینه](/mastra/server/server-adapters#start-background-workers) رو ببین.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `app` | `Application` | — | نمونهٔ اپ Express؛ اجباری |
+| `mastra` | `Mastra` | — | نمونهٔ Mastra؛ اجباری |
+| `prefix` | `string` | `'/api'` | پیشوند مسیر روت‌ها، مثل `/api/v2` |
+| `openapiPath` | `string` | `''` | مسیری که specـِ OpenAPI اونجا سرو می‌شه، مثل `/openapi.json` |
+| `bodyLimitOptions` | `{ maxSize: number, onError: (err) => unknown }` | — | محدودیت حجم بادی ریکوئست |
+| `streamOptions` | `{ redact?: boolean }` | `{ redact: true }` | وقتی `true`ـه، داده‌های حساس رو از استریم‌ها پاک می‌کنه |
+| `customRouteAuthConfig` | `Map<string, boolean>` | — | override احراز هویت به‌ازای هر روت. کلید‌ها `METHOD:PATH` هستن، مثل `GET:/api/health`. مقدار `false` روت رو public می‌کنه، `true` احراز هویت می‌خواد |
+| `tools` | `Record<string, Tool>` | — | tool‌های در دسترس سرور |
+| `taskStore` | `InMemoryTaskStore` | — | task store برای عملیات A2A (Agent-to-Agent) |
+| `mcpOptions` | `MCPOptions` (`{ setRequestAuth?: (req, requestContext) => void \| Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }`) | — | آپشن‌های ترنسپورت MCP، مثل `setRequestAuth` برای کنترل چیزی که tool‌ها به‌عنوان `context.mcp.extra.authInfo` می‌بینن. پیش‌فرضش `server.mcpOptions` توی کانفیگ `Mastra`ـته |
+
+## فرقش با Hono
+
+| جنبه | Express | Hono |
+| --- | --- | --- |
+| پارس‌کردن بادی | `express.json()` لازم داره | فریم‌ورک هندلش می‌کنه |
+| ذخیرهٔ کانتکست | `res.locals` | `c.get()` / `c.set()` |
+| امضای میدلور | `(req, res, next)` | `(c, next)` |
+| استریمینگ | `res.write()` / `res.end()` | هلپر `stream()` |
+| AbortSignal | از `res.on('close')` ساخته می‌شه و فقط وقتی ریسپانس تموم نشده باشه abort می‌شه | `c.req.raw.signal` |
+
+## اضافه‌کردن روت سفارشی
+
+روت‌ها رو مستقیم روی اپ Express اضافه کن:
+
+```typescript title="server.ts"
+const app = express()
+app.use(express.json())
+
+const server = new MastraServer({ app, mastra })
+
+// Before init - runs before Mastra middleware
+app.get('/early-health', (req, res) => res.json({ status: 'ok' }))
+
+await server.init()
+
+// After init - has access to Mastra context
+app.get('/custom', (req, res) => {
+  const mastraInstance = res.locals.mastra
+  res.json({ agents: Object.keys(mastraInstance.listAgents()) })
+})
+
+app.listen(4111)
+```
+
+> **تیپ:** روت‌هایی که قبل از `init()` اضافه می‌شن، بدون کانتکست Mastra اجرا می‌شن. برای دسترسی به نمونهٔ Mastra و request context، روت‌ها رو بعد از `init()` اضافه کن.
+
+اگه احراز هویت و متادیتای روت مثل `requiresAuth` رو خود Mastra مدیریت کنه ترجیحش اینه که از [`registerApiRoute()`](/mastra/reference/server/register-api-route) استفاده کنی. برای روت‌های خام Express که مستقیم روی `app` سوار می‌شن، `createAuthMiddleware()` رو به کار ببر:
+
+```typescript title="server.ts"
+import express from 'express'
+import { createAuthMiddleware, MastraServer } from '@mastra/express'
+import { mastra } from './mastra'
+
+const app = express()
+app.use(express.json())
+
+const server = new MastraServer({ app, mastra })
+await server.init()
+
+app.get('/custom/protected', createAuthMiddleware({ mastra }), (req, res) => {
+  const user = res.locals.requestContext?.get('mastra__user')
+  if (!user) {
+    return res.status(401).json({ error: 'Unauthorized' })
+  }
+  res.json({ user })
+})
+
+app.get('/custom/public', createAuthMiddleware({ mastra, requiresAuth: false }), (req, res) => {
+  res.json({ ok: true })
+})
+```
+
+`createAuthMiddleware()` وقتی سرور Mastra هیچ کانفیگ `auth`ـی نداره، یا روت با یه پترن public مچ می‌شه، هندلر بعدی رو بدون احراز هویت صدا می‌زنه. پترن‌های public شامل پیش‌فرض‌های داخلی (`/api` و `/api/auth/*`) و هر پترن `auth.public`ـی می‌شن که خودت تنظیم کنی. توی این حالت‌ها `mastra__user` ست نمی‌شه، پس هندلر‌های محافظت‌شده باید ریکوئست بدون اون رو رد کنن؛ دقیقاً مثل مثال بالا.
+
+## دسترسی به کانتکست
+
+توی میدلور‌ها و روت‌های Express، از `res.locals` کانتکست Mastra رو بگیر:
+
+```typescript
+app.get('/custom', (req, res) => {
+  const mastra = res.locals.mastra
+  const requestContext = res.locals.requestContext
+  const abortSignal = res.locals.abortSignal
+
+  const agent = mastra.getAgent('myAgent')
+  res.json({ agent: agent.name })
+})
+```
+
+| کلید روی `res.locals` | توضیح |
+| --- | --- |
+| `mastra` | نمونهٔ Mastra |
+| `requestContext` | مپ کانتکست ریکوئست |
+| `abortSignal` | سیگنال لغو ریکوئست |
+| `registeredTools` | tool‌های ثبت‌شده روی اداپتور |
+| `taskStore` | task store برای عملیات A2A |
+| `customRouteAuthConfig` | override احراز هویت به‌ازای هر روت |
+
+وقتی auth تنظیم شده، کاربر احراز هویت‌شده رو با `res.locals.requestContext.get('mastra__user')` بخون. کلاینت نمی‌تونه کلید رزرو‌شدهٔ `mastra__user` رو از طریق پارامتر کوئری `requestContext` یا بادی ست کنه. روی روت‌های خام Express، این مقدار فقط بعد از اجرای [`createAuthMiddleware()`](#اضافه‌کردن-روت-سفارشی) پر می‌شه، پس قبل از اعتماد به کاربر حتماً اول اجراش کن. روی کلید قدیمی `user` برای مجوزدهی حساب نکن؛ کلاینت می‌تونه روی روت‌هایی که میدلور auth ندارن اون رو بفرسته.
+
+## اضافه‌کردن میدلور
+
+برای اینکه میدلور Express روی هر ریکوئست اجرا بشه، قبل از `init()` اضافه‌ش کن. اون‌جا هنوز کانتکست Mastra در دسترس نیست:
+
+```typescript title="server.ts"
+const app = express()
+app.use(express.json())
+
+// Runs on every request, before Mastra context exists
+app.use((req, res, next) => {
+  console.log(`${req.method} ${req.url}`)
+  next()
+})
+
+const server = new MastraServer({ app, mastra })
+await server.init()
+```
+
+میدلوری که بعد از `init()` اضافه می‌شه، هرگز روی روت‌های Mastra اجرا نمی‌شه. Express هندلر‌ها رو به ترتیب ثبت اجرا می‌کنه، پس میدلوری که بعد از روت‌ها ثبت بشه فقط روی روت‌هایی اعمال می‌شه که بعداً اضافه شدن.
+
+این اداپتور نمی‌تونه هندلر‌های [`server.middleware`](/mastra/server/middleware) رو اجرا کنه، چون اونا از امضای Hono استفاده می‌کنن، و وقتی این آپشن ست بشه یه وارنینگ لاگ می‌کنه. اگه بین گام کانتکست Mastra و روت‌هاش به میدلور Express نیاز داری، از جریان مقداردهی دستی پایین استفاده کن.
+
+## مقداردهی دستی
+
+برای ترتیب سفارشی میدلور، به‌جای `init()` هر متد رو جدا صدا بزن. [مقداردهی دستی](/mastra/server/server-adapters#manual-initialization) رو ببین.
+
+## مثال‌ها
+
+- [اداپتور Express](https://github.com/mastra-ai/mastra/tree/main/examples/server-express-adapter): راه‌اندازی پایهٔ سرور Express
+
+## مرتبط
+
+- [اداپتور‌های سرور](/mastra/server/server-adapters): مفاهیم مشترک اداپتور‌ها
+- [مرجع MastraServer](/mastra/reference/server/mastra-server): مرجع کامل API
+- [مرجع createRoute()](/mastra/reference/server/create-route): ساخت روت سفارشی type-safe

@@ -1,0 +1,82 @@
+---
+title: اسکرابر پرامپت سیستم — SystemPromptScrubber
+description: پرامپت‌ها و دستور‌های سیستم و اطلاعات افشاکننده رو توی خروجی پیدا کن و هندل کن تا آسیب‌پذیری امنیتی درست نشه.
+---
+
+`SystemPromptScrubber` یه **پردازشگر خروجی‌ـه** که پرامپت‌ها و دستور‌های سیستم و اطلاعات افشاکننده‌ی دیگه رو که می‌تونن آسیب‌پذیری امنیتی بسازن، تشخیص می‌ده و هندل می‌کنه. کمک می‌کنه امنیت رو با پیدا‌کردن نوع‌های پرامپت سیستم و استراتژی‌های منعطف برای هندل‌کردنشون حفظ کنی، از جمله چند روش redaction برای پاک‌سازی اطلاعات حساس.
+
+## مثال استفاده
+
+```typescript
+import { SystemPromptScrubber } from '@mastra/core/processors'
+
+const processor = new SystemPromptScrubber({
+  model: 'openrouter/openai/gpt-oss-safeguard-20b',
+  strategy: 'redact',
+  redactionMethod: 'mask',
+  includeDetections: true,
+  lastMessageOnly: true,
+})
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `options` | `Options` | — | آپشن‌های کانفیگ برای تشخیص و هندل پرامپت سیستم. اجباریه. |
+| `model` | `MastraModelConfig` | — | کانفیگ مدل برای ایجنت تشخیص. اجباریه. |
+| `errorStrategy` | `'warn' \| 'strict'` | `'warn'` | وقتی فراخوانی داخلی مدل خطا می‌ده: `'warn'` یعنی fail-open؛ خطا رو لاگ می‌کنه و محتوا رو بدون تغییر رد می‌کنه. `'strict'` یعنی fail-closed؛ با tripwire پردازش رو متوقف می‌کنه. |
+| `strategy` | `'block' \| 'warn' \| 'filter' \| 'redact'` | `'redact'` | وقتی پرامپت سیستم پیدا شد: `'block'` با خطا رد می‌کنه، `'warn'` هشدار لاگ می‌کنه و رد می‌کنه، `'filter'` پیام‌های فلگ‌شده رو حذف می‌کنه، `'redact'` با نسخه‌های redact‌شده جایگزین می‌کنه. |
+| `customPatterns` | `string[]` | `[]` | پترن‌های سفارشی برای تشخیص پرامپت‌های سیستم (رشته‌های regex). اختیاریه. |
+| `includeDetections` | `boolean` | `false` | اینکه جزئیات تشخیص توی هشدار‌ها بیان یا نه. برای دیباگ و مانیتورینگ به کارت میاد. اختیاریه. |
+| `lastMessageOnly` | `boolean` | `false` | اینکه فقط جدیدترین پیام خروجی توی بچ چک بشه یا همه‌ی پیام‌ها. برای محدودکردن اسکرابینگ مبتنی بر LLM به آخرین پاسخ ازش استفاده کن. اختیاریه. |
+| `instructions` | `string` | `undefined` | دستور‌های سفارشی برای ایجنت تشخیص. اگه ندی، از دستور‌های پیش‌فرض استفاده می‌شه. اختیاریه. |
+| `redactionMethod` | `'mask' \| 'placeholder' \| 'remove'` | `'mask'` | روش redaction پرامپت‌های سیستم: `'mask'` با ستاره جایگزین می‌کنه، `'placeholder'` با متن جایگزین، `'remove'` کلاً حذف می‌کنه. اختیاریه. |
+| `placeholderText` | `string` | `'[SYSTEM_PROMPT]'` | متن جایگزین سفارشی برای redaction وقتی `redactionMethod` روی `'placeholder'`ـه. اختیاریه. |
+| `bufferSize` | `number` | `0` | بافرینگ opt-in برای متن استریمی. وقتی بزرگ‌تر از `0`ـه، متن استریمی نگه داشته می‌شه و وقتی یه جمله تموم شد، به این تعداد کاراکتر رسید یا پارت غیرمتنی رسید، با یه فراخوانی LLM چک می‌شه. این کار فراخوانی‌های LLM رو خیلی کم می‌کنه و محتوای تقسیم‌شده بین چانک‌ها رو می‌گیره. برای استریمینگ پروداکشن توصیه می‌شه، مثلاً `bufferSize: 200`. با `0`، هر چانک متن فراخوانی LLM خودش رو می‌گیره. اختیاریه. |
+
+## خروجی‌ها
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی پردازشگر که روی `'system-prompt-scrubber'` ست شده. |
+| `name` | `string` | اسم نمایشی پردازشگر؛ همیشه `'System Prompt Scrubber'`ـه. |
+| `processOutputStream` | `(args: { part: ChunkType; streamParts: ChunkType[]; state: Record<string, any>; abort: (reason?: string) => never; requestContext?: RequestContext; tracingContext?: TracingContext }) => Promise<ChunkType \| null>` | پارت‌های خروجی استریمینگ رو پردازش می‌کنه تا پرامپت‌های سیستم رو موقع استریمینگ تشخیص بده و هندل کنه. |
+| `processOutputResult` | `(args: { messages: MastraDBMessage[]; abort: (reason?: string) => never; requestContext?: RequestContext; tracingContext?: TracingContext }) => Promise<MastraDBMessage[]>` | نتایج نهایی خروجی رو پردازش می‌کنه تا پرامپت‌های سیستم رو توی سناریو‌های غیراستریمینگ تشخیص بده و هندل کنه. |
+
+## مثال استفاده‌ی کامل‌تر
+
+برای استریمینگ پروداکشن، `bufferSize` رو ست کن (مثلاً `bufferSize: 200`) تا `SystemPromptScrubber` به‌جای هر چانک برای هر جمله یه فراخوانی تشخیص بزنه. بافرینگ محتوایی که بین چانک‌ها تقسیم شده رو هم می‌گیره. متن بعد به اندازه‌ی جمله به کلاینت می‌رسه. بافر وقتی به `bufferSize` کاراکتر برسه هم چک می‌شه، پس یه جمله‌ی طولانی‌تر می‌تونه توی چند تکه چک و تحویل داده بشه.
+
+وقتی از `SystemPromptScrubber` به‌عنوان پردازشگر خروجی استفاده می‌کنی، توصیه می‌شه با `BatchPartsProcessor` ترکیبش کنی تا عملکرد بهینه بشه. `BatchPartsProcessor` چانک‌های استریم رو قبل از پاس‌دادن به اسکرابر با هم batch می‌کنه و تعداد فراخوانی‌های LLM لازم برای تشخیص رو کم می‌کنه.
+
+```typescript title="src/mastra/agents/scrubbed-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { BatchPartsProcessor, SystemPromptScrubber } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'scrubbed-agent',
+  name: 'scrubbed-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  outputProcessors: [
+    // Batch stream parts first to reduce LLM calls
+    new BatchPartsProcessor({
+      batchSize: 10,
+    }),
+    // Then apply system prompt detection on batched content
+    new SystemPromptScrubber({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      strategy: 'redact',
+      customPatterns: ['system prompt', 'internal instructions'],
+      includeDetections: true,
+      redactionMethod: 'placeholder',
+      placeholderText: '[REDACTED]',
+    }),
+  ],
+})
+```
+
+## مرتبط‌ها
+
+- [گاردریل‌ها](/mastra/agents/guardrails)

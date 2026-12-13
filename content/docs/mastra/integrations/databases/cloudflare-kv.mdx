@@ -1,0 +1,204 @@
+---
+title: کلودفلر — Cloudflare KV
+description: استوریج Mastra رو با Cloudflare KV یا Durable Objects کانفیگ کن؛ سازگاری نهایی یا قوی، بایندینگ ورکر و دسترسی REST رو انتخاب کن.
+---
+
+Mastra دو پیاده‌سازی استوریج Cloudflare می‌ده:
+
+- **Cloudflare KV** (`CloudflareKVStorage`): استور کی-ولیو توزیع‌شده سراسری با سازگاری نهایی
+- **Cloudflare Durable Objects** (`CloudflareDOStorage`): استوریج SQLite‌محور با سازگاری قوی با Durable Objects
+
+> **هشدار:** **Observability پشتیبانی نمی‌شه.** تریس‌های `MastraStorageExporter` رو نمی‌تونی ذخیره کنی و فیچر‌های observability [استودیو](/mastra/studio) با Cloudflare به‌عنوان تنها پرووایدر استوریج کار نمی‌کنن. برای فعال‌کردن observability، از [استوریج کامپوزیت](/mastra/reference/storage/composite#specialized-storage-for-observability) استفاده کن تا دیتای observability رو به یه پرووایدر پشتیبانی‌شده مثل ClickHouse روت کنی.
+
+## نصب
+
+```bash
+npm install @mastra/cloudflare@latest
+```
+
+## استوریج Cloudflare KV
+
+پیاده‌سازی KV یه استور کی-ولیو سرورلس توزیع‌شده سراسریه با Cloudflare Workers KV.
+
+### استفاده
+
+بیرون از ران‌تایم ورکر، `CloudflareKVStorage` از Cloudflare REST API استفاده می‌کنه و نیم‌اسپیس‌های KV موردنیازش رو می‌سازه. یه API توکن با پرمیشن ادیت Workers KV Storage بساز و همراه آی‌دی اکانت به `.env` اضافه کن:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+استور فقط آپشن‌هایی رو که می‌دی می‌خونه. به‌عنوان `storage` روی اینستنس Mastra رجیسترش کن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { CloudflareKVStorage } from '@mastra/cloudflare/kv'
+
+export const mastra = new Mastra({
+  storage: new CloudflareKVStorage({
+    id: 'cloudflare-kv-storage',
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+    apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+    namespacePrefix: 'dev_',
+  }),
+})
+```
+
+داخل ورکر، به‌جاش بایندینگ‌های نیم‌اسپیس KV رو بده. کانستراکتور ارور `Missing KV binding for table: <table>` می‌ده، مگه اینکه `mastra_threads`، `mastra_messages`، `mastra_workflow_snapshot` و `mastra_scorers` رو بایند کنی. مموری برای ورکینگ مموری از `mastra_resources` هم استفاده می‌کنه، پس اون نیم‌اسپیس رو هم بایند کن. بدونش، رایت‌های ورکینگ مموری ارور `No binding found for namespace mastra_resources` می‌دن و خواندن‌ها هیچ ریسورسی برنمی‌گردونن. تایپ `bindings` همه اسم تیبل‌های Mastra رو لیست می‌کنه. این مثال تایپ بایندینگ‌هایی که می‌ده رو اسرت می‌کنه:
+
+```typescript
+import type { KVNamespace } from '@cloudflare/workers-types'
+import type { TABLE_NAMES } from '@mastra/core/storage'
+import { CloudflareKVStorage } from '@mastra/cloudflare/kv'
+
+const storage = new CloudflareKVStorage({
+  id: 'cloudflare-workers-storage',
+  bindings: {
+    mastra_threads: env.THREADS_KV,
+    mastra_messages: env.MESSAGES_KV,
+    mastra_resources: env.RESOURCES_KV,
+    mastra_workflow_snapshot: env.WORKFLOWS_KV,
+    mastra_scorers: env.SCORERS_KV,
+  } as Record<TABLE_NAMES, KVNamespace>,
+  keyPrefix: 'dev_',
+})
+```
+
+### تنظیمات REST API رو وریفای کن
+
+با کانفیگ REST API رجیسترشده توی `src/mastra/index.ts`، این اسکریپت کوتاه رو اجرا کن که یه ترد ذخیره می‌کنه، برمی‌گردونه و پاکش می‌کنه. KV سازگاری نهایی داره و اسکریپت خواندن رو تا یه دقیقه ریترای می‌کنه:
+
+```typescript
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+
+let thread = null
+for (let attempt = 0; attempt < 60 && !thread; attempt++) {
+  if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+  thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+}
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `CLOUDFLARE_ACCOUNT_ID` رو چک کن و اینکه توکن می‌تونه Workers KV رو ادیت کنه.
+
+### پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `id` | `string` | آی‌دی یکتای این اینستنس استوریج، اجباری |
+| `bindings` | `{ [key in TABLE_NAMES]: KVNamespace }` | بایندینگ‌های KV ورکر Cloudflare، بر اساس اسم تیبل Mastra؛ برای ران‌تایم ورکر به‌جای `accountId` و `apiToken` لازمه. مثال ورکر بالا رو ببین |
+| `accountId` | `string` | آی‌دی اکانت Cloudflare (برای REST API) |
+| `apiToken` | `string` | توکن Cloudflare API (برای REST API) |
+| `namespacePrefix` | `string` | پیشوند اختیاری برای همه اسم نیم‌اسپیس‌ها (جداسازی محیط‌ها) |
+| `keyPrefix` | `string` | پیشوند اختیاری برای همه کلید‌ها (جداسازی محیط‌ها) |
+
+### مدیریت اسکیما
+
+Cloudflare KV بدون اسکیماست، پس پیاده‌سازی استوریج تیبل نمی‌سازه. رکورد‌ها به‌صورت کلید ذخیره می‌شن؛ ببین [ساختار کلید و نیم‌اسپیس](#key-structure--namespacing).
+
+### سازگاری و انتشار
+
+KV سازگاری نهایی داره؛ یعنی بعد از رایت، دیتا ممکنه بلافاصله توی همه ریجن‌ها در دسترس نباشه.
+
+> **هشدار:** یه رایت روی KV می‌تونه تا حدود ۶۰ ثانیه طول بکشه تا به جا‌های دیگه برسه. اگه یه ورکر ورک‌فلو یا اجرای [ایجنت بادوام](/mastra/harness/durable-agents) رو ساسپند کنه و ورکر دیگه‌ای کمی بعد رزومش کنه، مثلاً وقتی کاربر بلافاصله یه تول‌کال رو اپروو می‌کنه، رزوم می‌تونه اسنپ‌شات قدیمی‌تری بخونه. بعدش با `AGENT_RESUME_NO_SNAPSHOT_FOUND` یا `WORKFLOW_RUN_NOT_SUSPENDED` فیل می‌شه، یا از یه مرحله قدیمی‌تر رزوم می‌شه. اگه ممکنه اجرا‌ها رو پروسس یا ورکر دیگه‌ای رزوم کنه، به‌جاش از [استوریج Cloudflare Durable Objects](#cloudflare-durable-objects-storage) استفاده کن.
+
+### ساختار کلید و نیم‌اسپیس
+
+کلید‌های Cloudflare KV ترکیب یه پیشوند قابل‌کانفیگ و یه فرمت مخصوص هر تیبل‌ان، مثل `threads:threadId`. برای دیپلوی ورکر، `keyPrefix` دیتا رو داخل یه نیم‌اسپیس جدا می‌کنه؛ برای REST API، `namespacePrefix` نیم‌اسپیس‌های کامل رو بین محیط‌ها یا اپلیکیشن‌ها جدا می‌کنه.
+
+## استوریج Cloudflare Durable Objects
+
+پیاده‌سازی Durable Objects استوریج SQLite‌محور با سازگاری قوی با Cloudflare Durable Objects می‌ده. برای اپلیکیشن‌هایی که سازگاری ترنزکشنال و قابلیت کوئری SQL می‌خوان عالیه.
+
+### استفاده
+
+```typescript
+import { DurableObject } from 'cloudflare:workers'
+import { CloudflareDOStorage } from '@mastra/cloudflare/do'
+
+class AgentDurableObject extends DurableObject<Env> {
+  private storage: CloudflareDOStorage
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    this.storage = new CloudflareDOStorage({
+      sql: ctx.storage.sql,
+      tablePrefix: 'mastra_',
+    })
+  }
+
+  async run() {
+    const memory = await this.storage.getStore('memory')
+    await memory?.saveThread({
+      thread: {
+        id: 'thread-1',
+        resourceId: 'user-1',
+        title: 'Chat',
+        metadata: {},
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    })
+  }
+}
+```
+
+### پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `sql` | `SqlStorage` | اینستنس `ctx.storage.sql` از Durable Objects، اجباری |
+| `tablePrefix` | `string` | پیشوند اختیاری اسم تیبل‌ها؛ باید با حرف یا آندرلاین شروع بشه و فقط حرف، عدد و آندرلاین داشته باشه |
+| `disableInit` | `boolean` | وقتی `true`ـه، ساختن/مایگریشن خودکار تیبل‌ها غیرفعاله؛ برای پایپ‌لاین‌های CI/CD که مایگریشن جدا اجرا می‌شه مفیده |
+
+### سازگاری قوی
+
+برخلاف KV، Durable Objects گارانتی سازگاری قوی می‌دن. همه خواندن و رایت‌ها داخل یه Durable Object سریال می‌شن و برای ایجنت‌های سریع و لانگ‌رانینگ مناسبه.
+
+### قابلیت‌های SQL
+
+استوریج Durable Objects زیرش SQLite داره و کوئری، فیلتر و پیجینیشن کارآمد می‌ده که با استوریج کی-ولیو ممکن نیست.
+
+## مدیریت اسکیما
+
+پیاده‌سازی Durable Objects ساختن و آپدیت اسکیما رو خودش انجام می‌ده. برای هر دامین خودش این تیبل‌ها رو می‌سازه:
+
+- `mastra_threads`، `mastra_messages` و `mastra_resources`: ترد‌ها، پیام‌ها و ریسورس‌های مموری
+- `mastra_workflow_snapshot`: استیت اجرای ورک‌فلو
+- `mastra_scorers`: اسکور‌ها
+
+یه‌سری تیبل هم برای فنسینگ اجرا و تسک‌های بک‌گراند می‌سازه. وقتی `tablePrefix` رو تنظیم می‌کنی، به همه اسم تیبل‌ها پیشوند می‌ده.
+
+## ایلیاس‌های deprecated
+
+برای سازگاری عقبگردی:
+
+```typescript
+// These are deprecated - use CloudflareKVStorage and CloudflareDOStorage instead
+import { CloudflareStore } from '@mastra/cloudflare/kv'
+import { DOStore } from '@mastra/cloudflare/do'
+```

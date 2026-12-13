@@ -1,0 +1,646 @@
+---
+title: دقت مسیر اجرا — Trajectory accuracy scorers
+description: با اسکورر‌های trajectory accuracy می‌تونی ترتیب tool‌ها و استپ‌های یه ایجنت یا ورک‌فلو رو با مسیر موردانتظار مقایسه کنی.
+---
+
+مسترا دو trajectory accuracy scorer می‌ده تا ببینی ایجنت یا ورک‌فلو یه ترتیب اکشن موردانتظار رو دنبال می‌کنه یا نه:
+
+1. **اسکورر کد‌محور؛** ارزیابی قطعی با مچ‌کردن دقیق استپ‌ها و ترتیبشون.
+2. **اسکورر LLM‌محور؛** ارزیابی معنایی با AI برای سنجش کیفیت و مناسب‌بودن مسیر.
+
+هر دو با ایجنت و ورک‌فلو کار می‌کنن. پایپ‌لاین `runEvals` مسیر‌ها رو خودکار استخراج می‌کنه، پس اسکورر‌ها مستقیم یه آبجکت `Trajectory` می‌گیرن.
+
+## استخراج trajectory
+
+پایپ‌لاین `runEvals` بسته به این‌که استوریج observability کانفیگ شده باشه یا نه، از دو استراتژی استخراج استفاده می‌کنه:
+
+### استخراج بر اساس trace ‏(ترجیحی)
+
+وقتی اینستنس `Mastra` هدف استوریج داشته باشه، پایپ‌لاین سعی می‌کنه trace کامل اجرا رو از observability store بگیره. اگه استوریج observability store نداشته باشه، trace پیدا نشه یا خوندنش fail بشه، پایپ‌لاین به‌جاش از [استخراج fallback](#fallback-extraction) استفاده می‌کنه. در غیر این صورت trace کامل رو می‌گیره و `extractTrajectoryFromTrace()` رو صدا می‌کنه. این یه trajectory سلسله‌مراتبی با `children` تو‌در‌تو می‌سازه که درخت اجرا رو آینه می‌کنه. اسپن‌های داخلی حذف می‌شن و فرزنداشون به نزدیک‌ترین والد نگه‌داشته‌شده ارتقا پیدا می‌کنن. تایپ‌های اسپن حذف‌شده: اجرای اسکورر‌ها و استپ‌ها، اسپن‌های generics، اسپن‌های قدیمی حل skill، model step‌ها، model inference‌ها، model chunk‌ها و ارزیابی‌های شرطی ورک‌فلو. مثلاً یه model generation مستقیم به ران ایجنتش وصل می‌شه، نه زیر یه model step. درخت شامل ران‌های تو‌در‌تو‌ی ایجنت و کال‌های tool داخل استپ‌های ورک‌فلو می‌شه. model generation‌ها هم داخلش هستن.
+
+مثلاً ورک‌فلویی که یه ایجنت رو صدا می‌کنه و اون ایجنت هم tool صدا می‌کنه، این شکلی می‌شه:
+
+```text
+workflow_run
+  └─ workflow_step (validate-input)
+  └─ workflow_step (process-data)
+       └─ agent_run (my-agent)
+            └─ model_generation
+            └─ tool_call (search)
+            └─ model_generation
+            └─ tool_call (summarize)
+  └─ workflow_step (save-result)
+```
+
+### استخراج fallback
+
+وقتی استوریج در دسترس نیست، پایپ‌لاین به این‌ها برمی‌گرده:
+
+- **ایجنت‌ها:** `extractTrajectory()`؛ ورودی‌های `ToolCallStep` رو از `toolInvocations` توی خروجی پیام ایجنت استخراج می‌کنه. لیست تخت کال‌های tool می‌ده.
+- **ورک‌فلو‌ها:** `extractWorkflowTrajectory()`؛ ورودی‌های `WorkflowStepStep` رو از `stepResults` استخراج می‌کنه. لیست تخت استپ‌های ورک‌فلو می‌ده.
+
+این fallback‌ها اجرای تو‌در‌تو یا اسپن‌های غیر-tool-call رو نمی‌گیرن.
+
+## تایپ‌های trajectory
+
+استپ‌های trajectory یه discriminated union روی `stepType` هستن. هر تایپ استپ پراپرتی‌های خاص خودش رو داره:
+
+### `ToolCallStep`
+
+یه کال tool ایجنت رو نشون می‌ده.
+
+| پراپرتی | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `stepType` | `'tool_call'` | discriminant | بله |
+| `name` | `string` | نام tool | بله |
+| `toolArgs` | `Record<string, unknown>` | آرگومان‌هایی که به tool پاس داده شده | نه |
+| `toolResult` | `Record<string, unknown>` | نتیجه‌ای که tool برگردونده | نه |
+| `success` | `boolean` | این‌که کال موفق بوده یا نه | نه |
+| `durationMs` | `number` | زمان اجرا به میلی‌ثانیه | نه |
+| `metadata` | `Record<string, unknown>` | متادیتای دلخواه | نه |
+| `children` | `TrajectoryStep[]` | زیراستپ‌های تو‌در‌تو | نه |
+
+### `WorkflowStepStep`
+
+یه اجرای استپ ورک‌فلو رو نشون می‌ده.
+
+| پراپرتی | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `stepType` | `'workflow_step'` | discriminant | بله |
+| `name` | `string` | شناسه‌ی استپ | بله |
+| `stepId` | `string` | ID استپ توی ورک‌فلو | نه |
+| `status` | `string` | وضعیت نتیجه‌ی استپ (`success`، `failed`، `suspended` و...) | نه |
+| `output` | `Record<string, unknown>` | دیتای خروجی استپ | نه |
+| `durationMs` | `number` | زمان اجرا به میلی‌ثانیه | نه |
+| `metadata` | `Record<string, unknown>` | متادیتای دلخواه | نه |
+| `children` | `TrajectoryStep[]` | زیراستپ‌های تو‌در‌تو (مثلاً کال‌های tool داخل استپ) | نه |
+
+### بقیه‌ی تایپ‌های استپ
+
+این discriminated union تایپ‌های اضافه‌ی زیر رو هم داره:
+
+| تایپ استپ | پراپرتی‌های کلیدی |
+| --- | --- |
+| `mcp_tool_call` | `toolArgs`، `toolResult`، `mcpServer`، `success` |
+| `provider_tool_call` | `toolArgs`، `toolResult`، `success` |
+| `model_generation` | `modelId`، `promptTokens`، `completionTokens`، `finishReason` |
+| `agent_run` | `agentId` |
+| `workflow_run` | `workflowId`، `status` |
+| `workflow_conditional` | `conditionCount`، `selectedSteps` |
+| `workflow_parallel` | `branchCount`، `parallelSteps` |
+| `workflow_loop` | `loopType`، `totalIterations` |
+| `workflow_sleep` | `sleepDurationMs`، `sleepType` |
+| `workflow_wait_event` | `eventName`، `eventReceived` |
+| `processor_run` | `processorId` |
+
+همه‌ی تایپ‌های استپ پراپرتی‌های پایه‌ی `name`، `durationMs`، `metadata` و `children` رو مشترک دارن.
+
+## استپ‌های موردانتظار
+
+وقتی trajectory موردانتظار تعریف می‌کنی، به‌جای union کامل `TrajectoryStep` از `ExpectedStep` استفاده کن. `ExpectedStep` یه discriminated union هست که `TrajectoryStep` رو آینه می‌کنه: وقتی `stepType` رو مشخص کنی، برای فیلد‌های اون variant اتوکامپلیت می‌گیری (مثلاً `toolArgs` برای `tool_call` و `modelId` برای `model_generation`). همه‌ی فیلد‌های خاص variant اختیاری‌ان، پس فقط روی چیزی assert کن که برات مهمه.
+
+`stepType` رو کامل حذف کن تا فقط بر اساس نام با هر استپی match بشی.
+
+| پراپرتی | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `name` | `string` | نام استپ برای match (نام tool، ID ایجنت، نام استپ ورک‌فلو و...) | بله |
+| `stepType` | `TrajectoryStepType` | discriminant تایپ استپ. وقتی ست بشه، اتوکامپلیت فیلد‌های اون variant رو فعال می‌کنه. اگه حذف بشه، با هر تایپ استپی با اون نام match می‌شه | نه |
+| `(variant fields)` | varies | فیلد‌های خاص‌تایپ از variant متناظر `TrajectoryStep`. مثلاً `toolArgs` و `toolResult` برای `tool_call`، `modelId` برای `model_generation`، `output` برای `workflow_step`. همه اختیاری‌ان؛ فقط فیلد‌های مشخص‌شده مقایسه می‌شن | نه |
+| `children` | `TrajectoryExpectation` | کانفیگ انتظار تو‌در‌تو برای فرزند‌های این استپ. کانفیگ والد رو برای ارزیابی فرزند‌های این استپ اورراید می‌کنه | نه |
+
+### مثال استپ‌های موردانتظار
+
+```typescript
+const steps: ExpectedStep[] = [
+  // Match by name only (any step type)
+  { name: 'search' },
+
+  // Match by name and step type (autocomplete for tool_call fields)
+  { name: 'search', stepType: 'tool_call' },
+
+  // Match with specific toolArgs (auto-compared when present)
+  { name: 'search', stepType: 'tool_call', toolArgs: { query: 'weather' } },
+
+  // Match a model generation step by model ID
+  { name: 'gpt-4o', stepType: 'model_generation', modelId: 'gpt-4o' },
+]
+```
+
+### انتظار‌های تو‌در‌تو
+
+هر استپ موردانتظار می‌تونه یه کانفیگ `children` با قوانین ارزیابی خودش داشته باشه. این‌طوری توی هر لول سلسله‌مراتب می‌تونی قوانین ترتیب یا مقایسه‌ی متفاوت ست کنی.
+
+```typescript
+const scorer = createTrajectoryScorerCode({
+  defaults: {
+    ordering: 'strict',
+    steps: [
+      { name: 'validate-input', stepType: 'workflow_step' },
+      {
+        name: 'research-agent',
+        stepType: 'agent_run',
+        children: {
+          // Sub-agent can call tools in any order
+          ordering: 'unordered',
+          steps: [
+            { name: 'search', stepType: 'tool_call' },
+            { name: 'summarize', stepType: 'tool_call' },
+          ],
+        },
+      },
+      { name: 'save-result', stepType: 'workflow_step' },
+    ],
+  },
+})
+```
+
+توی این مثال، ورک‌فلوی والد ترتیب strict استپ‌هاش رو می‌خواد، ولی `research-agent` تو‌در‌تو کال‌های toolش رو با هر ترتیبی اجازه می‌ده.
+
+## کدوم اسکورر رو انتخاب کنی
+
+### کی از اسکورر کد‌محور استفاده کنی
+
+- وقتی نتیجه‌ی **قطعی و تکرارپذیر** می‌خوای.
+- وقتی یه **trajectory موردانتظار مشخص** داری که باهاش مقایسه کنی.
+- وقتی می‌خوای **دنباله‌های دقیق استپ‌ها** رو validate کنی.
+- وقتی سرعت و هزینه برات مهمه (بدون کال LLM).
+- وقتی تست‌های خودکار توی CI/CD اجرا می‌کنی.
+
+### کی از اسکورر LLM‌محور استفاده کنی
+
+- وقتی برای مناسب‌بودن استپ‌ها **درک معنایی** لازم داری.
+- وقتی trajectory بهینه **از قبل مشخص نیست** (بر اساس نیاز تسک ارزیابی می‌کنی).
+- وقتی می‌خوای استپ‌های **اضافی، تکراری یا گمشده** رو پیدا کنی.
+- وقتی برای تصمیم‌های اسکورینگ **توضیح** لازم داری.
+- وقتی داری **رفتار پروداکشن ایجنت** رو ارزیابی می‌کنی.
+
+## اسکورر دقت trajectory کد‌محور
+
+تابع `createTrajectoryAccuracyScorerCode()` از `@mastra/evals/scorers/prebuilt` بر اساس مچ‌کردن استپ‌ها و ترتیبشون در برابر یه trajectory موردانتظار، اسکور قطعی می‌ده.
+
+### پارامتر‌ها
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `expectedTrajectory` | `Trajectory \| ExpectedStep[]` | — | trajectory موردانتظار استاتیک برای مقایسه. یه `Trajectory` کامل یا آرایه‌ای از matcherهای `ExpectedStep` قبول می‌کنه. اختیاری؛ وقتی حذف بشه اسکورر `expectedTrajectory` رو از هر آیتم دیتاست موقع runtime می‌خونه |
+| `comparisonOptions` | `TrajectoryComparisonOptions` | — | کنترل می‌کنه مقایسه چطور انجام بشه |
+| `comparisonOptions.ordering` | `'strict' \| 'relaxed' \| 'unordered'` | `'relaxed'` | چطور ترتیب استپ‌ها ارزیابی بشه. `'strict'` فقط برای مچ دقیق امتیاز کامل می‌ده و استپ‌های اضافه رو جریمه می‌کنه. `'relaxed'` استپ‌های اضافه رو اجازه می‌ده تا وقتی استپ‌های موردانتظار به ترتیب بیان. `'unordered'` فقط چک می‌کنه استپ‌های موردانتظار حاضر باشن |
+| `comparisonOptions.allowRepeatedSteps` | `boolean` | `true` | این‌که استپ‌های تکراری توی trajectory بدون جریمه اجازه داده بشن یا نه |
+
+این تابع یه اینستنس از کلاس MastraScorer برمی‌گردونه. برای جزئیات متد `.run()` و ورودی/خروجی‌ش، [مرجع MastraScorer](/mastra/reference/evals/mastra-scorer) رو ببین.
+
+### منبع‌های trajectory موردانتظار
+
+اسکورر کد‌محور `expectedTrajectory` رو از دو منبع، به ترتیب اولویت، حل می‌کنه:
+
+1. **آپشن سازنده؛** یه trajectory استاتیک که موقع ساخت اسکورر پاس داده شده. برای همه‌ی آیتم‌های دیتاست استفاده می‌شه.
+2. **آیتم دیتاست؛** یه فیلد `expectedTrajectory` روی آیتم دیتاست، که از پایپ‌لاین `runEvals` پاس داده می‌شه. trajectoryهای موردانتظار متفاوت به‌ازای هر آیتم رو اجازه می‌ده.
+
+```typescript title="src/static-expected.ts"
+// Static: same expected trajectory for all items
+const scorer = createTrajectoryAccuracyScorerCode({
+  expectedTrajectory: {
+    steps: [
+      { stepType: 'tool_call', name: 'search' },
+      { stepType: 'tool_call', name: 'summarize' },
+    ],
+  },
+})
+```
+
+```typescript title="src/per-item-expected.ts"
+// Per-item: each dataset item has its own expectedTrajectory
+const scorer = createTrajectoryAccuracyScorerCode()
+
+await runEvals({
+  target: mastra.getAgent('myAgent'),
+  scorers: { trajectory: [scorer] },
+  data: [
+    {
+      input: 'Search and summarize weather',
+      expectedTrajectory: {
+        steps: [
+          { stepType: 'tool_call', name: 'search' },
+          { stepType: 'tool_call', name: 'summarize' },
+        ],
+      },
+    },
+    {
+      input: 'Just search for weather',
+      expectedTrajectory: {
+        steps: [{ stepType: 'tool_call', name: 'search' }],
+      },
+    },
+  ],
+})
+```
+
+### حالت‌های ارزیابی
+
+اسکورر کد‌محور بر اساس `ordering` توی یکی از سه حالت کار می‌کنه:
+
+#### حالت strict ‏(`ordering: 'strict'`)
+
+فقط مچ دقیق (همون استپ‌ها به همون ترتیب، بدون چیزی اضافه یا گمشده) امتیاز `1.0` می‌گیره. بقیه برای استپ‌های موردانتظاری که سر جای خودشون match شدن امتیاز جزئی می‌گیرن، با جریمه‌ای که برای هر استپ اضافه کم می‌شه. مثلاً دو استپ موردانتظار به‌علاوه‌ی یه استپ اضافه امتیاز `0.75` می‌گیره.
+
+#### حالت relaxed ‏(`ordering: 'relaxed'`، پیش‌فرض)
+
+استپ‌های اضافه رو اجازه می‌ده. استپ‌های موردانتظار باید به ترتیب نسبی درست بیان. امتیاز نشون می‌ده چند تا از استپ‌های موردانتظار match شدن، من‌های یه جریمه‌ی اختیاری برای استپ‌های تکراری، و استپ‌های اضافه اون رو پایین نمیارن.
+
+#### حالت unordered ‏(`ordering: 'unordered'`)
+
+فقط چک می‌کنه هر استپ موردانتظار حاضر باشه. ترتیب نادیده گرفته می‌شه و استپ‌های اضافه توی نتیجه گزارش می‌شن ولی جریمه نمی‌شن.
+
+### جزئیات اسکورینگ کد‌محور
+
+- **امتیاز‌های پیوسته؛** توی هر حالت ترتیب مقادیر بین 0.0 و 1.0 برمی‌گردونه. توی حالت strict، امتیاز سهم استپ‌های موردانتظاری هست که به ترتیب match شدن، من‌های جریمه‌های استپ‌های اضافه و، وقتی `allowRepeatedSteps` برابر `false` هست، استپ‌های تکراری.
+- **قطعی؛** همون ورودی همیشه همون خروجی رو می‌ده.
+- **سریع؛** بدون کال‌های خارجی API.
+
+### نتیجه‌های اسکورر کد‌محور
+
+```typescript oxfmt:false
+{
+  runId: string,
+  preprocessStepResult: {
+    actualTrajectory: Trajectory,
+    expectedTrajectory?: Trajectory,
+    comparison?: {
+      score: number,
+      matchedSteps: number,
+      totalExpectedSteps: number,
+      totalActualSteps: number,
+      missingSteps: string[],
+      extraSteps: string[],
+      outOfOrderSteps: string[],
+      repeatedSteps: string[]
+    },
+    actualStepNames: string[],
+    expectedStepNames: string[],
+    error?: string
+  },
+  score: number
+}
+```
+
+وقتی نه سازنده و نه آیتم دیتاست trajectory موردانتظار ندن، اسکورر `error` رو ست می‌کنه، `expectedTrajectory` و `comparison` رو حذف می‌کنه، و بدون اجرای مقایسه امتیاز `0` برمی‌گردونه.
+
+### مثال‌های اسکورر کد‌محور
+
+#### trajectory ایجنت با ترتیب strict
+
+validate می‌کنه که ایجنت یه دنباله‌ی دقیق کال tool رو دنبال کنه:
+
+```typescript title="src/example-strict-trajectory.ts"
+import { createTrajectoryAccuracyScorerCode } from '@mastra/evals/scorers/prebuilt'
+import { runEvals } from '@mastra/core/evals'
+
+const scorer = createTrajectoryAccuracyScorerCode({
+  expectedTrajectory: {
+    steps: [
+      { stepType: 'tool_call', name: 'auth-tool' },
+      { stepType: 'tool_call', name: 'fetch-tool' },
+    ],
+  },
+  comparisonOptions: { ordering: 'strict' },
+})
+
+const result = await runEvals({
+  target: mastra.getAgent('myAgent'),
+  scorers: { trajectory: [scorer] },
+  data: [{ input: 'Get my data' }],
+})
+
+console.log(result.scores.trajectory['code-trajectory-accuracy-scorer']) // 1.0
+```
+
+#### trajectory ایجنت با ترتیب relaxed
+
+وقتی استپ‌های موردانتظار به ترتیب نسبی درست بیان، استپ‌های اضافه رو اجازه می‌ده:
+
+```typescript title="src/example-relaxed-trajectory.ts"
+const scorer = createTrajectoryAccuracyScorerCode({
+  expectedTrajectory: {
+    steps: [
+      { stepType: 'tool_call', name: 'search-tool' },
+      { stepType: 'tool_call', name: 'summarize-tool' },
+    ],
+  },
+  comparisonOptions: { ordering: 'relaxed' },
+})
+
+// Agent called search-tool → log-tool → summarize-tool
+// The extra log-tool is allowed in relaxed mode
+// score: 1 — all expected steps matched, and extra steps are not penalized
+```
+
+#### trajectory ورک‌فلو
+
+مسیر اجرای یه ورک‌فلو رو ارزیابی می‌کنه:
+
+```typescript title="src/example-workflow-trajectory.ts"
+import { createTrajectoryAccuracyScorerCode } from '@mastra/evals/scorers/prebuilt'
+import { runEvals } from '@mastra/core/evals'
+
+const scorer = createTrajectoryAccuracyScorerCode({
+  expectedTrajectory: {
+    steps: [
+      { stepType: 'workflow_step', name: 'validate-input' },
+      { stepType: 'workflow_step', name: 'process-data' },
+      { stepType: 'workflow_step', name: 'save-result' },
+    ],
+  },
+})
+
+const result = await runEvals({
+  target: mastra.getWorkflow('myWorkflow'),
+  scorers: { trajectory: [scorer] },
+  data: [{ input: { data: 'test' } }],
+})
+
+console.log(result.scores.trajectory['code-trajectory-accuracy-scorer'])
+```
+
+#### مقایسه‌ی دیتای استپ
+
+نام استپ‌ها و دیتای خاص هر استپ رو validate می‌کنه. برای کال‌های tool، `toolArgs` و `toolResult` رو مقایسه می‌کنه. برای استپ‌های ورک‌فلو، `output` رو مقایسه می‌کنه.
+
+```typescript title="src/example-trajectory-with-data.ts"
+const scorer = createTrajectoryAccuracyScorerCode({
+  expectedTrajectory: {
+    steps: [
+      {
+        stepType: 'tool_call',
+        name: 'search-tool',
+        toolArgs: { query: 'weather in NYC' },
+      },
+    ],
+  },
+})
+// Data fields like toolArgs are auto-compared when present on expected steps
+```
+
+## اسکورر دقت trajectory مبتنی بر LLM
+
+تابع `createTrajectoryAccuracyScorerLLM()` از `@mastra/evals/scorers/prebuilt` از یه LLM استفاده می‌کنه تا ارزیابی کنه trajectory یه ایجنت یا ورک‌فلو مناسب، کارآمد و کامل بوده یا نه.
+
+### پارامتر‌ها
+
+| پارامتر | تایپ | توضیح | اجباری؟ |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | مدل LLM برای ارزیابی کیفیت trajectory | بله |
+| `expectedTrajectory` | `Trajectory \| ExpectedStep[]` | trajectory موردانتظار استاتیک اختیاری برای مقایسه؛ trajectory کامل یا آرایه‌ای از matcherهای `ExpectedStep` قبول می‌کنه. وقتی حذف بشه، LLM trajectory رو فقط بر اساس نیاز تسک ارزیابی می‌کنه. می‌تونه موقع runtime از آیتم‌های دیتاست هم بیاد | نه |
+
+### قابلیت‌ها
+
+اسکورر LLM‌محور این‌ها رو می‌ده:
+
+- **ارزیابی آگاه از تسک؛** ارزیابی می‌کنه هر استپ با توجه به درخواست کاربر لازم بوده یا نه.
+- **سنجش ترتیب؛** ارزیابی می‌کنه استپ‌ها به ترتیب منطقی برداشته شدن یا نه.
+- **پیداکردن استپ گمشده؛** استپ‌هایی رو پیدا می‌کنه که باید برداشته می‌شدن.
+- **پیداکردن تکرار؛** استپ‌های اضافی یا تکراری رو فلگ می‌کنه.
+- **ساخت reasoning؛** برای تصمیم‌های اسکورینگ توضیح خوانا می‌ده.
+
+### فرایند ارزیابی
+
+1. **گرفتن trajectory؛** یه آبجکت `Trajectory` از پیش‌استخراج‌شده از پایپ‌لاین می‌گیره.
+2. **تحلیل استپ‌ها؛** هر استپ رو از نظر ضرورت و ترتیب با LLM ارزیابی می‌کنه.
+3. **ساخت امتیاز؛** امتیاز رو با وزن ۶۰٪ ضرورت، ۳۰٪ ترتیب، من‌های ۱۰٪ جریمه‌ی گمشده حساب می‌کنه.
+4. **ساخت reasoning؛** یه توضیح خوانا می‌ده.
+
+### جزئیات اسکورینگ LLM‌محور
+
+- **امتیاز‌های کسری؛** مقادیر بین 0.0 و 1.0 برمی‌گردونه.
+- **آگاه از کانتکست؛** قصد کاربر و نیاز تسک رو در نظر می‌گیره.
+- **توضیح‌دهنده؛** برای امتیاز‌ها reasoning می‌ده.
+- **انعطاف‌پذیر؛** با یا بدون trajectory موردانتظار کار می‌کنه.
+
+### آپشن‌های اسکورر LLM‌محور
+
+```typescript
+// Evaluate based on task requirements (no expected trajectory)
+const openScorer = createTrajectoryAccuracyScorerLLM({
+  model: { provider: 'openai', name: 'gpt-5.4' },
+})
+
+// Evaluate against a static expected trajectory
+const guidedScorer = createTrajectoryAccuracyScorerLLM({
+  model: { provider: 'openai', name: 'gpt-5.4' },
+  expectedTrajectory: {
+    steps: [
+      { stepType: 'tool_call', name: 'search-tool' },
+      { stepType: 'tool_call', name: 'summarize-tool' },
+    ],
+  },
+})
+```
+
+### نتیجه‌های اسکورر LLM‌محور
+
+```typescript oxfmt:false
+{
+  runId: string,
+  preprocessStepResult: {
+    actualTrajectory: Trajectory,
+    actualTrajectoryFormatted: string,
+    expectedTrajectoryFormatted?: string,
+    hasSteps: boolean
+  },
+  analyzeStepResult: {
+    stepEvaluations: Array<{
+      stepName: string,
+      wasNecessary: boolean,
+      wasInOrder: boolean,
+      reasoning: string
+    }>,
+    missingSteps?: string[],
+    extraSteps?: string[],
+    overallAssessment: string
+  },
+  score: number,
+  reason: string
+}
+```
+
+## اسکورر trajectory یکپارچه
+
+تابع `createTrajectoryScorerCode()` از `@mastra/evals/scorers/prebuilt` یه ارزیابی trajectory چندبعدی می‌ده که دقت، کارایی، toolهای بلک‌لیست و الگو‌های fail ابزار‌ها رو توی یه پاس چک می‌کنه.
+
+### پارامتر‌ها
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `defaults` | `TrajectoryExpectation` | — | انتظار‌های پیش‌فرض برای همه‌ی آیتم‌های دیتاست. مقدار‌های `expectedTrajectory` هر آیتم این پیش‌فرض‌ها رو اورراید می‌کنن |
+| `defaults.steps` | `ExpectedStep[]` | — | استپ‌های موردانتظار برای اسکورینگ دقت. [استپ‌های موردانتظار](#expected-steps) رو ببین |
+| `defaults.ordering` | `'strict' \| 'relaxed' \| 'unordered'` | `'relaxed'` | چطور ترتیب استپ‌ها ارزیابی بشه. `'strict'` مچ دقیق می‌خواد، `'relaxed'` (پیش‌فرض) استپ‌های اضافه رو اجازه می‌ده، `'unordered'` فقط حضور رو چک می‌کنه |
+| `defaults.allowRepeatedSteps` | `boolean` | `true` | این‌که استپ‌های تکراری بدون جریمه اجازه داده بشن یا نه |
+| `defaults.maxSteps` | `number` | — | حداکثر تعداد استپ‌های مجاز. استپ‌های فراتر از این بودجه امتیاز کارایی رو کم می‌کنن |
+| `defaults.maxTotalTokens` | `number` | — | حداکثر توکن‌های کلی روی استپ‌های `model_generation` |
+| `defaults.maxTotalDurationMs` | `number` | — | حداکثر مدت کلی روی همه‌ی استپ‌ها |
+| `defaults.noRedundantCalls` | `boolean` | `true` (وقتی بعد کارایی فعاله) | این‌که کال‌های تکراری (همون tool با همون آرگومان‌ها) جریمه بشن یا نه. فقط وقتی چک می‌شه که بعد کارایی فعال باشه، یعنی وقتی حداقل یکی از `maxSteps`، `maxTotalTokens`، `maxTotalDurationMs` یا `noRedundantCalls` ست شده باشه |
+| `defaults.blacklistedTools` | `string[]` | — | toolهایی که نباید صدا بشن. حضور هر tool بلک‌لیست‌شده امتیاز 0 می‌ده |
+| `defaults.blacklistedSequences` | `string[][]` | — | دنباله‌هایی از نام tool‌ها که نباید به ترتیب بیان. هر دنباله‌ی match‌شده امتیاز 0 می‌ده |
+| `defaults.maxRetriesPerTool` | `number` | `2` | حداکثر retry به‌ازای هر tool قبل از این‌که به‌عنوان الگوی fail فلگ بشه |
+| `weights` | `TrajectoryScoreWeights` | — | وزن‌های دلخواه برای ترکیب امتیاز‌های ابعاد. وزن‌ها نرمال می‌شن تا جمعشون 1.0 بشه |
+| `weights.accuracy` | `number` | `0.4` | وزن اسکورینگ دقت |
+| `weights.efficiency` | `number` | `0.3` | وزن اسکورینگ کارایی |
+| `weights.toolFailures` | `number` | `0.2` | وزن تحلیل fail ابزار‌ها |
+| `weights.blacklist` | `number` | `0.1` | وزن اسکورینگ بلک‌لیست (وقتی نقضی رخ نده) |
+
+### رفتار اسکورینگ
+
+اسکورر یکپارچه چهار بعد رو ارزیابی می‌کنه:
+
+1. **دقت؛** استپ‌های واقعی رو با استپ‌های موردانتظار match می‌کنه (اگه `steps` کانفیگ شده باشه). از حالت `ordering` استفاده می‌کنه.
+2. **کارایی؛** بودجه‌های استپ (`maxSteps`، `maxTotalTokens`، `maxTotalDurationMs`) و کال‌های تکراری (`noRedundantCalls`) رو چک می‌کنه.
+3. **بلک‌لیست؛** tool‌ها یا دنباله‌های ممنوعه رو چک می‌کنه. هر نقضی فارغ از بقیه‌ی ابعاد فوراً امتیاز **0.0** می‌ده.
+4. **Fail ابزار‌ها؛** الگو‌های retry و fallback رو پیدا می‌کنه. الگو‌های اصلاح آرگومان رو هم پیدا می‌کنه.
+
+امتیاز نهایی ترکیب وزنی ابعاد فعاله، که بر اساس این‌که کدوم ابعاد فعالن نرمال می‌شه. وزن‌های پیش‌فرض: دقت 0.4، کارایی 0.3، fail ابزار‌ها 0.2، بلک‌لیست 0.1؛ ولی می‌تونی با آپشن `weights` دلخواه‌سازیشون کنی. نقض بلک‌لیست همه‌چیز رو به 0 اورراید می‌کنه. وقتی ارزیابی‌های تو‌در‌تو حاضرن، امتیاز ۷۰٪ سطح بالا و ۳۰٪ میانگین تو‌در‌توه.
+
+### نتیجه‌های اسکورر یکپارچه
+
+```typescript oxfmt:false
+{
+  runId: string,
+  preprocessStepResult: {
+    accuracy?: TrajectoryComparisonResult,
+    efficiency?: TrajectoryEfficiencyResult,
+    blacklist?: TrajectoryBlacklistResult,
+    toolFailures?: ToolFailureAnalysisResult,
+    nested?: NestedEvaluationResult[],
+  },
+  score: number,
+  reason: string
+}
+```
+
+### انتظار‌های per-item
+
+هر آیتم دیتاست می‌تونه با `expectedTrajectory` خودش پیش‌فرض‌ها رو اورراید کنه. این‌طوری انتظار‌ها رو به‌ازای هر پرامپت متفاوت می‌کنی:
+
+```typescript title="src/unified-per-item.ts"
+import { createTrajectoryScorerCode } from '@mastra/evals/scorers/prebuilt'
+import { runEvals } from '@mastra/core/evals'
+
+// Default blacklist applies to all items
+const scorer = createTrajectoryScorerCode({
+  defaults: {
+    blacklistedTools: ['deleteAll'],
+    maxSteps: 5,
+  },
+})
+
+const result = await runEvals({
+  target: mastra.getAgent('myAgent'),
+  scorers: { trajectory: [scorer] },
+  data: [
+    {
+      input: 'Search for weather',
+      expectedTrajectory: {
+        steps: [{ stepType: 'tool_call', name: 'search' }],
+        maxSteps: 2,
+      },
+    },
+    {
+      input: 'Search and summarize',
+      expectedTrajectory: {
+        steps: [
+          { stepType: 'tool_call', name: 'search' },
+          { stepType: 'tool_call', name: 'summarize' },
+        ],
+      },
+    },
+  ],
+})
+```
+
+### مثال: کارایی و بلک‌لیست
+
+```typescript title="src/unified-scorer.ts"
+import { createTrajectoryScorerCode } from '@mastra/evals/scorers/prebuilt'
+
+const scorer = createTrajectoryScorerCode({
+  defaults: {
+    blacklistedTools: ['escalate', 'admin-override'],
+    blacklistedSequences: [['escalate', 'admin-override']],
+    maxSteps: 10,
+    noRedundantCalls: true,
+    maxRetriesPerTool: 2,
+  },
+  // Customize how dimensions contribute to the final score
+  weights: {
+    accuracy: 0.5, // prioritize step accuracy
+    efficiency: 0.3,
+    toolFailures: 0.1,
+    blacklist: 0.1,
+  },
+})
+```
+
+## استفاده از trajectory scorer‌ها با `runEvals`
+
+اسکورر‌های trajectory زیر کلید `trajectory` توی کانفیگ اسکورر‌ها کانفیگ می‌شن. پایپ‌لاین `runEvals` استخراج trajectory رو خودکار هندل می‌کنه.
+
+### ارزیابی trajectory ایجنت
+
+```typescript title="src/agent-trajectory-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createTrajectoryAccuracyScorerCode } from '@mastra/evals/scorers/prebuilt'
+
+const trajectoryScorer = createTrajectoryAccuracyScorerCode({
+  expectedTrajectory: {
+    steps: [
+      { stepType: 'tool_call', name: 'search' },
+      { stepType: 'tool_call', name: 'format' },
+    ],
+  },
+})
+
+const result = await runEvals({
+  target: mastra.getAgent('myAgent'),
+  scorers: {
+    agent: [qualityScorer], // receives raw MastraDBMessage[] output
+    trajectory: [trajectoryScorer], // receives pre-extracted Trajectory
+  },
+  data: [{ input: 'Find and format the data' }],
+})
+
+// result.scores.agent['quality'] — agent-level score
+// result.scores.trajectory['code-trajectory-accuracy-scorer'] — trajectory score
+```
+
+### ارزیابی trajectory ورک‌فلو
+
+```typescript title="src/workflow-trajectory-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createTrajectoryAccuracyScorerCode } from '@mastra/evals/scorers/prebuilt'
+
+const workflowTrajectoryScorer = createTrajectoryAccuracyScorerCode({
+  expectedTrajectory: {
+    steps: [
+      { stepType: 'workflow_step', name: 'validate' },
+      { stepType: 'workflow_step', name: 'process' },
+      { stepType: 'workflow_step', name: 'notify' },
+    ],
+  },
+})
+
+const result = await runEvals({
+  target: mastra.getWorkflow('myWorkflow'),
+  scorers: {
+    workflow: [outputScorer], // receives workflow output
+    trajectory: [workflowTrajectoryScorer], // receives pre-extracted Trajectory from step results
+  },
+  data: [{ input: { userId: '123' } }],
+})
+
+// result.scores.workflow['output-quality'] — workflow-level score
+// result.scores.trajectory['code-trajectory-accuracy-scorer'] — trajectory score
+```
+
+## مرتبط
+
+- [مرجع runEvals](/mastra/reference/evals/run-evals): پایپ‌لاینی که trajectory‌ها رو استخراج و به اسکورر‌ها پاس می‌ده.
+- [مرجع MastraScorer](/mastra/reference/evals/mastra-scorer): اینترفیس پایه‌ی اسکورر.
+- [Scorer utils](/mastra/reference/evals/scorer-utils): توابع کمکی شامل `extractTrajectory` و `compareTrajectories`.

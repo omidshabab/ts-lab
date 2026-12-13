@@ -1,0 +1,323 @@
+---
+title: اکسپورتر Otel — OtelExporter
+description: تریس‌ها و لاگ‌ها رو به هر پلتفرم مشاهده‌پذیری سازگار با OpenTelemetry بفرست؛ تریس‌ها از کنوانشن‌های معنایی استاندارد GenAI استفاده می‌کنن.
+---
+
+تریس‌ها و لاگ‌ها رو به هر پلتفرم مشاهده‌پذیری سازگار با OpenTelemetry می‌فرسته و تریس‌ها از کنوانشن‌های معنایی استاندارد GenAI استفاده می‌کنن. لاگ‌ها شدت و متن اصلی‌شون رو نگه می‌دارن و هم با کانتکست trace بومی رکورد لاگ OTEL و هم با اتریبیوت‌های `mastra.traceId` / `mastra.spanId` به تریس‌ها وصل می‌شن.
+
+## سازنده
+
+```typescript oxfmt:false
+new OtelExporter(config: OtelExporterConfig)
+```
+
+## `OtelExporterConfig`
+
+```typescript
+interface OtelExporterConfig {
+  provider?: ProviderConfig
+  signals?: {
+    traces?: boolean
+    logs?: boolean
+  }
+  timeout?: number
+  batchSize?: number
+  logLevel?: 'debug' | 'info' | 'warn' | 'error'
+  metadataMapping?: Record<string, string>
+}
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `provider` | `ProviderConfig` | کانفیگ اختصاصی پروایدر (پایین ببین) | نه |
+| `signals` | `{ traces?: boolean; logs?: boolean }` | سوییچ هر سیگنال جدا؛ هر دو پیش‌فرض `true` هستن. `false` بذار تا اون سیگنال غیرفعال بشه. اکسپورت لاگ اینو هم می‌خواد که پکیج متناسب `@opentelemetry/exporter-logs-otlp-*` برای پروتکل انتخابی نصب شده باشه | بله |
+| `timeout` | `number` | تایم‌اوت اکسپورت بر حسب میلی‌ثانیه (پیش‌فرض: 30000) | بله |
+| `batchSize` | `number` | تعداد span/لاگ در هر دسته (پیش‌فرض: 512) | بله |
+| `logLevel` | `'debug' \| 'info' \| 'warn' \| 'error'` | سطح لاگری که exporter وقتی `logger` پاس داده نشده می‌سازه (پیش‌فرض: `'info'`). روی یه `logger` داده‌شده اثری نداره. وقتی exporter با Mastra ثبت بشه، Mastra این logger رو با لاگر اپلیکیشن جایگزین می‌کنه. ست‌کردن `debug` عیب‌یابی‌های exporter رو مستقیم روی کنسول هم می‌نویسه و یه diagnostic logger سراسری OpenTelemetry نصب می‌کنه، هر loggerی که در کار باشه | بله |
+| `metadataMapping` | `Record<string, string>` | کلید‌های متادیتا رو به اسم اتریبیوت‌های span در سطح بالا نگاشت می‌کنه، مثلاً `{ userId: "user.id" }`. پیش‌فرض غیرفعاله. متادیتای namespaced نگه داشته می‌شه. برای تبدیل مقدار و اولویت، بخش نگاشت متادیتا پایین رو ببین | بله |
+| `resourceAttributes` | `DetectedResourceAttributes` | اتریبیوت‌های ریسورس OpenTelemetry اختیاری (مقدار‌هایی که اینجا بدی روی پیش‌فرض‌ها می‌شینه) | بله |
+
+## نگاشت متادیتا
+
+از `metadataMapping` استفاده کن وقتی بک‌اندت متادیتا مثل `userId` رو با یه اسم اتریبیوت span مشخص انتظار داره:
+
+```typescript
+import { OtelExporter } from '@mastra/otel-exporter'
+
+const exporter = new OtelExporter({
+  provider: {
+    custom: { endpoints: { traces: 'https://collector.example.com/v1/traces' } },
+  },
+  metadataMapping: { userId: 'user.id', tenantId: 'tenant.id' },
+})
+```
+
+یه span با متادیتای `{ userId: 'user-123', tenantId: 'acme' }` هر دو تا `user.id` و `tenant.id` رو اکسپورت می‌کنه، کنار اتریبیوت‌های موجود `mastra.metadata.userId` و `mastra.metadata.tenantId`. نگاشت‌ها روی هر spanی که کلید‌های انتخاب‌شده رو داشته باشه اعمال می‌شن، span‌های فرزند رو هم شامل می‌شن.
+
+مقدار‌های نگاشت‌شده رشته‌ان. آبجکت‌ها و آرایه‌ها JSON-encode می‌شن. کلید‌های گمشده، `null`، `undefined` و رشته‌های خالی حذف می‌شن. `0` و `false` می‌شن `"0"` و `"false"`. کلید‌ها عیناً مچ می‌شن، پس یه کلید با نقطه یه پراپرتی تودرتو رو انتخاب نمی‌کنه. اسم‌های مقصد خالی نادیده گرفته می‌شن.
+
+نگاشت‌های صریح اتریبیوت‌های موجود با همون اسم مقصد رو بازنویسی می‌کنن. اگه چند کلید متادیتا به یه اسم نگاشت بشن، آخرین نگاشتی که مقدار غیرخالی داشته باشه برنده‌ست. نگاشت روی رکورد‌های لاگ یا اتریبیوت‌های ریسورس اثری نداره.
+
+## کانفیگ‌های پروایدر
+
+### `Dash0Config`
+
+```typescript
+interface Dash0Config {
+  apiKey?: string
+  endpoint?: string
+  dataset?: string
+}
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `apiKey` | `string` | کلید API داش‌صفر. اگه ندی از متغیر محیطی `DASH0_API_KEY` می‌خونه | بله |
+| `endpoint` | `string` | endpoint ورود داش‌صفر. اگه ندی از `DASH0_ENDPOINT` می‌خونه | بله |
+| `dataset` | `string` | اسم دیتاست. اگه ندی از `DASH0_DATASET` می‌خونه | بله |
+
+### `SignozConfig`
+
+```typescript
+interface SignozConfig {
+  apiKey?: string
+  region?: 'us' | 'eu' | 'in'
+  endpoint?: string
+}
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `apiKey` | `string` | کلید ورود SigNoz. اگه ندی از `SIGNOZ_API_KEY` می‌خونه | بله |
+| `region` | `'us' \| 'eu' \| 'in'` | ریجن ابری SigNoz. اگه ندی از `SIGNOZ_REGION` می‌خونه (پیش‌فرض: `'us'`) | بله |
+| `endpoint` | `string` | endpoint سفارشی. اگه ندی از `SIGNOZ_ENDPOINT` می‌خونه | بله |
+
+### `NewRelicConfig`
+
+```typescript
+interface NewRelicConfig {
+  apiKey?: string
+  endpoint?: string
+}
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `apiKey` | `string` | کلید لایسنس New Relic. اگه ندی از `NEW_RELIC_LICENSE_KEY` می‌خونه | بله |
+| `endpoint` | `string` | endpoint سفارشی. اگه ندی از `NEW_RELIC_ENDPOINT` می‌خونه (پیش‌فرض: https://otlp.nr-data.net:443/v1/traces) | بله |
+
+### `TraceloopConfig`
+
+```typescript
+interface TraceloopConfig {
+  apiKey?: string
+  destinationId?: string
+  endpoint?: string
+}
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `apiKey` | `string` | کلید API تریس‌لوپ. اگه ندی از `TRACELOOP_API_KEY` می‌خونه | بله |
+| `destinationId` | `string` | شناسهٔ مقصد. اگه ندی از `TRACELOOP_DESTINATION_ID` می‌خونه | بله |
+| `endpoint` | `string` | endpoint سفارشی. اگه ندی از `TRACELOOP_ENDPOINT` می‌خونه (پیش‌فرض: https://api.traceloop.com/v1/traces) | بله |
+
+### `LaminarConfig`
+
+```typescript
+interface LaminarConfig {
+  apiKey?: string
+  endpoint?: string
+}
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `apiKey` | `string` | کلید API پروژهٔ لمینار. اگه ندی از `LMNR_PROJECT_API_KEY` می‌خونه | بله |
+| `endpoint` | `string` | endpoint سفارشی. اگه ندی از `LAMINAR_ENDPOINT` می‌خونه (پیش‌فرض: https://api.lmnr.ai/v1/traces) | بله |
+
+### `CustomConfig`
+
+```typescript
+type CustomConfig = {
+  protocol?: 'http/json' | 'http/protobuf' | 'grpc' | 'zipkin'
+  headers?: Record<string, string>
+} & (
+  | { endpoint?: string; endpoints?: never }
+  | {
+      endpoint?: never
+      endpoints:
+        | { traces: string | undefined; logs?: string | undefined }
+        | { traces?: string | undefined; logs: string | undefined }
+    }
+)
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `endpoint` | `string` | endpoint قدیمی کالکتور. نمی‌تونه با `endpoints` ترکیب بشه. برای OTLP از مشتق‌سازی مسیر سیگنال موجود استفاده می‌کنه | بله |
+| `endpoints` | `{ traces: string \| undefined; logs?: string \| undefined } \| { traces?: string \| undefined; logs: string \| undefined }` | آدرس دقیق هر سیگنال. حداقل یه endpoint بده. سیگنال‌هایی که ندی اکسپورت نمی‌شن. نمی‌تونه با `endpoint` ترکیب بشه | بله |
+| `protocol` | `'http/json' \| 'http/protobuf' \| 'grpc' \| 'zipkin'` | پروتکل اکسپورت (پیش‌فرض: `'http/json'`) | بله |
+| `headers` | `Record<string, string>` | هدر‌های سفارشی برای احراز هویت | بله |
+
+### endpoint‌های سفارشی سیگنال
+
+یا `endpoint` بده یا `endpoints`، هرگز هر دو تا رو با هم نده. TypeScript کانفیگ‌هایی که هر دو آپشن رو دارن رد می‌کنه. ولیدیشن runtime هم ردشون می‌کنه و exporter رو با یه پیام خطا غیرفعال می‌کنه.
+
+با `endpoints` آدرس دقیق هر سیگنال رو می‌دی. آدرس‌ها بدون اضافه‌کردن، حذف‌کردن یا جایگزین‌کردن بخش‌های مسیر به exporter انتخابی پاس داده می‌شن. endpoint‌های تریس و لاگ می‌تونن هاست و مسیر‌های جدا داشته باشن:
+
+```typescript
+import { OtelExporter } from '@mastra/otel-exporter'
+
+const exporter = new OtelExporter({
+  provider: {
+    custom: {
+      protocol: 'http/protobuf',
+      endpoints: {
+        traces: 'https://traces.example.com/api/ingest/?tenant=acme',
+        logs: 'https://logs.example.com/events',
+      },
+    },
+  },
+})
+```
+
+حداقل یه endpoint سیگنال بده. برای اکسپورت فقط تریس `logs` رو حذف کن یا برای فقط لاگ `traces` رو. سوییچ‌های `signals` باز هم می‌تونن یه سیگنال کانفیگ‌شده رو غیرفعال کنن. پروتکل و هدر‌ها روی هر دو endpoint اعمال می‌شن. پروتکل انتخابی باید اون سیگنال رو پشتیبانی کنه. یه اینستنس سفارشی `exporter` مثل قبل روی ترانسپورت تریس اثر می‌ذاره.
+
+می‌تونی مقدار‌های متغیر محیطی رو هم صریح پاس بدی:
+
+```typescript
+const exporter = new OtelExporter({
+  provider: {
+    custom: {
+      endpoints: {
+        traces: process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+        logs: process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT,
+      },
+    },
+  },
+})
+```
+
+تایپ حداقل یه کلید سیگنال رو می‌خواد و مقدار‌های `undefined` رو برای کانفیگ متغیر محیطی اجازه می‌ده. موقع اجرا حداقل یه آدرس باید غیرخالی باشه. مقدار گمشده اون سیگنال رو غیرفعال می‌کنه. مسترا endpoint‌های محیطی رو خودکار لود نمی‌کنه.
+
+آپشن مفرد `endpoint` برای سازگاری رفتار فعلی‌ش رو نگه می‌داره: مسیر‌های سیگنال OTLP از آدرس کالکتور مشتق می‌شن و Zipkin از آدرس کانفیگ‌شده مستقیم استفاده می‌کنه. برای مسیر‌های سفارشی به‌جاش از `endpoints` استفاده کن.
+
+## متد‌ها
+
+### `exportTracingEvent`
+
+```typescript oxfmt:false
+async exportTracingEvent(event: TracingEvent): Promise<void>
+```
+
+یه رویداد tracing رو به بک‌اند OTEL کانفیگ‌شده اکسپورت می‌کنه.
+
+### flush
+
+```typescript oxfmt:false
+async flush(): Promise<void>
+```
+
+هر span بافرشده رو بدون خاموش‌کردن exporter به‌زور به بک‌اند OTEL می‌فرسته. توی محیط‌های serverless که باید مطمئن بشی span‌ها قبل از تموم‌شدن runtime اکسپورت شدن به کارت میاد.
+
+### shutdown
+
+```typescript oxfmt:false
+async shutdown(): Promise<void>
+```
+
+تریس‌های در انتظار رو flush می‌کنه و exporter رو خاموش می‌کنه.
+
+## مثال‌های استفاده
+
+### بدون کانفیگ (با متغیر‌های محیطی)
+
+```typescript
+import { OtelExporter } from '@mastra/otel-exporter'
+
+// Set SIGNOZ_API_KEY, SIGNOZ_REGION environment variables
+const exporter = new OtelExporter({ provider: { signoz: {} } })
+
+// Or for other providers:
+// Set DASH0_API_KEY, DASH0_ENDPOINT for Dash0
+// Set NEW_RELIC_LICENSE_KEY for New Relic
+// Set TRACELOOP_API_KEY for Traceloop
+// Set LMNR_PROJECT_API_KEY for Laminar
+```
+
+### کانفیگ صریح
+
+```typescript
+import { OtelExporter } from '@mastra/otel-exporter'
+
+const exporter = new OtelExporter({
+  provider: {
+    signoz: {
+      apiKey: process.env.SIGNOZ_API_KEY,
+      region: 'us',
+    },
+  },
+})
+```
+
+### با endpoint سفارشی
+
+```typescript
+const exporter = new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: 'https://my-collector.example.com/v1/traces',
+      protocol: 'http/protobuf',
+      headers: {
+        'x-api-key': process.env.API_KEY,
+      },
+    },
+  },
+  timeout: 60000,
+  logLevel: 'debug',
+})
+```
+
+## نیازمندی‌های پروتکل
+
+پروایدر‌های مختلف پکیج‌های exporter متفاوتی می‌خوان. اکسپورت تریس و لاگ از هم جدا‌ان: فقط پکیج تریس رو نصب کن اگه فقط تریس می‌خوای، یا برای پروتکل انتخابی هر دو پکیج تریس و لاگ رو نصب کن اگه اکسپورت لاگ هم می‌خوای. Zipkin از لاگ‌های OTLP پشتیبانی نمی‌کنه.
+
+| پروتکل | پکیج تریس | پکیج لاگ |
+|---|---|---|
+| gRPC | `@opentelemetry/exporter-trace-otlp-grpc` (+ `@grpc/grpc-js`) | `@opentelemetry/exporter-logs-otlp-grpc` (+ `@grpc/grpc-js`) |
+| HTTP/Protobuf | `@opentelemetry/exporter-trace-otlp-proto` | `@opentelemetry/exporter-logs-otlp-proto` |
+| HTTP/JSON | `@opentelemetry/exporter-trace-otlp-http` | `@opentelemetry/exporter-logs-otlp-http` |
+| Zipkin | `@opentelemetry/exporter-zipkin` | پشتیبانی نمی‌شه |
+
+## پشتیبانی از تگ‌ها
+
+OtelExporter از تگ‌کردن تریس برای دسته‌بندی و فیلتر پشتیبانی می‌کنه. تگ‌ها فقط روی span‌های ریشه اعمال می‌شن و به‌عنوان اتریبیوت `mastra.tags` ذخیره می‌شن.
+
+### استفاده
+
+```typescript
+const result = await agent.generate('Hello', {
+  tracingOptions: {
+    tags: ['production', 'experiment-v2', 'user-request'],
+  },
+})
+```
+
+### تگ‌ها چطوری ذخیره می‌شن
+
+تگ‌ها به‌عنوان یه آرایهٔ JSON-stringify‌شده توی اتریبیوت span ‏`mastra.tags` ذخیره می‌شن تا با همهٔ بک‌اند‌ها سازگار بمونن:
+
+```json
+{
+  "mastra.tags": "[\"production\",\"experiment-v2\",\"user-request\"]"
+}
+```
+
+> **نکته:** اسپک OpenTelemetry از اتریبیوت‌های آرایهٔ بومی پشتیبانی می‌کنه، ولی خیلی از بک‌اند‌ها (Jaeger، Zipkin، Tempo) پشتیبانی آرایه‌شون محدوده. رشته‌های JSON رفتار یکدستی روی همهٔ پلتفرم‌های مشاهده‌پذیری می‌دن.
+
+## مرتبط
+
+- [راهنمای OtelExporter](/mastra/integrations/observability/opentelemetry#exporter): راهنمای ستاپ با کانفیگ‌های پروایدر
+- [OtelBridge](/mastra/integrations/observability/opentelemetry#bridge): برای یکپارچگی دوطرفهٔ کانتکست OTEL
+- [مروری بر Tracing](/mastra/observability/tracing): مفاهیم کلی tracing

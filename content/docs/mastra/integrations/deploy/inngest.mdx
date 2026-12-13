@@ -1,0 +1,785 @@
+---
+title: استقرار روی Inngest — Inngest
+description: ورک‌فلو‌های Mastra رو روی Inngest اجرا کن؛ با استپ‌های ماندگار، retry، memoization، suspend و اندپوینت‌های serve.
+---
+
+[Inngest](https://www.inngest.com/docs) یه پلتفرم توسعه‌ست برای ساخت و اجرای ورک‌فلو‌های بک‌گراند، بدون اینکه زیرساخت رو خودت مدیریت کنی.
+
+یه مثال کامل با قابلیت‌های پیشرفتهٔ کنترل جریان رو ببین: [مثال ورک‌فلوی Inngest](https://github.com/mastra-ai/mastra/tree/main/examples/inngest).
+
+## Inngest چطور با Mastra کار می‌کنه
+
+Inngest و Mastra مدل ورک‌فلوشون رو با هم هماهنگ می‌کنن: Inngest منطق رو به فانکشن‌هایی تقسیم می‌کنه که از استپ‌ها ساخته شدن، و ورک‌فلو‌های Mastra که با `createWorkflow()` و `createStep()` تعریف می‌شن مستقیم روی همین ساختار سوار می‌شن. هر ورک‌فلوی Mastra می‌شه یه فانکشن Inngest با یه شناسهٔ یکتا، و هر استپش نگاشت پیدا می‌کنه به یه استپ Inngest.
+
+فانکشن `serve()` این دو سیستم رو به هم وصل می‌کنه: ورک‌فلو‌های Mastra رو به‌صورت فانکشن‌های Inngest رجیستر می‌کنه و هندلر‌های رویداد لازم برای اجرا و مانیتورینگ رو راه می‌ندازه.
+
+وقتی یه رویداد ورک‌فلو رو تریگر می‌کنه، Inngest قدم‌به‌قدم اجراش می‌کنه و نتیجهٔ هر استپ رو memoize می‌کنه. موقع retry یا resume، استپ‌های تموم‌شده رو بر اساس همون نتیجه‌های ذخیره‌شده رد می‌کنه. primitiveهای کنترل جریان Mastra، مثل لوپ، شرط و ورک‌فلوی تو‌در‌تو، روی همون مدل فانکشن و استپ Inngest نگاشت پیدا می‌کنن و ترکیب، branching و suspend حفظ می‌شه.
+
+مانیتورینگ real-time، suspend/resume و observability در سطح استپ از طریق سیستم publish-subscribe و داشبورد Inngest فعال می‌شه. هر استپ که اجرا می‌شه، state و خروجی‌ش با ذخیره‌سازی Mastra ترک می‌شه و هر وقت لازم شد می‌تونی resume کنی.
+
+## راه‌اندازی
+
+پکیج‌های لازم رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/inngest@latest inngest
+```
+
+> **نکته:** نیاز به `inngest@^4` و Inngest Dev Server نسخهٔ `v1.18.0` به بالا داری. در v4، Realtime داخل SDK توکار شده، پس دیگه از `@inngest/realtime` و `realtimeMiddleware` استفاده نمی‌شه.
+
+## ساخت ورک‌فلوی Inngest
+
+این راهنما ساخت یه ورک‌فلو با Inngest و Mastra رو نشون می‌ده؛ ورک‌فلویی با یه استپ که یه عدد رو یکی زیاد می‌کنه.
+
+### مقداردهی اولیهٔ Inngest
+
+اینته‌گرشن Inngest رو مقداردهی کن تا helperهای سازگار با Mastra رو بگیری. با `createWorkflow()` و `createStep()`، آبجکت‌های ورک‌فلو و استپ سازگار با Mastra و Inngest می‌سازی.
+
+توی محیط توسعه:
+
+```ts title="src/mastra/inngest/index.ts"
+import { Inngest } from 'inngest'
+
+export const inngest = new Inngest({
+  id: 'mastra',
+  baseUrl: 'http://localhost:8288',
+  isDev: true,
+})
+```
+
+توی پروداکشن:
+
+```ts title="src/mastra/inngest/index.ts"
+import { Inngest } from 'inngest'
+
+export const inngest = new Inngest({
+  id: 'mastra',
+})
+```
+
+#### انتخاب حالت dev یا cloud با `INNGEST_DEV`
+
+SDK اینگست توی یکی از دو حالت اجرا می‌شه: dev یا cloud. از v4 به بعد، پیش‌فرض SDK حالت cloudـه و `INNGEST_EVENT_KEY` و `INNGEST_SIGNING_KEY` لازم داره. مثال‌های بالا حالت رو توی کد با `isDev: true` ست می‌کنن. راه جایگزین اینه که [`INNGEST_DEV` متغیر محیطی](https://www.inngest.com/docs/sdk/environment-variables#inngest-dev) رو ست کنی تا همون کد کلاینت توی همهٔ محیط‌ها کار کنه:
+
+- `INNGEST_DEV=1`: حالت dev رو اجبار می‌کنه. SDK با یه Inngest Dev Server لوکال حرف می‌زنه و تأیید امضا رو غیرفعال می‌کنه.
+- `INNGEST_DEV=0`: حالت cloud رو اجبار می‌کنه. SDK با Inngest Cloud حرف می‌زنه و کلید‌های رویداد و امضا لازم داره.
+- `INNGEST_DEV=<url>`: حالت dev رو اجبار می‌کنه و SDK رو به Dev Server روی `<url>` می‌فرسته؛ مثلاً `http://localhost:8288`.
+- ست‌نشده: پیش‌فرض حالت cloudـه.
+
+وقتی `INNGEST_DEV` ست شده، می‌تونی `isDev` و `baseUrl` رو از کلاینت برداری:
+
+```ts title="src/mastra/inngest/index.ts"
+import { Inngest } from 'inngest'
+
+export const inngest = new Inngest({
+  id: 'mastra',
+})
+```
+
+> **هشدار:** `INNGEST_DEV` رو توی پروداکشن ست نکن. تأیید امضا رو غیرفعال می‌کنه؛ تأییدی که برای دریافت امن رویداد‌ها از Inngest Cloud لازمه.
+
+آپشن `isDev` روی `new Inngest()` وقتی هر دو ست باشن، روی `INNGEST_DEV` غلبه می‌کنه.
+
+### ساخت استپ‌ها
+
+استپ‌های تکی رو تعریف کن که ورک‌فلوی تو رو می‌سازن:
+
+```ts title="src/mastra/workflows/index.ts"
+import { z } from 'zod'
+import { inngest } from '../inngest'
+import { init } from '@mastra/inngest'
+
+// Initialize Inngest with Mastra, pointing to your local Inngest server
+const { createWorkflow, createStep } = init(inngest)
+
+// Step: Increment the counter value
+const incrementStep = createStep({
+  id: 'increment',
+  inputSchema: z.object({
+    value: z.number(),
+  }),
+  outputSchema: z.object({
+    value: z.number(),
+  }),
+  execute: async ({ inputData }) => {
+    return { value: inputData.value + 1 }
+  },
+})
+```
+
+### ساخت ورک‌فلو
+
+استپ‌ها رو به یه ورک‌فلو بچسبون. `createWorkflow()` روی سرور Inngest یه فانکشن می‌سازه که می‌تونی invoke کنی.
+
+```ts title="src/mastra/workflows/index.ts"
+// workflow that is registered as a function on inngest server
+const workflow = createWorkflow({
+  id: 'increment-workflow',
+  inputSchema: z.object({
+    value: z.number(),
+  }),
+  outputSchema: z.object({
+    value: z.number(),
+  }),
+}).then(incrementStep)
+
+workflow.commit()
+
+export { workflow as incrementWorkflow }
+```
+
+### پیکربندی اینستنس Mastra
+
+ورک‌فلو رو با Mastra رجیستر کن و اندپوینت API اینگست رو پیکربندی کن:
+
+```ts title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { serve } from '@mastra/inngest'
+import { incrementWorkflow } from './workflows'
+import { inngest } from './inngest'
+import { PinoLogger } from '@mastra/loggers'
+
+export const mastra = new Mastra({
+  workflows: { incrementWorkflow },
+  server: {
+    host: '0.0.0.0',
+    apiRoutes: [
+      {
+        path: '/inngest/api',
+        method: 'ALL',
+        createHandler: async ({ mastra }) => {
+          return serve({ mastra, inngest })
+        },
+      },
+    ],
+  },
+  logger: new PinoLogger({ name: 'Mastra', level: 'info' }),
+})
+```
+
+> **نکته:** مسیر `/inngest/api`ـه، نه `/api/inngest`. Mastra پیشوند `/api` رو برای روت‌های توکارش (ایجنت‌ها، ورک‌فلو‌ها، مموری) رزرو کرده. مسیر‌های سفارشی `apiRoutes` که با `apiPrefix` سرور (پیش‌فرض `/api`) شروع بشن، موقع استارتاپ خطا می‌دن. برای کانتکست ببین [#15743](https://github.com/mastra-ai/mastra/pull/15743)، یا اگه لازم داری `/api/inngest` رو نگه داری برو به بخش [استفاده از `apiPrefix` سفارشی](#using-a-custom-apiprefix).
+
+## اجرای ورک‌فلو‌ها
+
+### اجرای لوکال و بررسی
+
+1. `npx mastra dev` رو اجرا کن تا سرور Mastra لوکال روی پورت 4111 بیاد بالا.
+
+2. Inngest Dev Server رو استارت کن. توی یه ترمینال جدید اجرا کن:
+
+   ```bash
+   npx inngest-cli@latest dev -u http://localhost:4111/inngest/api
+   ```
+
+   > **نکته:** آدرسی که بعد از `-u` میاد به dev server اینگست می‌گه اندپوینت `/inngest/api` Mastra تو کجاست.
+
+3. داشبورد Inngest رو توی [http://localhost:8288](http://localhost:8288) باز کن و توی سایدبار به بخش **Apps** برو تا مطمئن بشی ورک‌فلوی Mastra رجیستر شده.
+
+4. توی **Functions**، ورک‌فلوی خودت رو باز کن. **Invoke** رو بزن و این ورودی رو بده:
+
+   ```json
+   {
+     "data": {
+       "inputData": {
+         "value": 5
+       }
+     }
+   }
+   ```
+
+5. اجرای ورک‌فلو رو توی تب **Runs** مانیتور کن. ران تموم می‌شه و خروجی استپ `increment` می‌شه `{ "value": 6 }`.
+
+### اجرا در پروداکشن
+
+قبل از شروع، این‌ها رو داشته باش:
+
+- یه اکانت [Vercel](https://vercel.com/) و پروژهٔ Vercel ست‌شده طبق [راهنمای دیپلایر Vercel](/mastra/integrations/deploy/vercel)
+- یه اکانت [Inngest](https://www.inngest.com/)
+- کلاینت پروداکشن Inngest از بخش [مقداردهی اولیهٔ Inngest](#inngest-initialization)
+
+1. `VercelDeployer` رو به اینستنس Mastra اضافه کن، همون‌طوری که [راهنمای دیپلایر Vercel](/mastra/integrations/deploy/vercel#installation) نشون می‌ده:
+
+   ```ts title="src/mastra/index.ts"
+   import { Mastra } from '@mastra/core'
+   import { VercelDeployer } from '@mastra/deployer-vercel'
+
+   export const mastra = new Mastra({
+     deployer: new VercelDeployer(),
+     // workflows and server.apiRoutes from the configuration above
+   })
+   ```
+
+2. توی تنظیمات پروژهٔ Vercel، مقادیر `INNGEST_EVENT_KEY` و `INNGEST_SIGNING_KEY` رو از اکانت Inngest خودت اضافه کن، به‌علاوهٔ بقیهٔ متغیر‌های محیطی که اپلیکیشن لازم داره. `INNGEST_DEV` رو ست نکن.
+
+3. با پوش‌کردن روی ریپوی وصل‌شده، روی Vercel دیپلوی کن؛ همون‌طوری که توی [Deploy](/mastra/integrations/deploy/vercel#deploy) توضیح داده شده.
+
+4. با انتخاب **Sync new app with Vercel** توی [داشبورد Inngest](https://app.inngest.com/env/production/apps) سینک کن و دستور‌ها رو دنبال کن.
+
+   > **هشدار:** قرارداد auto-discover اینگست فرض می‌کنه مسیر `/api/inngest`ـه. چون این راهنما از `/inngest/api` استفاده می‌کنه، فیلد **URL** اپ Inngest رو روی origin دیپلوی‌شده‌ت به‌علاوهٔ `/inngest/api` ست کن (مثلاً `https://your-app.vercel.app/inngest/api`). اگه روی پیش‌فرض بذاری، داشبورد اینگست فانکشن‌های اپلیکیشن رو پیدا نمی‌کنه.
+
+5. توی **Functions**، `workflow.increment-workflow` رو باز کن. **All actions** > **Invoke** رو بزن و این ورودی رو بده:
+
+   ```json
+   {
+     "data": {
+       "inputData": {
+         "value": 5
+       }
+     }
+   }
+   ```
+
+6. اجرا رو توی تب **Runs** مانیتور کن. ران تموم می‌شه و خروجی استپ `increment` می‌شه `{ "value": 6 }`.
+
+## اضافه‌کردن فانکشن‌های سفارشی Inngest
+
+با پارامتر اختیاری `functions` توی `serve()` می‌تونی کنار ورک‌فلو‌های Mastra، فانکشن‌های اضافی Inngest رو هم serve کنی.
+
+### ساخت فانکشن‌های سفارشی
+
+اول فانکشن‌های سفارشی Inngest خودت رو بساز:
+
+```ts title="src/inngest/custom-functions.ts"
+import { inngest } from '../inngest'
+
+// Define custom Inngest functions
+export const customEmailFunction = inngest.createFunction(
+  { id: 'send-welcome-email' },
+  { event: 'user/registered' },
+  async ({ event }) => {
+    // Custom email logic here
+    console.log(`Sending welcome email to ${event.data.email}`)
+    return { status: 'email_sent' }
+  },
+)
+
+export const customWebhookFunction = inngest.createFunction(
+  { id: 'process-webhook' },
+  { event: 'webhook/received' },
+  async ({ event }) => {
+    // Custom webhook processing
+    console.log(`Processing webhook: ${event.data.type}`)
+    return { processed: true }
+  },
+)
+```
+
+### serve کردن فانکشن‌های سفارشی کنار ورک‌فلو‌ها
+
+پیکربندی Mastra رو آپدیت کن تا فانکشن‌های سفارشی رو import و include کنه. خطوط هایلایت‌شده اضافه‌شدن‌ها رو نشون می‌دن:
+
+```ts title="src/mastra/index.ts" {5-8,23}
+import { Mastra } from '@mastra/core'
+import { serve } from '@mastra/inngest'
+import { incrementWorkflow } from './workflows'
+import { inngest } from './inngest'
+import { customEmailFunction, customWebhookFunction } from './inngest/custom-functions'
+import { PinoLogger } from '@mastra/loggers'
+
+export const mastra = new Mastra({
+  workflows: { incrementWorkflow },
+  server: {
+    host: '0.0.0.0',
+    apiRoutes: [
+      {
+        path: '/inngest/api',
+        method: 'ALL',
+        createHandler: async ({ mastra }) => {
+          return serve({
+            mastra,
+            inngest,
+            functions: [customEmailFunction, customWebhookFunction],
+          })
+        },
+      },
+    ],
+  },
+  logger: new PinoLogger({ name: 'Mastra', level: 'info' }),
+})
+```
+
+### رجیستر فانکشن‌ها
+
+وقتی فانکشن‌های سفارشی رو include می‌کنی:
+
+1. ورک‌فلو‌های Mastra به‌صورت خودکار به فانکشن‌های Inngest با شناسه‌هایی مثل `workflow.${workflowId}` تبدیل می‌شن.
+2. فانکشن‌های سفارشی شناسه‌های مشخص‌شدهٔ خودشون رو نگه می‌دارن (مثل `send-welcome-email` و `process-webhook`).
+3. همهٔ فانکشن‌ها با هم روی همون اندپوینت `/inngest/api` serve می‌شن.
+
+می‌تونی ارکستریشن ورک‌فلوی Mastra رو با فانکشن‌های Inngest فعلی‌ات ترکیب کنی.
+
+## استفاده با فریم‌ورک‌های دیگه
+
+فانکشن پیش‌فرض `serve` داخی از Hono استفاده می‌کنه. اگه از یه فریم‌ورک وب دیگه مثل Express، Fastify یا Koa استفاده می‌کنی، از فactory فانکشن `createServe` با اداپتر مناسب Inngest استفاده کن.
+
+### Express
+
+```ts title="src/server.ts"
+import express from 'express'
+import { createServe } from '@mastra/inngest'
+import { serve as expressAdapter } from 'inngest/express'
+import { mastra, inngest } from './mastra'
+
+const app = express()
+
+// Body parsing middleware required for Inngest
+app.use(express.json())
+
+const handler = createServe(expressAdapter)({ mastra, inngest })
+app.use('/inngest/api', handler)
+
+app.listen(3000)
+```
+
+### Fastify
+
+```ts title="src/server.ts"
+import Fastify from 'fastify'
+import { createServe } from '@mastra/inngest'
+import { serve as fastifyAdapter } from 'inngest/fastify'
+import { mastra, inngest } from './mastra'
+
+const fastify = Fastify()
+
+// JSON parsing is handled by Fastify's default content-type parser
+const handler = createServe(fastifyAdapter)({ mastra, inngest })
+
+fastify.route({
+  method: ['GET', 'POST', 'PUT'],
+  url: '/inngest/api',
+  handler,
+})
+
+fastify.listen({ port: 3000 })
+```
+
+### Koa
+
+```ts title="src/server.ts"
+import Koa from 'koa'
+import Router from '@koa/router'
+import bodyParser from 'koa-bodyparser'
+import { createServe } from '@mastra/inngest'
+import { serve as koaAdapter } from 'inngest/koa'
+import { mastra, inngest } from './mastra'
+
+const app = new Koa()
+const router = new Router()
+
+// Body parsing middleware required for Inngest
+app.use(bodyParser())
+
+const handler = createServe(koaAdapter)({ mastra, inngest })
+router.all('/inngest/api', handler)
+
+app.use(router.routes())
+app.use(router.allowedMethods())
+
+app.listen(3000)
+```
+
+### Next.js
+
+```ts title="app/inngest/api/route.ts"
+import { createServe } from '@mastra/inngest'
+import { serve as nextAdapter } from 'inngest/next'
+import { mastra, inngest } from '@/mastra'
+
+const handler = createServe(nextAdapter)({ mastra, inngest })
+
+export { handler as GET, handler as POST, handler as PUT }
+```
+
+### اداپتر‌های موجود
+
+`createServe` با هر اداپتر Inngest کار می‌کنه. برای لیست کامل اداپتر‌های موجود، شامل AWS Lambda و Cloudflare Workers و بیشتر، [مستندات serve اینگست](https://www.inngest.com/docs/reference/serve) رو ببین.
+
+## اجرا به‌صورت ورکر Connect
+
+`serve()` یه اندپوینت HTTP در معرض می‌ذاره که Inngest بهش زنگ می‌زنه. راه جایگزین: `connect()` یه اتصال خروجی طولانی‌عمر از ورکر تو به Inngest باز می‌کنه، پس ورکر به یه اندپوینت عمومی در دسترس نیاز نداره. ازش برای پروسه‌های ورکر طولانی‌مدت روی ران‌تایم‌هایی مثل Kubernetes، Docker، ECS، Fly.io یا Render استفاده کن.
+
+> **نکته:** Inngest Connect توی public betaـه. ران‌تایم‌های سرورلس مثل Vercel و AWS Lambda برای ورکر‌های Connect پشتیبانی نمی‌شن.
+
+### کی به‌جای `serve()` از `connect()` استفاده کنی
+
+- پروسهٔ ورکر توی یه شبکهٔ خصوصی اجرا می‌شه که فقط اتصال خروجی قبول می‌کنه.
+- می‌خوای اجرای سنگین ورک‌فلو رو بیرون از همون پروسه‌ای نگه داری که ترافیک HTTP کاربر رو serve می‌کنه.
+- می‌خوای ورکر‌ها رو مستقل از سرور HTTP Mastra اسکیل بالا و پایین ببری، با محدودیت concurrency برای هر ورکر.
+
+از همون تعریف‌های ورک‌فلوی Mastra می‌تونی با `serve()` یا `connect()` استفاده کنی. رفتار جمع‌وجورکردن برای ورک‌فلو‌های استاندارد، تو‌در‌تو، کرون و فانکشن‌های اضافی Inngest یکیه.
+
+### نیازمندی‌ها
+
+- `inngest@^4`
+- Node.js `22.13.0` یا بالاتر
+- یه پروسهٔ طولانی‌مدت برای ورکر
+
+### راه‌اندازی
+
+سرور Mastra و ورکر Connect رو به‌صورت دو پروسه اجرا کن. سرور Mastra توی این ستاپ لازم نیست `/inngest/api` رو در معرض بذاره:
+
+```ts title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { incrementWorkflow } from './workflows'
+import { PinoLogger } from '@mastra/loggers'
+
+export const mastra = new Mastra({
+  workflows: { incrementWorkflow },
+  logger: new PinoLogger({ name: 'Mastra', level: 'info' }),
+})
+```
+
+```ts title="src/worker.ts"
+import { connect } from '@mastra/inngest/connect'
+import { mastra } from './mastra'
+import { inngest } from './mastra/inngest'
+
+await connect({
+  mastra,
+  inngest,
+  instanceId: process.env.INNGEST_CONNECT_INSTANCE_ID,
+  maxWorkerConcurrency: Number(process.env.INNGEST_CONNECT_MAX_WORKER_CONCURRENCY ?? 10),
+})
+```
+
+توی محیط توسعهٔ لوکال، ورکر رو با `INNGEST_DEV=1 node --import tsx src/worker.ts` استارت کن. Inngest Dev Server ورکر رو از طریق اتصال خروجی پیدا می‌کنه، پس فلگ `-u` لازم نیست.
+
+توی پروداکشن، `INNGEST_EVENT_KEY` و `INNGEST_SIGNING_KEY` رو ست کن. روی کلاینت `Inngest` مقدار `appVersion` رو یه شناسهٔ دیپلوی بذار، مثل SHA کامیت یا تگ ایمیج، تا Inngest بتونه دیپلوی‌های rolling رو مدیریت کنه.
+
+وقتی یه اپ پروداکشن موجود رو از `serve()` به `connect()` مهاجرت می‌دی، اول ورکر رو با یه اپ جدا‌ی Inngest تست کن، بعد ترافیک رو جابه‌جا کن.
+
+### آپشن‌ها
+
+`connect()` همون آپشن‌های [`connect`](https://www.inngest.com/docs/setup/connect) اینگست رو قبول می‌کنه، به‌علاوهٔ فیلد‌های مخصوص Mastra. رایج‌ترین‌ها:
+
+- `mastra`: اینستنس Mastra که ورک‌فلو‌هاش باید در معرض قرار بگیرن.
+- `inngest`: کلاینت Inngest. از همون کلاینتی استفاده کن که به `serve()` می‌دی.
+- `functions`: آرایهٔ اختیاری فانکشن‌های اضافی Inngest برای رجیستر کنار ورک‌فلو‌های Mastra.
+- `instanceId`: شناسهٔ پایدار ورکر که توی داشبورد Inngest نشون داده می‌شه. پیش‌فرضش hostname ماشینه.
+- `maxWorkerConcurrency`: بیشینهٔ تعداد استپ‌هایی که ورکر هم‌زمان اجرا می‌کنه. پیش‌فرض نامحدوده.
+- `registerOptions`: موقع رجیستر اپ به Inngest فوروارد می‌شه (مثلاً `signingKey`). اگه یه فیلد هم اینجا و هم در سطح بالا ست شده باشه، `registerOptions` برنده‌ست. این با رفتار `serve()` یکیه.
+
+`connect()` آبجکت `WorkerConnection` اینگست رو برمی‌گردونه. SDK اینگست به‌صورت پیش‌فرض `SIGINT` و `SIGTERM` رو هندل می‌کنه. اتصال برگشتی رو نگه دار و فقط وقتی ورکرت نیاز به کنترل سفارشی خاموش‌شدن داره، `.close()` رو صدا بزن.
+
+اگه اینستنس Mastra هیچ `InngestWorkflow` نداشته باشه و هیچ `functions` اضافی‌ای هم ندی، `connect()` یه وارنینگ لاگ می‌کنه، چون ورکر در غیر این صورت وصل می‌مونه و چیزی برای اجرا نداره. حداقل یه ورک‌فلو روی Mastra رجیستر کن یا `functions: [...]` بده.
+
+## استفاده از `apiPrefix` سفارشی
+
+اگه لازم داری `/api/inngest` رو نگه داری (مثلاً برای هماهنگی با قرارداد auto-discover اینگست، بدون تغییر URL داشبورد)، با ست‌کردن `server.apiPrefix` روت‌های توکار Mastra رو جابه‌جا کن:
+
+```ts title="src/mastra/index.ts" {7,10}
+import { Mastra } from '@mastra/core'
+import { serve } from '@mastra/inngest'
+import { inngest } from './inngest'
+
+export const mastra = new Mastra({
+  server: {
+    apiPrefix: '/_mastra',
+    apiRoutes: [
+      {
+        path: '/api/inngest',
+        method: 'ALL',
+        createHandler: async ({ mastra }) => serve({ mastra, inngest }),
+      },
+    ],
+  },
+})
+```
+
+حالا روت‌های توکار Mastra زیر `/_mastra/agents`، `/_mastra/workflows` و بقیه resolve می‌شن و مسیر `/api/inngest` برای روت سفارشی‌ات آزاد می‌شه.
+
+> **هشدار:** پیکربندی پیش‌فرض auth، مسیر `/api/*` رو محافظت می‌کنه و `/api` و `/api/auth/*` رو public می‌دونه. وقتی `apiPrefix` رو عوض می‌کنی، اون پیش‌فرض‌ها دیگه هماهنگ نیستن و روت‌های توکار بیرون از الگوی محافظت‌یافته می‌افتن. `server.auth.protected` و `server.auth.public` رو آپدیت کن تا به پیشوند جدید اشاره کنن، و هر کد کلاینتی (از جمله `apiPrefix` توی [`MastraClient`](/mastra/server/mastra-client)) که به `/api/*` می‌زنه رو هم آپدیت کن.
+
+## کنترل جریان
+
+ورک‌فلو‌های Inngest از قابلیت‌های کنترل جریان پشتیبانی می‌کنن: محدودیت concurrency، rate limit، throttling، debouncing و صف اولویت. این آپشن‌ها توی فراخوانی `createWorkflow()` پیکربندی می‌شن و کمک می‌کنن اجرا رو در مقیاس مدیریت کنی.
+
+### Concurrency
+
+کنترل کن چند اینستنس ورک‌فلو هم‌زمان اجرا بشن:
+
+```ts
+const workflow = createWorkflow({
+  id: 'user-processing-workflow',
+  inputSchema: z.object({ userId: z.string() }),
+  outputSchema: z.object({ result: z.string() }),
+  steps: [processUserStep],
+  // Limit to 10 concurrent executions, scoped by user ID
+  concurrency: {
+    limit: 10,
+    key: 'event.data.userId',
+  },
+})
+```
+
+### محدودیت نرخ (Rate limiting)
+
+تعداد اجرا‌های ورک‌فلو رو توی یه بازهٔ زمانی محدود کن:
+
+```ts
+const workflow = createWorkflow({
+  id: 'api-sync-workflow',
+  inputSchema: z.object({ endpoint: z.string() }),
+  outputSchema: z.object({ status: z.string() }),
+  steps: [apiSyncStep],
+  // Maximum 1000 executions per hour
+  rateLimit: {
+    period: '1h',
+    limit: 1000,
+  },
+})
+```
+
+### Throttling
+
+بین اجرا‌های ورک‌فلو حداقل فاصلهٔ زمانی بذار:
+
+```ts
+const workflow = createWorkflow({
+  id: 'email-notification-workflow',
+  inputSchema: z.object({ organizationId: z.string(), message: z.string() }),
+  outputSchema: z.object({ sent: z.boolean() }),
+  steps: [sendEmailStep],
+  // Only one execution per 10 seconds per organization
+  throttle: {
+    period: '10s',
+    limit: 1,
+    key: 'event.data.organizationId',
+  },
+})
+```
+
+### Debouncing
+
+اجرا رو عقب بنداز تا وقتی رویداد جدیدی توی یه پنجرهٔ زمانی نرسه:
+
+```ts
+const workflow = createWorkflow({
+  id: 'search-index-workflow',
+  inputSchema: z.object({ documentId: z.string() }),
+  outputSchema: z.object({ indexed: z.boolean() }),
+  steps: [indexDocumentStep],
+  // Wait 5 seconds of no updates before indexing
+  debounce: {
+    period: '5s',
+    key: 'event.data.documentId',
+  },
+})
+```
+
+### اولویت (Priority)
+
+اولویت اجرا رو برای ورک‌فلو‌ها ست کن:
+
+```ts
+const workflow = createWorkflow({
+  id: 'order-processing-workflow',
+  inputSchema: z.object({
+    orderId: z.string(),
+    priority: z.number().optional(),
+  }),
+  outputSchema: z.object({ processed: z.boolean() }),
+  steps: [processOrderStep],
+  // Higher priority orders execute first
+  priority: {
+    run: 'event.data.priority ?? 50',
+  },
+})
+```
+
+### Retry
+
+با ست‌کردن `retries` بذار یه ران از یه درخواست ناموفق به اپلیکیشن‌ات جون سالم به در ببره؛ مثل ری‌استارت پروسه، ری‌دپلو و کرش out-of-memory. Inngest فانکشن رو دوباره صدا می‌زنه، استپ‌های تموم‌شده رو رد می‌کنه و از استپی ادامه می‌ده که وسطش قطع شده بود:
+
+```ts
+const workflow = createWorkflow({
+  id: 'long-running-workflow',
+  inputSchema: z.object({ jobId: z.string() }),
+  outputSchema: z.object({ done: z.boolean() }),
+  steps: [longRunningStep],
+  // Re-invoke up to 3 times after a failed request
+  retries: 3,
+})
+```
+
+`retries` پیش‌فرضش `0`ـه. خطاهایی که کد استپ‌ات پرتاب می‌کنه، در سطح هر استپ با `retryConfig` یا آپشن `retries` خود استپ retry می‌شن، نه در سطح فانکشن. `createInngestAgent()` همون آپشن `retries` رو قبول می‌کنه و روی همهٔ فانکشن‌های Inngest که ایجنت ماندگار می‌سازه اعمالش می‌کنه. همهٔ ایجنت‌های ماندگار این فانکشن‌ها رو به اشتراک می‌ذارن، پس مقدار `retries` اولین ایجنتی که با Mastra رجیستر می‌شه روی همهٔ ایجنت‌های ماندگار اعمال می‌شه. برای اینکه گیج نشی، روی هر ایجنت همون مقدار رو ست کن.
+
+یه ورک‌فلوی تو‌در‌تو به‌صورت فانکشن Inngest خودش اجرا می‌شه و از تنظیم `retries` خودش استفاده می‌کنه. مقدار والد رو به ارث نمی‌بره، پس روی هر ورک‌فلوی تو‌در‌تویی که باید از یه درخواست ناموفق ریکاور بشه، `retries` رو ست کن.
+
+### ترکیب آپشن‌های کنترل جریان
+
+می‌تونی چند آپشن کنترل جریان رو توی یه ورک‌فلو ترکیب کنی:
+
+```ts
+const workflow = createWorkflow({
+  id: 'comprehensive-workflow',
+  inputSchema: z.object({
+    userId: z.string(),
+    organizationId: z.string(),
+    priority: z.number().optional(),
+  }),
+  outputSchema: z.object({ result: z.string() }),
+  steps: [comprehensiveStep],
+  concurrency: {
+    limit: 5,
+    key: 'event.data.userId',
+  },
+  rateLimit: {
+    period: '1m',
+    limit: 100,
+  },
+  throttle: {
+    period: '10s',
+    limit: 1,
+    key: 'event.data.organizationId',
+  },
+  priority: {
+    run: 'event.data.priority ?? 0',
+  },
+})
+```
+
+همهٔ آپشن‌های کنترل جریان اختیاری‌ان. اگه مشخصشون نکنی، ورک‌فلو‌ها با رفتار پیش‌فرض Inngest اجرا می‌شن. برای اطلاعات بیشتر ببین [مستندات کنترل جریان Inngest](https://www.inngest.com/docs/guides/flow-control).
+
+## زمان‌بندی cron
+
+با عبارت‌های cron، ورک‌فلو‌های Inngest رو روی یه برنامه تریگر کن. کاربرد‌های رایج: گزارش‌های روزانه، سینک ساعتی داده‌ها و تسک‌های نگهداری.
+
+### زمان‌بندی پایهٔ cron
+
+یه ورک‌فلو رو با اضافه‌کردن پراپرتی `cron` روی یه برنامه اجرا کن:
+
+```ts
+const workflow = createWorkflow({
+  id: 'daily-report-workflow',
+  inputSchema: z.object({ reportType: z.string() }),
+  outputSchema: z.object({ generated: z.boolean() }),
+  steps: [generateReportStep],
+  // Run daily at midnight
+  cron: '0 0 * * *',
+})
+```
+
+### فرمت زمان‌بندی cron
+
+پراپرتی `cron` عبارت‌های استاندارد cron رو با فرمت `minute hour day month dayOfWeek` قبول می‌کنه:
+
+- **minute**: 0-59
+- **hour**: 0-23
+- **day**: 1-31
+- **month**: 1-12 یا JAN-DEC
+- **dayOfWeek**: 0-6 (یکشنبه = 0) یا SUN-SAT
+
+الگو‌های رایج cron:
+
+```ts
+// Every 15 minutes
+cron: '*/15 * * * *'
+
+// Every hour at minute 0
+cron: '0 * * * *'
+
+// Every 6 hours
+cron: '0 */6 * * *'
+
+// Daily at midnight
+cron: '0 0 * * *'
+
+// Daily at 9 AM
+cron: '0 9 * * *'
+
+// Every weekday at 9 AM
+cron: '0 9 * * 1-5'
+
+// First day of every month at midnight
+cron: '0 0 1 * *'
+
+// Every Monday at 8 AM
+cron: '0 8 * * 1'
+```
+
+### دادن دادهٔ ورودی برای ران‌های زمان‌بندی‌شده
+
+می‌تونی دادهٔ ورودی ثابتی بدی که برای هر اجرای زمان‌بندی‌شده استفاده بشه:
+
+```ts
+const workflow = createWorkflow({
+  id: 'scheduled-data-sync',
+  inputSchema: z.object({
+    source: z.string(),
+    destination: z.string(),
+  }),
+  outputSchema: z.object({ synced: z.boolean() }),
+  steps: [syncDataStep],
+  cron: '0 */6 * * *', // Every 6 hours
+  // Input data provided to each scheduled run
+  inputData: {
+    source: 'production-db',
+    destination: 'analytics-warehouse',
+  },
+})
+```
+
+### دادن state اولیه برای ران‌های زمان‌بندی‌شده
+
+برای ران‌های زمان‌بندی‌شدهٔ ورک‌فلو می‌تونی یه state اولیه هم ست کنی:
+
+```ts
+const workflow = createWorkflow({
+  id: 'scheduled-aggregation',
+  inputSchema: z.object({ date: z.string() }),
+  outputSchema: z.object({ aggregated: z.boolean() }),
+  stateSchema: z.object({
+    processedCount: z.number(),
+    lastProcessedDate: z.string(),
+  }),
+  steps: [aggregateDataStep],
+  cron: '0 0 * * *', // Daily at midnight
+  inputData: {
+    date: new Date().toISOString().split('T')[0], // Today's date
+  },
+  initialState: {
+    processedCount: 0,
+    lastProcessedDate: '',
+  },
+})
+```
+
+### ترکیب cron با کنترل جریان
+
+زمان‌بندی cron رو می‌تونی با آپشن‌های کنترل جریان ترکیب کنی:
+
+```ts
+const workflow = createWorkflow({
+  id: 'scheduled-api-sync',
+  inputSchema: z.object({ endpoint: z.string() }),
+  outputSchema: z.object({ synced: z.boolean() }),
+  steps: [syncApiStep],
+  cron: '*/30 * * * *', // Every 30 minutes
+  inputData: {
+    endpoint: 'https://api.example.com/data',
+  },
+  // Limit concurrent executions even for scheduled runs
+  concurrency: {
+    limit: 5,
+  },
+  // Rate limit scheduled executions
+  rateLimit: {
+    period: '1h',
+    limit: 100,
+  },
+})
+```
+
+### فانکشن‌های cron چطور کار می‌کنن
+
+وقتی یه ورک‌فلو رو با پراپرتی `cron` پیکربندی می‌کنی:
+
+1. یه فانکشن Inngest جدا با شناسهٔ `workflow.${workflowId}.cron` به‌صورت خودکار ساخته می‌شه.
+2. این فانکشن با Inngest رجیستر می‌شه و روی برنامهٔ مشخص‌شده تریگر می‌شه.
+3. هر اجرای زمان‌بندی‌شده یه ران جدید ورک‌فلو با `inputData` و `initialState` داده‌شده می‌سازه.
+4. فانکشن cron و فانکشن اصلی ورک‌فلو وقتی `serve()` رو صدا می‌زنی با هم serve می‌شن.
+
+اجرا‌های زمان‌بندی‌شده رو توی داشبورد Inngest زیر بخش‌های **Functions** و **Runs** می‌تونی مانیتور کنی. فانکشن cron به‌صورت یه فانکشن جدا کنار فانکشن اصلی ورک‌فلوی‌ات نشون داده می‌شه.
+
+برای اطلاعات بیشتر دربارهٔ زمان‌بندی cron ببین [مستندات cron اینگست](https://www.inngest.com/docs/guides/scheduled-functions).

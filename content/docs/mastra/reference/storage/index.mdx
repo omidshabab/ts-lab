@@ -1,0 +1,144 @@
+---
+title: ذخیره‌سازی — Storage
+description: ذخیره‌سازی Mastra به دامنه‌ها تقسیم می‌شه و هر دامنه مالک یه مجموعه جدول یا کالکشنه.
+---
+
+ذخیره‌سازی Mastra به دامنه‌ها سازمان‌دهی می‌شه. هر دامنه مالک یه مجموعه جدول یا کالکشنه. بسته به آداپتر و پیکربندی‌ات، ممکنه از همهٔ دامنه‌ها استفاده کنی یا فقط یه زیرمجموعه.
+
+## دامنه‌های ذخیره‌سازی
+
+`MastraCompositeStore` می‌تونه این کلید‌های دامنه رو مسیردهی کنه:
+
+هر آداپتر ذخیره‌سازی همهٔ دامنه‌ها رو پیاده نمی‌کنه. ذخیره‌سازی کامپوزیت بهت اجازه می‌ده وقتی پکیج‌های آداپتر کلاس‌های دامنهٔ متناظر رو export کرده باشن، آداپتر‌ها رو بر حسب دامنه قاطی کنی.
+
+| دامنه | توضیح |
+| --- | --- |
+| `memory` | ماندگاری مکالمه: پیام‌ها، ترد‌ها و resource‌ها (شامل working memory). بعضی آداپتر‌ها [سیگنال‌های در انتظار](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent) ایجنت‌های evented رو هم توی جدول messages نگه می‌دارن |
+| `workflows` | اسنپ‌شات‌های اجرای ورک‌فلو برای suspend و resume |
+| `workflowDefinitions` | تعریف‌های ورک‌فلوی [داینامیک](/mastra/workflows/dynamic-workflows) ذخیره‌شده (بتا). روی boot لود و زنده ثبت می‌شن |
+| `scores` | رکورد‌های اسکور ارزیابی از اجرا‌های eval |
+| `observability` | trace‌ها و span‌هایی که exporterهای observability و Studio استفاده می‌کنن |
+| `datasets` | رکورد‌های دیتاست، آیتم‌های نسخه‌دار و نسخه‌های دیتاست برای آزمایش‌ها |
+| `experiments` | اجرا‌های آزمایش و نتایج per-item آزمایش |
+| `agents` | تعریف‌های ایجنت ذخیره‌شده و نسخه‌هاشون، برای Mastra Editor |
+| `promptBlocks` | prompt blockهای ذخیره‌شده و نسخه‌هاشون، برای Mastra Editor |
+| `scorerDefinitions` | تعریف‌های scorer ذخیره‌شده، برای Mastra Editor |
+| `mcpClients` | پیکربندی کلاینت‌های MCP ذخیره‌شده، برای Mastra Editor |
+| `mcpServers` | پیکربندی سرور‌های MCP ذخیره‌شده، برای Mastra Editor |
+| `workspaces` | پیکربندی workspaceهای ذخیره‌شده، برای Mastra Editor |
+| `skills` | skillهای ذخیره‌شده و نسخه‌هاشون، برای Mastra Editor |
+| `favorites` | علاقه‌مندی‌های per-user روی entityهای ذخیره‌شده |
+| `blobs` | blobهای content-addressable با کلید هش SHA-256. محتوای فایل برای versioning اسکیل‌ها (skillها) رو ذخیره می‌کنه |
+| `backgroundTasks` | وضعیت تسک پس‌زمینه: ساخت، آپدیت وضعیت و پاک‌سازی |
+| `schedules` | زمان‌بندی‌هایی که scheduler پول می‌کنه تا اجرا‌های ورک‌فلو و ایجنت رو تریگر کنه |
+| `channels` | نصب و پیکربندی کانال برای یکپارچه‌سازی‌های چندسکویی |
+| `harness` | رکورد‌های نشست harness |
+| `toolProviderConnections` | نام‌های اختصاص‌یافته توسط کاربر برای اتصال‌های tool provider |
+| `notifications` | رکورد‌های نوتیفیکیشن |
+| `threadState` | وضعیت ماندگار per-thread، مثل فهرست تسک‌ها و هدف‌ها |
+| `knowledge` | نود‌ها و رکورد‌های گراف دانش (آزمایشی) |
+
+تعریف‌های schema زیر جدول‌های دیتابیس‌محور داخلیِ مستندشده برای `memory`، `workflows`، `scores` و `observability` رو پوشش می‌دن. دامنه‌های دیگه و آداپتر‌های غیر دیتابیسی از ساختار‌های ذخیره‌سازی مخصوص پیاده‌سازی خودشون استفاده می‌کنن.
+
+## schema اصلی
+
+### Messages
+
+پیام‌های مکالمه و metadataشون رو ذخیره می‌کنه. هر پیام به یه ترد تعلق داره و محتوای واقعی رو همراه metadata نقش فرستنده و تایپ پیام در خودش داره.
+
+| ستون | تایپ | توضیح | محدودیت |
+| --- | --- | --- | --- |
+| `id` | `text` | شناسهٔ یکتای پیام | کلید اصلی، غیرقابل‌تهی |
+| `thread_id` | `text` | رفرنس به ترد والد (`threads.id`). Postgres و libSQL وقتی ردیف یه [سیگنال در انتظار](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent)ـه، به‌جاش `mastra-queue:pending:<threadId>` یا `mastra-queue:taken:<threadId>` ذخیره می‌کنن که هیچ خواندنی بر حسب ترد یا resource برنمی‌گردونه، پس این مقدار با هیچ تردی جور نمی‌شه | غیرقابل‌تهی |
+| `resourceId` | `text` | آی‌دی resource صاحب این پیام. Postgres و libSQL وقتی ردیف سیگنال در انتظاره `NULL` ذخیره می‌کنن | قابل‌تهی |
+| `content` | `text` | JSON محتوای پیام در فرمت V2. مثال: `{ format: 2, parts: [...] }` | غیرقابل‌تهی |
+| `role` | `text` | اینوم `user \| assistant \| system \| signal` | غیرقابل‌تهی |
+| `createdAt` | `timestamp` | برای ترتیب‌بندی پیام‌های ترد | غیرقابل‌تهی |
+
+ستون `content` پیام یه شیء JSON داره که با تایپ `MastraMessageContentV2` جوره و طوری طراحی شده که با شکل پیام `UIMessage` در AI SDK هم‌تراز باشه.
+
+| فیلد محتوا | تایپ | توضیح | محدودیت |
+| --- | --- | --- | --- |
+| `format` | `integer` | نسخهٔ فرمت پیام (فعلاً ۲) | غیرقابل‌تهی |
+| `parts` | `array (JSON)` | آرایهٔ بخش‌های پیام (متن، فراخوانی tool، فایل، reasoning و ...). ساختار آیتم‌های این آرایه بر حسب `type` فرق می‌کنه | غیرقابل‌تهی |
+| `experimental_attachments` | `array (JSON)` | آرایهٔ اختیاری پیوست‌های فایل | قابل‌تهی |
+| `content` | `text` | متن اصلی اختیاری پیام | قابل‌تهی |
+| `toolInvocations` | `array (JSON)` | آرایهٔ اختیاریِ خلاصهٔ فراخوانی‌های tool و نتایجشون | قابل‌تهی |
+| `reasoning` | `object (JSON)` | اطلاعات اختیاری دربارهٔ فرایند reasoning پشت پاسخ assistant | قابل‌تهی |
+| `annotations` | `object (JSON)` | metadata یا annotationهای اضافهٔ اختیاری | قابل‌تهی |
+
+### Threads
+
+پیام‌های مرتبط رو کنار هم گروه می‌کنه و به یه resource وصلشون می‌کنه. شامل metadata مکالمه‌ست.
+
+| ستون | تایپ | توضیح | محدودیت |
+| --- | --- | --- | --- |
+| `id` | `text` | شناسهٔ یکتای ترد | کلید اصلی، غیرقابل‌تهی |
+| `resourceId` | `text` | شناسهٔ اصلی resource خارجی‌ای که این ترد باهاش مرتبطه. برای گروه‌بندی و بازیابی ترد‌های مرتبط استفاده می‌شه | غیرقابل‌تهی |
+| `title` | `text` | عنوان ترد مکالمه | غیرقابل‌تهی |
+| `metadata` | `jsonb` | metadata سفارشی ترد به‌صورت JSON. مثال: `{ category: 'support', priority: 1 }` | قابل‌تهی |
+| `createdAt` | `timestamp` | — | غیرقابل‌تهی |
+| `updatedAt` | `timestamp` | برای تاریخچهٔ ترتیب‌بندی ترد | غیرقابل‌تهی |
+| `signalRunId` | `text` | فقط Postgres و libSQL. آی‌دی اجرایِ گیرندهٔ سیگنال‌های در انتظار ترد | قابل‌تهی |
+
+### Resources
+
+داده‌های مخصوص کاربر برای working memory با اسکوپ resource رو ذخیره می‌کنه. هر resource یه کاربر یا entity رو نشون می‌ده و اجازه می‌ده working memory در همهٔ ترد‌های مکالمهٔ اون کاربر ماندگار بمونه.
+
+| ستون | تایپ | توضیح | محدودیت |
+| --- | --- | --- | --- |
+| `id` | `text` | شناسهٔ resource (آی‌دی کاربر یا entity): همون `resourceId`ی که توی ترد‌ها و صدای ایجنت استفاده می‌شه | کلید اصلی، غیرقابل‌تهی |
+| `workingMemory` | `text` | دادهٔ ماندگار working memory به‌صورت متن Markdown. شامل پروفایل کاربر، ترجیحات و اطلاعات زمینه‌ای که بین ترد‌های مکالمه می‌مونه | قابل‌تهی |
+| `metadata` | `jsonb` | metadata اضافهٔ resource به‌صورت JSON. مثال: `{ preferences: { language: 'en', timezone: 'UTC' }, tags: ['premium', 'beta-user'] }` | قابل‌تهی |
+| `createdAt` | `timestamp` | وقتی رکورد resource اولین بار ساخته شد | غیرقابل‌تهی |
+| `updatedAt` | `timestamp` | وقتی working memory آخرین بار آپدیت شد | غیرقابل‌تهی |
+
+### Workflows
+
+وقتی روی یه ورک‌فلو `suspend()` صدا زده بشه، وضعیتش با این فرمت ذخیره می‌شه. وقتی `resume()` صدا زده بشه، اون وضعیت دوباره هیدراته می‌شه.
+
+| ستون | تایپ | توضیح | محدودیت |
+| --- | --- | --- | --- |
+| `workflow_name` | `text` | نام ورک‌فلو | غیرقابل‌تهی |
+| `run_id` | `text` | شناسهٔ یکتای اجرای ورک‌فلو. برای ردیابی وضعیت در چرخه‌های suspend/resume | غیرقابل‌تهی |
+| `snapshot` | `jsonb` | وضعیت ورک‌فلو به‌صورت JSON. مثال: `{ value: { currentState: 'running' }, context: { stepResults: {}, attempts: {}, triggerData: {} }, activePaths: [], runId: '550e8400-e29b-41d4-a716-446655440000', timestamp: 1648176000000 }` | غیرقابل‌تهی |
+| `createdAt` | `timestamp` | — | غیرقابل‌تهی |
+| `updatedAt` | `timestamp` | آخرین زمان تغییر، برای ردیابی تغییرات وضعیت موقع اجرا | غیرقابل‌تهی |
+
+### Evals
+
+نتایج eval از اجرای متریک‌ها روی خروجی‌های ایجنت رو ذخیره می‌کنه.
+
+| ستون | تایپ | توضیح | محدودیت |
+| --- | --- | --- | --- |
+| `input` | `jsonb` | ورودی داده‌شده به ایجنت | غیرقابل‌تهی |
+| `output` | `jsonb` | خروجی تولیدشده توسط ایجنت | غیرقابل‌تهی |
+| `result` | `jsonb` | دادهٔ نتیجهٔ eval شامل اسکور و جزئیات. مثال: `{ score: 0.95, details: { reason: 'Response accurately reflects source material', citations: ['page 1', 'page 3'] } }` | غیرقابل‌تهی |
+| `agent_name` | `text` | — | غیرقابل‌تهی |
+| `metric_name` | `text` | مثل Faithfulness، Hallucination و ... | غیرقابل‌تهی |
+| `instructions` | `text` | پرامپت سیستم یا دستور‌های ایجنت | غیرقابل‌تهی |
+| `test_info` | `jsonb` | metadata و پیکربندی اضافهٔ تست | غیرقابل‌تهی |
+| `global_run_id` | `text` | اجرا‌های ارزیابی مرتبط رو گروه می‌کنه (مثلاً همهٔ یونیت تست‌های یه اجرای CI) | غیرقابل‌تهی |
+| `run_id` | `text` | شناسهٔ یکتای اجرای در حال ارزیابی | غیرقابل‌تهی |
+| `created_at` | `timestamp` | — | غیرقابل‌تهی |
+
+### Traces
+
+traceهای OpenTelemetry رو برای مانیتورینگ و دیباگ کپچر می‌کنه.
+
+| ستون | تایپ | توضیح | محدودیت |
+| --- | --- | --- | --- |
+| `id` | `text` | شناسهٔ یکتای trace | غیرقابل‌تهی، کلید اصلی |
+| `parentSpanId` | `text` | آی‌دی اسپن والد. اگه اسپن top-level باشه تهیه | — |
+| `name` | `text` | نام عملیات سلسله‌مراتبی (مثل `workflow.myWorkflow.execute`، `http.request`، `database.query`) | غیرقابل‌تهی |
+| `traceId` | `text` | شناسهٔ ریشهٔ trace که اسپن‌های مرتبط رو گروه می‌کنه | غیرقابل‌تهی |
+| `scope` | `text` | کتابخانه/پکیج/سرویسی که اسپن رو ساخته (مثل `@mastra/core`، `express`، `pg`) | غیرقابل‌تهی |
+| `kind` | `integer` | `INTERNAL` (۰، داخل پروسه)، `CLIENT` (۱، تماس‌های خروجی)، `SERVER` (۲، تماس‌های ورودی)، `PRODUCER` (۳، ساخت job ناهم‌زمان)، `CONSUMER` (۴، پردازش job ناهم‌زمان) | غیرقابل‌تهی |
+| `attributes` | `jsonb` | جفت‌کلید‌های تعریف‌شده توسط کاربر که metadata اسپن رو دارن | — |
+| `status` | `jsonb` | شیء JSON با `code` (UNSET=0، ERROR=1، OK=2) و `message` اختیاری. مثال: `{ code: 1, message: 'HTTP request failed with status 500' }` | — |
+| `events` | `jsonb` | رویداد‌های timestampدار موقع اسپن | — |
+| `links` | `jsonb` | لینک به اسپن‌های مرتبط دیگه | — |
+| `other` | `text` | فیلد‌های اضافهٔ اسپن OpenTelemetry به‌صورت JSON رشته‌ای. مثال: `{ droppedAttributesCount: 2, droppedEventsCount: 1, instrumentationLibrary: '@opentelemetry/instrumentation-http' }` | — |
+| `startTime` | `bigint` | نانوثانیه از Unix epoch وقتی اسپن شروع شد | غیرقابل‌تهی |
+| `endTime` | `bigint` | نانوثانیه از Unix epoch وقتی اسپن تموم شد | غیرقابل‌تهی |
+| `createdAt` | `timestamp` | — | غیرقابل‌تهی |

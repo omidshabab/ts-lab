@@ -1,0 +1,244 @@
+---
+title: اکسپورتر ذخیره‌سازی مسترا — MastraStorageExporter
+description: MastraStorageExporter تریس‌ها رو با بچینگ و ریترای خودکار توی استوریج پیکربندی‌شدهٔ مسترا ذخیره می‌کنه.
+---
+
+تریس‌ها رو توی استوریج پیکربندی‌شدهٔ مسترا با بچینگ و منطق ریترای خودکار ذخیره می‌کنه.
+
+> **نکته:** قبلاً اسم `MastraStorageExporter`، ‏`DefaultExporter` بود. کلاس اصلی `DefaultExporter` هم‌چنان از `@mastra/observability` اکسپورت می‌شه تا ایمپورت‌های قبلی کار کنن، ولی منسوخ شده و توی یه نسخهٔ ماژور آینده حذف می‌شه. کد تازه باید از `MastraStorageExporter` استفاده کنه.
+
+> **هشدار:** محدودیت‌های استوریج پلتفرم — وقتی `MASTRA_DEPLOYMENT_ID` ست شده، این اکسپورتر به‌صورت پیش‌فرض غیرفعاله. برای اجازه‌دادن به اکسپورت از راه دور به استوریج، ‏`retainStorageExporterOnPlatform: true` رو روی **کانفیگ observability** ست کن، نه کانستراکتور اکسپورتر. ‏`InMemoryStore` (از جمله فال‌بکی که وقتی استوریجی پیکربندی نشده)، libSQL لوکال، رپلیکه‌های امبدد و DuckDB وقتی اداپتر پایداری لوکال رو گزارش می‌کنه هم‌چنان بلاک‌ان، حتی با اون opt-in. هیچ رویداد observability‌ای توی اون دیتابیس لوکال نوشته نمی‌شه، حتی اگه وارنینگ init با تنظیمات لاگینگت پنهون بشه. برای جدول پروایدر‌های پشتیبانی‌شده، نیازمندی‌های آپگرید اداپتر و یه مثال کانفیگ، ببین: [اکسپورت به استوریج روی Platform](/mastra/observability/integrations/exporters/mastra-storage#export-to-storage-and-platform).
+
+## پیش‌نمایش اسپن‌ها
+
+‏`MastraStorageExporter` خلاصه‌های کوتاه و خوانایی از `inputPreview`، ‏`outputPreview` و `errorPreview` بر اساس تایپ اسپن می‌سازه. هر پیش‌نمایش تا ۱۰۰ کاراکتره و وقتی کوتاه بشه سه‌نقطه می‌گیره. پیلود‌های کامل جداگانه در دسترسن.
+
+## کانستراکتور
+
+```typescript oxfmt:false
+new MastraStorageExporter(config?: MastraStorageExporterConfig)
+```
+
+| پارامتر | تایپ | توضیح | لازم |
+|---|---|---|---|
+| `config` | `MastraStorageExporterConfig` | آپشن‌های بچینگ و کانفیگ | نه |
+
+## ‏`MastraStorageExporterConfig`
+
+```typescript
+interface MastraStorageExporterConfig extends BaseExporterConfig {
+  /** Opt-in byte flush thresholds. Omit to keep count-based batching. */
+  byteBatching?: {
+    maxBatchBytes?: number // Default: 8 MiB
+    maxConcurrentWrites?: number // Default: 1
+  }
+
+  /** Maximum number of spans per batch. Default: 1000 */
+  maxBatchSize?: number
+
+  /** Maximum total buffer size before emergency flush. Default: 10000 */
+  maxBufferSize?: number
+
+  /** Maximum time to wait before flushing batch in milliseconds. Default: 5000 */
+  maxBatchWaitMs?: number
+
+  /** Maximum number of retry attempts. Default: 4 */
+  maxRetries?: number
+
+  /** Base retry delay in milliseconds (uses exponential backoff). Default: 500 */
+  retryDelayMs?: number
+
+  /** Tracing storage strategy or 'auto' for automatic selection. Default: 'auto' */
+  strategy?: TracingStorageStrategy | 'auto'
+}
+```
+
+‏`BaseExporterConfig` رو اکستند می‌کنه که شامل این‌هاست:
+
+- `logger?: IMastraLogger` ‏- نمونهٔ لاگر
+- `logLevel?: LogLevel | 'debug' | 'info' | 'warn' | 'error'` ‏- سطح لاگ (پیش‌فرض: INFO)
+
+## بچینگ بایتی
+
+با `byteBatching: {}` بچینگ بایتی رو فعّال کن یا آستانه‌های سفارشی بده. اکسپورتر وقتی استراتژی حل‌شده `realtime`ـه بچینگ بایتی رو نادیده می‌گیره که نوشتن‌های فوری و await‌شده‌ش رو نگه می‌داره:
+
+```typescript
+new MastraStorageExporter({
+  byteBatching: {
+    maxBatchBytes: 8 * 1024 * 1024,
+    maxConcurrentWrites: 1,
+  },
+})
+```
+
+- `maxBatchBytes` وقتی رویداد‌های بافرشده به‌صورت پیش‌فرض به ۸ MiB برسن یه نوشتن تریگر می‌کنه. رکورد‌های بزرگ‌تر دست‌نخورده فرستاده می‌شن، بدون برش یا حذف بر اساس سایز.
+- `maxConcurrentWrites` نوشتن‌های هم‌زمان به استوریج رو کنترل می‌کنه. پیش‌فرض یکیه. استراتژی‌های tracing مبتنی بر آپدیت همیشه یه نوشتن در هر بار دارن تا ترتیب اسپن‌ها حفظ بشه.
+
+تریگر‌های فلش بر اساس تعداد رکورد و تایمر هم‌چنان اعمال می‌شن. رکورد‌های صف‌شده وقتی استوریج عقب می‌مونه نگه داشته می‌شن، پس حافظهٔ صف می‌تونه رشد کنه. بدون `byteBatching`، اکسپورتر رفتار بچینگ بر اساس تعداد فعلی‌ش رو نگه می‌داره.
+
+صف فعلی رو با `exporter.getByteBatchingStats()` نشون بگیر.
+
+## ‏`TracingStorageStrategy`
+
+```typescript
+type TracingStorageStrategy = 'realtime' | 'batch-with-updates' | 'insert-only' | 'event-sourced'
+```
+
+### رفتار استراتژی‌ها
+
+- **realtime**: هر رویداد رو فوری توی استوریج ذخیره می‌کنه. فقط توی دولوپمنت لوکال تک‌پروسه ازش استفاده کن. با durable execution پشتیبانی نمی‌شه؛ وقتی یه ایجنت durable یا ورک‌فلوی Inngest، Temporal یا evented ثبت شده باشه، اکسپورتر یه وارنینگ لاگ می‌کنه و `batch-with-updates` رو اجرا می‌کنه.
+- **batch-with-updates**: کریت‌ها و آپدیت‌ها رو جدا بچ می‌کنه، به‌ترتیب اعمال می‌کنه
+- **insert-only**: فقط رویداد‌های SPAN_ENDED رو پردازش می‌کنه، آپدیت‌ها رو نادیده می‌گیره
+- **event-sourced**: وقتی یه اسپن شروع می‌شه یه رکورد می‌نویسه و وقتی تموم می‌شه یکی دیگه، آپدیت‌ها رو نادیده می‌گیره
+
+## پراپرتی‌ها
+
+```typescript oxfmt:false
+readonly name = 'mastra-storage-exporter';
+```
+
+کلاس منسوخ‌شدهٔ `DefaultExporter` برای سازگاری عقب‌رو هم‌چنان `'mastra-default-observability-exporter'` رو به‌عنوان `name` استفاده می‌کنه.
+
+## متد‌ها
+
+### init
+
+```typescript oxfmt:false
+init(options: InitExporterOptions): Promise<void>
+```
+
+بعد از آماده‌شدن وابستگی‌ها اکسپورتر رو init می‌کنه. استراتژی tracing رو بر اساس قابلیت‌های استوریج حل می‌کنه.
+
+| پارامتر | تایپ | توضیح | لازم |
+|---|---|---|---|
+| `options` | `InitExporterOptions` | آپشن‌های init شامل نمونهٔ مسترا و کانفیگ | بله |
+
+### ‏`exportTracingEvent`
+
+```typescript oxfmt:false
+async exportTracingEvent(event: TracingEvent): Promise<void>
+```
+
+یه رویداد tracing رو طبق استراتژی حل‌شده پردازش می‌کنه.
+
+| پارامتر | تایپ | توضیح | لازم |
+|---|---|---|---|
+| `event` | `TracingEvent` | رویداد tracing‌ای که باید اکسپورت بشه | بله |
+
+### flush
+
+```typescript oxfmt:false
+async flush(): Promise<void>
+```
+
+رویداد‌های بافر‌شده رو بدون خاموش‌کردن اکسپورتر به‌زور فلش می‌کنه. توی محیط‌های serverless به کار میاد که باید مطمئن بشی اسپن‌ها قبل از تموم‌شدن ران‌تایم اکسپورت شدن.
+
+### shutdown
+
+```typescript oxfmt:false
+async shutdown(): Promise<void>
+```
+
+رویداد‌های بافر‌شدهٔ باقی‌مونده رو فلش می‌کنه و کلین‌آپ انجام می‌ده.
+
+## انتخاب خودکار استراتژی
+
+وقتی `strategy: 'auto'`ـه (پیش‌فرض)، اکسپورتر از اداپتر استوریج قابلیت‌هاش رو کوئری می‌کنه:
+
+```typescript
+interface TracingStrategy {
+  /** Strategies supported by this adapter */
+  supported: TracingStorageStrategy[]
+
+  /** Preferred strategy for optimal performance */
+  preferred: TracingStorageStrategy
+}
+```
+
+اکسپورتر این کار‌ها رو می‌کنه:
+
+1. اگه اداپتر استوریج پشتیبانی کنه، استراتژی مشخص‌شده توسط کاربر رو استفاده می‌کنه
+1. وگرنه استراتژی ترجیحی اداپتر استوریج رو استفاده می‌کنه
+1. اگه استراتژی مشخص‌شده توسط کاربر پشتیبانی نشه، یه وارنینگ لاگ می‌کنه
+
+## رفتار بچینگ
+
+### تریگر‌های فلش
+
+بافر وقتی هرکدوم از این شرط‌ها برقرار بشه فلش می‌کنه:
+
+- سایز بافر به `maxBatchSize` برسه
+- زمان از اولین رویداد بافر‌شده از `maxBatchWaitMs` بگذره
+- سایز بافر به `maxBufferSize` برسه (فلش اضطراری)
+- ‏`shutdown()` صدا زده بشه
+
+### منطق ریترای
+
+فلش‌های فیل‌شده با exponential backoff ریترای می‌شن:
+
+- تأخیر ریترای: `retryDelayMs * 2^(retryAttempt - 1)`. اولین ریترای `retryDelayMs` صبر می‌کنه.
+- حداکثر تلاش: `maxRetries`
+- بعد از فیل‌شدن همهٔ ریترای‌ها بچ دراپ می‌شه
+
+### هندل رویداد‌های خارج‌از‌ترتیب
+
+برای استراتژی `batch-with-updates`:
+
+- ترک می‌کنه کدوم اسپن‌ها ساخته شدن
+- آپدیت‌ها/پایان‌های اسپن‌هایی رو که این اکسپورتر شروع کرده نگه می‌داره تا کریتشون نوشته بشه
+- آپدیت‌ها/پایان‌های اسپن‌هایی رو که یه پروسس دیگه شروع کرده مستقیم می‌فرسته به استوریج و اگه یه پایان اعمال نشه تا `maxRetries` بار ریترای می‌کنه
+- برای رویداد‌های خارج‌از‌ترتیب وارنینگ لاگ می‌کنه
+- شماره‌های توالی برای آپدیت‌های مرتب نگه می‌داره
+
+ریترای‌های پیش‌فرض حدود ۷.۵ ثانیه طول می‌کشن. نگه‌شون دار طولانی‌تر از `maxBatchWaitMs` پروسسی که اسپن رو شروع کرده، وگرنه پایان با `span-not-updatable` دراپ می‌شه. ‏`realtime` این پایان‌ها رو ریترای نمی‌کنه و همون لحظه دراپ‌شون می‌کنه. این ریترای به یه استور با آپدیت شرطی اسپن نیاز داره: libSQL، PostgreSQL یا استور in-memory. برای رفتار کامل ببین: [اسپن‌هایی که پروسس دیگه‌ای تمومشون کرده](/mastra/observability/integrations/exporters/mastra-storage#spans-ended-by-another-process).
+
+## استفاده
+
+```typescript
+import { MastraStorageExporter } from '@mastra/observability'
+
+// Default configuration
+const exporter = new MastraStorageExporter()
+
+// Custom batching configuration
+const customExporter = new MastraStorageExporter({
+  maxBatchSize: 500,
+  maxBatchWaitMs: 2000,
+  strategy: 'batch-with-updates',
+  logLevel: 'debug',
+})
+```
+
+## مهاجرت از `DefaultExporter`
+
+هر دو کلاس همون امضای کانستراکتور و رفتار رو دارن. برای مهاجرت، ایمپورت و کانستراکتور رو عوض کن:
+
+```typescript
+// Before
+import { DefaultExporter } from '@mastra/observability'
+const exporter = new DefaultExporter()
+
+// After
+import { MastraStorageExporter } from '@mastra/observability'
+const exporter = new MastraStorageExporter()
+```
+
+‏`DefaultExporter` اصلی بدون تغییر نگه داشته شده تا داشبورد‌ها یا قانون‌های هشدار‌ای که با اسم قبلی اکسپورتر `mastra-default-observability-exporter` مچ می‌شن تا وقتی مهاجرت کنی کار کنن.
+
+## همچنین ببین
+
+### مستندات
+
+- [نمای کلی Tracing](/mastra/observability/tracing): راهنمای کامل
+
+### اکسپورتر‌های دیگه
+
+- [MastraPlatformExporter](/mastra/reference/observability/tracing/exporters/mastra-platform-exporter): پلتفرم مسترا
+- [ConsoleExporter](/mastra/reference/observability/tracing/exporters/console-exporter): خروجی دیباگ
+- [Langfuse](/mastra/reference/observability/tracing/exporters/langfuse): یکپارچه‌سازی Langfuse
+- [Braintrust](/mastra/reference/observability/tracing/exporters/braintrust): یکپارچه‌سازی Braintrust
+
+### مرجع
+
+- [پیکربندی](/mastra/reference/observability/tracing/configuration): آپشن‌های پیکربندی
+- [اینترفیس‌ها](/mastra/reference/observability/tracing/interfaces): تعریف تایپ‌ها

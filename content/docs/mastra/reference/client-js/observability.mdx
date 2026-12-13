@@ -1,0 +1,611 @@
+---
+title: آبزروبیلیتی — Observability API
+description: با Observability API می‌تونی تریس‌ها رو بگیری، پرفورمنس رو مانیتور کنی، تریس‌ها رو برای ارزیابی اسکور کنی و فیدبک وصل‌شده به تریس و اسپن ثبت کنی.
+---
+
+Observability API متدهایی می‌ده که باهاشون می‌تونی تریس‌ها رو بگیری، پرفورمنس اپلیکیشن رو مانیتور کنی، تریس‌ها رو برای ارزیابی اسکور کنی و فیدبک وصل‌شده به تریس‌ها و اسپن‌ها رو ثبت کنی.
+
+## گرفتن یه تریس مشخص
+
+یه تریس مشخص رو با آیدی بگیر، با همهٔ اسپن‌ها و جزئیاتش:
+
+```typescript
+const trace = await mastraClient.getTrace('trace-id-123')
+```
+
+## گرفتن تریس‌ها با فیلتر
+
+لیست صفحه‌بندی‌شدهٔ اسپن‌های ریشهٔ تریس رو با فیلتر اختیاری بگیر. `getTraces()` deprecatedـه: برای کد تازه از `listTraces()` استفاده کن که ordering و فیلتر‌های بیشتری هم پشتیبانی می‌کنه.
+
+```typescript
+const traces = await mastraClient.getTraces({
+  pagination: {
+    page: 1,
+    perPage: 20,
+    dateRange: {
+      start: new Date('2024-01-01'),
+      end: new Date('2024-01-31'),
+    },
+  },
+  filters: {
+    name: 'weather-agent', // Filter by trace name
+    spanType: 'agent', // Filter by span type
+    entityId: 'weather-agent-id', // Filter by entity ID
+    entityType: 'agent', // Filter by entity type
+  },
+})
+
+console.log(`Found ${traces.spans.length} root spans`)
+console.log(`Total pages: ${traces.pagination.totalPages}`)
+
+// To get the complete trace with all spans, use getTrace
+const completeTrace = await mastraClient.getTrace(traces.spans[0].traceId)
+```
+
+## لیست‌کردن تریس‌ها برای نمای لیستی
+
+`listTracesLight()` همون ردیف‌های یه لیست تریس رو برمی‌گردونه، بدون پی‌لود‌های `input`، `output` و `attributes`. هر ردیف به‌جاش رشته‌های کوتاه `inputPreview`، `outputPreview` و `errorPreview` داره (حداکثر 100 کاراکتر، و وقتی بریده می‌شن با `…` تموم می‌شن)، تا لیست بتونه ستون‌های پیش‌نمایش رو بدون انتقال کل پی‌لود رندر کنه، به‌علاوهٔ `threadId` و `resourceId` برای ستون‌های کانتکست حافظه.
+
+هر وقت داری خیلی تریس رو هم‌زمان رندر می‌کنی اینو ترجیح بده و رکورد کامل رو فقط وقتی بگیر که یه ردیف باز می‌شه:
+
+```typescript
+const list = await mastraClient.listTracesLight({
+  pagination: { page: 0, perPage: 25 },
+  filters: { entityType: 'agent' },
+})
+
+for (const span of list.spans) {
+  console.log(span.name, span.inputPreview)
+}
+
+// Fetch the full payload only for the trace the user selects
+const selected = await mastraClient.getTrace(list.spans[0].traceId)
+```
+
+همون آرگومان‌های فیلتر، ordering و delta-polling ای رو قبول می‌کنه که `listTraces()` قبول می‌کنه. وقتی واقعاً به پی‌لود کامل اسپن‌ها نیاز داری از `listTraces()` استفاده کن.
+
+## کوئری اسپن‌ها
+
+`querySpans()` خلاصه‌های اسپن‌های کامل‌شده رو توی همهٔ تریس‌ها برمی‌گردونه. به یه بازهٔ زمانی ISO مثبت روی زمان شروع اسپن نیاز داره و از صفحه‌بندی کرسری پشتیبانی می‌کنه:
+
+```typescript
+const result = await mastraClient.querySpans({
+  timeRange: {
+    from: '2026-10-01T00:00:00.000Z',
+    to: '2026-10-02T00:00:00.000Z',
+  },
+  where: {
+    op: 'and',
+    args: [
+      { op: 'eq', left: { path: 'threadId' }, right: { literal: 'thread-123' } },
+      { op: 'gte', left: { path: 'durationMs' }, right: { literal: 1000 } },
+    ],
+  },
+  orderBy: [{ field: 'startedAt', direction: 'desc' }],
+  page: { limit: 100 },
+})
+
+// Pass result.page.next as page.after to continue with the same filters and ordering.
+console.log(result.spans)
+```
+
+پاسخ `{ spans, page: { next } }`ـه. قبل از کال `capabilities.spanQuery` رو چک کن و قبل از استفاده از فیلتر‌های اختیاری، قابلیت‌های مخصوص هر فیلد رو چک کن. برای فیلد‌ها، اپراتور‌ها، پیش‌فرض‌ها، قابلیت‌ها، جزئیات پاسخ و هندلینگ کرسر، [Query spans](/mastra/reference/observability/tracing/advanced-queries#query-spans) رو ببین.
+
+### تجمیع اسپن‌ها
+
+`aggregateSpans()` اسپن‌های کامل‌شده‌ای رو گروه‌بندی می‌کنه که با یه predicate مستقیم اسپن مچ می‌شن. به‌ازای هر گروه یه ردیف برمی‌گردونه، یا به‌ازای هر گروه و باکت زمانی غیرخالی وقتی `interval` ست شده. اسپن‌ها رو توی هر عمقی می‌شماره، مثل اجرای‌های توکار ایجنت که تجمیع تریس از دستشون می‌ده:
+
+```typescript
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.spanAggregate) {
+  const { rows, truncated } = await mastraClient.aggregateSpans({
+    timeRange: {
+      from: '2026-10-01T00:00:00.000Z',
+      to: '2026-10-08T00:00:00.000Z',
+    },
+    where: { op: 'eq', left: { path: 'spanType' }, right: { literal: 'agent_run' } },
+    groupBy: ['status'],
+    interval: '1d',
+    measures: ['count', 'errorRate'],
+  })
+}
+```
+
+ساختار ریکوئست و پاسخ از `aggregateTraces()` پیروی می‌کنه، با predicate‌های مستقیم اسپن و ابعاد اسپنی مثل `spanType`، `name` و `parentEntityName`. معیار‌های توکن و هزینه مال اسپنی‌ان که usage رو ثبت کرده و به اسپن‌های والد اضافه نمی‌شن. قبل از کال `capabilities.spanAggregate` و قبل از گروه‌بندی، یا شمردن مقادیر متمایز بر اساس `model` یا `provider`، `capabilities.spanAggregateModelDimensions` رو چک کن. با آداپتور قدیمی‌تر، اون ریکوئست‌ها `501` برمی‌گردونن.
+
+هر دو `aggregateTraces()` و `aggregateSpans()` معیار‌های time to first token (TTFT) و time to first chunk (TTFC)، یعنی `timeToFirstToken.*` و `timeToFirstChunk.*` رو قبول می‌کنن، وقتی `capabilities.aggregateTimeToFirstMeasures` برابر `true`ـه. اسپن‌ها و تریس‌هایی که مقدار ثبت‌شده ندارن skip می‌شن و هیچ‌وقت `0` شمرده نمی‌شن. [Time to first chunk (TTFC)](/mastra/reference/observability/tracing/advanced-queries#time-to-first-chunk-ttfc) و [Time to first token (TTFT)](/mastra/reference/observability/tracing/advanced-queries#time-to-first-token-ttft) رو ببین.
+
+برای انتخاب، ابعاد، usage به‌ازای اسپن و اینکه چطور اسپن‌های پشت یه گروه رو لیست کنی، [Aggregate spans](/mastra/reference/observability/tracing/advanced-queries#aggregate-spans) رو ببین.
+
+## کوئری ترد‌ها
+
+`queryTraceThreads()` خلاصه‌های ترد رو از تریس‌های کامل‌شده از طریق `POST /observability/threads/query` برمی‌گردونه. هر ردیف شامل تایم‌استمپ‌های فعالیت، شمارندهٔ تریس‌ها، کانتکست و پیش‌نمایش‌هاست. تریس‌های بدون آیدی ترد شامل نمی‌شن.
+
+```typescript
+const result = await mastraClient.queryTraceThreads({
+  timeRange: {
+    traces: {
+      from: '2026-10-01T00:00:00.000Z',
+      to: '2026-10-02T00:00:00.000Z',
+    },
+  },
+  where: { op: 'eq', left: { path: 'status' }, right: { literal: 'error' } },
+  orderBy: [{ field: 'endedAt', direction: 'desc' }],
+  page: { limit: 100 },
+})
+
+for (const thread of result.threads) {
+  console.log(thread.firstTraceId, thread.lastTraceId, thread.traceCount, thread.outputPreview)
+}
+```
+
+### بازه‌های زمانی ترد
+
+دقیقاً یه سلکتور زمانی انتخاب کن. هر بازه به تایم‌استمپ‌های ISO نیاز داره که `from` قبل از `to` باشه. بازه `from` رو شامل و `to` رو حذف می‌کنه.
+
+| سلکتور | ترد‌هایی رو مچ می‌کنه که |
+| --- | --- |
+| `timeRange.traces: { from, to }` | حداقل یه تریس دارن که توی اون پنجره شروع شده |
+| `timeRange.threads: { field: 'startedAt', from, to }` | اولین فعالیتشون توی اون پنجره بوده |
+| `timeRange.threads: { field: 'endedAt', from, to }` | آخرین فعالیتشون توی اون پنجره بوده |
+
+مثلاً برای پیدا‌کردن ترد‌هایی که تازه‌ترین فعالیتشون اول اکتبره:
+
+```typescript
+const result = await mastraClient.queryTraceThreads({
+  timeRange: {
+    threads: {
+      field: 'endedAt',
+      from: '2026-10-01T00:00:00.000Z',
+      to: '2026-10-02T00:00:00.000Z',
+    },
+  },
+})
+```
+
+ردیف‌ها کل هیستوری نگه‌داشته‌شده توی اسکوپ مجاز رو شامل می‌شن، از جمله تریس‌های قبل و بعد از پنجره. فیلتر‌ها روی همین ردیف‌های کامل اعمال می‌شن. فیلتر `environment` محیط اولین تریس رو چک می‌کنه.
+
+### فیلتر‌های ترد
+
+با `where` ردیف‌های ترد رو فیلتر کن. predicate‌ها رو با `and`، `or` و `not` ترکیب کن.
+
+| فیلد‌ها | اپراتور‌ها |
+| --- | --- |
+| `threadId`، `organizationId`، `firstTraceId`، `lastTraceId` | `eq`، `ne`، `in`، `notIn`، `exists`، `notExists` |
+| `resourceId`، `userId`، `runId`، `sessionId`، `requestId`، `serviceName`، `experimentId`، `environment`، `executionSource` | همون اپراتور‌های رشته‌ای |
+| `entityType`، `entityId`، `entityName`، `entityVersionId` | همون اپراتور‌های رشته‌ای |
+| `status` | `eq`، `ne`، `in`، `notIn`، با مقادیر `success` یا `error` |
+| `startedAt`، `endedAt`، `timeToFirstChunkMs`، `timeToFirstTokenMs` | `eq`، `ne`، `lt`، `lte`، `gt`، `gte`، `in`، `notIn`، `exists`، `notExists` |
+| `traceCount` | `eq`، `ne`، `lt`، `lte`، `gt`، `gte` |
+
+مثلاً ترد‌های ایجنت‌های انتخاب‌شده با حداقل سه تریس رو فیلتر کن:
+
+```typescript
+const result = await mastraClient.queryTraceThreads({
+  timeRange: {
+    traces: {
+      from: '2026-10-01T00:00:00.000Z',
+      to: '2026-10-02T00:00:00.000Z',
+    },
+  },
+  where: {
+    op: 'and',
+    args: [
+      { op: 'in', value: { path: 'entityId' }, set: ['support-agent', 'sales-agent'] },
+      { op: 'gte', left: { path: 'traceCount' }, right: { literal: 3 } },
+    ],
+  },
+})
+```
+
+فیلتر‌های حضور از `{ op: 'exists', path: 'userId' }` استفاده می‌کنن تا وجود یه مقدار غیرnull رو چک کنن. مدل/پرووایدر و پیش‌نمایش‌ها توی ردیف‌های برگشتی هستن ولی فیلتر نمی‌شن.
+
+### پاسخ ترد
+
+پاسخ `{ threads, page: { next } }`ـه، بدون شمارندهٔ کل. هر مورد توی `threads` این فیلد‌ها رو داره:
+
+| فیلد‌های برگشتی | معنی |
+| --- | --- |
+| `threadId`، `organizationId` | هویت ترد. آیدی‌های ترد برابر توی سازمان‌های مختلف جدا می‌مونن. |
+| `firstTraceId`، `lastTraceId` | زودترین و دیرترین تریس بر اساس زمان شروع. زمان‌های شروع برابر از آیدی تریس به‌عنوان تای‌بریکر قطعی استفاده می‌کنن. |
+| `resourceId`، `userId`، `runId`، `sessionId`، `requestId`، `serviceName`، `experimentId`، `environment`، `executionSource` | کانتکست اولین تریس، یا وقتی نیست `null`. |
+| `entityType`، `entityId`، `entityName`، `entityVersionId` | انتیتی اولین تریس. |
+| `startedAt`، `endedAt` | زودترین شروع و حداکثر زمان پایان توی کل ترد. |
+| `status` | وقتی اسپن ریشهٔ آخرین تریس شروع‌شده خطا داشته باشه `error`، وگرنه `success`. |
+| `traceCount` | تعداد تریس‌های منطقی توی ترد. |
+| `inputPreview` | پیش‌نمایش ورودی اولین تریس. |
+| `outputPreview`، `errorPreview` | پیش‌نمایش‌های آخرین تریس شروع‌شده. |
+| `timeToFirstChunkMs` | زمان تا اولین چانک ایجنت ریشهٔ اولین تریس، به میلی‌ثانیه. وقتی در دسترس نیست یا ریشه ایجنت نیست `null`ـه. |
+| `timeToFirstTokenMs` | زمان تا اولین توکن ایجنت ریشهٔ اولین تریس، به میلی‌ثانیه، با همون قانون‌های `null`. فقط وقتی هست که استور پشتیبانی کنه. |
+
+یه تریس زودتر شروع‌شده می‌تونه آخر تموم بشه. توی اون حالت، اون تریس `endedAt` رو می‌ده، در حالی که آخرین تریس شروع‌شده هنوز وضعیت و پیش‌نمایش‌های output/error رو می‌ده. مقادیر گمشدهٔ اولین تریس با مقادیر یه تریس بعدی جایگزین نمی‌شن.
+
+### مرتب‌سازی و صفحه‌بندی ترد
+
+مرتب‌سازی دقیقاً یکی از `startedAt` یا `endedAt` رو قبول می‌کنه، با جهت `asc` یا `desc`. پیش‌فرضش `endedAt` نزولیـه. صفحه‌ها پیش‌فرض 25 ردیفن و حداکثر 100 تا مجازن. `result.page.next` رو به‌عنوان `page.after` با همون سلکتور زمانی، فیلتر‌ها، اسکوپ و مرتب‌سازی پاس بده. کرسر `null` یعنی صفحهٔ دیگه‌ای نیست. صفحه‌بندی دادهٔ زنده رو نشون می‌ده، پس تریس‌های تازه می‌تونن یه ترد رو بین صفحه‌ها جابه‌جا کنن.
+
+برای بارگذاری تریس‌های داخل یه ترد، از [`queryTraces()`](#querying-traces) با فیلتر `threadId` و یه بازهٔ زمانی که فعالیت ترد رو پوشش می‌ده استفاده کن.
+
+### پشتیبانی از کوئری ترد
+
+قبل از استفاده از این کانترکت، `capabilities.threadQueryRows` رو از `getObservabilityCapabilities()` چک کن. مقدار گمشده یا false یعنی ردیف‌های کامل ترد در دسترس نیستن. پکیج‌های قدیمی‌تر core یا استوریج برای این ریکوئست‌ها یه `501` ساخت‌یافته برمی‌گردونن. ریکوئست‌های هویتی legacy برای نسخه‌های مخلوط پکیج‌ها پشتیبانی می‌شن.
+
+ClickHouse کوئری‌های گستردهٔ ترد رو وقتی هیستوری مجاز از 250,000 ردیف trace-root ذخیره‌شده بیشتر بشه رد می‌کنه، از جمله کپی‌های دوبله. یه بازهٔ زمانی باریک‌تر می‌تونه با انتخاب ترد‌های کاندید کمتر موفق بشه. کوئری‌های ردشده `503 TRACE_QUERY_RESOURCE_LIMIT` رو بدون نتیجهٔ جزئی برمی‌گردونن.
+
+## کوئری تریس‌ها
+
+`queryTraces()` تریس‌های منطقی کامل‌شده رو با فیلد‌های تریس و شرط‌هایی روی اسپن‌های مرتبط پیدا می‌کنه. هر کوئری به یه بازهٔ زمانی ISO نیاز داره.
+
+```typescript
+const result = await mastraClient.queryTraces({
+  timeRange: {
+    from: '2026-08-01T00:00:00.000Z',
+    to: '2026-08-08T00:00:00.000Z',
+  },
+  where: {
+    spans: {
+      some: {
+        op: 'and',
+        args: [
+          { op: 'eq', left: { path: 'spanType' }, right: { literal: 'tool_call' } },
+          { op: 'exists', path: 'error' },
+        ],
+      },
+    },
+  },
+})
+```
+
+برای فیلد‌های ریکوئست، predicate‌ها، حد‌ها، شکل‌های پاسخ و خطا‌ها [Query traces](/mastra/reference/observability/tracing/advanced-queries#query-traces) رو ببین.
+
+### بارگذاری یه صفحه و پول‌کردن برای تریس‌ها
+
+`queryTraces()` از پیمایش keyset با `page`، صفحه‌های شماره‌دار با `pagination` و delta polling با `mode: 'delta'` پشتیبانی می‌کنه. به‌ازای هر ریکوئست از یه حالت استفاده کن. برای مهاجرت از `listTracesLight()`، به‌جای `spans` مقدار `traces` رو بخون و `deltaCursor` صفحهٔ شماره‌دار رو نگه دار:
+
+```typescript
+const timeRange = {
+  from: '2026-08-01T00:00:00.000Z',
+  to: '2026-08-08T00:00:00.000Z',
+}
+const initial = await mastraClient.queryTraces({
+  timeRange,
+  pagination: { page: 0, perPage: 100 },
+})
+if (!initial.deltaCursor) throw new Error('Delta polling is unavailable')
+
+const changes = await mastraClient.queryTraces({
+  timeRange,
+  mode: 'delta',
+  after: initial.deltaCursor,
+  limit: 100,
+})
+```
+
+`changes.traces` رو بر اساس `traceId` merge کن، `changes.deltaCursor` رو نگه دار و تا وقتی `changes.delta.hasMore` برابر `true`ـه ادامه بده. همون بازهٔ زمانی و predicate رو بین پول‌ها نگه دار. فقط تریس‌های کامل‌شده برگردونده می‌شن؛ پول‌کردن برای آپدیت‌های رکورد‌های مرتبط، حذف‌ها یا تریس‌هایی که دیگه مچ نمی‌شن نوتیفیکیشن تضمین نمی‌کنه.
+
+برای رفتار بوت‌استرپ، عمر کرسر، retention و یه حلقهٔ کامل پول‌کردن، [Delta polling](/mastra/reference/observability/tracing/advanced-queries#poll-after-loading-a-numbered-page) رو ببین.
+
+### تجمیع تریس‌ها
+
+`aggregateTraces()` تریس‌های انتخاب‌شده با یه بازهٔ زمانی و predicate اختیاری `where` رو گروه‌بندی می‌کنه و به‌ازای هر گروه یه ردیف برمی‌گردونه، یا به‌ازای هر گروه و باکت زمانی غیرخالی وقتی `interval` ست شده. همون predicate‌های `queryTraces()` رو قبول می‌کنه.
+
+```typescript
+const { capabilities } = await mastraClient.getObservabilityCapabilities()
+
+if (capabilities.traceAggregate) {
+  const { rows, truncated } = await mastraClient.aggregateTraces({
+    timeRange: {
+      from: '2026-08-01T00:00:00.000Z',
+      to: '2026-08-08T00:00:00.000Z',
+    },
+    where: { op: 'eq', left: { path: 'environment' }, right: { literal: 'production' } },
+    groupBy: ['entityName'],
+    interval: '1d',
+    measures: ['count', 'errorRate', 'duration.p95', 'cost.sum'],
+    orderBy: { field: 'count', direction: 'desc' },
+    limit: 10,
+  })
+}
+```
+
+هر ردیف یه `dimensions` با کلید‌های فیلد‌های `groupBy` داره، یه `measures` با کلید اسم معیار، یه تایم‌استمپ `bucket` وقتی `interval` ست شده، و پوشش `cost` وقتی معیار هزینه درخواسته. `truncated` وقتی `true`ـه که گروه‌های بیشتری از `limit` مچ شده باشن. قبل از کال `capabilities.traceAggregate` رو چک کن. کلاینت پالیسی ریترای کانفیگ‌شده‌ش رو اعمال می‌کنه، به‌جز پاسخ‌های `4xx`، و `501` و پاسخ‌های `504` با کد `TRACE_QUERY_EXECUTION_TIMEOUT` که ریترای نمی‌شن. پاسخ‌های معمولی gateway با `504` ریترای‌پذیر می‌مونن.
+
+برای ابعاد، معیار‌ها، معنای توکن و هزینه، باکت‌های زمانی، حد‌ها و خطا‌ها [Aggregate traces](/mastra/reference/observability/tracing/advanced-queries#aggregate-traces) رو ببین.
+
+### کشف فیلد‌ها و مقادیر کوئری تریس
+
+`getTraceQueryFields()` فیلد‌های کانونیکال کوئری و فیلد‌های متادیتای رشته‌ای سطح بالای مشاهده‌شده رو برای یه اسکوپ predicate برمی‌گردونه. پاسخ شامل نوع مقدار هر فیلد، اپراتور‌های پشتیبانی‌شده و اینکه پیشنهاد مقادیر در دسترسه یا نه.
+
+```typescript
+const timeRange = {
+  from: '2026-08-01T00:00:00.000Z',
+  to: '2026-08-08T00:00:00.000Z',
+}
+
+const fields = await mastraClient.getTraceQueryFields({
+  timeRange,
+  predicateScope: 'spans',
+  search: 'model',
+  limit: 25,
+})
+```
+
+برای اسکوپ `trace` روی سروری که از تجمیع پشتیبانی می‌کنه، پاسخ `aggregate` رو هم شامل می‌شه: `dimensions`هایی که می‌تونی به `groupBy` بدی و `measures`هایی که می‌تونی درخواست کنی. [Discover fields and values](/mastra/reference/observability/tracing/advanced-queries#discover-fields-and-values) رو ببین.
+
+از مسیر دقیق محلی پاسخ با همون اسکوپ استفاده کن. مثلاً `model` به یه predicate از نوع `spans.some` یا `spans.none` تعلق داره. یه فیلد پیکر می‌تونه اسکوپ‌های `trace` و `spans` رو موازی بگیره.
+
+`getTraceQueryValues()` رو فقط بعد از انتخاب یه فیلد با `valueSuggestions: true` صدا بزن:
+
+```typescript
+const controller = new AbortController()
+
+const values = await mastraClient.getTraceQueryValues(
+  {
+    timeRange,
+    predicateScope: 'spans',
+    path: 'model',
+    search: 'claude',
+    limit: 25,
+  },
+  { signal: controller.signal },
+)
+
+// Cancel this autocomplete request when the search text changes.
+controller.abort()
+```
+
+هر دو متد جستجوی زیررشتهٔ لفظی case-insensitive انجام می‌دن و جستجوی خالی رو قبول می‌کنن. حد‌ها پیش‌فرض 25 هستن و نمی‌تونن از 100 بیشتر بشن. نتایج بر اساس شمارندهٔ وقوع و بعد به‌صورت قطعی بر اساس path یا value مرتب می‌شن. `observedFieldsTruncated` و `valuesTruncated` نشون می‌دن که caller باید `search` رو دقیق‌تر کنه. Discovery کرسر نداره.
+
+پیشنهاد‌ها محدود و مشورتی‌ان. مقادیر دستی وقتی پیشنهاد‌ها در دسترس نیستن، خالی‌ان یا truncated شدن معتبر می‌مونن. Discovery یه predicate کوئری درافت رو قبول نمی‌کنه. کلاینت هیچ‌کدوم از این ریکوئست‌ها رو ریترای نمی‌کنه و یه `AbortSignal` به‌ازای هر کال بر سیگنال کانفیگ‌شده روی `MastraClient` می‌چربه.
+
+تایم‌اوت discovery با `504 TRACE_QUERY_EXECUTION_TIMEOUT` reject می‌شه. تمام‌شدن حافظه یا ریسورس بک‌اند با `503 TRACE_QUERY_RESOURCE_LIMIT` reject می‌شه. هیچ‌کدوم از این خطا‌ها پیشنهاد جزئی ندارن؛ فلگ‌های truncation فقط روی پاسخ‌های موفق و کاملاً رتبه‌بندی‌شده هستن.
+
+## حذف تریس‌ها
+
+تریس‌ها و اسپن‌ها، متریک‌ها، لاگ‌ها، اسکور‌ها و فیدبک‌های وابسته‌شون رو حذف کن:
+
+```typescript
+const result = await mastraClient.deleteTraces({
+  traceIds: ['trace-1', 'trace-2'],
+})
+
+if ('accepted' in result) {
+  console.log('Deletion requested')
+} else {
+  console.log(result.success)
+}
+```
+
+هر ریکوئست تا 1,000 آیدی تریس قبول می‌کنه و هیچ فیلد اسکوپ tenant نداره. سیگنال‌هایی که به تریس وصل نیستن حفظ می‌شن. تریس‌های ساخته‌شده توسط اکسپریمنت‌ها مثل هر تریس دیگه‌ای حذف می‌شن.
+
+کلاینت از دو شکل پاسخ پشتیبانی می‌کنه: OSS بعد از عملیات حذفش `{ success: true }` برمی‌گردونه، در حالی که یه بک‌اند Platform با پشتیبانی از حذف بچ صف‌شده، بعد از قبول‌کردن cleanup مقدار `202 { accepted: true }` برمی‌گردونه. قبول‌شدن یعنی رکورد‌ها از خواندن‌ها ناپدید شدن نیست، پس قبل از اینکه حذف رو کامل گزارش کنی پاسخ رو چک کن. استفاده از این متد‌های کلاینت با Platform به یه استقرار نیاز داره که از endpoint‌های حذف بچ پشتیبانی کنه.
+
+## اسکورکردن تریس‌ها
+
+تریس‌های مشخص رو با اسکورر‌های رجیسترشده برای ارزیابی اسکور کن:
+
+```typescript
+const result = await mastraClient.score({
+  scorerName: 'answer-relevancy',
+  targets: [
+    { traceId: 'trace-1', spanId: 'span-1' }, // Score specific span
+    { traceId: 'trace-2' }, // Score specific span which defaults to the parent span
+  ],
+})
+```
+
+## گرفتن اسکور‌ها بر اساس اسپن
+
+اسکور‌های یه اسپن مشخص داخل یه تریس رو بگیر:
+
+```typescript
+const scores = await mastraClient.listScoresBySpan({
+  traceId: 'trace-123',
+  spanId: 'span-456',
+  page: 1,
+  perPage: 20,
+})
+```
+
+## گرفتن یه اسکور با آیدی
+
+با `getScore()` یه اسکور observability رو بگیر:
+
+```typescript
+const { score } = await mastraClient.getScore('score-id-123')
+```
+
+پاسخ `{ score: record | null }`ـه. اسکور ناموجود با HTTP 200 و `{ score: null }` برمی‌گرده. نوع برگشتی `GetScoreResponse`ـه که از `@mastra/client-js` اکسپورت می‌شه.
+
+## ساخت اسکور‌ها
+
+برای یه تریس اسکور بساز، و اگه خواستی یه اسپن داخلش رو هم مشخص کن:
+
+```typescript
+const response = await mastraClient.createScore({
+  score: {
+    traceId: 'trace-123',
+    spanId: 'span-456',
+    scorerId: 'accuracy',
+    score: 0.95,
+  },
+})
+```
+
+`createScore()` به یه `score.traceId` غیرخالی نیاز داره، با یه `spanId` اختیاری. کلاینت یه `scoreId` گمشده و تایم‌استمپ ISO رو به‌ازای هر کال یه بار تولید می‌کنه و بین ریترای‌ها حفظشون می‌کنه. برای استفاده دوباره از یه هویت موجود، این فیلد‌ها رو بده. برای resolve کانتکست و رفتار ریترای، [signal write options](#signal-write-options) رو ببین.
+
+## فیدبک
+
+متد‌های فیدبک سیگنال‌های human-in-the-loop مثل رتبه‌بندی، thumbs، کامنت و اصلاحیه رو از طریق API سرور کانفیگ‌شده می‌سازن، لیست می‌کنن و کوئری می‌کنن. متد‌های ساخت هم از OSS پشتیبانی می‌کنن هم از Platform. جایگزینی کامل توسط Platform و سرور‌های OSS با پشتیبانی از جایگزینی فیدبک پشتیبانی می‌شه. برای مثال‌ها [راهنمای فیدبک](/mastra/observability/feedback) و برای اسکما‌های کامل [رفرنس فیدبک](/mastra/reference/observability/feedback) رو ببین.
+
+### گرفتن فیدبک با آیدی
+
+با `getFeedback()` یه رکورد فیدبک رو بگیر:
+
+```typescript
+const { feedback } = await mastraClient.getFeedback('feedback-id-123')
+```
+
+پاسخ `{ feedback: record | null }`ـه. رکورد ناموجود با HTTP 200 و `{ feedback: null }` برمی‌گرده. نوع برگشتی `GetFeedbackResponse`ـه که از `@mastra/client-js` اکسپورت می‌شه.
+
+هر دو گتر یه آیدی بدون انکود قبول می‌کنن و اونو به‌عنوان یه سگمنت path در URL انکود می‌کنن. از پیش‌وند API کانفیگ‌شدهٔ کلاینت، credentials و هدر‌ها استفاده می‌کنن. تایم‌استمپ‌های رکورد توی پاسخ JSON به‌صورت رشته‌های ISO هستن.
+
+### ساخت فیدبک
+
+برای یه تریس رکورد فیدبک بساز، و اگه خواستی یه اسپن داخلش رو هم مشخص کن:
+
+```typescript
+const response = await mastraClient.createFeedback({
+  feedback: {
+    traceId: 'trace-123',
+    spanId: 'span-456',
+    feedbackSource: 'user',
+    feedbackType: 'rating',
+    value: 1,
+    comment: 'Helpful answer.',
+  },
+})
+```
+
+`createFeedback()` به یه `feedback.traceId` غیرخالی نیاز داره، با یه `spanId` اختیاری. کلاینت یه `feedbackId` گمشده و تایم‌استمپ ISO رو به‌ازای هر کال یه بار تولید می‌کنه و بین ریترای‌ها حفظشون می‌کنه. با `feedbackUserId` نویسندهٔ فیدبک رو مشخص کن. `userId` کاربر اسپن رو مشخص می‌کنه. یه کاربر احراز‌شدهٔ OSS بر نویسندهٔ فیدبک داده‌شده می‌چربه.
+
+### آپشن‌های نوشتن سیگنال
+
+هر دو متد ساخت یه `contextMode` اختیاری سطح بالا رو کنار رپر `feedback` یا `score` قبول می‌کنن:
+
+- `"provided"` از فیلد‌های کانتکست فلت‌شدهٔ رکورد استفاده می‌کنه بدون اینکه اسپن‌ها رو lookup کنه. فیلد‌های کانتکست گمشده غنی نمی‌شن.
+- `"resolve"` کانتکست رو از ریشهٔ ذخیره‌شده و اسپن تارگت اختیاری می‌گیره. تگ‌های ریشه به ارث می‌رسن. متادیتای رکورد بر کلید‌های متادیتای ذخیره‌شدهٔ مچ‌شونده می‌چربه. ریشهٔ گمشده `TRACE_NOT_FOUND` و تارگت گمشده `SPAN_NOT_FOUND` برمی‌گردونه.
+
+حذف `contextMode` از پیش‌فرض سرور استفاده می‌کنه: روی OSS برابر `"provided"` و روی Platform برابر `"resolve"`ـه. کلاینت حذف رو حفظ می‌کنه. وقتی روی هر دو سرور رفتار یکسانی لازم داری، یه حالت رو صراحتاً انتخاب کن. روی OSS، هر فیلد اسکوپ trusted کانفیگ‌شده بر ورودی caller می‌چربه. توی حالت provided، بقیهٔ فیلد‌های کانتکست همون‌طور که caller داده می‌مونن. مثلاً یه آیدی سازمان trusted، `organizationId` رو override می‌کنه ولی وقتی اسکوپ ریسورس trusted کانفیگ نشده باشه `resourceId` رو پاک نمی‌کنه.
+
+```typescript
+const result = await mastraClient.createFeedback({
+  contextMode: 'resolve',
+  feedback: {
+    traceId: 'trace-123',
+    feedbackUserId: 'reviewer-1',
+    feedbackType: 'thumbs',
+    value: 1,
+  },
+})
+```
+
+برای کنترل ریترای‌ها از `retries` و `anchorRetryTimeoutMs` توی آرگومان دوم اختیاری استفاده کن. خطا‌های شبکه و سرور از تنظیمات ریترای ترانسپورت کلاینت استفاده می‌کنن. فقط `404`هایی با `TRACE_NOT_FOUND` یا `SPAN_NOT_FOUND` ریترای انکر می‌گیرن، حداکثر تا 30 ثانیه بعد از اولین چنین پاسخی. `anchorRetryTimeoutMs` رو روی یه پنجرهٔ کوتاه‌تر یا `0` ست کن تا غیرفعال بشن. بقیهٔ `404`ها و خطا‌های احراز‌هویت یا validation پایانی‌ان.
+
+پاسخ‌های ساخت شامل `success` و یه `data` اختیاری با `feedbackId`/`scoreId` تولید‌شده یا داده‌شده، `traceId`، یه `spanId` nullable و تایم‌استمپ UTC نرمالایزشده‌ان. کلاینت پاسخ‌های فقط-success رو هم قبول می‌کنه. موفقیت روی Platform یعنی انتشار تأیید شده. رکورد ممکنه بلافاصله برای خواندن‌ها قابل‌مشاهده نباشه. کالر‌های مستقیم HTTP روی OSS می‌تونن آیدی و تایم‌استمپ رو حذف کنن تا سرور تولیدشون کنه.
+
+حالت‌های صریح به پشتیبانی سرور نیاز دارن. سرور‌های قدیمی‌تر ممکنه `contextMode` رو نادیده بگیرن. پشتیبانی supplied-context روی Platform رو قبل از فرستادن `"provided"` اونجا deploy کن.
+
+### جایگزینی فیدبک
+
+`replaceFeedback()` یه جایگزینی کامل می‌فرسته به `PUT /api/observability/feedback/:feedbackId`. `feedbackId`، `traceId` و تایم‌استمپ نرمالایزشدهٔ اصلی رو شامل کن، به‌همراه همهٔ فیلد‌های فیدبکی که باید بمونن. سرور‌های Platform و OSS با پشتیبانی از جایگزینی فیدبک این متد رو قبول می‌کنن. OSS وقتی آداپتور استوریجش از جایگزینی پشتیبانی نکنه `501` برمی‌گردونه. روی OSS، قبل از پیشنهاد ویرایش‌ها `capabilities.feedbackReplacement` رو چک کن. قابلیت گمشده یعنی در دسترس نیست.
+
+```typescript
+await mastraClient.replaceFeedback({
+  feedback: {
+    feedbackId: 'feedback-1',
+    traceId: 'trace-123',
+    timestamp: '2026-01-01T00:00:00.123Z',
+    feedbackType: 'thumbs',
+    value: -1,
+    feedbackUserId: 'reviewer-1',
+  },
+})
+```
+
+وقتی هست، از تایم‌استمپ نرمالایزشدهٔ پاسخ ساخت توی `data` استفاده کن. OSS تغییر تریس یا تایم‌استمپ اصلی رو با `409` رد می‌کنه. Platform از تایم‌استمپ به‌عنوان بخشی از هویت رکورد استفاده می‌کنه، پس اونجا هم حفظش کن. کلاینت بدنهٔ جایگزینی رو بین ریترای‌ها حفظ می‌کنه، ولی هر ریترای PUT قبول‌شده یه جایگزینی تازه‌ست و می‌تونه یه ویرایش دیگه رو supersede کنه. ریکوئست‌های PUT به‌صورت پیش‌فرض ریترای ترانسپورت ندارن، ولی یه کلاینت کانفیگ‌شده با `retries` اون تعداد رو اینجا هم اعمال می‌کنه و ریترای‌های انکر روشن می‌مونن مگر اینکه خاموششون کنی. `{ retries: 0, anchorRetryTimeoutMs: 0 }` رو به‌عنوان آرگومان دوم پاس بده تا هر دو ریترای ترانسپورت و انکر غیرفعال بشن. `retries: 0` فقط وقتی زائدِه که کلاینت هیچ `retries`ای کانفیگ نکرده باشه.
+
+### حذف فیدبک و اسکور‌ها
+
+رکورد‌های فیدبک یا اسکور رو با آیدی حذف کن. حذف idempotentـه، پس آیدی‌های گمشده نادیده گرفته می‌شن. هر ریکوئست حداکثر 1,000 تا `feedbackIds` یا 1,000 تا `scoreIds` قبول می‌کنه. فیلد‌های اختیاری `organizationId` و `resourceId` هر حذف رو به رکورد‌هایی محدود می‌کنن که فیلد‌های اسکوپشون مچ بشه:
+
+```typescript
+await mastraClient.deleteFeedback({
+  feedbackIds: ['feedback-1', 'feedback-2'],
+  organizationId: 'org-1',
+  resourceId: 'resource-1',
+})
+
+await mastraClient.deleteScores({
+  scoreIds: ['score-1', 'score-2'],
+  organizationId: 'org-1',
+  resourceId: 'resource-1',
+})
+```
+
+هر دو متد `{ success: boolean }` از OSS یا `{ accepted: true }` از یه بک‌اند Platform با پشتیبانی از حذف بچ صف‌شده برمی‌گردونن. برای هندلینگ پاسخ [Deleting traces](#deleting-traces) رو ببین. رکورد‌های قبول‌شده می‌تونن تا وقتی cleanup اجرا بشه خواندنی بمونن. Platform از اسکوپ سازمان/پروژهٔ احراز‌شده استفاده می‌کنه که فیلد‌های اسکوپ بدنهٔ ریکوئست نمی‌تونن overrideشون کنن.
+
+### لیست‌کردن فیدبک
+
+رکورد‌های فیدبک صفحه‌بندی‌شده رو با فیلتر اختیاری بگیر:
+
+```typescript
+const feedback = await mastraClient.listFeedback({
+  filters: {
+    feedbackType: 'rating',
+    feedbackSource: 'studio',
+  },
+  pagination: { page: 0, perPage: 20 },
+  orderBy: { field: 'timestamp', direction: 'DESC' },
+})
+```
+
+`filters` هر فیلد [`FeedbackFilter`](/mastra/reference/observability/feedback#feedbackfilter) رو قبول می‌کنه. کلاینت اون‌ها رو به‌عنوان پارامتر کوئری روی `GET /api/observability/feedback` می‌فرسته. [پارامتر‌های کوئری لیست](/mastra/reference/observability/feedback#list-query-parameters) رو ببین.
+
+### تجمیع فیدبک
+
+مقادیر عددی فیدبک، مثل رتبه‌بندی‌ها یا thumbs انکود‌شده به‌صورت `1` و `-1` رو تجمیع کن:
+
+```typescript
+const averageRating = await mastraClient.getFeedbackAggregate({
+  feedbackType: 'rating',
+  aggregation: 'avg',
+  comparePeriod: 'previous_day',
+})
+```
+
+### گروه‌بندی فیدبک
+
+فیدبک عددی رو بر اساس ابعاد observability گروه‌بندی کن:
+
+```typescript
+const ratingsByAgent = await mastraClient.getFeedbackBreakdown({
+  feedbackType: 'rating',
+  groupBy: ['entityName'],
+  aggregation: 'avg',
+})
+```
+
+### کوئری فیدبک در طول زمان
+
+فیدبک عددی رو بر اساس بازه باکت‌بندی کن:
+
+```typescript
+const ratingsOverTime = await mastraClient.getFeedbackTimeSeries({
+  feedbackType: 'rating',
+  interval: '1h',
+  aggregation: 'avg',
+  groupBy: ['feedbackSource'],
+})
+```
+
+### کوئری پرسن‌تایل‌های فیدبک
+
+سری‌های پرسن‌تایل برای مقادیر عددی فیدبک برگردون:
+
+```typescript
+const ratingPercentiles = await mastraClient.getFeedbackPercentiles({
+  feedbackType: 'rating',
+  percentiles: [0.5, 0.95],
+  interval: '1d',
+})
+```
+
+## مرتبط
+
+- [کوئری تریس‌ها و اسپن‌ها](/mastra/reference/observability/tracing/advanced-queries): تریس‌ها یا اسپن‌های کامل‌شده رو فیلتر و تجمیع کن
+- [راهنمای فیدبک](/mastra/observability/feedback): یاد بگیر چطور فیدبک بسازی، لیست کنی و کوئری کنی
+- [رفرنس فیدبک](/mastra/reference/observability/feedback): اسکما‌های فیدبک و روت‌های HTTP رو مرور کن
+- [Agents API](/mastra/reference/client-js/agents): دربارهٔ تعامل‌های ایجنتی که تریس تولید می‌کنن یاد بگیر
+- [Workflows API](/mastra/reference/client-js/workflows): مانیتورینگ اجرای ورک‌فلو رو درک کن

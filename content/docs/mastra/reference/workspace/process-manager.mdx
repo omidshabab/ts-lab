@@ -1,0 +1,314 @@
+---
+title: مدیر پروسس سندباکس — SandboxProcessManager
+description: SandboxProcessManager کلاس بیس انتزاعیه برای مدیریت پروسس‌های پس‌زمینه توی سندباکس‌ها؛ اسپاون، لیست، گرفتن هندل با PID و کیل کردن رو می‌ده.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.7.0`
+
+`SandboxProcessManager` کلاس بیس انتزاعیه برای مدیریت پروسس‌های پس‌زمینه توی سندباکس‌ها. متدهایی می‌ده برای اسپاون کردن پروسس، لیست کردنشون، گرفتن هندل با PID و کیل کردنشون.
+
+[`BlaxelSandbox`](/mastra/integrations/sandboxes/blaxel)، [`DaytonaSandbox`](/mastra/integrations/sandboxes/daytona)، [`E2BSandbox`](/mastra/integrations/sandboxes/e2b)، [`ModalSandbox`](/mastra/integrations/sandboxes/modal) و [`LocalSandbox`](/mastra/reference/workspace/local-sandbox) همه مدیر پروسس داخلی دارن. لازم نیست این کلاس رو مستقیم instantiate کنی مگر اینکه داری یه پرووایدر سندباکس دلخواه می‌سازی.
+
+## مثال استفاده
+
+از طریق پراپرتی `processes` سندباکس به مدیر پروسس دسترسی بگیر:
+
+```typescript title="src/mastra/index.ts"
+import { LocalSandbox } from '@mastra/core/workspace'
+
+const sandbox = new LocalSandbox({ workingDirectory: './workspace' })
+await sandbox.start()
+
+// Spawn a background process
+const handle = await sandbox.processes.spawn('node server.js', {
+  env: { PORT: '3000' },
+  onStdout: data => console.log(data),
+})
+
+// List all tracked processes
+const procs = await sandbox.processes.list()
+
+// Get a handle by PID
+const proc = await sandbox.processes.get(handle.pid)
+
+// Kill a process
+await sandbox.processes.kill(handle.pid)
+```
+
+## متد‌ها
+
+### `spawn(command, options?)`
+
+یه پروسس پس‌زمینه اسپاون می‌کنه. `ProcessHandle` رو بلافاصله برمی‌گردونه، بدون اینکه صبر کنه پروسس تموم بشه.
+
+```typescript
+const handle = await sandbox.processes.spawn('npm run dev', {
+  cwd: '/app',
+  env: { NODE_ENV: 'development' },
+  onStdout: data => console.log(data),
+})
+```
+
+**پارامتر‌ها:**
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `command` | `string` | — | دستوری که باید اجرا بشه. شل تفسیرش می‌کنه. |
+| `options` | `SpawnProcessOptions` | — | تنظیمات اختیاری پروسس اسپاون‌شده. |
+| `options.timeout` | `number` | — | تایم‌اوت بر حسب میلی‌ثانیه. اگه رد بشه پروسس رو کیل می‌کنه. اختیاریه. |
+| `options.env` | `NodeJS.ProcessEnv` | — | متغیر‌های محیطی پروسس. اختیاریه. |
+| `options.cwd` | `string` | — | دایرکتوری کاری پروسس. پیش‌فرضش `workingDirectory` کانفیگ‌شدهٔ سندباکسه، بعدش پیش‌فرض پرووایدر. اختیاریه. |
+| `options.onStdout` | `(data: string) => void` | — | کال‌بک برای چانک‌های stdout. وقتی دیتا می‌رسه صدا زده می‌شه. اختیاریه. |
+| `options.onStderr` | `(data: string) => void` | — | کال‌بک برای چانک‌های stderr. وقتی دیتا می‌رسه صدا زده می‌شه. اختیاریه. |
+| `options.abortSignal` | `AbortSignal` | — | سیگنال abort پروسس. وقتی abort بشه، پروسس کیل می‌شه. اختیاریه. |
+| `options.stdinMode` | `'pipe' \| 'ignore'` | `'pipe'` | اینکه stdin چطور سیم‌کشی می‌شه. `'pipe'` (پیش‌فرض) یه stdin قابل‌نوشتن برای `sendStdin()` و `writer` باز می‌کنه. `'ignore'` stdin رو می‌بنده تا دستورهایی که می‌خوننش بلافاصله EOF ببینن. پرووایدر‌های لوکال، Docker و E2B پشتیبانی‌ش می‌کنن. اختیاریه. |
+
+**برگشتی:** `Promise<ProcessHandle>`
+
+### `list()`
+
+همهٔ پروسس‌های ترک‌شده رو لیست می‌کنه. برای هر پروسس اطلاعاتش رو برمی‌گردونه، از جمله PID، وضعیت درحال‌اجرا بودن و کد خروج.
+
+پروسی که تموم شده تا وقتی چیزی با `get(pid)` بخونتش توی لیست می‌مونه، پس خروجی یه دستور تموم‌شده رو هنوز می‌تونی بخونی.
+
+```typescript
+const procs = await sandbox.processes.list()
+for (const proc of procs) {
+  console.log(proc.pid, proc.running, proc.exitCode)
+}
+```
+
+**برگشتی:** `Promise<ProcessInfo[]>`
+
+### `get(pid, options?)`
+
+با PID هندل یه پروسس رو می‌گیره. اگه پروسس پیدا نشه یا از قبل dismiss شده باشه، `undefined` برمی‌گردونه.
+
+خوندن پروسی که تموم شده اون رو dismiss می‌کنه: فراخوانی‌های بعدی `undefined` برمی‌گردونن و از `list()` می‌ره بیرون. `{ release: false }` بده تا بخونی و در دسترس بذاریش، تا یه ریدر بتونه خروجی پروسس تموم‌شده رو ببینه بدون اینکه از ریدر دیگه‌ای — مثل ایجنتی که استارتش کرد — بگیرتش.
+
+```typescript
+const handle = await sandbox.processes.get('1234')
+if (handle) {
+  console.log(handle.stdout)
+  await handle.kill()
+}
+
+// Read without dismissing an exited process
+const peek = await sandbox.processes.get('1234', { release: false })
+```
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `pid` | `string` | — | آیدی پروسس. |
+| `options.release` | `boolean` | `true` | اینکه خوندن یه پروسس تموم‌شده اون رو dismiss کنه یا نه. اختیاریه. |
+
+**برگشتی:** `Promise<ProcessHandle | undefined>`
+
+### `kill(pid)`
+
+یه پروسس رو با PID کیل می‌کنه. قبل از برگشتن صبر می‌کنه پروسس تموم بشه. اگه پروسس کیل شده باشه `true` برمی‌گردونه، اگه پیدا نشده باشه `false`.
+
+```typescript
+const killed = await sandbox.processes.kill(handle.pid)
+```
+
+**برگشتی:** `Promise<boolean>`
+
+## `ProcessInfo`
+
+اطلاعات یه پروسس ترک‌شده، که `list()` برمی‌گردونه.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `pid` | `string` | — | آیدی پروسس. |
+| `command` | `string` | — | دستوری که اجرا شده. اختیاریه. |
+| `running` | `boolean` | — | اینکه پروسس هنوز درحال‌اجراست یا نه. |
+| `exitCode` | `number` | — | کد خروج اگه پروسس تموم شده باشه. اختیاریه. |
+
+---
+
+## `ProcessHandle`
+
+هندل یه پروسس پس‌زمینهٔ اسپاون‌شده. متدهایی می‌ده برای خوندن خروجی، فرستادن یا بستن stdin، صبر کردن برای کامل شدن و کیل کردن پروسس.
+
+نمونه‌های `ProcessHandle` رو مستقیم نمی‌سازی. `spawn()` و `get()` برمی‌گردوننشون.
+
+### مثال استفاده
+
+```typescript
+const handle = await sandbox.processes.spawn('npm run dev', {
+  onStdout: data => console.log(data),
+})
+
+// Read accumulated output
+console.log(handle.pid)
+console.log(handle.stdout)
+console.log(handle.stderr)
+console.log(handle.exitCode) // undefined while running
+
+// Wait for completion
+const result = await handle.wait()
+
+// Send stdin and signal EOF
+await handle.sendStdin('input data\n')
+await handle.closeStdin()
+
+// Kill the process
+await handle.kill()
+```
+
+### پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `pid` | `string` | آیدی پروسس. |
+| `stdout` | `string` | خروجی stdout انباشته‌شده تا الان. |
+| `stderr` | `string` | خروجی stderr انباشته‌شده تا الان. |
+| `exitCode` | `number \| undefined` | کد خروج. وقتی پروسس هنوز درحال‌اجراست `undefined`. |
+| `command` | `string \| undefined` | دستوری که اسپاون شده. مدیر پروسس خودکار ستش می‌کنه. |
+| `reader` | `Readable` | استریم خواندنی stdout. برای پروتکل‌هایی مثل LSP یا JSON-RPC که از طریق stdio ارتباط می‌گیرن مفیده. |
+| `writer` | `Writable` | استریم نوشتنی به stdin. بستن استریم `closeStdin()` رو صدا می‌زنه. برای پروتکل‌هایی مثل LSP یا JSON-RPC که از طریق stdio ارتباط می‌گیرن مفیده. |
+
+### متد‌ها
+
+#### `wait(options?)`
+
+صبر می‌کنه پروسس تموم بشه و نتیجه رو برمی‌گردونه. به‌صورت اختیاری `onStdout`/`onStderr` کال‌بک پاس بده تا وقتی صبر می‌کنی خروجی استریم بشه. کال‌بک‌ها وقتی `wait()` resolve می‌شه خودکار حذف می‌شن.
+
+```typescript
+// Simple wait
+const result = await handle.wait()
+console.log(result.success, result.exitCode, result.stdout)
+
+// Wait with streaming
+const result = await handle.wait({
+  onStdout: data => process.stdout.write(data),
+  onStderr: data => process.stderr.write(data),
+})
+```
+
+**پارامتر‌ها:**
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `options` | `WaitOptions` | — | تنظیمات اختیاری صبر کردن. |
+| `options.onStdout` | `(data: string) => void` | — | کال‌بک برای چانک‌های stdout وقتی صبر می‌کنی. اختیاریه. |
+| `options.onStderr` | `(data: string) => void` | — | کال‌بک برای چانک‌های stderr وقتی صبر می‌کنی. اختیاریه. |
+
+**برگشتی:** `Promise<CommandResult>`
+
+آبجکت `CommandResult` این‌ها رو داره:
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `success` | `boolean` | — | `true` اگه کد خروج ۰ باشه. |
+| `exitCode` | `number` | — | کد خروج عددی. |
+| `stdout` | `string` | — | خروجی کامل stdout. |
+| `stderr` | `string` | — | خروجی کامل stderr. |
+| `executionTimeMs` | `number` | — | زمان اجرا بر حسب میلی‌ثانیه. |
+| `timedOut` | `boolean` | — | `true` اگه پروسس به‌خاطر تایم‌اوت کیل شده باشه. اختیاریه. |
+| `killed` | `boolean` | — | `true` اگه پروسس با سیگنال کیل شده باشه. اختیاریه. |
+
+#### `kill()`
+
+پروسس رو کیل می‌کنه. اگه پروسس کیل شده باشه `true` برمی‌گردونه، اگه از قبل تموم شده باشه `false`.
+
+```typescript
+const killed = await handle.kill()
+```
+
+**برگشتی:** `Promise<boolean>`
+
+#### `sendStdin(data)`
+
+دیتا رو به stdin پروسس می‌فرسته. اگه پروسس از قبل تموم شده باشه یا stdin در دسترس نباشه پرتاب می‌کنه.
+
+```typescript
+await handle.sendStdin('console.log("hello")\n')
+```
+
+**برگشتی:** `Promise<void>`
+
+#### `closeStdin()`
+
+stdin پروسس رو می‌بنده تا انتهای فایل (EOF) رو سیگنال بده. بعد از فرستادن همهٔ ورودی به دستورهایی که تا بسته‌شدن stdin می‌خونن ازش استفاده کن. پروسس تموم‌شده یا stdin در دسترس‌نبودن باعث پرتاب می‌شن. پرووایدرهایی که primitive بستن stdin ندارن `UnsupportedStdinCloseError` پرتاب می‌کنن.
+
+```typescript
+const handle = await sandbox.processes.spawn('cat')
+await handle.sendStdin('input data\n')
+await handle.closeStdin()
+const result = await handle.wait()
+```
+
+صدا زدن `handle.writer.end()` هم stdin رو می‌بنده. روی پرووایدرهایی که پشتیبانی بستن stdin ندارن، `writer.end()` استریم رو بدون خطا تموم می‌کنه.
+
+**برگشتی:** `Promise<void>`
+
+## اینتراپ استریم
+
+`ProcessHandle` پراپرتی‌های `reader` و `writer` رو برای انتگریشن با پروتکل‌های استریم‌محور Node.js مثل LSP یا JSON-RPC expose می‌کنه:
+
+```typescript
+import {
+  createMessageConnection,
+  StreamMessageReader,
+  StreamMessageWriter,
+} from 'vscode-jsonrpc/node'
+
+const handle = await sandbox.processes.spawn('typescript-language-server --stdio')
+
+const connection = createMessageConnection(
+  new StreamMessageReader(handle.reader),
+  new StreamMessageWriter(handle.writer),
+)
+connection.listen()
+```
+
+## ساختن یه مدیر پروسس دلخواه
+
+برای ساختن مدیر پروسس برای یه پرووایدر سندباکس دلخواه، `SandboxProcessManager` رو extend کن و `spawn()` و `list()` رو پیاده کن. کلاس بیس متد‌های تو رو خودکار با `ensureRunning()` wrap می‌کنه تا سندباکس قبل از هر عملیات پروسس استارت بشه.
+
+```typescript
+import { SandboxProcessManager, ProcessHandle } from '@mastra/core/workspace'
+import type { ProcessInfo, SpawnProcessOptions } from '@mastra/core/workspace'
+
+class MyProcessManager extends SandboxProcessManager<MySandbox> {
+  async spawn(command: string, options: SpawnProcessOptions = {}): Promise<ProcessHandle> {
+    // Your spawn implementation
+    const handle = new MyProcessHandle(/* ... */)
+    this._tracked.set(handle.pid, handle)
+    return handle
+  }
+
+  async list(): Promise<ProcessInfo[]> {
+    return Array.from(this._tracked.values()).map(handle => ({
+      pid: handle.pid,
+      running: handle.exitCode === undefined,
+      exitCode: handle.exitCode,
+    }))
+  }
+}
+```
+
+مدیر پروسس رو از طریق آپشن `processes` توی `MastraSandbox` به سندباکست بده:
+
+```typescript
+class MySandbox extends MastraSandbox {
+  constructor() {
+    super({
+      name: 'MySandbox',
+      processes: new MyProcessManager(),
+    })
+  }
+}
+```
+
+وقتی مدیر پروسس داده می‌شه، `MastraSandbox` خودکار یه پیاده‌سازی پیش‌فرض `executeCommand` می‌سازه که از `spawn()` + `wait()` استفاده می‌کنه، پس لازم نیست هر دو رو پیاده کنی.
+
+## مرتبط
+
+- [سندباکس](/mastra/sandbox)
+- [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox)
+- [رفرنس LocalSandbox](/mastra/reference/workspace/local-sandbox)
+- [رفرنس E2BSandbox](/mastra/integrations/sandboxes/e2b)
+- [رفرنس DaytonaSandbox](/mastra/integrations/sandboxes/daytona)

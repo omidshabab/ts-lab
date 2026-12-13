@@ -1,0 +1,190 @@
+---
+title: چانک‌کردن و امبدکردن سند‌ها — Chunking and embedding documents
+description: سند‌ها رو با MDocument چانک کن، با AI SDK امبدینگ بساز و متن و متادیتا رو برای ذخیرهٔ وکتوری و بازیابی RAG آماده کن.
+---
+
+قبل از پردازش، یه نمونهٔ `MDocument` از محتوای خودت بساز. می‌تونی از فرمت‌های مختلف اینیشیالایزش کنی:
+
+```ts
+import { MDocument } from '@mastra/rag'
+
+const doc = MDocument.fromText('Your plain text content...')
+const docFromHTML = MDocument.fromHTML('<html>Your HTML content...</html>')
+const docFromMarkdown = MDocument.fromMarkdown('# Your Markdown content...')
+const docFromJSON = MDocument.fromJSON(`{ "key": "value" }`)
+```
+
+## پردازش سند
+
+با `chunk` سند رو به تیکه‌های قابل مدیریت تقسیم کن. Mastra چند استراتژی چانکینگ داره که برای تایپ‌های مختلف سند بهینه‌ان:
+
+- `recursive`: تقسیم هوشمند بر اساس ساختار محتوا
+- `character`: تقسیم بر اساس کاراکتر
+- `token`: تقسیم توکن‌آگاه
+- `markdown`: تقسیم آگاه به مارک‌داون
+- `semantic-markdown`: تقسیم مارک‌داون بر اساس خانواده‌های هدر مرتبط
+- `html`: تقسیم آگاه به ساختار HTML
+- `json`: تقسیم آگاه به ساختار JSON
+- `latex`: تقسیم آگاه به ساختار LaTeX
+- `sentence`: تقسیم جمله‌آگاه
+
+> **نکته:** هر استراتژی پارامتر‌های متفاوتی قبول می‌کنه که برای رویکرد چانکینگی خودش بهینه‌ان.
+
+مثلاً این‌طوری از استراتژی `recursive` استفاده کن:
+
+```ts
+const chunks = await doc.chunk({
+  strategy: 'recursive',
+  maxSize: 512,
+  overlap: 50,
+  separators: ['\n'],
+  extract: {
+    title: true, // Optionally extract a title for each chunk
+  },
+})
+```
+
+برای متنی که حفظ ساختار جمله توش مهمه، از استراتژی `sentence` استفاده کن:
+
+```ts
+const chunks = await doc.chunk({
+  strategy: 'sentence',
+  maxSize: 450,
+  minSize: 50,
+  overlap: 0,
+  sentenceEnders: ['.'],
+})
+```
+
+برای سند مارک‌داونی که حفظ رابطهٔ معنایی بین بخش‌ها مهمه، از استراتژی `semantic-markdown` استفاده کن:
+
+```ts
+const chunks = await doc.chunk({
+  strategy: 'semantic-markdown',
+  joinThreshold: 500,
+  modelName: '__AI_SDK_OPENAI_MODEL_BASE__',
+})
+```
+
+> **نکته:** استخراج متادیتا ممکنه فراخوانی LLM بزنه، پس مطمئن شو کلید APIـت ست شده.
+
+مستندات مرجع [`chunk()`‎](/mastra/reference/rag/chunk) استراتژی‌های چانکینگ رو عمیق پوشش می‌ده.
+
+## ساخت امبدینگ
+
+چانک‌ها رو با پروایدر دلخواهت به امبدینگ تبدیل کن. Mastra مدل‌های امبدینگ رو از طریق مدل روتر پشتیبانی می‌کنه.
+
+### استفاده از پروایدر AI SDK
+
+مدل امبدینگ پروایدر AI SDK رو به `embedMany` پاس بده.
+
+مثال Google به‌جاش از `@ai-sdk/google` و کلید API خودش استفاده می‌کنه. مثال‌های این صفحه که از `openai.embedding()` از `@ai-sdk/openai` استفاده می‌کنن، OpenAI رو مستقیم از طریق AI SDK صدا می‌زنن. برای اون‌ها `ai@7` و `@ai-sdk/openai@4` رو نصب کن (ورژن ماژور پروایدر که با `ai` نسخه ۷ جور درمی‌آد؛ به [مرجع امبدینگ‌ها](/mastra/reference/rag/embeddings) سر بزن) و `OPENAI_API_KEY` رو ست کن:
+
+```bash
+npm install ai@7 @ai-sdk/openai@4
+```
+
+```ts
+import { openai } from '@ai-sdk/openai'
+import { embedMany } from 'ai'
+
+const { embeddings } = await embedMany({
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
+  values: chunks.map(chunk => chunk.text),
+})
+```
+
+Mastra مدل‌های امبدینگ OpenAI و Google رو پشتیبانی می‌کنه. برای لیست کامل مدل‌های پشتیبانی‌شده، [مرجع امبدینگ‌ها](/mastra/reference/rag/embeddings) رو ببین.
+
+پروایدر OpenAI کلید API رو از `OPENAI_API_KEY` می‌خونه.
+
+توابع امبدینگ وکتور برمی‌گردونن؛ آرایه‌هایی از عدد که معنای معنایی متن‌ت رو نشون می‌دن و برای جستجوی شباهت توی دیتابیس وکتوری‌ت آماده‌ان.
+
+### تنظیم ابعاد امبدینگ
+
+مدل‌های امبدینگ معمولاً وکتورهایی با تعداد ثابت بُعد خروجی می‌دن (مثل ۱۵۳۶ برای مدل `__AI_SDK_OPENAI_EMBEDDING_MODEL__` از OpenAI). بعضی مدل‌ها از کم‌کردن این بُعد پشتیبانی می‌کنن که کمک می‌کنه:
+
+- نیاز فضای ذخیره‌سازی توی دیتابیس وکتوری کم بشه
+- هزینهٔ محاسباتی جستجوی شباهت کم بشه
+
+چند مدل پشتیبانی‌شده:
+
+OpenAI (مدل‌های text-embedding-3):
+
+```ts
+import { openai } from '@ai-sdk/openai'
+import { embedMany } from 'ai'
+
+const { embeddings } = await embedMany({
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
+  providerOptions: {
+    openai: { dimensions: 256 }, // Only supported in text-embedding-3 and later
+  },
+  values: chunks.map(chunk => chunk.text),
+})
+```
+
+Google (gemini-embedding-001):
+
+```ts
+const { embeddings } = await embedMany({
+  model: google('gemini-embedding-001', {
+    outputDimensionality: 256, // Truncates excessive values from the end
+  }),
+  values: chunks.map(chunk => chunk.text),
+})
+```
+
+> **هشدار — سازگاری با دیتابیس وکتوری:** وقتی امبدینگ‌ها رو ذخیره می‌کنی، ایندکس دیتابیس وکتوری رو با اندازهٔ خروجی مدل امبدینگ‌ت هم‌اندازه کن تا از ارور یا خرابی داده به‌خاطر ناهماهنگی ابعاد جلوگیری کنی.
+
+## مثال: پایپ‌لاین کامل
+
+این مثال پردازش سند، ساخت امبدینگ و ذخیرهٔ وکتوری رو نشون می‌ده:
+
+```ts
+import { openai } from '@ai-sdk/openai'
+import { PgVector } from '@mastra/pg'
+import { MDocument } from '@mastra/rag'
+import { embedMany } from 'ai'
+
+const doc = MDocument.fromText(`
+  Climate change poses significant challenges to global agriculture.
+  Rising temperatures and changing precipitation patterns affect crop yields.
+`)
+
+const chunks = await doc.chunk({
+  strategy: 'recursive',
+  maxSize: 256,
+  overlap: 50,
+})
+
+const { embeddings } = await embedMany({
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
+  values: chunks.map(chunk => chunk.text),
+})
+
+const vectorStore = new PgVector({
+  id: 'pg-vector',
+  connectionString: process.env.POSTGRES_CONNECTION_STRING,
+})
+
+await vectorStore.createIndex({
+  indexName: 'embeddings',
+  dimension: 1536,
+})
+
+await vectorStore.upsert({
+  indexName: 'embeddings',
+  vectors: embeddings,
+})
+```
+
+برای مثال‌های بیشتر از استراتژی‌های چانکینگ و پیکربندی امبدینگ ببین:
+
+- [مرجع Chunk](/mastra/reference/rag/chunk)
+- [مرجع Embeddings](/mastra/reference/rag/embeddings)
+
+برای جزئیات بیشتر دربارهٔ دیتابیس‌های وکتوری و امبدینگ‌ها ببین:
+
+- [دیتابیس‌های وکتوری](/mastra/reference/rag/vector-databases)
+- [مرجع API امبدینگ](/mastra/reference/rag/embeddings)

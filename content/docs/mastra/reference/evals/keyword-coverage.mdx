@@ -1,0 +1,126 @@
+---
+title: پوشش کلیدواژه‌ها — Keyword coverage scorer
+description: با createKeywordCoverageScorer() می‌تونی ببینی خروجی LLM چقدر کلیدواژه‌های مهم ورودی رو پوشش داده.
+---
+
+تابع `createKeywordCoverageScorer()` ارزیابی می‌کنه خروجی یه LLM چقدر کلیدواژه‌های مهم ورودی رو پوشش داده. حضور و تطابق کلیدواژه‌ها رو تحلیل می‌کنه و کلمه‌های رایج و stop wordها رو نادیده می‌گیره.
+
+## پارامتر‌ها
+
+`createKeywordCoverageScorer()` هیچ آپشنی نمی‌گیره.
+
+این تابع یه نمونه از کلاس `MastraScorer` برمی‌گردونه. برای جزئیات متد `.run()` و ورودی/خروجی‌ش، مرجع [MastraScorer](/mastra/reference/evals/mastra-scorer) رو ببین.
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `runId` | `string` | آیدی اجرا (اختیاری) |
+| `preprocessStepResult` | `object` | آبجکتی با کلیدواژه‌های استخراج‌شده: `{ referenceKeywords: Set<string>, responseKeywords: Set<string> }` |
+| `analyzeStepResult` | `object` | آبجکتی با پوشش کلیدواژه‌ها: `{ totalKeywordsLength: number, matchedKeywordsLength: number }` |
+| `score` | `number` | امتیاز پوشش (بین 0 تا 1)؛ نسبت کلیدواژه‌های تطابق‌یافته |
+
+`.run()` این شکل رو برمی‌گردونه:
+
+```typescript oxfmt:false
+{
+  runId: string,
+  preprocessStepResult: {
+    referenceKeywords: Set<string>,
+    responseKeywords: Set<string>
+  },
+  analyzeStepResult: {
+    totalKeywordsLength: number,
+    matchedKeywordsLength: number
+  },
+  score: number
+}
+```
+
+## جزئیات امتیازدهی
+
+اسکورر پوشش کلیدواژه رو با این قابلیت‌ها می‌سنجی:
+
+- حذف کلمه‌های رایج و stop wordها (مثل `"the"`، `"a"`، `"and"`)
+- تطابق مستقل از کوچیک/بزرگ بودن حروف
+- مدیریت شکل‌های مختلف یه کلمه
+- مدیریت ویژه اصطلاح‌های فنی و کلمه‌های ترکیبی
+
+### روند امتیازدهی
+
+1. کلیدواژه‌های ورودی و خروجی رو پردازش می‌کنه:
+   - کلمه‌های رایج و stop wordها رو حذف می‌کنه
+   - کوچیک/بزرگ بودن حروف و شکل کلمه‌ها رو نرمال می‌کنه
+   - اصطلاح‌های ویژه و ترکیبی رو مدیریت می‌کنه
+2. پوشش کلیدواژه رو حساب می‌کنه:
+   - کلیدواژه‌های دو متن رو با هم تطابق می‌ده
+   - تطابق‌های موفق رو می‌شمره
+   - نسبت پوشش رو حساب می‌کنه
+
+امتیاز نهایی: `matched_keywords / total_keywords`
+
+### تفسیر امتیاز
+
+امتیاز پوشش بین 0 و 1ـه:
+
+- **1.0:** پوشش کامل؛ همه کلیدواژه‌ها حاضرن.
+- **0.7 تا 0.9:** پوشش بالا؛ بیشتر کلیدواژه‌ها اومدن.
+- **0.4 تا 0.6:** پوشش جزئی؛ بعضی کلیدواژه‌ها حاضرن.
+- **0.1 تا 0.3:** پوشش کم؛ چند کلیدواژه تطابق کردن.
+- **0.0:** پاسخ هیچ‌کدوم از کلیدواژه‌ها رو نداره.
+
+### حالت‌های ویژه
+
+- ورودی بدون کلیدواژه (شامل ورودی خالی): برمی‌گرده `1.0`
+- خروجی خالی با کلیدواژه توی ورودی: برمی‌گرده `0.0`
+- یه کلمه تنها: یه کلیدواژه حساب می‌شه
+- اصطلاح‌های فنی: اصطلاح‌های ترکیبی فنی حفظ می‌شن (مثلاً `"React.js"`، `"machine learning"`)
+- اختلاف کوچیک/بزرگ بودن حروف: `"JavaScript"` با `"javascript"` تطابق می‌کنه
+- کلمه‌های رایج: توی امتیازدهی نادیده گرفته می‌شن تا تمرکز روی کلیدواژه‌های مفید بمونه
+
+## مثال
+
+پوشش کلیدواژه بین کوئری‌های ورودی و پاسخ‌های ایجنت رو ارزیابی کن:
+
+```typescript title="src/example-keyword-coverage.ts"
+import { runEvals } from '@mastra/core/evals'
+import { createKeywordCoverageScorer } from '@mastra/evals/scorers/prebuilt'
+import { myAgent } from './agent'
+
+const scorer = createKeywordCoverageScorer()
+
+const result = await runEvals({
+  data: [
+    {
+      input: 'JavaScript frameworks like React and Vue',
+    },
+    {
+      input: 'TypeScript offers interfaces, generics, and type inference',
+    },
+    {
+      input:
+        'Machine learning models require data preprocessing, feature engineering, and hyperparameter tuning',
+    },
+  ],
+  scorers: [scorer],
+  target: myAgent,
+  onItemComplete: ({ scorerResults }) => {
+    console.log({
+      score: scorerResults[scorer.id].score,
+    })
+  },
+})
+
+console.log(result.scores)
+```
+
+برای جزئیات بیشتر درباره `runEvals`، مرجع [runEvals](/mastra/reference/evals/run-evals) رو ببین.
+
+برای اضافه کردن این اسکورر به یه ایجنت، راهنمای [مروری بر اسکورر‌ها](/mastra/evals#adding-scorers-to-agents) رو ببین.
+
+## مرتبط
+
+- [اسکورر Completeness](/mastra/reference/evals/completeness)
+- [اسکورر Content Similarity](/mastra/reference/evals/content-similarity)
+- [اسکورر Answer Relevancy](/mastra/reference/evals/answer-relevancy)
+- [اسکورر Textual Difference](/mastra/reference/evals/textual-difference)

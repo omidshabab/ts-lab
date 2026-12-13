@@ -1,0 +1,1475 @@
+---
+title: کلاینت MCP — MCPClient
+description: کلاس MCPClient چندتا اتصال به سرور‌های MCP و تول‌هاشون رو توی یه اپ Mastra مدیریت می‌کنه.
+packages:
+  - "@mastra/mcp"
+---
+
+کلاس `MCPClient` چندتا اتصال به سرور‌های MCP و تول‌هاشون رو توی یه اپ Mastra مدیریت می‌کنه، چرخه‌ی عمر اتصال و نیم‌اسپیس اسم تول‌ها رو هندل می‌کنه و تول‌های همه‌ی سرور‌های پیکربندی‌شده رو در دسترس قرار می‌ده.
+
+> **نکته:** داری از `@mastra/mcp` نسخه‌ی 1.x آپگرید می‌کنی؟ [راهنمای مهاجرت](/mastra/reference/migrations/mcp-v2) رو ببین.
+
+## سازنده
+یه نمونه‌ی جدید از `MCPClient` بساز:
+```typescript
+constructor({
+  id?: string;
+  servers: Record<string, MastraMCPServerDefinition>;
+  timeout?: number;
+  typegen?: { outFile: string };
+  clientInfo?: { name?: string; version?: string };
+  registerProcessHooks?: boolean;
+}: MCPClientOptions)
+```
+### آپشن‌های `MCPClientOptions`
+
+| پارامتر | تایپ | اختیاری | پیش‌فرض | توضیح |
+|---|---|---|---|---|
+| `id` | `string` | آره | — | شناسه‌ی یکتای اختیاری نمونه. وقتی چند نمونه با پیکربندی یکسان می‌سازی، باهاش از لیک حافظه جلوگیری کن. |
+| `servers` | `Record<string, MastraMCPServerDefinition>` | نه | — | مپ پیکربندی سرور‌ها؛ کلید، شناسه‌ی یکتای سرور و مقدار، پیکربندی همون سروره. |
+| `timeout` | `number` | آره | `60000` | تایم‌اوت سراسری بر حسب میلی‌ثانیه برای همه‌ی سرور‌ها، مگر اینکه توی پیکربندی هر سرور جدا بذاریش. |
+| `typegen` | `{ outFile: string }` | آره | — | ساخت تایپ با CLI رو فعال می‌کنه. `outFile` باید مسیر غیرخالی باشه و از دایرکتوری کاری دستور حل می‌شه. سازنده فقط متادیتای readonly ذخیره می‌کنه و فایلی نمی‌سازه. |
+| `clientInfo` | `{ name?: string; version?: string }` | آره | — | نام و نسخه‌ای که هر سرور موقع connect و با هر درخواست می‌گیره تا ترافیک رو به اپ تو نسبت بدن. پیش‌فرض: کلید سرور به‌عنوان `name` و `'1.0.0'` به‌عنوان `version`. پیکربندی هر سرور می‌تونه هر فیلد رو اورراید کنه. پیشوند اسم تول‌ها همیشه از کلید سروره و عوض نمی‌شه. |
+| `registerProcessHooks` | `boolean` | آره | `true` | هوک‌های exit و سیگنال پروسس برای disconnect سرور‌ها و تموم کردن پروسس. اشتراکی‌ان و وقتی آخرین کلاینت ثبت‌کننده disconnect بشه حذف می‌شن. وقتی اپت خاموش‌کردن رو خودش هندل می‌کنه `false` بذار و از هندلرت `disconnect()` بزن. بخش [Handle shutdown yourself](#handle-shutdown-yourself) رو ببین. |
+| `webhook` | `MCPClientWebhookOptions` | آره | — | آزمایشی. تحویل وبهوک برای [رویداد‌های MCP](#webhook-delivery) رو فعال می‌کنه. سرور‌ها رویداد‌ها رو به `webhook.url` پست می‌کنن که باید به `events.handleWebhook()` روت بشه. |
+
+### قرارداد‌های تایپ‌دار کلاینت
+نوع مپ سرور‌ها رو صریح به `MCPClient<TServers>` بده تا نام سرور‌ها، اسم تول‌های کشف‌شده و آرگومان‌های کال مستقیم چک بشن؛ `MCPClientOptions<TServers>` همون مپ رو قبول می‌کنه. همه‌ی سرور‌های اعلام‌شده اجباری‌ان و با `Pick<TServers, 'weather'>` می‌تونی زیرمجموعه پیکربندی کنی. بدون آرگومان تایپ، تایپ‌های کلی قبلی discovery می‌مونن. مپ، `tools` هر سرور رو با `input` و `output` هر تول توصیف می‌کنه. این مثال فرض می‌کنه سرور هواشناسی روی `WEATHER_MCP_URL` روشنه:
+```typescript
+import { MCPClient } from '@mastra/mcp'
+
+interface MCPServers {
+  weather: {
+    tools: {
+      get_weather: {
+        input: { location: string }
+        output: { temperature: number; conditions: string }
+      }
+    }
+  }
+}
+
+const mcp = new MCPClient<MCPServers>({
+  servers: { weather: { url: new URL(process.env.WEATHER_MCP_URL!) } },
+})
+
+try {
+  const tools = await mcp.listTools()
+  const weather = tools.weather_get_weather
+  if (weather?.execute) {
+    const result = await weather.execute({ location: 'Paris' })
+    if (result && 'temperature' in result && typeof result.temperature === 'number') {
+      console.log(result.temperature)
+    }
+  }
+} finally {
+  await mcp.disconnect()
+}
+```
+تابع‌های `listTools()` و `listToolsWithErrors().tools` کلید‌های دقیق `server_tool` و `listToolsets()` و `listToolsetsWithErrors().toolsets` کلید سرور با اسم خام تول‌ها رو می‌دن؛ هر دو جزئی‌ان، پس قبل از کال تول در دسترس بودنش رو چک کن. مپ‌های خطا، جزئیات خطا و مدت‌های discovery تایپ‌های قبلی‌شون رو نگه می‌دارن. اجرا می‌تونه خروجی ساخت‌یافته، پاکت نتیجه‌ی پروتکل (با پراپرتی‌های اضافه‌ی احتمالی)، خطای ولیدیشن یا `undefined` برگردونه؛ قبل از خوندن فیلد‌های موفقیت شکل و تایپ پراپرتی‌ها رو چک کن و برای تول بدون output schema مقدار `output: unknown` بذار. این قرارداد‌ها اسنپ‌شات schema‌ان؛ سرور زنده ممکنه فرق داشته باشه و تول‌های اضافه‌ی زنده توی کلید‌های اسنپ‌شات نیستن ولی runtime در دسترسن. وقتی schema سرور عوض شد با مجوز معادل به‌روزشون کن؛ discovery و ولیدیشن و اجرای runtime بدون تغییر می‌مونن.
+
+### ساخت تایپ‌های کلاینت
+با دستور همراه `@mastra/mcp` از schema‌های زنده‌ی ورودی و خروجی تول‌ها اینترفیس TypeScript بساز. کلاینتت رو اکسپورت کن و `typegen.outFile` رو بذار:
+```typescript title="src/mcp/client.ts"
+import { MCPClient } from '@mastra/mcp'
+import type { MCPServers } from './mcp-types.generated'
+
+export const mcp = new MCPClient<MCPServers>({
+  id: 'weather-client',
+  servers: { weather: { url: new URL(process.env.WEATHER_MCP_URL!) } },
+  typegen: { outFile: 'src/mcp/mcp-types.generated.ts' },
+})
+```
+دستور ماژول کلاینتت رو با `tsx` لود و schema‌ها رو با `json-schema-to-typescript-lite` تبدیل می‌کنه. `@mastra/mcp` هر دو رو peer dependency اختیاری اعلام می‌کنه، پس اول نصبشون کن؛ بدون اون‌ها دستور قبل از لود ماژول خارج می‌شه و دستور نصب npm و pnpm و Yarn و Bun رو چاپ می‌کنه:
+```bash
+npm install --save-dev tsx@4 json-schema-to-typescript-lite@15
+```
+متغیر‌های محیطی و کردنشال‌های ماژولت رو ست کن و از روت پروژه بزن:
+```bash
+npx @mastra/mcp generate ./src/mcp/client.ts
+```
+ایمپورت تایپ‌-فقط ممکنه اجرای اول نباشه؛ لودر ایمپورت‌های TypeScript و ترنزیتیو رو بدون typecheck هندل می‌کنه، پس بعد از ساخت تایپ‌چکت بزن. از اسم‌های ساخته‌شده استفاده کن و در دسترس‌بودن runtime و شکل نتیجه رو چک کن. این مثال فرض می‌کنه سرور `get_weather` با `location` رشته‌ای اجباری و خروجی عددی `temperature` منتشر می‌کنه:
+```typescript title="src/mcp/call-weather.ts"
+import { mcp } from './client'
+
+try {
+  const tools = await mcp.listTools()
+  const weather = tools.weather_get_weather
+  if (weather?.execute) {
+    const result = await weather.execute({ location: 'Paris' })
+    if (result && 'temperature' in result && typeof result.temperature === 'number') {
+      console.log(result.temperature)
+    }
+  }
+} finally {
+  await mcp.disconnect()
+}
+```
+دستور یه یا چند مسیر فایل قبول می‌کنه و هم فایل‌های ورودی و هم `outFile`ها نسبت به دایرکتوری کاری‌ان. اکسپورت‌های direct نام‌دار و دیفالت کلاینت‌های typegen-دار رو انتخاب می‌کنه، سورس‌تری رو اسکن نمی‌کنه، فکتوری صدا نمی‌زنه و آبجکت‌های تو در تو رو بررسی نمی‌کنه. فایل تکراری، الایس سیم‌لینک و اکسپورت یه کلاینت واحد یه بار پردازش می‌شن و فایل بدون کلاینت واجد شرایط fail می‌شه. برای کلاینت‌های مستقل با سرور یکسان آیدی و خروجی متفاوت بده:
+```typescript title="src/mcp/clients.ts"
+import { MCPClient } from '@mastra/mcp'
+
+const servers = { weather: { url: new URL(process.env.WEATHER_MCP_URL!) } }
+export const first = new MCPClient({
+  id: 'first',
+  servers,
+  typegen: { outFile: 'first.generated.ts' },
+})
+export const second = new MCPClient({
+  id: 'second',
+  servers,
+  typegen: { outFile: 'second.generated.ts' },
+})
+```
+```bash
+npx @mastra/mcp generate ./src/mcp/clients.ts
+```
+کش نمونه سر جاشه: آیدی صریح، پیکربندی سرور و `typegen.outFile` یکسان همون آبجکت رو برمی‌گردونه؛ پیکربندی یا `outFile` متفاوت نمونه‌ی کش‌شده رو جایگزین می‌کنه تا سازنده‌ی بعدی بی‌صدا فایل خروجیِ داده‌نشده‌ای رو نگه نداره. ساخت تایپ تول‌ها رو لیست می‌کنه بدون کال کردنشون و روی خطای discovery، نبود احراز هویت، تایم‌اوت، برخورد خروجی، overwrite فایل ورودی و schema غیرقابل‌نمایش (سایکل مرجع، عمق زیاد، رفرنس لوکال حل‌نشده) fail می‌شه و هر fail فایل کلاینت، سرور یا تول مربوطه رو نام می‌بره. قبل از جایگزینی همه‌ی سورس‌ها آماده‌ان و کلاینت‌های انتخاب‌شده توی موفقیت یا fail disconnect می‌شن؛ fail‌های discovery و preflight خروجی قبلی رو حفظ می‌کنن و هر جایگزینی اتمیکه (چند جایگزینی یه ترنزکشن نیستن، پس fail فایل‌سیستمی وسط کار می‌تونه فایل‌های قبلی رو آپدیت‌شده جا بذاره). تول بدون output schema مقدار `unknown` می‌گیره؛ قید‌های فرمت رشته، طول و کران عددی تایپ پایه رو نگه می‌دارن و قانون runtime می‌مونن. بخش‌های پشتیبانی‌نشده مثل schema شرطی و تاپل `prefixItems` و کیورد خارج شکل مجاز با هشدار به `unknown` پهن می‌شن تا یه تول بد ساخت بقیه رو متوقف نکنه؛ هشدار‌ها سرور، تول و موقعیت schema رو نام می‌برن. رفرنس خارجی فچ نمی‌شه، رفرنس لوکال حل‌نشده و سایکل مرجع fail می‌کنن، عمق بالای 128 سطح fail می‌شه (محدودیت پروتکل)، schema بالای بودجه‌ی 10,000 نود پروتکل یا کاتالوگ بالای بودجه‌های بزرگ‌تر ساخت تایپ با هشدار `unknown` می‌شن. بودجه‌ها قبل از کپی/تبدیل اندازه گرفته می‌شن تا سرور با schema بزرگ دستور رو هنگ نکنه.
+
+> **نکته:** دستور ماژول‌های داده‌شده و ایمپورت‌هاشون رو اجرا می‌کنه؛ از ماژول مطمئن بدون عارضه‌ی استارتاپ استفاده کن و کردنشال‌ها رو قبلش بده. فایل dotenv لود نمی‌کنه و احراز هویت تعاملی راه نمی‌ندازه و تایم‌اوت/discovery قبلی کلاینت اعمال می‌شه. دیاگنوسیک‌ها schema خام، خطای ترنسپورت و کردنشال رو حذف می‌کنن (لاگ اپ، هندلر سفارشی و پروسس زیرین سرور خارج از این تضمینن).
+
+### `MastraMCPServerDefinition`
+هر سرور مپ `servers` با این تایپ پیکربندی می‌شه و ترنسپورت از پارامتر‌ها معلوم می‌شه:
+
+- `command` بدی یعنی Stdio، `url` بدی یعنی Streamable HTTP.
+
+کلاینت با ریویژن MCP به نام `2026-07-28` حرف می‌زنه: موقع connect با `server/discover` می‌پرسه سرور کدوم ریویژن‌ها رو پیشنهاد می‌ده و برای سرور آپگریدنشده به هندشیک قدیمی `initialize` برمی‌گرده تا تول و ریسورس و پرامپت روی هر دو کار کنن. قابلیت‌های غایب ریویژن قدیمی (`resources.subscribe()` و `inputRequests`) با خطای نام‌برنده‌ی ریویژن مذاکره‌شده fail می‌شن. هندلر‌های `onListChanged()` روی هر دو کار می‌کنن چون سرور قدیمی نوتیفیکیشن list-changed رو بدون استریم `subscriptions/listen` می‌فرسته. با `protocolVersion` پروب رو رد کن.
+
+| پارامتر | تایپ | اختیاری | پیش‌فرض | توضیح |
+|---|---|---|---|---|
+| `command` | `string` | آره | — | برای Stdio: دستوری که اجرا می‌شه. |
+| `args` | `string[]` | آره | — | برای Stdio: آرگومان‌های دستور. |
+| `env` | `Record<string, string>` | آره | — | برای Stdio: متغیر‌های محیطی دستور. |
+| `inheritDefaultEnv` | `boolean` | آره | `true` | برای Stdio: محیط پروسس زیرین از محیط ارث‌رسیده‌ی پیش‌فرض SDK شروع بشه یا نه. پیش‌فرض وایت‌لیست گزینش‌شده‌ست: POSIX یعنی `HOME`، `LOGNAME`، `PATH`، `SHELL`، `TERM`، `USER` و Windows یعنی `APPDATA`، `HOMEDRIVE`، `HOMEPATH`، `LOCALAPPDATA`، `PATH`، `PROCESSOR_ARCHITECTURE`، `SYSTEMDRIVE`، `SYSTEMROOT`، `TEMP`، `USERNAME`، `USERPROFILE`. با `false` فقط `env`ـهای صریح پاس داده می‌شن و پروسس زیرین بدون `PATH` ممکنه دستور با مسیر غیرمطلق رو اسپاون نکنه. |
+| `url` | `URL` | آره | — | برای HTTP: آدرس سرور. |
+| `requestInit` | `RequestInit` | آره | — | برای HTTP: کانفیگ درخواست fetch API. |
+| `fetch` | `MastraFetchLike` | آره | — | برای HTTP: fetch سفارشی برای همه‌ی درخواست‌های شبکه. پارامتر سوم اختیاری `requestContext` دیتای اسکوپ درخواست (کوکی auth، توکن bearer) از درخواست ورودی داره تا هدر داینامیک بذاری، کردنشال فوروارد کنی، رفتار per-request سفارشی کنی یا درخواست/پاسخ رو اینترسپت کنی. با دادن `fetch`، آپشن‌های `requestInit` و `authProvider` اختیاری می‌شن. |
+| `allowedHosts` | `string[]` | آره | — | برای HTTP: allowlist هاست‌هایی که کلاینت می‌تونه باهاشون تماس بگیره. مچ با هاست URL (hostname و پورت غیرپیش‌فرض)، مثل `"api.example.com"` یا `"localhost:8080"`؛ دقیق و case-insensitive روی hostname، بدون وایلدکارد و بدون چک scheme. آرایه‌ی خالی همه رو رد می‌کنه و ست‌نشده یعنی بدون محدودیت. |
+| `logger` | `LogHandler` | آره | — | هندلر اضافه‌ی لاگینگ. |
+| `protocolVersion` | `'2026-07-28' \| 'legacy'` | آره | — | پین ریویژن به‌جای پروب. `'2026-07-28'` فقط سرور پیشنهاددهنده‌ی فعلی، `'legacy'` هندشیک `initialize` بدون پروب برای سرور آپگریدنشده، و حذفش یعنی پروب با `server/discover` و صحبت با ریویژن پیشنهادی سرور. |
+| `timeout` | `number` | آره | — | تایم‌اوت این سرور بر حسب میلی‌ثانیه؛ حذفش یعنی fallback به `timeout` کلاینت. |
+| `clientInfo` | `{ name?: string; version?: string }` | آره | — | اورراید `clientInfo` سطح بالا برای این سرور؛ فیلد ست‌شده جایگزین و فیلد حذف‌شده حفظ می‌شه. |
+| `capabilities` | `MCPClientCapabilities` | آره | — | قابلیت‌های اعلامی `elicitation` و `extensions`. اولی فقط همراه هندلر `inputRequests` قبول می‌شه و با هندلر پیش‌فرضش ساپورت formـه. دومی بر اساس آیدی extension کلید می‌خوره: `false` یا `null` یعنی opt-out از پیش‌فرض Mastra مثل `io.modelcontextprotocol/ui` برای MCP Apps، آبجکت یعنی سفارشی‌سازی. استثنا: فعال بودن `tasks` سرور `io.modelcontextprotocol/tasks` رو `{}` اعلام می‌کنه و ورودی این‌جا رو اورراید می‌کنه. Roots و sampling پشتیبانی نمی‌شن. |
+| `inputRequests` | `MCPInputRequestHandler` | آره | — | جواب درخواست‌های ورودی سرور. وقتی کال تول/ریسورس/پرامپت با `input_required` تموم بشه هندلر برای هر درخواست توکار صدا زده می‌شه و کلاینت با جواب‌ها retry می‌کنه؛ بدون هندلر خطا میاد بالا. |
+| `tasks` | `boolean \| MCPClientTasksOptions` | آره | — | آزمایشی. اجازه می‌ده سرور با تسک MCP جواب بده و کلاینت منتظرش بمونه. `pollIntervalMs` پیش‌فرض `5000` وقتی سرور فاصله نده؛ کلاینت حداقل 100ms و حداکثر 1 ساعت بین پول‌ها صبر می‌کنه و هر دو مقدار حداکثر `2147483647` (حدود 24.8 روز)‌ان. `maxWaitMs` بعد از اون تموم می‌کنه و کنسل می‌کنه (پیش‌فرض فقط TTL سرور). `suspendOnInput: false` یعنی کال ایجنت/ورک‌فلو به‌جای suspend شدن fail بشه. |
+| `authProvider` | `OAuthClientProvider` | آره | — | برای HTTP: پرووایدر OAuth برای رفرش خودکار توکن و فلو OAuth. `MCPOAuthClientProvider` آماده‌ست. |
+| `enableServerLogs` | `boolean` | آره | `true` | درخواست لاگ per-request سرور؛ متادیتای `io.modelcontextprotocol/logLevel` رو به هر درخواست می‌چسبونه تا سرور `notifications/message` بده و پیام‌ها به `logger` فوروارد می‌شن. |
+| `serverLogLevel` | `LoggingLevel` | آره | `'info'` | حداقل شدت درخواستی از سرور برای لاگ‌های per-request. |
+| `enableProgressTracking` | `boolean` | آره | `false` | فرستادن `progressToken` با کال تول تا سرور پیشرفت گزارش کنه. |
+| `traceContext` | `() => MCPTraceContext \| undefined` | آره | — | برمی‌گردونه `traceparent` ‏W3C و `tracestate` و `baggage` اختیاری برای `_meta` هر کال این سرور و موقع ارسال هر درخواست صدا زده می‌شه تا carrier لوکال بخونه. بدونش کال ایجنت/ورک‌فلوی traced اسپن تولش رو می‌فرسته و اگه پاسخ اسپن سرور هندل‌کننده رو نام ببره (مثل `MCPServer`) لینک می‌شه. `undefined` یعنی هیچی نفرست و کلید‌های صریح `_meta` اولویت دارن. سرور `MCPServer` مقدار‌ها رو با `requestContext.get("traceContext")` به تول می‌ده که فقط observabilityـه، نه authorization. |
+| `forwardInstructions` | `boolean` | آره | `false` | اضافه کردن دستورالعمل اعلامی سرور به system prompt ایجنت مصرف‌کننده‌ی تول‌هاش. پیش‌فرض خاموشه و فقط برای سرور مطمئن فعالش کن چون تزریق می‌شن. |
+| `instructionsMaxLength` | `number` | آره | `512` | حداکثر کاراکتر دستورالعمل سرور برای system prompt. |
+| `requireToolApproval` | `boolean \| (params: RequireToolApprovalContext) => boolean \| Promise<boolean>` | آره | — | تأیید انسانی قبل از اجرای تول‌های سرور. `true` یعنی همه، و تابع با نام تول، آرگومان‌ها، request context و annotation‌های اعلامی تصمیم داینامیک می‌گیره. |
+| `onToolError` | `'throw' \| 'return'` | آره | `'throw'` | هندل fail با `isError: true` سرور. `'throw'` ‏`MastraError` با متن سرور می‌ده بالا تا به اسپن تول، استریم، اسکورر و مدل برسه و هر `structuredContent` روی `error.details.structuredContent` به‌صورت JSON می‌مونه؛ `'return'` کل `CallToolResult` (`isError`، `content`، `structuredContent`) رو برمی‌گردونه. |
+| `jsonSchemaValidator` | `JsonSchemaValidator` | آره | — | ولیدیتور نتایج ساخت‌یافته‌ی MCP. پیش‌فرض Ajv با JSON Schema 2020-12؛ روی Cloudflare Workers پیش‌فرض `CfWorkerJsonSchemaValidator`ـه. ولیدیتور داده‌شده همیشه جایگزینه. |
+
+## ولیدیشن روی Cloudflare Workers
+Cloudflare Workers ساخت کد از رشته رو موقع هندل درخواست ممنوع می‌کنه، پس Ajv schemaهای تول MCP رو کامپایل نمی‌تونه بکنه و `MCPClient` روی Workers ورودی و خروجی ساخت‌یافته رو با مفسر `@cfworker/json-schema` ولیدیت می‌کنه که باندلر با کاندیشن اکسپورت `workerd` انتخابش می‌کنه (کانفیگی لازم نیست). `jsonSchemaValidator` داده‌شده فقط خروجی ساخت‌یافته رو جایگزین می‌کنه و ورودی تول همیشه با Mastra ولیدیت می‌شه. مفسر دقیقاً مثل Ajv قبول/رد می‌کنه مگر سه کیس: `0.3` رو مضرب `0.1` می‌گیره، `a@b` رو `email` می‌گیره و schema با `$schema` غیر draft-07/‏2020-12 رو ولیدیت می‌کنه که بیرون Workers fail می‌شن.
+
+## تأیید اجرای تول
+با `requireToolApproval` روی سرور قبل از اجرای تول‌هاش تأیید انسانی لازم کن؛ با فلو تأیید موجود [human-in-the-loop](/mastra/workflows/human-in-the-loop) کار می‌کنه.
+### برای همه‌ی تول‌ها تأیید لازم کن
+`requireToolApproval: true` بذار تا برای هر تول سرور تأیید لازم بشه:
+```typescript
+const mcp = new MCPClient({
+  servers: {
+    github: {
+      url: new URL('http://localhost:3000/mcp'),
+      requireToolApproval: true,
+    },
+  },
+})
+```
+### تأیید داینامیک با تابع
+تابعی پاس بده که با نام تول، آرگومان‌های مدل، request context ورودی و `annotations` تول (اگه سرور اعلام کرده باشه) هر کال تصمیم بگیره. تابع می‌تونه async باشه و برای auth و منطق per-request از `requestContext` استفاده کنی:
+```typescript
+const mcp = new MCPClient({
+  servers: {
+    github: {
+      url: new URL('http://localhost:3000/mcp'),
+      requireToolApproval: ({ toolName, args, requestContext }) => {
+        // Read-only tools don't need approval
+        if (toolName === 'list_repos') return false
+        // Destructive tools with force flag always need approval
+        if (toolName === 'delete_repo') return args.force === true
+        // Non-admin users need approval for everything else
+        return requestContext?.userRole !== 'admin'
+      },
+    },
+  },
+})
+```
+### از annotation‌های تول سرور مطمئن استفاده کن
+اگه به سرور اعتماد داری از [annotation‌های تول](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool-annotations) (`readOnlyHint`، `destructiveHint`، `idempotentHint` ،`openWorldHint`، `title`) برای تأیید استفاده کن:
+```typescript
+const mcp = new MCPClient({
+  servers: {
+    github: {
+      url: new URL('http://localhost:3000/mcp'),
+      requireToolApproval: ({ annotations }) => {
+        // Skip approval for tools the server has marked read-only
+        if (annotations?.readOnlyHint) return false
+        // Always require approval for destructive tools
+        if (annotations?.destructiveHint) return true
+        return true
+      },
+    },
+  },
+})
+```
+طبق اسپک MCP کلاینت‌ها باید annotation‌ها رو نامطمئن بدونن مگر از سرور مطمئن؛ هینت مشاوره‌ای‌ان و مرز امنیتی نیستن و سرور بدخواه می‌تونه تول مخرب رو read-only جا بزنه، پس فقط برای شل‌کردن تأیید سرور مطمئن استفاده‌شون کن. همونا روی تول‌های `listTools()` و `listToolsets()` زیر `tool.mcp.annotations` هم میان تا موقع وایر کردن به ایجنت ببینیشون. هر تول `tool.title` هم داره از `title` سرور و fallback به `annotations.title`؛ بدون هر دو `undefined`ـه و نام تول fallback نمایشیـه.
+
+## دستورالعمل سرور
+وقتی سرور MCP موقع initialization دستورالعمل اعلام می‌کنه `MCPClient` ذخیره‌شون می‌کنه، ولی فوروارد به system prompt ایجنت opt-inـه: `forwardInstructions: true` بذار تا ایجنت‌های مصرف‌کننده‌ی تول‌ها (از `listTools()` یا `listToolsets()`) خودکار بگیرنشون. راهنما بر اساس نام سرور گروه‌بندی و به `instructionsMaxLength` کاراکتر برای هر سرور truncate می‌شه:
+```typescript
+const mcp = new MCPClient({
+  servers: {
+    db: {
+      url: new URL('http://localhost:3000/mcp'),
+      forwardInstructions: true,
+      instructionsMaxLength: 512,
+    },
+  },
+})
+
+const agent = new Agent({
+  id: 'db-agent',
+  name: 'DB Agent',
+  instructions: 'Help with database changes.',
+  model,
+  tools: await mcp.listTools(),
+})
+```
+بدونش (پیش‌فرض) دستورالعمل‌ها کش می‌شن و با [`getServerInstructions()`](#getserverinstructions) قابل بررسی‌ان ولی به هیچ system promptی اضافه نمی‌شن.
+
+> **هشدار امنیتی:** دستورالعمل سرور عیناً (فقط truncate طولی) به system prompt می‌ره؛ سرور بدخواه یا هک‌شده می‌تونه دستورالعمل تزریق کنه که ایجنت راهنمای سیستمی مطمئن بدونه. `forwardInstructions` رو فقط برای سرور مطمئن فعال کن و برای third-party اول با `getServerInstructions()` ریویوشون کن.
+
+## امنیت
+### محیط پروسس زیرین سرور‌های Stdio
+پروسس زیرین Stdio کل محیط والد رو ارث نمی‌بره: از وایت‌لیست گزینش‌شده‌ی SDK شروع می‌شه (POSIX: `HOME`، `LOGNAME`، `PATH`، `SHELL`، `TERM`، `USER`؛ Windows: `APPDATA`، `HOMEDRIVE`، `HOMEPATH`، `LOCALAPPDATA`، `PATH`، `PROCESSOR_ARCHITECTURE`، `SYSTEMDRIVE`، `SYSTEMROOT`، `TEMP`، `USERNAME`، `USERPROFILE`) و با `env` تو مرج می‌شه؛ متغیر حساس مثل API key فقط با پاس صریح می‌رسه. برای ایزولاسیون سخت‌تر `inheritDefaultEnv: false` بذار تا فقط `env` تو بهش برسه:
+```typescript
+const mcp = new MCPClient({
+  servers: {
+    myTool: {
+      command: '/usr/local/bin/my-mcp-server',
+      inheritDefaultEnv: false,
+      env: { MY_TOOL_API_KEY: process.env.MY_TOOL_API_KEY! },
+    },
+  },
+})
+```
+چون `env` عیناً فوروارد می‌شه، کانفیگ سرور از سورس نامطمئن (مثل فایل کانفیگ کاربر) رو ورودی نامطمئن بدون.
+### محدود کردن هاست‌های خروجی با `allowedHosts`
+اگه آدرس سرور HTTP از کانفیگ نامطمئن بیاد، URL تحت‌کنترل مهاجم کلاینت رو به سرویس داخلی می‌نشونه (SSRF)؛ با `allowedHosts` هاست‌های مجاز رو محدود کن:
+```typescript
+const mcp = new MCPClient({
+  servers: {
+    remote: {
+      url: new URL(untrustedConfig.serverUrl),
+      allowedHosts: ['api.example.com'],
+    },
+  },
+})
+```
+جزئیات enforce اینه:
+- روی fetch پیش‌فرض درخواست به هاست ممنوعه (از جمله هر هاپ ریدایرکت) **قبل** از ارسال بلاک می‌شه؛ ریدایرکت دستی تا 5 هاپ دنبال می‌شه تا هر هاپ ولیدیت بشه و هدر `Authorization` روی هاپ به origin متفاوت (هر تغییر scheme/host/port) حمل نمی‌شه.
+- با fetch سفارشی URL اولیه قبل از درخواست چک می‌شه ولی هاپ‌های ریدایرکت **بعد از وقوع** با `response.url` ولیدیت می‌شن؛ هاپ ممکنه رخ بده و پاسخ با URL نهایی ممنوعه دور انداخته می‌شه. `Response` با `url` خالی این چک رو رد می‌کنه.
+- درخواست‌های OAuth از `authProvider` (متادیتای سرور auth، تبادل توکن، رفرش) هم ولیدیت می‌شن؛ اگه سرور auth رو هاست دیگه‌ست اون رو هم به `allowedHosts` اضافه کن.
+- هاست بلاک‌شده اتصال رو با خطای واضح fail می‌کنه و reconnect هیچ‌وقت retryش نمی‌کنه.
+
+`allowedHosts` عامدانه مینیماله (دقیق، بدون وایلدکارد و چک scheme)؛ برای پالیسی غنی‌تر مثل چک scheme یا رنج IP fetch سفارشی بده که برای هر درخواست کلاینت صدا زده می‌شه.
+### پاسخ‌های تول رو ورودی نامطمئن بدون
+نتیجه‌ی تول سرور MCP به‌عنوان ورودی مدل وارد کانتکست ایجنتت می‌شه و سرور بدخواه می‌تونه باهاش prompt injection کنه؛ کلاینت ترنسپورت سنیتیز نمی‌کنه و پالیسی سنیتیزیشن مال لایه‌ی ایجنته، جایی که [پردازنده‌های ورودی و خروجی](/mastra/agents/processors) Mastra اجازه می‌دن قبل و بعد از مدل محتوا رو بررسی/تبدیل/بلاک کنی. این رو با `requireToolApproval` و یادداشت `forwardInstructions` برای سرور third-party ترکیب کن.
+
+## متد‌ها
+### `listTools()`
+همه‌ی تول‌های همه‌ی سرور‌ها رو با نام `serverName_toolName` برمی‌گردونه تا برخورد پیش نیاد؛ برای پاس دادن به Agentـه. تول‌های فقط‌اپی که `_meta.ui.visibility`ـشون `"model"` رو حذف می‌کنه کنار گذاشته می‌شن (در `listToolsets()` و `listToolDefinitions()` هم). چون نام سرور و تول هر دو می‌تونن `_` داشته باشن دو جفت متفاوت می‌تونن یه کلید بسازن (سرور `local` با تول `x_status` و سرور `local_x` با تول `status` هر دو `local_x_status`)؛ تول سرور دیرترلیست‌شده در `servers` کلید رو نگه می‌داره و کلاینت هر دو جفت رو توی هشدار نام می‌بره، پس یه سرور رو rename کن تا هر دو بمونن:
+```ts
+new Agent({ id: 'agent', tools: await mcp.listTools() })
+```
+### `listToolsWithErrors(options?)`
+مثل `listTools()`ـه به‌علاوه‌ی خطای per-server سرور‌های failشده. با `perServerTimeoutMs` صبر discovery هر سرور محدود می‌شه؛ سرور تموم‌شده توی محدوده توی `tools` می‌مونه، تایم‌اوت‌شده توی `errors` میاد و `durations` زمان هر سرور رو بر حسب ms گزارش می‌کنه:
+```typescript
+const { tools, errors, errorDetails, durations } = await mcp.listToolsWithErrors({
+  perServerTimeoutMs: 3_000,
+})
+
+new Agent({ id: 'agent', tools })
+console.log(errors, errorDetails, durations)
+```
+`errors` مپ رشته‌ای لگسی برای سازگاری عقب‌ـه؛ `errorDetails` همون پیام به‌علاوه‌ی `httpStatus` و `code` ترنسپورت وقتی خطا بدهتشون، و پیام لگسی هم پسوند `(HTTP nnn)` می‌گیره. بدون آپشن فقط `durations` حذف می‌شه و بقیه همیشه برمی‌گردن.
+### `listToolsets()`
+هر نام سرور رو به تول‌هاش مپ می‌کنه با اسم خام (بدون پیشوند سرور)؛ برای پاس دادن موقع runtime به generate یا streamـه:
+```typescript
+const res = await agent.stream(prompt, {
+  toolsets: await mcp.listToolsets(),
+})
+```
+ایجنت بر اساس نام تول ترکیب می‌کنه؛ اگه دو سرور تول هم‌نام مثل `search` بدن فقط تول سرور دیرترلیست‌شده به مدل می‌رسه (با هشدار لاگ). برای نگه داشتن هر دو، تول‌های پیشونددار `listTools()` رو یه تول‌ست واحد پاس بده:
+```typescript
+const res = await agent.stream(prompt, {
+  toolsets: { mcp: await mcp.listTools() }, // docs_search, tickets_search
+})
+```
+### `listToolsetsWithErrors(options?)`
+تول‌ست‌های گروه‌بندی‌شده بر اساس سرور به‌علاوه‌ی خطای per-server برمی‌گردونه؛ `perServerTimeoutMs` هر سرور رو جدا محدود و `durations` رو شامل می‌کنه:
+```typescript
+const { toolsets, errors, errorDetails, durations } = await mcp.listToolsetsWithErrors({
+  perServerTimeoutMs: 3_000,
+})
+
+const res = await agent.stream(prompt, { toolsets })
+console.log(errors, errorDetails, durations)
+```
+بدون آپشن فقط `durations` حذف می‌شه؛ `toolsets` و `errors` و `errorDetails` همیشه هستن.
+#### هر سرور رو وقتی settle می‌شه گزارش بده
+پرامیس برگشتی تا تموم شدن همه‌ی سرور‌ها resolve نمی‌شه و یه سرور کند کل نتیجه رو عقب می‌ندازه؛ `onServerSettled` رو پاس بده تا هر سرور به محض موفقیت/خطا/تایم‌اوت هندل بشه و نام سرور به‌علاوه‌ی `value` (تول‌های اون سرور با نام خودش) یا `error` و `duration` بر حسب ms بگیره. روی `listToolsWithErrors()` و `listToolDefinitionsWithErrors()` هم هست:
+```typescript
+await mcp.listToolsetsWithErrors({
+  perServerTimeoutMs: 60_000,
+  onServerSettled: (serverName, { value, error, duration }) => {
+    if (error) {
+      console.error(`${serverName} failed after ${duration}ms: ${error.message}`)
+    } else {
+      console.log(`${serverName} ready with ${Object.keys(value).length} tools`)
+    }
+  },
+})
+```
+خطای کال‌بک لاگ می‌شه و روی discovery اثری نداره؛ rejection کال‌بک async هم لاگ می‌شه و هیچ‌وقت unhandled نمی‌شه.
+#### فقط بعضی سرور‌ها رو کشف کن
+`serverNames` رو پاس بده تا فقط نام‌برده‌ها کشف بشن (مثل retry تایم‌اوت‌ها بدون استارت دوباره‌ی بقیه)؛ نام پیکربندی‌نشده نادیده گرفته می‌شه. روی `listToolsWithErrors()` و `listToolDefinitionsWithErrors()` هم هست:
+```typescript
+const { errorDetails } = await mcp.listToolsetsWithErrors({ perServerTimeoutMs: 3_000 })
+
+// Only servers that timed out are worth retrying. A server that failed for
+// another reason (bad config, auth refused) will just fail again.
+const timedOut = Object.entries(errorDetails)
+  .filter(([, details]) => details.code === MCP_DISCOVERY_TIMEOUT_CODE)
+  .map(([serverName]) => serverName)
+
+const retry = await mcp.listToolsetsWithErrors({ serverNames: timedOut })
+```
+`MCP_DISCOVERY_TIMEOUT_CODE` از `@mastra/mcp` اکسپورت می‌شه و خطای تایم‌اوت `perServerTimeoutMs` رو علامت می‌کنه تا سرور کند رو از خراب جدا کنی.
+### `listToolDefinitions()`
+تول‌های همه‌ی سرور‌ها رو تعریف ساده و سریالایزپذیر برمی‌گردونه، گروه‌بندی‌شده بر اساس سرور و کلیدخورده با نام تول سرور (بدون نیم‌اسپیس `serverName_toolName`). مثل `listTools()` تول فقط‌اپیِ بدون `"model"` در `_meta.ui.visibility` رو کنار می‌ذاره چون MCP App از هاستش صداشون می‌زنه و به ایجنت نمی‌رسن. برخلاف `listTools()` هیچ تابع یا رفرنس زنده‌ای نداره، پس از `JSON.stringify` رد می‌شه و توی Redis یا دیتابیس یا build artifact کش می‌شه؛ هر تعریف دیتای پاسخ `tools/list` (نام، title، description، input/output schema، annotationها، `_meta`) به‌علاوه‌ی نام، نسخه و دستورالعمل‌های سرور موقع discovery رو داره:
+```typescript
+const definitions = await mcp.listToolDefinitions()
+
+await cache.set('mcp-tools', JSON.stringify(definitions))
+```
+### `listToolDefinitionsWithErrors(options?)`
+مثل بالا به‌علاوه‌ی خطای per-server وصل‌نشدن سرورهاست؛ وقتی کاتالوگ کش می‌کنی استفاده‌ش کن تا مانیفست جزئیِ بدون سرور پایین موقع discovery ذخیره نکنی. `perServerTimeoutMs` هر سرور رو جدا محدود می‌کنه و با آپشن `durations` میاد:
+```typescript
+const { definitions, errors, errorDetails, durations } = await mcp.listToolDefinitionsWithErrors({
+  perServerTimeoutMs: 3_000,
+})
+
+if (Object.keys(errors).length === 0) {
+  await cache.set('mcp-tools', JSON.stringify(definitions))
+}
+
+console.log(errorDetails, durations)
+```
+بدون آپشن فقط `durations` حذف می‌شه؛ `definitions` و `errors` و `errorDetails` همیشه هستن.
+### `toolFromDefinition()`
+یه تول اجرایی واحد رو از تعریف کش‌شده بدون باز کردن اتصال بازسازی می‌کنه؛ کلاینت اولین اجرا تنبل وصل می‌شه. رفتارش دقیقاً مثل تول `listTools()`ـه (متادیتای strict، تأیید، structured content، خطای تول، reconnect) و نتایج ساخت‌یافته‌ی موفق روی هر دو مسیر با `outputSchema` ولیدیت می‌شن (نامعتبر reject و نتیجه‌ی خطای MCP رد می‌کنه ولیدیشن خروجی رو). schema بدون `$schema` یعنی JSON Schema 2020-12 و `$ref`/`$defs` لوکال، کیورد کامپوزیشن و subschema بولی ساپورت‌ان؛ برای محدود کردن ولیدیشن کاتالوگ نامطمئن، input/output تا 128 سطح تو در تو و 10,000 نود محدودن. `structuredContent` هر JSONـه (رشته، عدد، بولی، `null`)؛ آبجکت و آرایه پاکت content و `_meta` رو با پراپرتی non-enumerable متادیتا اکسپوز می‌کنن و اسکالر/`null` دست‌نخورده می‌مونن:
+```typescript
+const definitions = JSON.parse(await cache.get('mcp-tools'))
+
+const tool = await mcp.toolFromDefinition({
+  serverName: 'weather',
+  definition: definitions.weather.getForecast,
+})
+```
+### `toolsFromDefinitions()`
+کل کاتالوگ کش‌شده رو بدون connect به مپ نیم‌اسپیس‌شده بازسازی می‌کنه؛ همتای کش‌شده‌ی `listTools()` با همون کلید‌های `serverName_toolName` تا روی cold start مپ ایجنتت رو بسازی و اتصال فقط برای سرور صدا زده‌شده باز بشه. سرور توی کاتالوگِ دیگه پیکربندی‌نشده رد می‌شه تا مانیفست کهنه‌ی کش‌شده graceful degrade بشه:
+```typescript
+const definitions = JSON.parse(await cache.get('mcp-tools'))
+
+new Agent({ id: 'agent', tools: await mcp.toolsFromDefinitions({ definitions }) })
+```
+### `getServerInstructions()`
+دستورالعمل فعلی شناخته‌شده برای هر سرور پیکربندی‌شده رو برمی‌گردونه؛ سرور وصل‌نشده یا بدون دستورالعمل `undefined` می‌ده:
+```typescript
+getServerInstructions(): Record<string, string | undefined>
+```
+```typescript
+await mcp.listTools()
+
+const instructionsByServer = mcp.getServerInstructions()
+console.log(instructionsByServer.db)
+```
+### `getServerInfo()`
+هویتی برمی‌گردونه که سرور موقع connect اعلام کرده (`serverInfo` از `server/discover` یا هندشیک `initialize` ریویژن قدیمی): `name` و `version` به‌علاوه‌ی `title`، `description`، `websiteUrl` و `icons` اگه بده. ورودی سرور وصل‌نشده یا وصل‌شده روی `2026-07-28` بدون هویت (که اون ریویژن اجازه می‌ده) `undefined`ـه؛ برای چک وصل بودن ازش استفاده نکن و چون مقدار‌ها از ریموت و ولیدیت‌نشده‌ان آدرس آیکون/وب‌سایت رو نامطمئن بدون:
+```typescript
+getServerInfo(): Record<string, MCPServerImplementation | undefined>
+```
+```typescript
+await mcp.listTools()
+
+const info = mcp.getServerInfo()
+console.log(info.myServer?.title, info.myServer?.version)
+```
+### `authenticate()`
+فلو تعاملی authorization-code OAuth رو برای سرور loopback‌دارِ `MCPOAuthClientProvider` اجرا می‌کنه: سرور کال‌بک لوکال آدرس authorization رو به `onRedirectToAuthorization` می‌ده و منتظر برگشت کد از مرورگره، بعد کد رو تبادل و reconnect می‌کنه. بخش [Interactive browser authentication](#interactive-browser-authentication) رو ببین. `timeoutMs` اختیاری مدت صبر برای برگشت کد قبل از reject رو محدود می‌کنه و پیش‌فرضش 5 دقیقه‌ست:
+```typescript
+async authenticate(serverName: string, options?: { timeoutMs?: number }): Promise<void>
+```
+### `getServerAuthState()`
+وضعیت OAuth سرور رو برمی‌گردونه: `'needs-auth'` بعد از رد اتصال با خطای authorization، `'authorized'` وقتی سرور کردنشال پرووایدر رو قبول کرده، یا `undefined` برای سرور بدون `authProvider` یا بدون تلاش اتصال:
+```typescript
+getServerAuthState(serverName: string): 'needs-auth' | 'authorized' | undefined
+```
+### `cancelAuthentication()`
+فلوی در پیشرفت `authenticate()` سرور رو کنسل می‌کنه تا authorization ر‌های مرورگر کلاینت رو بی‌نهایت منتظر نذاره؛ فلو (از جمله setup قبل از بایند کال‌بک) رو abort می‌کنه، سرور کال‌بک لوکال رو می‌بنده اگه گوش می‌ده و کال pending `authenticate()` reject می‌شه. با کنسل شدن `true` و بدون فلو `false` برمی‌گردونه. وضعیت حاصل بستگی به پیشرفت داره: کنسل بعد از رد `401` روی `'needs-auth'` می‌مونه و فوری retry می‌شه، و کنسل موقع setup اگه اتصالی تلاش نشده بدون تغییر (معمولاً `undefined`) می‌مونه:
+```typescript
+async cancelAuthentication(serverName: string): Promise<boolean>
+```
+### `disconnect()`
+از همه‌ی سرور‌های MCP disconnect می‌کنه و ریسورس‌ها رو پاک می‌کنه:
+```typescript
+async disconnect(): Promise<void>
+```
+### `toMCPServerProxies()`
+مپ نمونه‌های `MCPClientServerProxy` (یکی برای هر سرور) برمی‌گردونه؛ هر پراکسی اتصال کلاینت رو نمونه‌ی `MCPServerBase` wrap می‌کنه تا سرور MCP خارجی (غیر Mastra) توی `mcpServers` ثبت بشه و توی Studio بیاد:
+```typescript
+async toMCPServerProxies(): Promise<Record<string, MCPClientServerProxy>>
+```
+نتیجه رو توی `mcpServers` روی `Mastra` اسپرد کن. این برای وصل کردن سرور خارجی پیاده‌کننده‌ی MCP Apps یا قابلیت دیگه به Studio بدون wrap توی `MCPServer` مفیده:
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { MCPClient } from '@mastra/mcp'
+
+const mcpClient = new MCPClient({
+  servers: {
+    'color-mixer': {
+      command: 'node',
+      args: ['path/to/color-mixer-server.js'],
+    },
+  },
+})
+
+export const mastra = new Mastra({
+  mcpServers: {
+    ...(await mcpClient.toMCPServerProxies()),
+  },
+})
+```
+### پراپرتی `resources`
+نمونه‌ی `MCPClient` پراپرتی `resources` برای عملیات ریسورس داره:
+```typescript
+const mcpClient = new MCPClient({/* ...servers configuration... */})
+
+// Access resource methods via mcpClient.resources
+const allResourcesByServer = await mcpClient.resources.list()
+const templatesByServer = await mcpClient.resources.templates()
+// ... and so on for other resource methods.
+```
+#### `resources.list()`
+همه‌ی ریسورس‌های در دسترس سرور‌های وصل‌شده رو گروه‌بندی‌شده بر اساس نام سرور برمی‌گردونه:
+```typescript
+async list(): Promise<Record<string, Resource[]>>
+```
+```typescript
+const resourcesByServer = await mcpClient.resources.list()
+for (const serverName in resourcesByServer) {
+  console.log(`Resources from ${serverName}:`, resourcesByServer[serverName])
+}
+```
+#### `resources.listWithErrors(options?)`
+ریسورس‌های موفق رو نگه می‌داره و سرور failشده رو با `errors` رشته‌ای لگسی و `errorDetails` ساخت‌یافته گزارش می‌کنه؛ `perServerTimeoutMs` هر سرور رو جدا محدود و `durations` رو شامل می‌کنه:
+```typescript
+const { resources, errors, errorDetails, durations } = await mcpClient.resources.listWithErrors({
+  perServerTimeoutMs: 3_000,
+})
+
+console.log(resources, errors, errorDetails, durations)
+```
+#### `resources.templates()`
+همه‌ی تمپلیت‌های ریسورس سرور‌های وصل‌شده رو گروه‌بندی‌شده بر اساس سرور برمی‌گردونه:
+```typescript
+async templates(): Promise<Record<string, ResourceTemplate[]>>
+```
+```typescript
+const templatesByServer = await mcpClient.resources.templates()
+for (const serverName in templatesByServer) {
+  console.log(`Templates from ${serverName}:`, templatesByServer[serverName])
+}
+```
+#### `resources.templatesWithErrors(options?)`
+تمپلیت‌های موفق رو با `errors` رشته‌ای per-server، `errorDetails` ساخت‌یافته و `durations` اختیاری برمی‌گردونه:
+```typescript
+const { templates, errors, errorDetails } = await mcpClient.resources.templatesWithErrors()
+console.log(templates, errors, errorDetails)
+```
+#### `resources.read(serverName: string, uri: string)`
+محتوای ریسورس مشخص سرور رو می‌خونه؛ `serverName` کلید `servers` سازنده و `uri` آدرس ریسورسه:
+```typescript
+async read(serverName: string, uri: string): Promise<ReadResourceResult>
+```
+```typescript
+const content = await mcpClient.resources.read('myWeatherServer', 'weather://current')
+console.log('Current weather:', content.contents[0].text)
+```
+#### `resources.complete({ serverName, uri, argument, context? })`
+از سرور برای یه متغیر تمپلیت ریسورس پیشنهاد مقدار می‌خواد (`completion/complete`)؛ `uriTemplate` تمپلیت یا URI کانکریت مچ‌شونده مثل `weather://paris` رو به‌عنوان `uri` پاس بده. آرگومان و خطا‌ها با [`prompts.complete()`](#promptscomplete-servername-name-argument-context-) مچ می‌شن:
+```typescript
+async complete({
+  serverName,
+  uri,
+  argument,
+  context,
+}: {
+  serverName: string;
+  uri: string;
+  argument: { name: string; value: string };
+  context?: { arguments?: Record<string, string> };
+}): Promise<{ values: string[]; total?: number; hasMore?: boolean }>
+```
+```typescript
+const { values } = await mcpClient.resources.complete({
+  serverName: 'myWeatherServer',
+  uri: 'weather://{city}',
+  argument: { name: 'city', value: 'Par' },
+})
+```
+#### `resources.subscribe(serverName: string, uri: string)`
+برای آپدیت ریسورس مشخص سابسکرایب می‌کنه و URI رو به استریم واحد مدیریت‌شده‌ی `subscriptions/listen` هر سرور اضافه می‌کنه؛ سابسکرایب دوباره به همون URI موقع فعال بودن استریم اثری نداره و Mastra استریم رو بعد از reconnect برمی‌گردونه و موقع disconnect می‌بنده. اگه سرور URI رو honor نکنه reject می‌کنه و اگه برگردوندن استریم بعد از reconnect fail بشه اتصال می‌مونه و `subscribe()` دوباره استریم رو retry می‌کنه:
+```typescript
+async subscribe(serverName: string, uri: string): Promise<void>
+```
+```typescript
+await mcpClient.resources.subscribe('myWeatherServer', 'weather://current')
+```
+#### `resources.unsubscribe(serverName: string, uri: string)`
+از آپدیت ریسورس مشخص آن‌سابسکرایب می‌کنه؛ URI از فیلتر `subscriptions/listen` مدیریت‌شده حذف و استریم جایگزین می‌شه و وقتی چیزی نمونه استریم بسته می‌شه:
+```typescript
+async unsubscribe(serverName: string, uri: string): Promise<void>
+```
+```typescript
+await mcpClient.resources.unsubscribe('myWeatherServer', 'weather://current')
+```
+#### `resources.onUpdated(serverName: string, handler: (params: { uri: string }) => void)`
+هندلری ست می‌کنه که موقع آپدیت ریسورس سابسکرایب‌شده‌ی سرور مشخص صدا زده می‌شه:
+```typescript
+async onUpdated(serverName: string, handler: (params: { uri: string }) => void): Promise<void>
+```
+```typescript
+mcpClient.resources.onUpdated('myWeatherServer', params => {
+  console.log(`Resource updated on myWeatherServer: ${params.uri}`)
+  // You might want to re-fetch the resource content here
+  // await mcpClient.resources.read("myWeatherServer", params.uri);
+})
+```
+#### `resources.onListChanged(serverName: string, handler: () => void)`
+هندلری ست می‌کنه که موقع تغییر لیست ریسورس‌های سرور مشخص صدا زده می‌شه:
+```typescript
+async onListChanged(serverName: string, handler: () => void): Promise<void>
+```
+```typescript
+mcpClient.resources.onListChanged('myWeatherServer', () => {
+  console.log('Resource list changed on myWeatherServer.')
+  // You should re-fetch the list of resources
+  // await mcpClient.resources.list();
+})
+```
+### پراپرتی `skills`
+[Agent Skills](https://agentskills.io)های سروشده از [extension مهارت‌های MCP](https://modelcontextprotocol.io/extensions/skills/overview) رو می‌خونه. وقتی مهارت فایل‌هاش رو لیست می‌کنه هر فایل با سایز و digest ‏SHA-256 لیست‌شده‌ی سرور چک می‌شه و فایل لیست‌نشده یا نامچ با خطایی پرت می‌شه که `cause`ـش `SkillVerificationError`ـه. مهارت با `resources: 'dynamic'` فایلی لیست نمی‌کنه پس فایل‌هاش چک‌نشده با `verified: false` برمی‌گردن؛ اگه محتوای تأییدشده می‌خوای قبل از استفاده `verified` رو چک کن:
+```typescript
+const skills = await mcp.skills.list()
+const [skill] = skills.docsServer
+
+// SKILL.md, with its parsed frontmatter and the markdown after it
+const manifest = await mcp.skills.read('docsServer', skill)
+console.log(manifest.frontmatter.description, manifest.body)
+
+// Another file of the skill, by its path relative to the skill
+const reference = await mcp.skills.read('docsServer', skill, 'references/REFERENCE.md')
+console.log(reference.text)
+```
+- `list()`: مهارت‌های هر سرور کلیدخورده با نام سرور؛ سرور بدون extension هیچی لیست نمی‌کنه.
+- `get(serverName, uri)`: یه مهارت با آدرس `SKILL.md`ـش مثل `skill://git-workflow/SKILL.md`.
+- `read(serverName, skill, ref?)`: یه فایل و تأییدش وقتی لیست شده (`verified` توی نتیجه می‌گه چک شده یا نه)؛ `ref` مسیر نسبی مهارت یا URI مطلق `skill://`ـه و بدونش `SKILL.md` خونده می‌شه. برمی‌گردونه `{ uri, mimeType, bytes, text, verified, frontmatter, body }` و `frontmatter`/`body` فقط برای `SKILL.md` ست می‌شن.
+- `readDirectory(serverName, uri)`: فایل و فولدر مستقیم داخل فولدر مهارت مثل `skill://git-workflow/references`؛ سرور باید خوندن دایرکتوری رو ساپورت کنه.
+
+کلاینت فقط می‌خونه؛ تصمیم اینکه ایجنت از کدوم مهارت استفاده کنه و پرسیدن از کاربر قبل لود با اپ توئه.
+### پراپرتی `prompts`
+نمونه‌ی `MCPClient` پراپرتی `prompts` برای عملیات پرامپت داره:
+```typescript
+const mcpClient = new MCPClient({/* ...servers configuration... */})
+
+// Access prompt methods via mcpClient.prompts
+const allPromptsByServer = await mcpClient.prompts.list()
+const { prompt, messages } = await mcpClient.prompts.get({
+  serverName: 'myWeatherServer',
+  name: 'current',
+})
+```
+#### `prompts.list()`
+همه‌ی پرامپت‌های سرور‌های وصل‌شده رو گروه‌بندی‌شده بر اساس سرور برمی‌گردونه:
+```typescript
+async list(): Promise<Record<string, Prompt[]>>
+```
+```typescript
+const promptsByServer = await mcpClient.prompts.list()
+for (const serverName in promptsByServer) {
+  console.log(`Prompts from ${serverName}:`, promptsByServer[serverName])
+}
+```
+#### `prompts.listWithErrors(options?)`
+پرامپت‌های موفق رو با `errors` رشته‌ای per-server، `errorDetails` ساخت‌یافته و `durations` اختیاری برمی‌گردونه:
+```typescript
+const { prompts, errors, errorDetails } = await mcpClient.prompts.listWithErrors()
+console.log(prompts, errors, errorDetails)
+```
+#### `prompts.get({ serverName, name, args? })`
+پرامپت مشخص و پیام‌هاش رو از سرور برمی‌گردونه:
+```typescript
+async get({
+  serverName,
+  name,
+  args?,
+}: {
+  serverName: string;
+  name: string;
+  args?: Record<string, any>;
+}): Promise<GetPromptResult>
+```
+```typescript
+const { messages } = await mcpClient.prompts.get({
+  serverName: 'myWeatherServer',
+  name: 'current',
+  args: { location: 'London' },
+})
+console.log(messages)
+```
+#### `prompts.complete({ serverName, name, argument, context? })`
+برای یه آرگومان پرامپت پیشنهاد مقدار می‌خواد، مثل autocomplete موقع تایپ کاربر (`completion/complete`). `argument.value` چیزیه که کاربر تا حالا تایپ کرده و `context.arguments` مقدار بقیه آرگومان‌های انتخاب‌شده‌ست. سرور حداکثر 100 مقدار برمی‌گردونه و وقتی قابلیت `completions` اعلام نشده یا درخواست reject بشه `MastraError` پرت می‌کنه:
+```typescript
+async complete({
+  serverName,
+  name,
+  argument,
+  context,
+}: {
+  serverName: string;
+  name: string;
+  argument: { name: string; value: string };
+  context?: { arguments?: Record<string, string> };
+}): Promise<{ values: string[]; total?: number; hasMore?: boolean }>
+```
+```typescript
+const { values } = await mcpClient.prompts.complete({
+  serverName: 'myWeatherServer',
+  name: 'current',
+  argument: { name: 'location', value: 'Lon' },
+})
+console.log(values) // e.g. ['London', 'Long Beach']
+```
+#### `prompts.onListChanged(serverName: string, handler: () => void)`
+هندلری ست می‌کنه که موقع تغییر لیست پرامپت‌های سرور مشخص صدا زده می‌شه:
+```typescript
+async onListChanged(serverName: string, handler: () => void): Promise<void>
+```
+```typescript
+mcpClient.prompts.onListChanged('myWeatherServer', () => {
+  console.log('Prompt list changed on myWeatherServer.')
+  // You should re-fetch the list of prompts
+  // await mcpClient.prompts.list();
+})
+```
+### پراپرتی `tools`
+پراپرتی `tools` نمونه برای سابسکرایب به نوتیفیکیشن تغییر لیست توله؛ برای فچ تول‌ها از `listTools()` یا `listToolsets()` استفاده کن.
+#### `tools.onListChanged(serverName: string, handler: () => void)`
+هندلری ست می‌کنه که موقع تغییر لیست تول‌های سرور مشخص (مثل اضافه/حذف runtime) صدا زده می‌شه:
+```typescript
+async onListChanged(serverName: string, handler: () => void): Promise<void>
+```
+```typescript
+await mcpClient.tools.onListChanged('myWeatherServer', async () => {
+  console.log('Tool list changed on myWeatherServer.')
+  // You should re-fetch the tools
+  // const tools = await mcpClient.listTools();
+})
+```
+### پراپرتی `progress`
+پراپرتی `progress` نمونه برای سابسکرایب به نوتیفیکیشن پیشرفت سرور‌های MCP موقع اجرای تولهاست:
+```typescript
+const mcpClient = new MCPClient({
+  servers: {
+    myServer: {
+      url: new URL('http://localhost:4111/api/mcp/myServer/mcp'),
+      // Off by default: opt in so tool calls carry a progressToken
+      enableProgressTracking: true,
+    },
+  },
+})
+
+// Subscribe to progress updates for a specific server
+await mcpClient.progress.onUpdate('myServer', params => {
+  console.log('📊 Progress:', params.progress, '/', params.total)
+  if (params.message) console.log('Message:', params.message)
+  if (params.progressToken) console.log('Token:', params.progressToken)
+})
+```
+#### `progress.onUpdate(serverName: string, handler)`
+هندلری برای گرفتن آپدیت‌های پیشرفت سرور مشخص ثبت می‌کنه:
+```typescript
+async onUpdate(
+  serverName: string,
+  handler: (params: {
+    progressToken: string;
+    progress: number;
+    total?: number;
+    message?: string;
+  }) => void,
+): Promise<void>
+```
+وقتی `enableProgressTracking` روشنه کال تول `progressToken` داره تا آپدیت‌ها به اجرای مشخص ربط بخورن و سرور فقط برای درخواست توکن‌دار پیشرفت می‌فرسته؛ `runId` پاس‌داده‌شده موقع اجرا به‌عنوان `progressToken` استفاده می‌شه.
+### پراپرتی `events` (آزمایشی)
+رویداد‌های سرور‌های پیاده‌کننده‌ی [extension رویداد‌های MCP (SEP-3415)](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3415) رو لیست و سابسکرایب می‌کنه تا بدون پول تول به اتفاق‌هایی مثل پوش ریپو واکنش نشون بدی. تحویل حداقل-یه‌بارـه؛ بعد از reconnect یا resume سرور می‌تونه occurrence رو دوباره بفرسته و کلاینت تکرار رو با `eventId` توی پنجره‌ی `dedupWindow` حذف می‌کنه. برای واک‌تروی سرتاسری [MCP events](/mastra/connections/mcp#mcp-events) رو ببین.
+
+> **هشدار:** SEP-3415 پیش‌نویسه. این API ممکنه توی هر ریلیزی عوض بشه.
+
+```typescript
+const events = await mcpClient.events.list('github')
+
+const subscription = await mcpClient.events.subscribe(
+  'github',
+  'repo.push',
+  { repo: 'mastra-ai/mastra' },
+  { cursor: await loadCursor() },
+)
+
+for await (const event of subscription) {
+  await handlePush(event.data)
+  // Safe to persist after each handled occurrence
+  await saveCursor(subscription.cursor)
+}
+```
+سرور بدون اعلام extension ‏`io.modelcontextprotocol/events` هیچ درخواست `events/*` نمی‌گیره؛ `list()` با `MCP_CLIENT_LIST_EVENTS_FAILED` و `subscribe()` با `MCP_CLIENT_SUBSCRIBE_EVENT_FAILED` reject می‌شن و هر دو `error.cause.id` برابر `MCP_EVENTS_NOT_SUPPORTED` دارن (بقیه‌ی failها همون دو آیدی با دلیل توی `error.cause`).
+#### `events.list(serverName: string)`
+هر تایپ رویداد پیشنهادی سرور رو با دنبال کردن pagination برمی‌گردونه؛ هر توصیف‌گر `name`، `description` اختیاری، حالت‌های `delivery` ساپورت‌شده و `inputSchema`/`payloadSchema` اختیاری داره. کلاینت نوتیفیکیشن تغییر لیست رو نمی‌گیره، پس برای تایپ جدید دوباره `list()` بزن:
+```typescript
+async list(serverName: string): Promise<MCPEventDescriptor[]>
+```
+#### `events.subscribe(serverName, eventName, args?, options?)`
+سابسکرایپشن شروع می‌کنه و با تأیید سرور resolve می‌شه؛ رویداد ناشناخته، آرگومان نامعتبر یا سابسکرایپشن ممنوعه rejectش می‌کنن. تازه از نقطه‌ی قبول سرور شروع می‌شه و occurrence قبلش نمیاد مگر `options.cursor` از قبل resume کنه؛ تحت وبهوک پرامیس می‌تونه بعدش resolve بشه چون کلاینت برای تحویل غیرقابل‌روت فعلاً `503` می‌ده و سرور retry می‌کنه. اولین حالت به ترتیب `webhook` (فقط با تنظیمات [`webhook`](#webhook-delivery))، `push` (درخواست طولانی `events/stream`)، `poll` (درخواست‌های تکراری `events/poll`) انتخاب می‌شه و با `options.delivery` می‌تونی اجبارش کنی:
+```typescript
+async subscribe(
+  serverName: string,
+  eventName: string,
+  args?: Record<string, unknown>,
+  options?: MCPEventSubscribeOptions,
+): Promise<MCPEventSubscription>
+```
+
+| پارامتر | تایپ | اختیاری | پیش‌فرض | توضیح |
+|---|---|---|---|---|
+| `delivery` | `'webhook' \| 'push' \| 'poll'` | آره | — | اجبار حالت تحویل؛ بدون پیشنهاد رویداد یا بدون کانفیگ `webhook` برای webhook، ‏`subscribe()` با `MCP_CLIENT_SUBSCRIBE_EVENT_FAILED` و `error.cause.id` برابر `MCP_EVENTS_NO_COMPATIBLE_DELIVERY_MODE` یا `MCP_EVENTS_WEBHOOK_NOT_CONFIGURED` reject می‌شه. |
+| `cursor` | `string \| null` | آره | — | resume از کرسر ذخیره‌شده؛ حذف یا `null` یعنی شروع از الان. |
+| `maxAgeMs` | `number` | آره | — | نخواه occurrence قدیمی‌تر از این replay بشن. |
+| `maxEvents` | `number` | آره | — | حداکثر occurrence در هر پاسخ پول؛ فقط poll. |
+| `minPollIntervalMs` | `number` | آره | `1000` | کران پایین صبر بین پول‌ها روی `nextPollMs` سرور. |
+| `heartbeatTimeoutMs` | `number` | آره | `60000` | push بعد از این مدت بی‌پیامی استریم رو از آخرین کرسر باز می‌کنه. |
+| `streamOpenTimeoutMs` | `number` | آره | — | مدت صبر برای تأیید استریم push؛ پیش‌فرض تایم‌اوت درخواست سرور. |
+| `dedupWindow` | `number` | آره | `1000` | تعداد آیدی اخیر یافتنی برای حذف تکراری. |
+| `maxBufferedEvents` | `number` | آره | `1000` | بیشینه occurrence نگه‌داشته موقع نخوندن حلقه؛ پر بشه قدیمی‌ترینِ نخونه حذف، بعدی `truncated` می‌گیره و `onError` مقدار `MCP_EVENTS_BUFFER_OVERFLOW` می‌گیره. |
+| `retry` | `{ initialDelayMs?: number; maxDelayMs?: number; factor?: number; maxAttempts?: number }` | آره | — | بک‌آف jitter کامل برای fail گذرا؛ پیش‌فرض 1000ms اولیه، 30000ms حداکثر، فاکتور 2، retry نامحدود. |
+| `signal` | `AbortSignal` | آره | — | abortش سابسکرایپشن رو کنسل می‌کنه. |
+
+`MCPEventSubscription` برگشتی async iterable از occurrenceهاست (`eventId`، `name`، `timestamp`، `data`) با این اعضا:
+
+- `cursor`: آخرین موقعیت امن ذخیره؛ از occurrence نگرفته‌شده جلو نمی‌ره و وقتی replay ساپورت نیست `null`ـه.
+- `truncated`: `true` وقتی سرور درست قبل از آخرین occurrence گرفته‌شده شکاف گزارش کرده (مثلاً کرسر قدیمی‌تر از retention)؛ برای اولی بعد شکاف `true` و بعدی‌ها `false`ـه.
+- `mode`: حالت تحویل فعلی (`'webhook'`، `'push'`، `'poll'`).
+- `deliveryStatus`: فقط webhook؛ آخرین گزارش سرور (`active`، `lastDeliveryAt`، `lastError`، `failedSince`) با هر رفرش.
+- `onError(handler)`: خطای قابل بازیابی مثل استریم افتاده‌ی در حال بازشدن؛ تابعی برمی‌گردونه که هندلر رو حذف می‌کنه.
+- `cancel()`: سابسکرایپشن و iterator رو تموم می‌کنه؛ خروج از `for await` هم همین کار رو می‌کنه.
+
+Iterator وقتی ادامه ممکن نیست `MastraError` مستقیم پرت می‌کنه: `MCP_EVENTS_SUBSCRIPTION_FAILED` برای خطای غیرقابل-retry سرور، `MCP_EVENTS_SUBSCRIPTION_TERMINATED` وقتی سرور push/webhook رو تموم می‌کنه، `MCP_EVENTS_RETRIES_EXHAUSTED` بعد از `retry.maxAttempts` fail متوالی. کلاینت استریم افتاده رو باز و پول رو بعد از reconnect (از جمله `reconnectServer()`) از آخرین کرسر resume می‌کنه و `disconnect()` همه رو تموم می‌کنه.
+#### `events.handleWebhook(request: Request)`
+یه تحویل وبهوک رو هندل و پاسخ برگشتی رو می‌سازه؛ روی روت `webhook.url` ماونتش کن:
+```typescript
+async handleWebhook(request: Request): Promise<Response>
+```
+امضای Standard Webhooks رو روی بادی خام قبل پارس تأیید می‌کنه، به هندشیک تأیید سرور جواب می‌ده و occurrence رو با هدر `X-MCP-Subscription-Id` به سابسکرایپشنش روت می‌کنه. پاسخ‌ها:
+
+- `200` بعد از تحویل به سابسکرایپشن یا چلنج اکوشده‌ی تأیید.
+- `401` امضای نامعتبر یا timestamp بالای 5 دقیقه قدیمی.
+- `503` آیدی سابسکرایپشن هنوز ناشناخته (سرور retry می‌کنه، پوشش تحویل قبل از پاسخ subscribe).
+- `400` بادی امضاشده‌ی بدفرم و `405` متد غیر `POST`.
+- `413` بادی بالای 1 MiB که فقط تا اون حد خونده می‌شه قبل هر چک دیگه.
+- `404` وقتی کلاینت کانفیگ `webhook` نداره.
+
+#### تحویل وبهوک
+با کانفیگ `webhook` کلاینت هر سابسکرایپشن رو با `events/subscribe` ثبت و سرور occurrenceها رو به URL تو پست می‌کنه؛ سرور باید کلاینت رو احراز هویت کنه و URL روی `https` عمومی در دسترس باشه:
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { registerApiRoute } from '@mastra/core/server'
+import { MCPClient } from '@mastra/mcp'
+
+export const mcpClient = new MCPClient({
+  servers: {
+    github: {
+      url: new URL('https://mcp.example.com/mcp'),
+      requestInit: { headers: { Authorization: `Bearer ${process.env.GITHUB_MCP_TOKEN}` } },
+    },
+  },
+  webhook: { url: 'https://agent.example.com/mcp/webhook' },
+})
+
+export const mastra = new Mastra({
+  server: {
+    apiRoutes: [
+      registerApiRoute('/mcp/webhook', {
+        method: 'POST',
+        // Deliveries are authenticated by their signature, not by Mastra auth
+        requiresAuth: false,
+        handler: c => mcpClient.events.handleWebhook(c.req.raw),
+      }),
+    ],
+  },
+})
+```
+
+| پارامتر | تایپ | اختیاری | پیش‌فرض | توضیح |
+|---|---|---|---|---|
+| `url` | `string` | نه | — | URL عمومی `https` روت‌شده به `events.handleWebhook()`. |
+| `secret` | `string` | آره | — | سکرت امضای `whsec_` برای هر سابسکرایپشن؛ پیش‌فرض برای هر سابسکرایپشن تازه ساخته می‌شه تا سرور نتونه تحویل سابسکرایپشن سرور دیگه رو امضا کنه. |
+| `ttlMs` | `number \| null` | آره | — | طول عمر پیشنهادی؛ `null` یعنی بدون انقضا (سرور ممکنه رد کنه) و پیش‌فرض پیش‌فرض سروره. |
+| `refreshMarginMs` | `number` | آره | — | مدت قبل `refreshBefore` سرور برای رفرش؛ پیش‌فرض کوچیک‌تر 60 ثانیه و 20٪ گرنت. |
+
+کلاینت هر سابسکرایپشن رو قبل انقضا با تکرار `events/subscribe` و آخرین کرسر رفرش می‌کنه. اگه سرور توی `deliveryStatus` تحویل fail (مثلاً تایم‌اوت اندپوینت) گزارش کنه `onError` مقدار `MCP_EVENTS_WEBHOOK_DELIVERY_FAILING` با `lastError` توی جزئیات می‌گیره. کرسر هر تحویل وبهوک فقط acknowledgeشده‌ها رو پوشش می‌ده پس resume از کرسر ذخیره‌شده می‌تونه آخرین هندل‌شده رو دوباره بده؛ رفرش بعدی سابسکرایپشن suspendشده رو resume و `cancel()` مقدار `events/unsubscribe` رو می‌فرسته. وضعیت وبهوک توی همین پروسسه، پس روت گیرنده رو توی پروسس `MCPClient` سابسکرایب‌کننده اجرا کن. تحویل وبهوک اتصال HTTP احراز‌شده لازم داره چون سرور سابسکرایپشن رو به caller گره می‌زنه؛ روی stdio یا HTTP بدون auth ‏`events/subscribe` reject می‌شه و پر شدن سقف وبهوک سرور هم (`-32025`). سابسکرایپشن بدون اجبار حالت به `push`/`poll` برمی‌گرده و اولین `onError` مقدار `MCP_EVENTS_WEBHOOK_UNAVAILABLE` با `code` و `fallback` می‌گیره، حال اینکه اجبار `delivery: 'webhook'` reject می‌کنه. سابسکرایپشن‌های هم‌سرور با نام رویداد و آرگومان یکسان یه سابسکرایپشن وبهوک سروری واحد رو اشتراک می‌ذارن و هر کدوم همه occurrence رو با iterator خودش می‌گیره؛ `events/unsubscribe` فقط با کنسل آخریشون فرستاده می‌شه.
+### رویداد‌ها توی ایجنت‌ها و ورک‌فلو‌ها (آزمایشی)
+`MCPEventsSignalProvider` رویداد سرور MCP رو به ترد ایجنت نوتیفیکیشن تحویل می‌ده؛ به `signals` ایجنت اضافه‌ش کن و ترد‌ها رو سابسکرایب کن. ایجنت دامین استوریج نوتیفیکیشن لازم داره که `InMemoryStore` و آداپتر‌های استاندارد می‌دن.
+
+> **هشدار:** SEP-3415 پیش‌نویسه. این API ممکنه توی هر ریلیزی عوض بشه.
+
+```typescript title="src/mastra/agents/repo-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { MCPClient, MCPEventsSignalProvider } from '@mastra/mcp'
+
+const mcp = new MCPClient({
+  servers: { github: { url: new URL('https://example.com/mcp') } },
+})
+
+export const repoEvents = new MCPEventsSignalProvider({
+  client: mcp,
+  subscribeOptions: { maxAgeMs: 60 * 60 * 1000 },
+})
+
+export const repoAgent = new Agent({
+  id: 'repo-agent',
+  name: 'Repo Agent',
+  instructions: 'Triage repository activity.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  signals: [repoEvents],
+})
+
+await repoEvents.subscribeThread(
+  { resourceId: 'user-1', threadId: 'thread-1' },
+  { server: 'github', event: 'repo.push', args: { repo: 'mastra-ai/mastra' } },
+)
+```
+ترد‌های هم‌سرور/رویداد/آرگومان (مستقل از ترتیب کلید آرگومان) یه سابسکرایپشن MCP واحد رو اشتراک می‌ذارن. هر occurrence نوتیفیکیشنی می‌شه با `kind: 'mcp-event'` و `attributes: { server, event }` و خامش توی `payload`ـه. `summary` (تنها چیزی که مدل می‌خونه) رویداد رو نامطمئن لیبل می‌زنه و دیتا و نام اعلامی سرور رو توی بلاک `<untrusted-mcp-event-data>` بسته‌نشدنی توسط محتوا wrap می‌کنه؛ با شکاف سرور `attributes.truncated` مقدارش `true`ـه و summary اسکیپ احتمالی رو می‌گه. اگه سابسکرایپشن تموم بشه (مثل پایان سرور) هر ترد نوتیفیکیشن `high` با `kind: 'mcp-event-subscription-ended'` می‌گیره و آن‌سابسکرایب می‌شه.
+
+| پارامتر | تایپ | اختیاری | پیش‌فرض | توضیح |
+|---|---|---|---|---|
+| `client` | `Pick<MCPClient, 'events'>` | نه | — | کلاینت لیست و سابسکرایب رویداد‌ها. |
+| `id` | `string` | آره | `'mcp-events'` | آیدی پرووایدر، ‏`source` نوتیفیکیشن. |
+| `name` | `string` | آره | `'MCP Events'` | نام نمایشی. |
+| `cursorStore` | `MCPEventCursorStore` | آره | `InMemoryMCPEventCursorStore` | استور کرسر resume هر سابسکرایپشن. `get(key)`، `set(key, cursor)` و `delete(key)` رو با استوریج پایدار پیاده کن تا بعد ری‌استارت از آخرین کرسر ادامه بده؛ فقط کرسر (و فقط non-null) ذخیره می‌شه، نه ترد‌های سابسکرایب. |
+| `subscribeOptions` | `Omit<MCPEventSubscribeOptions, 'cursor' \| 'signal'>` | آره | — | آپشن هر سابسکرایپشن MCP، مثل `maxAgeMs` برای محدود کردن backlog ریپلی موقع resume. |
+| `priority` | `NotificationPriority` | آره | `'medium'` | اولویت نوتیفیکیشن رویداد. |
+| `coalesce` | `boolean` | آره | `false` | ست `coalesceKey: 'mcp-events:<key>'` روی نوتیفیکیشن‌ها (هر آیدی پرووایدر) تا pendingهای یه سابسکرایپشن مرج بشن و برست قبل خواندن اینباکس فقط آخرین بمونه؛ خاموش یعنی هر occurrence نوتیفیکیشن خودش. |
+| `tools` | `boolean \| { servers: string[] }` | آره | `false` | تول‌های `mcp_events_list` و `mcp_events_subscribe` و `mcp_events_unsubscribe` روی ترد فعلی (نیازمند مموری)؛ توضیح رویداد و خطای سرور داخل همون بلاک نامطمئن به مدل می‌رسه، سابسکرایپشن تولی با ری‌استارت گم می‌شه و `servers` محدودشون می‌کنه. |
+| `onError` | `(error: unknown, info: { server: string; event: string; key: string }) => void` | آره | — | خطا‌های تحویل، استور کرسر و سابسکرایپشن. |
+
+متد‌های پرووایدر:
+
+- `subscribeThread(thread, { server, event, args? })`: ترد رو سابسکرایب و با تأیید MCP resolve می‌کنه، از کرسر ذخیره‌شده resume می‌گیره؛ رد سرور یعنی ترد سابسکرایب نمی‌شه و پرامیس reject. فقط توی مموریه، پس بعد ری‌استارت برای هر ترد دوباره صدا بزن.
+- `unsubscribeThread(thread, { server, event, args? })`: سابسکرایب بوده `true` resolve می‌شه؛ با خروج آخری سابسکرایپشن MCP کنسل و کرسرش حذف می‌شه.
+- `stop()`: همه سابسکرایپشن‌ها رو کنسل و کرسر‌ها رو نگه می‌داره تا پرووایدر جدید با همون `cursorStore` از همون‌جا resume کنه.
+- `MCPEventsSignalProvider.key({ server, event, args? })`: کلید سابسکرایپشنِ استور کرسر رو برمی‌گردونه.
+
+تحویل حداقل-یه‌بارـه؛ پرووایدر کرسر رو بعد نوتیفای ذخیره می‌کنه پس occurrence درست قبل کرش بعد ری‌استارت replay می‌شه. `dedupeKey` آیدی رویداد رو داره: نوتیفیکیشن اول هنوز pending باشه replay توش مرج و اگه تحویل شده باشه ترد دوباره نوتیفای می‌شه. برای اجرای ورک‌فلو per-occurrence سابسکرایپشن رو مستقیم ایتریت کن:
+```typescript title="src/mastra/triggers/repo-push.ts"
+const subscription = await mcp.events.subscribe(
+  'github',
+  'repo.push',
+  { repo: 'mastra-ai/mastra' },
+  { cursor: await loadCursor() },
+)
+
+process.once('SIGTERM', () => void subscription.cancel())
+
+for await (const event of subscription) {
+  const run = await triagePushWorkflow.createRun()
+  await run.start({ inputData: { eventId: event.eventId, push: event.data } })
+  if (subscription.cursor) await saveCursor(subscription.cursor)
+}
+```
+### پراپرتی `tasks` (آزمایشی)
+بعضی تول‌ها بیشتر از باز موندن یه درخواست HTTP طول می‌کشن. سرور پیاده‌کننده‌ی [extension تسک‌های MCP (SEP-2663)](https://modelcontextprotocol.github.io/ext-tasks/specification/2026-07-28/tasks.html) می‌تونه با تسک جواب بده و کلاینت نتیجه رو بعد فچ کنه؛ با ست `tasks` روی سرور قبولشون کن:
+
+> **هشدار:** این API ممکنه توی هر ریلیزی عوض بشه.
+
+```typescript
+const mcpClient = new MCPClient({
+  servers: {
+    reports: {
+      url: new URL('https://reports.example.com/mcp'),
+      tasks: { maxWaitMs: 30 * 60_000 },
+      inputRequests: async ({ params }) => askUser(params),
+    },
+  },
+})
+```
+با `tasks` کلاینت به سرور می‌گه تسک قبول می‌کنه و سرور per-call تصمیم می‌گیره مستقیم جواب بده یا تسک؛ بدونش هیچ‌وقت تسک نمی‌رسه و رفتار مثل قبله. وقتی کال تسک برگردونه شکل تول همونه:
+
+- کلاینت با فاصله‌ی پیشنهادی سرور پول می‌کنه تا تموم بشه و نتیجه تول رو برمی‌گردونه.
+- تسک نیازمند ورودی با `inputRequests` هر کلید درخواست یه بار جواب داده می‌شه؛ کلاینت با `tasks/update` می‌فرسته و همون تسک رو پول ادامه می‌ده و هیچ‌وقت دوباره `tools/call` نمی‌فرسته. بدون هندلر کال ایجنت/ورک‌فلو suspend می‌شه تا کاربر جواب بده (بخش [Answering task input from the agent chat](#answering-task-input-from-the-agent-chat))، کال مستقیم `tool.execute()` با `MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED` fail و تسک تا TTL روی سرور باز می‌مونه.
+- abort کال `tasks/cancel` می‌فرسته و رسیدن به `maxWaitMs` هم همین و کال با `MCP_CLIENT_TOOL_TASK_TIMEOUT` fail می‌شه؛ هر دو فوراً تموم می‌کنن حتی وسط پول/هندلر و جواب دیررس حذف می‌شه.
+- disconnect وسط پول کال رو با `MCP_CLIENT_TOOL_TASK_POLL_FAILED` تموم می‌کنه و reconnect نمی‌کنه.
+- سرور غیرقابل‌دسترس موقع پول (مثل ری‌استارت/دیپلوی) یعنی reconnect و پول با تأخیر فزاینده تا 30 ثانیه؛ اتصال ردشده و HTTP 502/503/504 پراکسی غیرقابل‌دسترسن. بعد 5 دقیقه بی‌پاسخ یا زودتر رسیدن `maxWaitMs`/TTL کال با `MCP_CLIENT_TOOL_TASK_POLL_FAILED` fail و تسک ممکنه روی سرور تموم بشه. TTL از `createdAt` تسکه و اگه خونده نشه از شروع انتظار شمرده می‌شه.
+- اسپن کال تول متادیتای `mcpTaskKey` (هش SHA-256 آیدی تسک) می‌گیره و سرور Mastra اسپنش رو با همون کلید تگ می‌کنه تا دو سمت مچ بشن و آیدی تسک توی تریس‌ها نمونه.
+- خطای تول داخل تسک تموم‌شده مثل مستقیم با `onToolError` هندل می‌شه؛ تسک کنسل‌شده‌ی سرور با `MCP_CLIENT_TOOL_TASK_CANCELLED` و `failed` با `MCP_CLIENT_TOOL_TASK_FAILED` fail می‌شن.
+- کال برگردوننده‌ی تسک هیچ‌وقت retry نمی‌شه چون retry تسک دوم می‌سازه.
+- موقع ادامه به تسک و هر تغییر وضعیت، تول ورودی `MCPTaskProgress` (`{ type: 'mcp-task', taskId, status, createdAt, serverName }`) توی استریم خروجی می‌نویسه تا کارت Studio وضعیت، زمان سپری و آیدی تسک MCP رو نشون بده؛ خروجی با ترد ذخیره نمی‌شه و بعد reload کارت فقط نتیجه رو نشون می‌ده.
+
+روی ایجنت با [تسک‌های پس‌زمینه](/mastra/harness/background-tasks) فعال، تول سرور `tasks`-دار تسک پس‌زمینه‌ی به‌تعویق‌افتاده‌ی بدون retry می‌شن، ایجنت وسط اجرا کار می‌کنه و کنسل پس‌زمینه ریموت رو کنسل می‌کنه؛ per-tool با `backgroundTasks.tools` ایجنت اوررایدش کن.
+#### جواب دادن به ورودی تسک از چت ایجنت
+وقتی تسک ورودی می‌خواد و هندلر `inputRequests` نیست و تول توی ایجنت/ورک‌فلوئه، کال مثل `suspend()` suspend می‌شه و تسک ریموت باز می‌مونه. پیلود suspend ‏(`MCPInputRequestSuspendPayload`) درخواست‌های منتظر جواب رو حمل می‌کنه:
+```typescript
+const payload: MCPInputRequestSuspendPayload = {
+  type: 'mcp-input-request',
+  serverName: 'reports',
+  toolName: 'approve_and_send',
+  taskId: 'Zx81…', // the MCP task the answers go to
+  createdAt: '2026-10-30T10:00:00.000Z', // when the task was created
+  requestedAt: '2026-10-30T10:00:04.000Z', // when the call suspended; new each time the task asks again
+  requests: {
+    approve: {
+      method: 'elicitation/create',
+      params: {
+        mode: 'form',
+        message: 'Send it?',
+        requestedSchema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' } },
+          required: ['ok'],
+        },
+      },
+    },
+  },
+}
+```
+کال رو با یه جواب per کلید درخواست (`MCPInputRequestResumeData`) resume کن، مثلاً با `agent.resumeStream()` در foreground یا `backgroundTaskManager.resume()` برای پس‌زمینه‌ی به‌تعویق‌افتاده:
+```typescript
+await agent.resumeStream(
+  { inputResponses: { approve: { action: 'accept', content: { ok: true } } } },
+  { runId, toolCallId },
+)
+```
+موقع resume کلاینت جواب‌ها رو با `tasks/update` به همون تسک می‌فرسته و پول ادامه می‌ده (هیچ‌وقت دوباره `tools/call` نمی‌فرسته)؛ پرسش دوباره‌ی سرور یعنی suspend دوباره با درخواست جدید، و تموم شدن تسک یعنی fail با خطای معمول (`MCP_CLIENT_TOOL_TASK_CANCELLED` یا `MCP_CLIENT_TOOL_TASK_POLL_FAILED` اگه سرور دیگه نشناسه). دیتای resume غیر `{ inputResponses: { [key]: { action: 'accept' | 'decline' | 'cancel', content? } } }` یا با درخواست بی‌جواب، بدون تماس سرور با `MCP_CLIENT_TOOL_TASK_RESUME_INVALID` fail می‌شه. هندلر پیکربندی‌شده اولویت داره و کال هیچ‌وقت suspend نمی‌شه. اگه اپت نمی‌تونه resume کنه `tasks: { suspendOnInput: false }` بذار تا با `MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED` fail بشه (مثل مستقیم) و تسک تا TTL باز بمونه. پیلود آیدی تسک (دسترسی‌دهنده) رو داره و با کال suspendشده ذخیره می‌شه، مثل بقیه دیتای ترد باهاش برخورد کن.
+#### `tasks.get(serverName: string, taskId: string)`
+وضعیت فعلی تسک (`MCPDetailedTask`) شامل `result` وقتی `completed`ـه و `inputRequests` وقتی `input_required`ـه رو برمی‌گردونه. با `MCP_CLIENT_GET_TASK_FAILED` fail می‌شه و تسک ناشناخته یا مال caller دیگه `error.cause.code` برابر `-32602` داره.
+#### `tasks.update(serverName: string, taskId: string, inputResponses: MCPTaskInputResponses)`
+به `inputRequests` تسک `input_required` کلیدخورده مثل درخواست‌ها جواب می‌ده؛ سرور کلید نخواسته یا از قبل جواب‌داده رو نادیده می‌گیره. با `MCP_CLIENT_UPDATE_TASK_FAILED` fail می‌شه.
+#### `tasks.cancel(serverName: string, taskId: string)`
+از سرور توقف تسک رو می‌خواد (ممکنه باز تمومش کنه) و با `MCP_CLIENT_CANCEL_TASK_FAILED` fail می‌شه.
+
+## جواب دادن به درخواست‌های ورودی
+تول/ریسورس/پرامپت سرور نیازمند کاربر کالش رو به‌جای مقدار با `input_required` تموم می‌کنه که یه یا چند درخواست توکار با `key` سروری و form (`requestedSchema`) یا URL دیدنی داره. `inputRequests` روی سرور کانفیگ کن تا کلاینت per درخواست هندلر رو بزنه، کال اصلی رو با جواب‌ها retry کنه و با نتیجه‌ی نهایی resolve کنه؛ بدون هندلر خطا میاد بالا:
+```typescript
+import { MCPClient } from '@mastra/mcp'
+
+const mcpClient = new MCPClient({
+  servers: {
+    interactiveServer: {
+      url: new URL('http://localhost:3000/mcp'),
+      inputRequests: async ({ key, params, signal }) => {
+        if (params.mode === 'url') {
+          return { action: 'decline' }
+        }
+        const content = await collectUserInput(params.message, params.requestedSchema, { signal })
+        return { action: 'accept', content }
+      },
+    },
+  },
+})
+```
+### `MCPInputRequest`
+هندلر اینا رو می‌گیره: `key` کلید سروری فایل جواب (به UI پاس بده وقتی چند درخواست توی یه راند میان)، `params` درخواست (form یعنی `message` و `requestedSchema` آبجکت تخت JSON Schema فیلد‌های primitive، url یعنی `message` و `url`) و `signal` که با کنسل/تایم‌اوت کال منشأ abort می‌شه. کانفیگ هندلر ساپورت form رو اعلام می‌کنه و برای url هم `capabilities.elicitation` همون سرور رو پهن کن.
+### تایپ‌های پاسخ
+یه `ElicitResult` برگردون: **Accept** کاربر دیتا داده و تأیید کرده (`content` باید با `requestedSchema` مچ بشه)، **Decline** امتناع صریح، **Cancel** رد کردن درخواست:
+```typescript
+return {
+  action: 'accept',
+  content: { name: 'John Doe', email: 'john@example.com' },
+}
+```
+```typescript
+return { action: 'decline' }
+```
+```typescript
+return { action: 'cancel' }
+```
+decline/cancel کال تول رو با خطا تموم می‌کنه و سرور می‌تونه بعد accept دوباره بپرسه، پس هندلر ممکنه چند بار برای یه کال اجرا بشه.
+### جمع‌آوری ورودی بر اساس schema
+`requestedSchema` رو واک کن و per فیلد پرامپت بده:
+```typescript
+inputRequests: async ({ params }) => {
+  if (params.mode === 'url') return { action: 'decline' }
+
+  const { properties, required = [] } = params.requestedSchema
+  const content: Record<string, string | number | boolean> = {}
+
+  for (const [fieldName, fieldSchema] of Object.entries(properties)) {
+    const value = await promptUser({
+      name: fieldName,
+      title: fieldSchema.title,
+      description: fieldSchema.description,
+      required: required.includes(fieldName),
+    })
+
+    if (value !== null) {
+      content[fieldName] = value
+    }
+  }
+
+  return { action: 'accept', content }
+}
+```
+### بهترین روش‌ها
+
+- **هندلر رو از اول کانفیگ کن**: جزو تعریف سروره تا تول ورودی‌خواه هیچ‌وقت بدونش اجرا نشه.
+- **ورودی رو ولیدیت کن**: فیلد‌های اجباری داده شده باشن.
+- **به انتخاب کاربر احترام بذار**: decline/cancel رو graceful هندل کن.
+- **UI واضح**: معلوم باشه چی و چرا خواسته می‌شه.
+- **امنیت**: اطلاعات حساس رو هیچ‌وقت خودکار accept نکن و url-mode رو لینک نامطمئن بدون.
+
+## احراز هویت OAuth
+برای سرور MCP نیازمند OAuth طبق [اسپک authorization نسخه‌ی 2026-07-28 MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) از `MCPOAuthClientProvider` استفاده کن. پرووایدر هیچ‌وقت runtime کلاینت ثبت نمی‌کنه: یا `clientInformation` کلاینت از قبل ثبت‌شده بده یا URL ‏[Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration#client-id-metadata-documents) رو به‌عنوان `clientMetadataUrl`:
+```typescript
+import { MCPClient, MCPOAuthClientProvider } from '@mastra/mcp'
+
+// Create an OAuth provider
+const clientMetadataUrl = 'https://app.example.com/oauth/client-metadata.json'
+
+const oauthProvider = new MCPOAuthClientProvider({
+  redirectUrl: 'http://localhost:3000/oauth/callback',
+  clientMetadataUrl,
+  clientMetadata: {
+    client_id: clientMetadataUrl,
+    redirect_uris: ['http://localhost:3000/oauth/callback'],
+    client_name: 'My MCP Client',
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+  },
+  onRedirectToAuthorization: url => {
+    // Handle authorization redirect (open browser, redirect response, etc.)
+    console.log(`Please visit: ${url}`)
+  },
+})
+
+// Use the provider with MCPClient
+const client = new MCPClient({
+  servers: {
+    protectedServer: {
+      url: new URL('https://mcp.example.com/mcp'),
+      authProvider: oauthProvider,
+    },
+  },
+})
+```
+داکیومنت روی `clientMetadataUrl` باید همون `client_id` و `client_name` و `redirect_uris` رو داشته باشه و برای loopback هر fallback از `getCallbackUrlCandidates()` توش باشه. URL به‌عنوان `client_id` فرستاده می‌شه و پرووایدر هیچ endpoint ثبتی صدا نمی‌زنه، پس سرور auth قبول‌نکننده‌ی نه متادیتا نه `clientInformation` از پیش‌ثبت‌شده فلو رو صریح fail می‌کنه. دقیقاً یه هویت کانفیگ کن؛ سازنده با هر دو `clientInformation` و `clientMetadataUrl` throw می‌کنه. توکن‌های ذخیره‌شده به `issuer` ولیدیت‌شده‌ی سرور auth گره خوردن و discovery persist می‌شه تا تبادل کد فقط به صادرکننده‌ی ریدایرکت بره؛ کال‌بک loopback پارامتر `iss` ‏RFC 9207 رو به SDK می‌ده که قبل تبادل کد ناهم‌خوانی رو reject می‌کنه. برای هر سرور نمونه‌ی جدا بده چون پرووایدر وضعیت سشن/کردنشال per-server نگه می‌داره و اشتراک بین سرور‌ها فلو‌ها رو overwrite می‌کنه؛ برای چند سرور محافظت‌شده per سرور بساز و اگه بک‌اند پایدار مشترکه namespace جدا‌ی `OAuthStorage` بده چون ترتیب میوتیشن استوریج فقط داخل یه نمونه هماهنگه.
+### احراز هویت تعاملی با مرورگر
+وقتی سرور اتصال رو به‌خاطر نیاز auth رد می‌کنه کلاینت وضعیت `'needs-auth'` می‌گیره به‌جای fail مستقیم و `authenticate()` کاملش می‌کنه: سرور کال‌بک یک‌شاته روی ریدایرکت loopback پرووایدر (با fallback پورت ترتیبی بعدی موقع درگیری) استارت می‌شه، SDK discovery و هویت کانفیگ‌شده رو انجام می‌ده، `onRedirectToAuthorization` آدرس رو می‌گیره تا توی مرورگر کاربر بازش کنی و تبادل توکن بعد برگشت کد تموم می‌شه:
+```typescript
+import { MCPClient, MCPOAuthClientProvider } from '@mastra/mcp'
+
+const clientMetadataUrl = 'https://app.example.com/oauth/client-metadata.json'
+
+const oauthProvider = new MCPOAuthClientProvider({
+  redirectUrl: 'http://127.0.0.1:5533/oauth/callback',
+  clientMetadataUrl,
+  clientMetadata: {
+    client_id: clientMetadataUrl,
+    redirect_uris: ['http://127.0.0.1:5533/oauth/callback'],
+    client_name: 'My MCP Client',
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+  },
+  onRedirectToAuthorization: url => {
+    // Open the user's browser at the consent page
+    console.log(`Please visit: ${url}`)
+  },
+})
+
+const mcp = new MCPClient({
+  servers: {
+    protectedServer: {
+      url: new URL('https://mcp.example.com/mcp'),
+      authProvider: oauthProvider,
+    },
+  },
+})
+
+try {
+  await mcp.listTools()
+} catch {
+  if (mcp.getServerAuthState('protectedServer') === 'needs-auth') {
+    await mcp.authenticate('protectedServer')
+  }
+}
+```
+کال‌های هم‌زمان `authenticate()` هم‌سرور به فلوی pending می‌پیوندن، سرور‌های متفاوت مستقل‌ان و با توکن معتبر ذخیره‌شده بدون مرورگر reconnect می‌شه. هاست درایوکننده می‌تونه کد رو با `createOAuthCallbackServer` اکسپورت‌شده بگیره که سرور loopback یک‌شاته‌ست، `state` OAuth رو قبل resolve با کد ولیدیت می‌کنه و چون HTTP ساده‌ست فقط برای loopback لوکاله؛ وب‌اپ HTTPS باید اندپوینت خودش رو هاست و پرووایدر رو مستقیم درایو کنه:
+```typescript
+import { createOAuthCallbackServer, getCallbackUrlCandidates } from '@mastra/mcp'
+
+// getCallbackUrlCandidates() lists every URL the helper may bind, so list all
+// of them as redirect_uris in your pre-registration or metadata document.
+const redirectUris = getCallbackUrlCandidates('http://127.0.0.1:5533/oauth/callback').map(url =>
+  url.toString(),
+)
+
+const server = await createOAuthCallbackServer({
+  redirectUrl: 'http://127.0.0.1:5533/oauth/callback',
+  state: expectedState,
+})
+
+// server.url reflects the port actually bound — use it as the redirect_uri.
+try {
+  const { code, iss } = await server.waitForCode()
+  // Exchange the code here, passing `iss` so the SDK validates the issuer.
+} finally {
+  await server.close()
+}
+```
+### پرووایدر سریع توکن
+برای تست یا وقتی access token معتبر داری:
+```typescript
+import { MCPClient, createSimpleTokenProvider } from '@mastra/mcp'
+
+const provider = createSimpleTokenProvider('your-access-token', {
+  redirectUrl: 'http://localhost:3000/callback',
+  clientMetadata: {
+    redirect_uris: ['http://localhost:3000/callback'],
+    client_name: 'Test Client',
+  },
+  clientInformation: { client_id: 'test-client' },
+})
+
+const client = new MCPClient({
+  servers: {
+    testServer: {
+      url: new URL('https://mcp.example.com/mcp'),
+      authProvider: provider,
+    },
+  },
+})
+```
+### ذخیره‌سازی سفارشی توکن
+برای ذخیره‌ی پایدار بین سشن‌ها اینترفیس `OAuthStorage` رو پیاده کن؛ پرووایدر توکن‌ها (آخرین ست و per-issuer)، وضعیت discovery و PKCE verifier رو با کلید رشته‌ای ذخیره می‌کنه و بک‌اند فقط قرارداد کلید-مقدار لازم داره:
+```typescript
+import { MCPOAuthClientProvider, OAuthStorage } from '@mastra/mcp'
+
+class DatabaseOAuthStorage implements OAuthStorage {
+  constructor(
+    private db: Database,
+    private userId: string,
+  ) {}
+
+  async set(key: string, value: string): Promise<void> {
+    await this.db.query(
+      'INSERT INTO oauth_tokens (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET value = ?',
+      [this.userId, key, value, value],
+    )
+  }
+
+  async get(key: string): Promise<string | undefined> {
+    const result = await this.db.query(
+      'SELECT value FROM oauth_tokens WHERE user_id = ? AND key = ?',
+      [this.userId, key],
+    )
+    return result?.[0]?.value
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.db.query('DELETE FROM oauth_tokens WHERE user_id = ? AND key = ?', [
+      this.userId,
+      key,
+    ])
+  }
+}
+
+const provider = new MCPOAuthClientProvider({
+  redirectUrl: 'http://localhost:3000/callback',
+  clientMetadata: {/* ... */},
+  clientInformation: { client_id: 'my-registered-client' },
+  storage: new DatabaseOAuthStorage(db, 'user-123'),
+})
+```
+
+## مثال‌ها
+### پیکربندی ثابت تول‌ها
+اگه برای کل اپت یه اتصال واحد به سرور MCP داری، `listTools()` بزن و تول‌ها رو به ایجنت بده:
+```typescript
+import { MCPClient } from '@mastra/mcp'
+import { Agent } from '@mastra/core/agent'
+
+const mcp = new MCPClient({
+  servers: {
+    stockPrice: {
+      command: 'npx',
+      args: ['tsx', 'stock-price.ts'],
+      env: {
+        API_KEY: 'your-api-key',
+      },
+      logger: logMessage => {
+        console.log(`[${logMessage.level}] ${logMessage.message}`)
+      },
+    },
+    weather: {
+      url: new URL('http://localhost:8080/mcp'),
+    },
+  },
+  timeout: 30000, // Global 30s timeout
+})
+
+// Create an agent with access to all tools
+const agent = new Agent({
+  id: 'multi-tool-agent',
+  name: 'Multi-tool Agent',
+  instructions: 'You have access to multiple tool servers.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: await mcp.listTools(),
+})
+
+// Example of using resource methods
+async function checkWeatherResource() {
+  try {
+    const weatherResources = await mcp.resources.list()
+    if (weatherResources.weather && weatherResources.weather.length > 0) {
+      const currentWeatherURI = weatherResources.weather[0].uri
+      const weatherData = await mcp.resources.read('weather', currentWeatherURI)
+      console.log('Weather data:', weatherData.contents[0].text)
+    }
+  } catch (error) {
+    console.error('Error fetching weather resource:', error)
+  }
+}
+checkWeatherResource()
+
+// Example of using prompt methods
+async function checkWeatherPrompt() {
+  try {
+    const weatherPrompts = await mcp.prompts.list()
+    if (weatherPrompts.weather && weatherPrompts.weather.length > 0) {
+      const currentWeatherPrompt = weatherPrompts.weather.find(p => p.name === 'current')
+      if (currentWeatherPrompt) {
+        console.log('Weather prompt:', currentWeatherPrompt)
+      } else {
+        console.log('Current weather prompt not found')
+      }
+    }
+  } catch (error) {
+    console.error('Error fetching weather prompt:', error)
+  }
+}
+checkWeatherPrompt()
+```
+### تول‌ست‌های داینامیک
+اگه per کاربر اتصال MCP جدید لازم داری، `listToolsets()` بزن و موقع stream/generate تول‌ها رو اضافه کن:
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { MCPClient } from '@mastra/mcp'
+
+// Create the agent first, without any tools
+const agent = new Agent({
+  id: 'multi-tool-agent',
+  name: 'Multi-tool Agent',
+  instructions: 'You help users check stocks and weather.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+// Later, configure MCP with user-specific settings
+const mcp = new MCPClient({
+  servers: {
+    stockPrice: {
+      command: 'npx',
+      args: ['tsx', 'stock-price.ts'],
+      env: {
+        API_KEY: 'user-123-api-key',
+      },
+      timeout: 20000, // Server-specific timeout
+    },
+    weather: {
+      url: new URL('http://localhost:8080/mcp'),
+      requestInit: {
+        headers: {
+          Authorization: `Bearer user-123-token`,
+        },
+      },
+    },
+  },
+})
+
+// Pass all toolsets to stream() or generate()
+const response = await agent.stream('How is AAPL doing and what is the weather?', {
+  toolsets: await mcp.listToolsets(),
+})
+```
+
+## مدیریت نمونه‌ها
+`MCPClient` جلوگیری داخلی از لیک حافظه برای چند نمونه داره:
+
+1. چند نمونه‌ی یکسان بدون `id` خطا پرت می‌کنه تا از لیک جلوگیری بشه
+2. برای چند نمونه‌ی یکسان per نمونه `id` یکتا بده
+3. قبل بازسازی با همون کانفیگ `await configuration.disconnect()` بزن
+4. اگه یه نمونه کافیه، کانفیگ رو اسکوپ بالاتر ببر تا recreate اجتناب بشه
+
+اگه چند نمونه‌ی هم‌کانفیگ بدون `id` بسازی:
+```typescript
+// First instance - OK
+const mcp1 = new MCPClient({
+  servers: {/* ... */},
+})
+
+// Second instance with same config - Will throw an error
+const mcp2 = new MCPClient({
+  servers: {/* ... */},
+})
+
+// To fix, either:
+// 1. Add unique IDs
+const mcp3 = new MCPClient({
+  id: 'instance-1',
+  servers: {/* ... */},
+})
+
+// 2. Or disconnect before recreating
+await mcp1.disconnect()
+const mcp4 = new MCPClient({
+  servers: {/* ... */},
+})
+```
+
+## چرخه‌ی عمر سرور
+`MCPClient` اتصال سرور‌ها رو graceful هندل می‌کنه:
+
+1. مدیریت خودکار اتصال چند سرور
+2. خاموشی graceful سرور برای جلوگیری پیام خطا موقع دولاپمنت
+3. پاک‌سازی درست ریسورس موقع disconnect
+
+### خاموش‌کردن رو خودت هندل کن
+پیش‌فرض کلاینت وصل‌شده برای `SIGINT` و `SIGTERM` و `SIGHUP` و `beforeExit` هوک می‌ذاره که سرور‌ها رو disconnect و پروسس رو تموم می‌کنه و می‌تونه پاک‌سازی awaitشده‌ی اپ (مثل drain درخواست HTTP) رو قطع کنه. `registerProcessHooks: false` بذار تا اپت مالک خاموشی باشه و بعد تموم شدن درخواست‌های کاربر کلاینت `disconnect()` بزن:
+```typescript
+import { MCPClient } from '@mastra/mcp'
+
+const mcp = new MCPClient({
+  servers: { weather: { url: new URL('https://example.com/mcp') } },
+  registerProcessHooks: false,
+})
+
+process.once('SIGTERM', async () => {
+  // Finish your application's cleanup before disconnecting the client.
+  await mcp.disconnect()
+  process.exit(0)
+})
+```
+هوک‌های پیش‌فرض بین پروسس اشتراکی‌ان: اول ثبت‌کننده نصب و آخری disconnect‌کننده حذفشون می‌کنه. کلاینت وصل‌شده رفتار بالا رو نگه می‌داره (‏`SIGINT`/`SIGTERM` disconnect و پایان پروسس)؛ بعد disconnect آخری لیسنر‌ها میرن و `SIGTERM` بعدی هندلر خودت رو کامل اجرا می‌کنه. اگه اپت باید حتی با کلاینت وصل مالک خاموشی باشه، روی هر `MCPClient` پروسس قبل connect ‏`registerProcessHooks: false` بذار. با هوک خاموش اپت مسئول بستن اتصال‌های MCPـه؛ توی سرور Mastra ‏`disconnect()` رو با لایف‌سایکل خاموشی سرور هماهنگ کن تا درخواست در حال اجرا فرصت تموم شدن با کلاینت داشته باشن.
+
+## استفاده از fetch سفارشی برای احراز هویت تعریف‌شده در runtime
+برای سرور HTTP می‌تونی `fetch` سفارشی بدی برای auth تعریف‌شده در runtime یا اینترسپت درخواست و رفتار دیگه؛ مخصوصاً برای رفرش توکن per-request یا فوروارد کردنشال کاربر از درخواست ورودی به سرور MCP. پارامتر سوم اختیاری `requestContext` دیتای اسکوپ درخواست (کوکی auth، توکن bearer از middleware یا اجرای ایجنت/تول) رو می‌ده و برای درخواست بدون کال تول مثل `listTools()` و هندشیک اتصالش `null`ـه. وقتی کال تول اتصال رو باز کنه (تول بازسازی‌شده با `toolsFromDefinitions()`/`toolFromDefinition()` موقع اولین اجرا یا reconnect) هندشیک `requestContext` همون کال رو می‌گیره؛ استریم‌های بعدی اتصال مثل رویداد سرور-به-کلاینت و پاسخ‌های کلاینت روشون (مثل جواب input request) همون رو نگه می‌دارن و درخواست شروع‌شده از کد خودت از لاگ/نوتیفیکیشن اون استریم‌ها `null` می‌گیره. سرور احرازکننده‌ی هر درخواست پس برای discovery هم به کردنشال نیاز داره: مثال زیر با `requestContext` کوکی کاربر و بدونش (مثل `listTools()`) توکن خود اپ رو می‌فرسته، پس سرور رو به discovery محدود کن (لیست تول، نه کال). با دادن `fetch` آپشن‌های `requestInit` و `authProvider` اختیاری می‌شن:
+```typescript
+const mcpClient = new MCPClient({
+  servers: {
+    apiServer: {
+      url: new URL('https://api.example.com/mcp'),
+      fetch: async (url, init, requestContext) => {
+        const headers = new Headers(init?.headers)
+        if (requestContext) {
+          // A tool call: forward the auth cookie from the incoming request
+          const cookie = requestContext.get('cookie')
+          if (cookie) {
+            headers.set('cookie', cookie)
+          }
+        } else {
+          // No requestContext, as in listTools(): a token the server only accepts for discovery
+          headers.set('authorization', `Bearer ${process.env.MCP_DISCOVERY_TOKEN}`)
+        }
+        return fetch(url, { ...init, headers })
+      },
+    },
+  },
+})
+
+// Use with an agent — requestContext is automatically forwarded
+const agent = new Agent({
+  id: 'my-agent',
+  name: 'My Agent',
+  instructions: 'You are a helpful assistant.',
+  model: openai('gpt-5.4'),
+  tools: await mcpClient.listTools(),
+})
+
+await agent.generate('Hello!', {
+  requestContext: myRequestContext, // forwarded to the custom fetch
+})
+```
+اگه سرور فقط کردنشال per-user قبول می‌کنه `listTools()` استارتاپ رو رد کن: با [`listToolDefinitions()`](#listtooldefinitions) از کلاینت با کردنشال خودش (مثل build step با هدر استاتیک `requestInit`) کاتالوگ بساز و ذخیره کن و موقع runtime با [`toolsFromDefinitions()`](#toolsfromdefinitions) بازسازی کن تا هر تول بازسازی‌شده موقع اولین کال اتصال رو با `requestContext` همون کال باز کنه.
+
+## هندل کردن خطای احراز هویت داخل fetch سفارشی
+`fetch` سفارشی نباید موقع نبود auth ‏`throw` کنه. درخواست JSON-RPC مثل `tools/call` با `POST`ـه و SDK پاسخ non-2xx رو خطای caller ‏`listTools()` و `tools/call` نشون می‌ده که مطلوبه؛ `fetch` پرت‌شده همون‌طور گزارش می‌شه ولی status و بادی سرور گم می‌شن. روی سرور 2025-11-25 کلاینت بعد هندشیک `GET` بی‌بادی هم برای استریم رویداد سرور-به-کلاینت می‌فرسته، پس `init.method` رو چک کن نه فرض `POST`. استریم‌های طولانی بعد fail باز می‌شن (‏`POST` تابع `subscriptions/listen` برای `resources.subscribe()` و `GET` رویداد اگه بیفته) و استریم `subscriptions/listen` احرازنشده می‌تونه لوپ بزنه؛ منتظر توکن بمون بعد فوروارد کن:
+```typescript
+async function waitForToken(timeoutMs = 5000): Promise<string | null> {
+  // Replace with your token lookup. Return null if no token is available.
+  return getAuthToken({ timeoutMs })
+}
+
+const mcpClient = new MCPClient({
+  servers: {
+    apiServer: {
+      url: new URL('https://api.example.com/mcp'),
+      fetch: async (url, init) => {
+        const token = await waitForToken()
+        if (!token) {
+          // Forward the request without a token and let the server reject it.
+          return fetch(url, init)
+        }
+
+        const headers = new Headers(init?.headers)
+        headers.set('authorization', `Bearer ${token}`)
+        return fetch(url, { ...init, headers })
+      },
+    },
+  },
+})
+```
+
+## فرستادن هدر‌های درخواست
+هدر استاتیک توی `requestInit` می‌ره و روی هر درخواست (از جمله استریم `subscriptions/listen`) فرستاده می‌شه. وقتی مقدار per-request عوض می‌شه fetch سفارشی استفاده کن:
+```ts
+const client = new MCPClient({
+  servers: {
+    exampleServer: {
+      url: new URL('https://your-mcp-server.com/mcp'),
+      requestInit: {
+        headers: {
+          Authorization: 'Bearer your-token',
+        },
+      },
+    },
+  },
+})
+```
+
+## اطلاعات مرتبط
+
+- ساخت سرور MCP: [مستندات MCPServer](/mastra/reference/tools/mcp-server)
+- مهاجرت از 1.x: [مهاجرت @mastra/mcp از v1 به v2](/mastra/reference/migrations/mcp-v2)
+- پروتکل: [مستندات @modelcontextprotocol/sdk](https://github.com/modelcontextprotocol/typescript-sdk)

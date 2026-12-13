@@ -1,0 +1,145 @@
+---
+title: لنس‌دی‌بی — LanceDB
+description: از LanceDB برای استوریج اپلیکیشن Mastra و عملیات وکتوری استفاده کن؛ تیبل‌ها و اینیشالایزیشن رو کانفیگ کن و محدودیت observabilityـش رو در نظر بگیر.
+---
+
+پیاده‌سازی استوریج LanceDB یه راه‌حل استوریج پرپرفورمنسه با سیستم دیتابیس LanceDB که هم توی ذخیره دیتای سنتی و هم توی عملیات وکتوری عالیه.
+
+> **هشدار:** **Observability پشتیبانی نمی‌شه.** تریس‌های `MastraStorageExporter` رو نمی‌تونی توی LanceDB ذخیره کنی و فیچر‌های observability [استودیو](/mastra/studio) با LanceDB به‌عنوان تنها پرووایدر استوریج کار نمی‌کنن. برای فعال‌کردن observability، از [استوریج کامپوزیت](/mastra/reference/storage/composite#specialized-storage-for-observability) استفاده کن تا دیتای observability رو به یه پرووایدر پشتیبانی‌شده مثل ClickHouse روت کنی.
+
+## نصب
+
+```bash
+npm install @mastra/lance@latest
+```
+
+## استفاده
+
+`LanceStorage.create()` اسینکه. توی `src/mastra/index.ts` منتظرش بمون و نتیجه رو به‌عنوان `storage` روی اینستنس Mastra رجیستر کن. مسیر لوکال کریدنشال نمی‌خواد:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { LanceStorage } from '@mastra/lance'
+
+export const mastra = new Mastra({
+  storage: await LanceStorage.create('lance-storage', 'lance-storage', './lance-db'),
+})
+```
+
+### آپشن‌های اتصال
+
+```typescript
+import { LanceStorage } from '@mastra/lance'
+
+// Connect to a local database
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
+
+// Connect to a LanceDB cloud database
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', 'db://host:port')
+
+// Connect to a cloud database with custom options
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', 's3://bucket/db', {
+  storageOptions: { timeout: '60s' },
+})
+```
+
+## تنظیمات رو وریفای کن
+
+```typescript
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، چک کن پردازه می‌تونه روی مسیر دیتابیس بنویسه یا، برای URIهای کلاد، آپشن‌های کانکشن درسته.
+
+## پارامتر‌های کانستراکتور
+
+### `LanceStorage.create()`
+
+| پارامتر | تایپ | توضیح |
+|---|---|---|
+| `id` | `string` | آی‌دی یکتای اینستنس استوریج، اجباری |
+| `name` | `string` | اسم اینستنس استوریج، اجباری |
+| `uri` | `string` | URI اتصال به دیتابیس LanceDB؛ می‌تونه مسیر لوکال، آدرس دیتابیس کلاد یا آدرس باکت S3 باشه، اجباری |
+| `options` | `ConnectionOptions` | آپشن‌های اتصال LanceDB، مثل تنظیمات تایم‌اوت، احراز هویت و… |
+| `storageOptions` | `{ disableInit?: boolean }` | آپشن‌های استوریج Mastra؛ `disableInit: true` رو بذار تا ساختن خودکار تیبل‌ها موقع ران‌تایم اسکیپ بشه |
+
+## نکته‌های تکمیلی
+
+### مدیریت اسکیما
+
+پیاده‌سازی `LanceStorage` ساختن و آپدیت اسکیما رو خودش انجام می‌ده. تایپ‌های اسکیمای Mastra رو به دیتا تایپ‌های Apache Arrow مپ می‌کنه که LanceDB داخلی استفاده می‌کنه:
+
+- `text`، `uuid` ← Utf8
+- `int`، `integer` ← Int32
+- `float` ← Float32
+- `jsonb`، `json` ← Utf8 (سریال‌شده)
+- `binary` ← Binary
+
+### اینیشیالایزیشن
+
+وقتی استور رو به کلاس Mastra می‌دی، `init()` خودکار قبل از هر عملیات استوریج صدا زده می‌شه. اگه استور رو مستقیم بدون Mastra استفاده می‌کنی، باید صریحاً `init()` رو صدا بزنی تا تیبل‌ها ساخته بشن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { LanceStorage } from '@mastra/lance'
+
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
+
+const mastra = new Mastra({
+  storage,
+})
+```
+
+```typescript
+import { LanceStorage } from '@mastra/lance'
+
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
+```
+
+> **هشدار:** اگه `init()` صدا زده نشه، تیبل‌ها ساخته نمی‌شن و عملیات استوریج بی‌صدا فیل می‌شن یا ارور می‌دن.
+
+### آپشن‌های دیپلوی
+
+استوریج LanceDB رو می‌تونی برای سناریو‌های دیپلوی مختلف کانفیگ کنی:
+
+- **توسعه لوکال**: مسیر فایل لوکال برای توسعه و تست — `/path/to/db`
+- **دیپلوی کلاد**: وصل‌شدن به یه اینستنس LanceDB هاست‌شده — `db://host:port`
+- **استوریج S3**: استفاده از Amazon S3 برای استوریج کلاد با ظرفیت بالا — `s3://bucket/db`
+
+### مدیریت تیبل
+
+`LanceStorage` متدهایی برای مدیریت تیبل‌ها می‌ده:
+
+- ساختن تیبل‌ها با اسکیمای کاستوم
+- حذف تیبل‌ها
+- خالی‌کردن تیبل‌ها (پاک‌کردن همه رکورد‌ها)
+- لود رکورد‌ها بر اساس کلید
+- اینزرت رکورد‌های تکی و بچ

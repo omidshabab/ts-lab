@@ -1,0 +1,420 @@
+---
+title: ذخیره‌ساز برداری Upstash — Upstash Vector Store
+description: از داخل Mastra با Upstash Vector جست‌وجوی برداری و ترکیبی سرورلس بزن، با فیلتر متادیتا و ساخت خودکار ایندکس.
+---
+
+`UpstashVector` امبدینگ‌ها را توی [Upstash Vector](https://upstash.com/vector) ذخیره می‌کنه؛ یه دیتابیس برداری سرورلس. باهاش Mastra سرچ کن اسناد خودت را، یا بدهش به `Memory` تا ایجنتت یادآوری معنایی داشته باشه. جزو پکیج `@mastra/upstash`ـه و فیلتر متادیتا و جست‌وجوی ترکیبی را پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/upstash@latest
+```
+
+## نحوهٔ استفاده
+
+### تنظیم اتصال
+
+توی [کنسول Upstash](https://console.upstash.com/vector) یه ایندکس برداری بساز. دیمنشن و متریک شباهت مدل امبدینگت را انتخاب کن، چون ایندکس Upstash دیمنشن ثابتی داره. بعد URL ریست و توکن ایندکس را کپی کن. `UpstashVector` این‌ها را به‌صورت آپشن سازنده می‌گیره و خودش متغیر محیطی نمی‌خونه. این راهنما آن‌ها را از `.env` می‌خونه:
+
+```bash title=".env"
+UPSTASH_VECTOR_REST_URL=https://your-index.upstash.io
+UPSTASH_VECTOR_REST_TOKEN=your-token
+```
+
+### ثبت ذخیره‌ساز برداری
+
+استور را بساز و زیر `vectors` روی نمونهٔ `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { UpstashVector } from '@mastra/upstash'
+
+export const mastra = new Mastra({
+  vectors: {
+    upstashVector: new UpstashVector({
+      id: 'upstash-vector',
+      url: process.env.UPSTASH_VECTOR_REST_URL!,
+      token: process.env.UPSTASH_VECTOR_REST_TOKEN!,
+    }),
+  },
+})
+```
+
+هرجا نمونهٔ `Mastra` را داری، با `mastra.getVector('upstashVector')` استور را بگیر.
+
+### ذخیره و کوئری بردار‌ها
+
+بردار‌ها را با متادیتا آپسرت کن و بر اساس شباهت کوئری بزن. بردار‌ها باید دیمنشن انتخابی موقع ساخت ایندکس Upstash را داشته باشن:
+
+```typescript
+const store = mastra.getVector('upstashVector')
+
+await store.upsert({
+  indexName: 'my_namespace',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_namespace',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+توی Upstash، `indexName` یه namespace داخل ایندکس Upstash را انتخاب می‌کنه و Upstash namespaceها را موقع اولین write می‌سازه. `createIndex()` کاری نمی‌کنه، پس لازم نیست صداش بزنی.
+
+### استفاده برای یادآوری معنایی
+
+برای اینکه ایجنت پیام‌های قبلی را بر اساس معنا یادآوری کنه، استور را هم‌راه یه امبددر به `Memory` بده. Memory یه آداپتور storage هم لازم داره. بدون آپشن `storage`، از storage نمونهٔ `Mastra` استفاده می‌کنه، به شرط اینکه ایجنت را زیر `agents` روی همون نمونه ثبت کرده باشی. اگه نمونه `storage` نداره، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) ثبتش کن، یا `storage` را مستقیم به `Memory` بده. امبددر باید بردارهایی با دیمنشن ایندکس Upstash بسازه.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/upstash-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { UpstashVector } from '@mastra/upstash'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new UpstashVector({
+      id: 'upstash-vector',
+      url: process.env.UPSTASH_VECTOR_REST_URL!,
+      token: process.env.UPSTASH_VECTOR_REST_TOKEN!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### امبدینگ لوکال با fastembed
+
+امبدینگ‌ها بردار‌های عددی‌ان که `semanticRecall` حافظه باهاشون پیام‌های مرتبط را بر اساس معنا (نه کلمه‌کلیدی) بازیابی می‌کنه. این راه‌اندازی برای ساختن امبدینگ‌های برداری از `@mastra/fastembed` استفاده می‌کنه.
+
+برای شروع `fastembed` را نصب کن:
+
+```bash npm2yarn
+npm install @mastra/fastembed@latest
+```
+
+این را به ایجنتت اضافه کن:
+
+```typescript title="src/mastra/agents/example-upstash-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { UpstashStore, UpstashVector } from '@mastra/upstash'
+import { fastembed } from '@mastra/fastembed'
+
+export const upstashAgent = new Agent({
+  id: 'upstash-agent',
+  name: 'Upstash Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new UpstashStore({
+      id: 'upstash-agent-storage',
+      url: process.env.UPSTASH_REDIS_REST_URL!,
+      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+    }),
+    vector: new UpstashVector({
+      id: 'upstash-agent-vector',
+      url: process.env.UPSTASH_VECTOR_REST_URL!,
+      token: process.env.UPSTASH_VECTOR_REST_TOKEN!,
+    }),
+    embedder: fastembed,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 3,
+        messageRange: 2,
+      },
+    },
+  }),
+})
+```
+
+## چک کردن راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که یه بردار را توی یه namespace تستی آپسرت می‌کنه، برمی‌گردونه و namespace را پاک می‌کنه. `dimension` را برابر دیمنشن ایندکس Upstashات بذار:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('upstashVector')
+  const indexName = 'verify_setup'
+  const dimension = 1536 // must match the Upstash index
+  const vector = Array.from({ length: dimension }, (_, i) => (i + 1) / dimension)
+
+  const [id] = await store.upsert({ indexName, vectors: [vector], metadata: [{ text: 'hello' }] })
+
+  // Upstash makes new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: vector, topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` و نتیجهٔ پیداشده را چاپ می‌کنه. اگه خطا داد، `UPSTASH_VECTOR_REST_URL` و `UPSTASH_VECTOR_REST_TOKEN` را چک کن و اینکه `dimension` با ایندکس یکی باشه.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتا برای این نمونهٔ استور برداری |
+| `url` | `string` | URL دیتابیس Upstash Vector |
+| `token` | `string` | توکن API دیتابیس Upstash Vector |
+
+## متد‌ها
+
+### `createIndex()`
+
+نکته: این متد برای Upstash ناپـه. ایندکس‌ها (namespaceهای Upstash) موقع اولین write خودکار ساخته می‌شن و پارامتر‌های زیر نادیده گرفته می‌شن.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که می‌سازی |
+| `dimension` | `number` | دیمنشن بردار؛ باید با مدل امبدینگت یکی باشه |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | نادیده گرفته می‌شه؛ متریک روی خود ایندکس Upstash ست می‌شه (اختیاری) |
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که توش آپسرت می‌کنی |
+| `vectors` | `number[][]` | آرایهٔ بردار‌های امبدینگ |
+| `sparseVectors` | `{ indices: number[], values: number[] }[]` | آرایهٔ بردار‌های اسپارس برای جست‌وجوی ترکیبی؛ هر بردار اسپارس باید آرایه‌های `indices` و `values` هم‌خوان داشته باشه (اختیاری) |
+| `metadata` | `Record<string, any>[]` | متادیتای هر بردار (اختیاری) |
+| `ids` | `string[]` | آیدی بردار‌ها؛ اگه ندی خودکار ساخته می‌شه (اختیاری) |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که کوئری می‌زنی | |
+| `queryVector` | `number[]` | بردار کوئری برای پیدا کردن بردار‌های مشابه | |
+| `sparseVector` | `{ indices: number[], values: number[] }` | بردار اسپارس اختیاری برای جست‌وجوی ترکیبی؛ باید آرایه‌های `indices` و `values` هم‌خوان داشته باشه | |
+| `topK` | `number` | تعداد نتیجهٔ برگشتی (اختیاری) | `10` |
+| `filter` | `Record<string, any>` | فیلتر‌های متادیتا برای کوئری (اختیاری) | |
+| `includeVector` | `boolean` | برگردوندن بردار‌ها توی نتیجه (اختیاری) | `false` |
+| `fusionAlgorithm` | `FusionAlgorithm` | الگوریتم ترکیب نتایج جست‌وجوی dense و sparse توی جست‌وجوی ترکیبی؛ مثلا RRF (اختیاری) | |
+| `queryMode` | `QueryMode` | حالت جست‌وجو: `'DENSE'` برای فقط dense، `'SPARSE'` برای فقط sparse، یا `'HYBRID'` برای ترکیبی (اختیاری) | |
+
+### `listIndexes()`
+
+آرایه‌ای از نام ایندکس‌ها (namespaceها) را به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که توصیفش می‌خوای |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکس (namespace) برای حذف |
+
+### `updateVector()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که به‌روزرسانیش می‌کنی |
+| `id` | `string` | آیدی آیتمی که به‌روزرسانیش می‌کنی؛ با `filter` هم‌زمان نمی‌تونه باشه (اختیاری) |
+| `filter` | `Record<string, any>` | فیلتر متادیتا که تا ۱۰۰۰ آیتم برای به‌روزرسانی مچ می‌کنه؛ با `id` هم‌زمان نمی‌تونه باشه و نباید خالی باشه (اختیاری) |
+| `update` | `object` | آبجکت به‌روزرسانی شامل بردار، بردار اسپارس و/یا متادیتا |
+
+دقیقا یکی از `id` یا `filter` را بده.
+
+آبجکت `update` می‌تونه این پراپرتی‌ها را داشته باشه:
+
+- `vector` (اختیاری): آرایه‌ای از عدد‌ها برای بردار dense جدید.
+- `sparseVector` (اختیاری): آبجکت بردار اسپارس با آرایه‌های `indices` و `values` برای ایندکس‌های ترکیبی.
+- `metadata` (اختیاری): رکوردی از جفت‌های کلید-مقدار برای متادیتا.
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که آیتم را ازش پاک می‌کنی |
+| `id` | `string` | آیدی آیتمی که پاکش می‌کنی |
+
+سعی می‌کنه آیتم را با آیدیش از ایندکس مشخص‌شده پاک کنه. اگه حذف فیلد بشه، پیام خطا لاگ می‌کنه.
+
+### `deleteVectors()`
+
+چند بردار را با آیدی‌ها یا با فیلتر متادیتا پاک کن. یکی از `ids` یا `filter` باید باشه، ولی نه هر دو، و هیچ‌کدوم نمی‌تونن خالی باشن.
+
+حذف با فیلتر یه کوئری تقریبی با `topK: 1000` اجرا می‌کنه و آیدی‌های برگشتی را پاک می‌کنه. `deleteVectors()` مقدار `Promise<void>` برمی‌گردونه و گزارش نمی‌ده چند بردار پاک شده، پس تکرار کال نمی‌تونه حذف کامل را تضمین کنه. اگه حذف کامل با فیلتر لازم داری، از [API حذف با فیلتر Upstash](https://upstash.com/docs/vector/api/endpoints/delete) استفاده کن. حذف با `ids` مشمول این سقف کوئری نمی‌شه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | namespaceای که ازش پاک می‌کنی |
+| `ids` | `string[]` | آرایهٔ آیدی بردار‌های حذف‌شونده؛ با `filter` هم‌زمان نمی‌تونه باشه (اختیاری) |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص کردن بردار‌های حذف‌شونده؛ با `ids` هم‌زمان نمی‌تونه باشه. فقط ۱۰۰۰ تای اول حذف می‌شن (اختیاری) |
+
+## جست‌وجوی برداری ترکیبی
+
+Upstash Vector جست‌وجوی ترکیبی را پشتیبانی می‌کنه که جست‌وجوی معنایی (بردار‌های dense) را با جست‌وجوی کلمه‌کلیدی (بردار‌های اسپارس) ترکیب می‌کنه تا مرتبط‌بودن و دقت بهتر بشه.
+
+### استفادهٔ پایه از جست‌وجوی ترکیبی
+
+```typescript
+import { UpstashVector } from '@mastra/upstash'
+
+const vectorStore = new UpstashVector({
+  id: 'upstash-vector',
+  url: process.env.UPSTASH_VECTOR_URL,
+  token: process.env.UPSTASH_VECTOR_TOKEN,
+})
+
+// Upsert vectors with both dense and sparse components
+const denseVectors = [
+  [0.1, 0.2, 0.3],
+  [0.4, 0.5, 0.6],
+]
+const sparseVectors = [
+  { indices: [1, 5, 10], values: [0.8, 0.6, 0.4] },
+  { indices: [2, 6, 11], values: [0.7, 0.5, 0.3] },
+]
+
+await vectorStore.upsert({
+  indexName: 'hybrid-index',
+  vectors: denseVectors,
+  sparseVectors: sparseVectors,
+  metadata: [{ title: 'Document 1' }, { title: 'Document 2' }],
+})
+
+// Query with hybrid search
+const results = await vectorStore.query({
+  indexName: 'hybrid-index',
+  queryVector: [0.1, 0.2, 0.3],
+  sparseVector: { indices: [1, 5], values: [0.9, 0.7] },
+  topK: 10,
+})
+```
+
+### آپشن‌های پیشرفتهٔ جست‌وجوی ترکیبی
+
+```typescript
+import { FusionAlgorithm, QueryMode } from '@upstash/vector'
+
+// Query with specific fusion algorithm
+const fusionResults = await vectorStore.query({
+  indexName: 'hybrid-index',
+  queryVector: [0.1, 0.2, 0.3],
+  sparseVector: { indices: [1, 5], values: [0.9, 0.7] },
+  fusionAlgorithm: FusionAlgorithm.RRF,
+  topK: 10,
+})
+
+// Dense-only search
+const denseResults = await vectorStore.query({
+  indexName: 'hybrid-index',
+  queryVector: [0.1, 0.2, 0.3],
+  queryMode: QueryMode.DENSE,
+  topK: 10,
+})
+
+// Sparse-only search
+const sparseResults = await vectorStore.query({
+  indexName: 'hybrid-index',
+  queryVector: [0.1, 0.2, 0.3], // Still required for index structure
+  sparseVector: { indices: [1, 5], values: [0.9, 0.7] },
+  queryMode: QueryMode.SPARSE,
+  topK: 10,
+})
+```
+
+### به‌روزرسانی بردار‌های ترکیبی
+
+```typescript
+// Update both dense and sparse components
+await vectorStore.updateVector({
+  indexName: 'hybrid-index',
+  id: 'vector-id',
+  update: {
+    vector: [0.2, 0.3, 0.4],
+    sparseVector: { indices: [2, 7, 12], values: [0.9, 0.8, 0.6] },
+    metadata: { title: 'Updated Document' },
+  },
+})
+```
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## مدیریت خطا
+
+استور از `@mastra/core/error` نمونه‌های `MastraError` پرتاب می‌کنه:
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await store.query({
+    indexName: 'index_name',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof MastraError) {
+    console.log(error.id) // 'MASTRA_VECTOR_UPSTASH_QUERY_FAILED'
+    console.log(error.domain) // 'STORAGE'
+    console.log(error.category) // 'USER' | 'THIRD_PARTY'
+    console.log(error.details) // Additional error context
+  }
+}
+```
+
+## مرتبط‌ها
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

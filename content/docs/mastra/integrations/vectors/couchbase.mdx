@@ -1,0 +1,345 @@
+---
+title: وکتور استور Couchbase — Couchbase Vector Store
+description: ایندکس‌های Couchbase Vector Search رو از Mastra کوئری بگیر و سرچ شباهت رو داخل کالکشن‌های Couchbase موجودت اجرا کن.
+---
+
+`CouchbaseVector` امبدینگ‌ها رو توی یه کالکشن Couchbase ذخیره می‌کنه و با [Couchbase Vector Search](https://docs.couchbase.com/server/current/vector-search/vector-search.html) سرچ‌شون می‌کنه. رجیسترش کن با Mastra تا داکیومنت‌های خودت رو سرچ کنی، یا به `Memory` بده تا به ایجنت ریکال معنایی بدی. بخشی از پکیج `@mastra/couchbase`ـه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/couchbase@latest
+```
+
+## استفاده
+
+### تنظیم اتصال
+
+به Couchbase Server 7.6.4 یا بالاتر نیاز داری، یا یه کلاستر Capella سازگار، با Search Service فعال. برای وکتور‌ها یه باکت و اسکوپ و کالکشن بساز، و یه کاربر با نقش `kv` روی کالکشن و نقش `search_admin` روی باکت یا اسکوپ.
+
+`CouchbaseVector` تنظیمات اتصال رو به‌صورت آپشن کانستراکتور می‌گیره و خودش متغیر محیطی نمی‌خونه. این گاید اون‌ها رو از `.env` می‌خونه:
+
+```bash title=".env"
+COUCHBASE_CONNECTION_STRING=couchbases://your-cluster.cloud.couchbase.com
+COUCHBASE_USERNAME=your-username
+COUCHBASE_PASSWORD=your-password
+COUCHBASE_BUCKET=your-bucket
+COUCHBASE_SCOPE=your-scope
+COUCHBASE_COLLECTION=your-collection
+```
+
+برای سرور لوکال بدون TLS، از رشتهٔ اتصال `couchbase://` استفاده کن.
+
+### رجیسترکردن وکتور استور
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CouchbaseVector } from '@mastra/couchbase'
+
+export const mastra = new Mastra({
+  vectors: {
+    couchbaseVector: new CouchbaseVector({
+      id: 'couchbase-vector',
+      connectionString: process.env.COUCHBASE_CONNECTION_STRING!,
+      username: process.env.COUCHBASE_USERNAME!,
+      password: process.env.COUCHBASE_PASSWORD!,
+      bucketName: process.env.COUCHBASE_BUCKET!,
+      scopeName: process.env.COUCHBASE_SCOPE!,
+      collectionName: process.env.COUCHBASE_COLLECTION!,
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، با `mastra.getVector('couchbaseVector')` استور رو بگیر.
+
+### ذخیره و کوئری‌کردن وکتور‌ها
+
+یه ایندکس بساز که بعدش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا آپسرت کن و با شباهت کوئری بگیر:
+
+```typescript
+const store = mastra.getVector('couchbaseVector')
+
+await store.createIndex({
+  indexName: 'my_index',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_index',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_index',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+})
+```
+
+`query()` روی Couchbase فیلتر متادیتا رو پشتیبانی نمی‌کنه. [محدودیت‌ها](#limitations) رو ببین.
+
+### استفاده برای ریکال معنایی
+
+تا ایجنت بتونه پیام‌های قبلی رو بر اساس معنا یادش بیاره، استور رو همراه یه امبدِر به `Memory` بده. Memory یه آداپتر استوریج هم لازم داره. بدون آپشن `storage`، از استوریج اینستنس `Mastra` استفاده می‌کنه، به شرطی که ایجنت رو زیر `agents` روی همون اینستنس رجیستر کنی. اگه اینستنس `storage` نداشت، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) رجیستر کن، یا `storage` رو به `Memory` بده. Couchbase نمی‌تونه کوئری‌ها رو با متادیتا فیلتر کنه، پس ریکال می‌تونه پیام‌های کمتری از `topK` برگردونه. [محدودیت‌ها](#limitations) رو ببین.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/couchbase-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { CouchbaseVector } from '@mastra/couchbase'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new CouchbaseVector({
+      id: 'couchbase-vector',
+      connectionString: process.env.COUCHBASE_CONNECTION_STRING!,
+      username: process.env.COUCHBASE_USERNAME!,
+      password: process.env.COUCHBASE_PASSWORD!,
+      bucketName: process.env.COUCHBASE_BUCKET!,
+      scopeName: process.env.COUCHBASE_SCOPE!,
+      collectionName: process.env.COUCHBASE_COLLECTION!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## بررسی راه‌اندازی
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه وکتور آپسرت می‌کنه، برش می‌گردونه و ایندکس رو حذف می‌کنه. از یه وکتور سه‌بعدی استفاده می‌کنه، پس به مدل امبدینگ نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('couchbaseVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // The index and new vectors become searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  let lastError: unknown
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (results.length === 0 && lastError) throw lastError
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مچ‌شده چاپ می‌کنه. اگه خطا داد، متغیر‌های اتصال توی `.env` رو چک کن و این‌که کاربر نقش `search_admin` رو داره.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | — | شناسهٔ یکتای این اینستنس وکتور استور |
+| `connectionString` | `string` | — | رشتهٔ اتصال Couchbase |
+| `username` | `string` | — | نام کاربری Couchbase |
+| `password` | `string` | — | رمز عبور Couchbase |
+| `bucketName` | `string` | — | اسم باکت Couchbase که استفاده می‌کنی |
+| `scopeName` | `string` | — | اسم اسکوپ Couchbase که استفاده می‌کنی |
+| `collectionName` | `string` | — | اسم کالکشن Couchbase که استفاده می‌کنی |
+
+## متد‌ها
+
+### `createIndex()`
+
+یه ایندکس وکتوری جدید توی Couchbase می‌سازه.
+
+> **نکته:** ساخت ایندکس ناهم‌زمانی انجام می‌شه. بعد از فراخوانی `createIndex`، قبل از کوئری‌گرفتن بهش وقت بده (معمولاً ۱ تا ۵ ثانیه برای دیتاست‌های کوچیک، برای دیتاست‌های بزرگ بیشتر). برای پروداکشن، به‌جای تأخیر ثابت از polling برای چک‌کردن وضعیت ایندکس استفاده کن.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که می‌سازی |
+| `dimension` | `number` | — | بعد وکتور (باید با مدل امبدینگت مچ بشه) |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | `'dotproduct'` | متریک فاصله برای سرچ شباهت (اختیاری) |
+
+### `upsert()`
+
+وکتور‌ها و متادیتاشون رو توی کالکشن اضافه یا آپدیت می‌کنه.
+
+> **نکته:** می‌تونی قبل یا بعد از ساخت ایندکس آپسرت کنی. متد `upsert` نیازی نداره ایندکس وجود داشته باشه. Couchbase اجازه می‌ده چند ایندکس Search روی یه کالکشن باشن.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توش اینسرت می‌کنی |
+| `vectors` | `number[][]` | — | آرایهٔ وکتور‌های امبدینگ |
+| `metadata` | `Record<string, any>[]` | — | متادیتای هر وکتور (اختیاری) |
+| `ids` | `string[]` | — | آیدی‌های اختیاری وکتور (اگه ندی خودکار ساخته می‌شه) |
+
+### `query()`
+
+دنبال وکتور‌های مشابه می‌گرده.
+
+> **هشدار:** پارامتر‌های `filter` و `includeVector` فعلاً پشتیبانی نمی‌شن. `filter` نادیده گرفته می‌شه و استور اولین‌بار که یکی رد بشه یه هشدار لاگ می‌کنه. ردکردن `includeVector: true` یه `MastraError` پرتاب می‌کنه. نتیجه‌ها رو بعد از گرفتن کلاینت‌ساید فیلتر کن، یا از قابلیت‌های Search در SDK Couchbase استفاده کن. امبدینگ وکتور رو با گرفتن داکیومنت کامل با آیدی از راه SDK Couchbase برگردون.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توش سرچ می‌کنی |
+| `queryVector` | `number[]` | — | وکتور کوئری برای پیدا‌کردن وکتور‌های مشابهش |
+| `topK` | `number` | `10` | تعداد نتیجه‌ای که برمی‌گرده (اختیاری) |
+| `filter` | `Record<string, any>` | — | پشتیبانی نمی‌شه؛ فیلترهایی که اینجا رد می‌شن نادیده گرفته می‌شن و اولین‌بار یه هشدار لاگ می‌شه (اختیاری) |
+| `includeVector` | `boolean` | `false` | پشتیبانی نمی‌شه؛ گذاشتنش روی `true` خطا پرتاب می‌کنه (اختیاری) |
+
+### `describeIndex()`
+
+اطلاعات ایندکس رو برمی‌گردونه.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که توصیف می‌کنی |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+ایندکس Search رو حذف می‌کنه. داکیومنت‌های ذخیره‌شده توی کالکشن حذف نمی‌شن.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که حذف می‌کنی |
+
+### `listIndexes()`
+
+اسم همهٔ ایندکس‌های Search رو توی اسکوپ کانفیگ‌شده لیست می‌کنه.
+
+برمی‌گردونه: `Promise<string[]>`
+
+### `updateVector()`
+
+یه ورودی وکتوری خاص رو با آیدیش، با دادهٔ وکتوری جدید و/یا متادیتای جدید آپدیت می‌کنه. آپدیت بر اساس فیلتر هنوز برای Couchbase پیاده‌سازی نشده.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور توشه |
+| `id` | `string` | — | آیدی ورودی وکتوری که آپدیت می‌کنی |
+| `update` | `{ vector?: number[]; metadata?: Record<string, any>; }` | — | شیئی که وکتور و/یا متادیتای آپدیت‌شونده رو داره |
+
+### `deleteVector()`
+
+یه وکتور رو با آیدیش از ایندکس حذف می‌کنه.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور توشه |
+| `id` | `string` | — | آیدی وکتوری که حذف می‌کنی |
+
+### `deleteVectors()`
+
+وکتور‌ها رو با آیدی از کالکشن Couchbase کانفیگ‌شده حذف می‌کنه. یه آرایهٔ `ids` غیرخالی بده تا چند داکیومنت حذف بشن. آیدی‌های پیدا‌نشده نادیده گرفته می‌شن. حذف بر اساس فیلتر پشتیبانی نمی‌شه و یه `MastraError` پرتاب می‌کنه. دادن آرایهٔ `ids` خالی، یا هر دوتا‌ی `ids` و `filter`، یا هیچ‌کدوم، هم خطا می‌ده.
+
+```typescript
+await store.deleteVectors({ indexName: 'my_index', ids: ['vec_1', 'vec_2'] })
+```
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `indexName` | `string` | — | اسم ایندکسی که وکتور‌های حذف‌شونده توشن |
+| `ids` | `string[]` | — | آیدی‌های وکتور‌هایی که حذف می‌شن (برای Couchbase الزامیه) |
+| `filter` | `VectorFilter` | — | برای Couchbase پشتیبانی نمی‌شه؛ ردکردن فیلتر خطا پرتاب می‌کنه (اختیاری) |
+
+### `disconnect()`
+
+اتصال کلاینت Couchbase رو می‌بنده. وقتی کارت با استور تموم شد صداش بزن.
+
+## تایپ‌های پاسخ
+
+نتیجه‌های کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata: Record<string, any>
+}
+```
+
+## مدیریت خطا
+
+استور خطا‌های تایپ‌دار پرتاب می‌کنه که می‌تونی بگیری‌شون:
+
+```typescript
+try {
+  await store.query({
+    indexName: 'my_index',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  // Handle specific error cases
+  if (error.message.includes('Invalid index name')) {
+    console.error(
+      'Index name must start with a letter or underscore and contain only valid characters.',
+    )
+  } else if (error.message.includes('Index not found')) {
+    console.error('The specified index does not exist')
+  } else {
+    console.error('Vector store error:', error.message)
+  }
+}
+```
+
+## نکته‌ها
+
+- **احتیاط در حذف ایندکس:** حذف یه ایندکس Search، وکتور‌ها/داکیومنت‌های کالکشن Couchbase مرتبط رو حذف نمی‌کنه. داده‌ها می‌مونن، مگر این‌که صریحاً حذفشون کنی.
+- **مجوز‌های لازم:** کاربر Couchbase باید مجوز وصل‌شدن، خواندن/نوشتن داکیومنت‌ها توی کالکشن هدف (نقش `kv`)، و مدیریت ایندکس‌های Search (نقش `search_admin` روی باکت/اسکوپ مربوط) رو داشته باشه.
+- **جزئیات تعریف ایندکس و ساختار داکیومنت:** متد `createIndex` یه تعریف ایندکس Search برای داکیومنت‌های `scopeName.collectionName` می‌سازه. فیلد `embedding` رو به‌صورت وکتور و فیلد `content` رو به‌صورت متن ایندکس می‌کنه. هر داکیومنت وکتورش رو توی `embedding` ذخیره می‌کنه و متادیتا توی `metadata` می‌مونه. یه پراپرتی `text` داخل `metadata` هم برای سرچ متنی به فیلد سطح‌بالای `content` کپی می‌شه.
+- **تکثیر و دوام:** استفاده از قابلیت‌های تکثیر و پایداری داخلی Couchbase رو برای دوام داده در نظر بگیر. آمار ایندکس رو مانیتور کن تا سرچ کارآمد بمونه.
+
+## محدودیت‌ها
+
+- تأخیر در ساخت ایندکس می‌تونه روی کوئری‌گرفتن فوری بعد از ساخت اثر بذاره.
+- بعد وکتور موقع اینجست فقط وقتی اعمال می‌شه که `createIndex()` روی همون اینستنس `CouchbaseVector` یه ایندکس جدید بسازه. فراخوانی `createIndex()` برای ایندکسی که از قبل هست، چک اینجست رو روشن نمی‌کنه. وقتی چک روشنه، `upsert()` و `updateVector()` روی mismatch در بعد خطا می‌دن. `query()` همیشه وکتور کوئری رو با بعد ایندکس چک می‌کنه.
+- `deleteVectors()` فقط از حذف با آیدی پشتیبانی می‌کنه. حذف با فیلتر متادیتا پشتیبانی نمی‌شه.
+- `query()` نمی‌تونه با متادیتا فیلتر کنه. وقتی Couchbase وکتور استورِ حافظهٔ Mastraـه، ریکال معنایی همچنان داخل ترد یا ریسورس جاری می‌مونه، چون Memory خودش هر نتیجه رو چک می‌کنه. نتیجه‌های ترد‌ها یا ریسورس‌های دیگه همچنان توی `topK` حساب می‌شن، پس ریکال می‌تونه پیام‌های کمتری از `topK` برگردونه.
+- درج وکتور و آپدیت ایندکس eventually consistent هستن. سازگاری قوی بلافاصله بعد از نوشتن‌ها تضمین نمی‌شه.
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

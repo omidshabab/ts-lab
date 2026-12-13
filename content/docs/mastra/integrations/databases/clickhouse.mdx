@@ -1,0 +1,390 @@
+---
+title: کلیک‌هاوس — ClickHouse
+description: از ClickHouse به‌عنوان بک‌اند ذخیره‌سازی تحلیلی Mastra برای observability، اسکور‌ها و متریک‌ها با کانفیگ دامنهٔ vNext یا لجسی استفاده کن.
+---
+
+[ClickHouse](https://clickhouse.com/) یه دیتابیس ستونی برای ورک‌لود‌های تحلیلیه. پکیج `@mastra/clickhouse` برای چند دامنهٔ استوریج Mastra آداپتر می‌ده و بک‌اند پیشنهادی برای observability در پروداکشنه.
+
+ClickHouse معمولاً به‌عنوان بک‌اند اختصاصی observability توی یه ستاپ [استوریج ترکیبی](/mastra/reference/storage/composite) استفاده می‌شه؛ یه دیتابیس دیگه بقیهٔ دامنه‌ها رو سرو می‌ده.
+
+## کی از ClickHouse استفاده کنی
+
+برای observability پروداکشنِ تریس‌ها، لاگ‌ها، متریک‌ها، اسکور‌ها و فیدبک‌ها.
+
+برای دولوپمنت لوکال، از یه استور ترکیبی استفاده کن که [LibSQL](/mastra/integrations/databases/libsql) (برای حافظه و ورک‌فلو‌ها) رو با `@mastra/duckdb` (برای observability) ترکیب می‌کنه. LibSQL تریس‌ها رو ذخیره می‌کنه، ولی متریک‌ها به یه استور تحلیل‌پذیر مثل DuckDB نیاز دارن و DuckDB بقیهٔ دامنه‌ها رو پیاده نمی‌کنه. یه مثال توی [مرور کلی observability](/mastra/observability) هست.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/clickhouse@latest @mastra/observability@latest
+```
+
+مثال‌های ترکیبی پایین برای بقیهٔ دامنه‌ها از PostgreSQL استفاده می‌کنن، پس `@mastra/pg` هم لازم داری:
+
+```bash npm2yarn
+npm install @mastra/pg@latest
+```
+
+یه سرور ClickHouse روشن هم لازم داری. برای آپشن‌های مدیریت‌شده و خودمیزبانی ببین [آپشن‌های هاستینگ](#hosting-options). جزئیات اتصالش و کانکشن استرینگ PostgreSQL برای استور پیش‌فرض رو به `.env` اضافه کن:
+
+```bash title=".env"
+CLICKHOUSE_URL=https://your-instance.clickhouse.cloud:8443
+CLICKHOUSE_USERNAME=default
+CLICKHOUSE_PASSWORD=your-password
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
+```
+
+کلاس‌های ClickHouse فقط آپشن‌هایی رو می‌خونن که پاس می‌دی، پس این متغیر‌ها رو توی سازنده بخون.
+
+## استفاده
+
+### observability با vNext (پیشنهادی)
+
+`ObservabilityStorageClickhouseVNext` پیاده‌سازی فعلی دامنهٔ observability ـه. از یه schema فقط‌درج‌شونده روی `ReplacingMergeTree` استفاده می‌کنه و برای حجم تریس‌ها، لاگ‌ها، متریک‌ها، اسکور‌ها و فیدبک‌ها بهینه شده.
+
+باهاش یه آداپتر استوریج دیگه رو کامپوز کن تا رایه‌های observability با داده‌های اپلیکیشنت رقابت نکنن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { PostgresStore } from '@mastra/pg'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+const observabilityStore = new ObservabilityStorageClickhouseVNext({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+})
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new PostgresStore({
+      id: 'pg',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    domains: {
+      observability: observabilityStore,
+    },
+  }),
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'mastra',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+`MastraStorageExporter` وقتی ClickHouse بک‌اند observability ـه، خودش استراتژی `insert-only` رو انتخاب می‌کنه که بالاترین throughput نوشتن رو می‌ده. جزئیات توی [استراتژی‌های تریسینگ](/mastra/observability/integrations/exporters/mastra-storage#tracing-strategies) هست.
+
+حذف تریس به اسپن‌ها، ریشه‌ها و برنچ‌های تریس، متریک‌ها، لاگ‌ها، اسکور‌ها و فیدبک‌های لینک‌شده با trace ID آبشاری می‌شه. سیگنال‌های بدون trace ID نگه داشته می‌شن. Mastra پرِدیکیت حذف رو ثبت می‌کنه و صبر می‌کنه تا ماسک‌های lightweight delete در ClickHouse اعمال بشن. وقتی کال تموم می‌شه، رید‌های نرمال دیگه ردیف‌های مچ‌شده با اون عملیات رو برنمی‌گردونن.
+
+حذف lightweight فقط پنهان‌کنندست؛ ردیف‌ها رو با ماسک `_row_exists` در ClickHouse علامت می‌زنه. حذف فیزیکی به مرج‌ها و TTL‌های retention تنظیم‌شده در دیپلوی بستگی داره. `ObservabilityStorageClickhouseVNext` ریتنشن رو فقط وقتی اعمال می‌کنه که آپشن `retention` رو پاس بدی. Mastra TTL ریتنشن پیش‌فرضی ست نمی‌کنه.
+
+وقتی هر پنج سیگنال observability ریتنشن متناهی دارن، Mastra به درخواست‌های حذف هم TTL می‌ده تا از ردیف‌های سیگنالی‌ای که محافظت می‌کنن عمرشون بیشتر بشه. اگه یه سیگنال نامحدود باشه، درخواست‌های حذف هم نامحدود می‌مونن. محاسبهٔ TTL درخواست حذف توی [ریتنشن استوریج](/mastra/reference/storage/retention#clickhouse-native-ttl) هست.
+
+آپدیت وضعیت بررسی فیدبک، ردیف فعلی رو می‌خونه و یه جایگزین درج می‌کنه، پس به `SELECT` و `INSERT` نیاز داره، نه `ALTER UPDATE`، و اینسرت `materialized view` هر آپدیت رو توی پولینگ دلتا منتشر می‌کنه. آپدیتی که یه حذف رو دوباره اجرا می‌کنه، پرمیشن‌های حذف فهرست‌شده در [مقداردهی](#initialization) رو هم لازم داره. آپدیت بررسی‌ای که وسط حذف همون فیدبک میاد، اون حذف رو دوباره اجرا می‌کنه و not found برمی‌گردونه، پس نمی‌تونه فیدبک حذف‌شده رو دوباره خلق کنه. حذف ناموفق جلوی آپدیت‌های بررسی رو نمی‌گیره، ولی آپدیت بعدی دوباره تلاشش می‌کنه: اگه ریترای موفق بشه، آپدیت not found برمی‌گردونه؛ اگه باز فیل بشه، وضعیت جدید ذخیره می‌شه ولی آپدیت ارور حذف رو برمی‌گردونه. اگه ارور شبکه یا یه رپلیکای عقب‌افتاده بذاره یه ردیف بررسی از یه حذف موفق جون سالم به در ببره، آپدیت بررسی بعدی اون فیدبک رو دوباره حذف می‌کنه و not found برمی‌گردونه.
+
+### observability با دامنهٔ لجسی
+
+`ObservabilityStorageClickhouse` آداپتر observability اصلیه و برای پروژه‌هایی که به schemaی vNext مهاجرت نکردن پشتیبانی می‌شه. شکل کانفیگش مثل کلاس vNext ـه.
+
+```typescript
+import { ObservabilityStorageClickhouse } from '@mastra/clickhouse'
+
+const observabilityStore = new ObservabilityStorageClickhouse({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+})
+```
+
+پروژه‌های جدید باید به‌جاش `ObservabilityStorageClickhouseVNext` رو استفاده کنن.
+
+### مهاجرت از لجسی به vNext
+
+برای مهاجرت اسپن‌های تاریخی از جدول لجسی `mastra_ai_spans` به schemaی vNext اینو اجرا کن:
+
+```bash npm2yarn
+npx mastra migrate
+```
+
+مهاجرت داده‌های اسپن رو در بچ‌های یک‌روزه از `mastra_ai_spans` به `mastra_span_events` کپی می‌کنه، نگاشت ستون‌ها رو هندل می‌کنه و ردیف‌های لجسی رو دی‌دوپ می‌کنه. جدول اصلی به‌عنوان بکاپ می‌مونه. بعد از مهاجرت، تریس‌ها از طریق آداپتر vNext توی Studio دیده می‌شن.
+
+> **نکته:** جدول لجسی حذف نمی‌شه. بعد از وریفای مهاجرت، دستی حذفش کن.
+
+### ClickHouse برای همهٔ دامنه‌ها
+
+`ClickhouseStoreVNext` دامنه‌های `memory`، `workflows` و `observability` رو با ClickHouse سرو می‌ده و آداپتر observability vNext رو خودکار استفاده می‌کنه. وقتی می‌خوای ClickHouse کل اپلیکیشن رو سرو بده، بدون این‌که دستی استور ترکیبی ببندی، ازش استفاده کن.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { ClickhouseStoreVNext } from '@mastra/clickhouse'
+
+export const mastra = new Mastra({
+  storage: new ClickhouseStoreVNext({
+    id: 'clickhouse-storage',
+    url: process.env.CLICKHOUSE_URL!,
+    username: process.env.CLICKHOUSE_USERNAME!,
+    password: process.env.CLICKHOUSE_PASSWORD!,
+  }),
+})
+```
+
+`ClickhouseStoreVNext` همون کانفیگ `ClickhouseStore` رو قبول می‌کنه و توی همهٔ دامنه‌ها از همون کلاینت ClickHouse استفاده می‌کنه.
+
+#### کامپوز دستی
+
+`ClickhouseStore` کلاس قدیمی‌ایه که همهٔ دامنه‌ها رو با آداپتر observability لجسی سرو می‌ده. پروژه‌های جدید باید `ClickhouseStoreVNext` رو ترجیح بدن. اگه لازم داری کامپوز رو سفارشی کنی (مثلاً یه دامنه رو با یه بک‌اند دیگه اوررایت کنی)، دستی بسازش:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { ClickhouseStore, ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+
+const credentials = {
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+}
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new ClickhouseStore({ id: 'clickhouse-storage', ...credentials }),
+    domains: {
+      observability: new ObservabilityStorageClickhouseVNext(credentials),
+    },
+  }),
+})
+```
+
+### کلاینت ClickHouse خودت رو بیار
+
+وقتی به ستینگ‌های کانکشن سفارشی مثل تایم‌اوت ریکوئست، کامپرشن یا اینترسپتر نیاز داری، یه کلاینت ازپیش‌تنظیم‌شده پاس بده:
+
+```typescript
+import { createClient } from '@clickhouse/client'
+import { ClickhouseStore } from '@mastra/clickhouse'
+
+const client = createClient({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  request_timeout: 60_000,
+  compression: { request: true, response: true },
+})
+
+const storage = new ClickhouseStore({ id: 'clickhouse-storage', client })
+```
+
+همین فرم `client` رو `ObservabilityStorageClickhouse` و `ObservabilityStorageClickhouseVNext` هم قبول می‌کنن.
+
+## وریفای تنظیمات
+
+سرور دولوپ رو استارت کن و توی Studio به هر ایجنتی یه پیام بفرست:
+
+```bash
+npx mastra dev
+```
+
+توی Studio بخش **Traces** رو باز کن و ران رو انتخاب کن. وقتی ران تموم بشه لیست می‌شه، چون استراتژی insert-only هر اسپن رو وقتی تموم می‌شه می‌نویسه. برای این‌که چک کنی ClickHouse اسپن‌ها رو ذخیره کرده، جدول اسپن vNext رو کوئری کن:
+
+```sql
+SELECT count() FROM mastra_span_events;
+```
+
+کانتی بالاتر از صفر یعنی ClickHouse داره تریس‌ها رو ذخیره می‌کنه. اگه ران نیست، `CLICKHOUSE_URL`، کریدنشیال‌ها و این‌که `observability` روی نمونهٔ Mastra شامل `MastraStorageExporter` هست رو چک کن.
+
+## آپشن‌های هاستینگ
+
+ClickHouse هرجا که بتونی روی HTTP بهش برسی اجرا می‌شه. انتخاب‌های رایج:
+
+- **[ClickHouse Cloud](https://clickhouse.com/cloud)**: سرویس مدیریت‌شده با تیر آزمایشی رایگان. جزئیات اتصالش مستقیم با `url`، `username` و `password` سازگاره.
+- **خودمیزبانی**: کانتینر رسمی [`clickhouse/clickhouse-server`](https://hub.docker.com/r/clickhouse/clickhouse-server) رو اجرا کن یا از [پکیج‌های رسمی](https://clickhouse.com/docs/en/install) نصب کن. برای VPS، هاردور اختصاصی یا Kubernetes مناسبه.
+
+برای دولوپمنت لوکال:
+
+```bash
+docker run -d --name mastra-clickhouse \
+  -p 8123:8123 -p 9000:9000 \
+  -e CLICKHOUSE_USER=default \
+  -e CLICKHOUSE_PASSWORD=password \
+  clickhouse/clickhouse-server
+```
+
+```typescript
+new ObservabilityStorageClickhouseVNext({
+  url: 'http://localhost:8123',
+  username: 'default',
+  password: 'password',
+})
+```
+
+## دیپلوی روی Railway و پلتفرم‌های مشابه
+
+پلتفرم‌هایی مثل [Railway](https://railway.com)، [Fly.io](https://fly.io)، [Render](https://render.com) و Heroku کانتینر‌های اپلیکیشن رو روی فایل‌سیستم‌های گذرا اجرا می‌کنن. بک‌اند‌های observability جاسازی‌شده مثل DuckDB به یه فایل لوکال قابل‌نوشتن و ماندگار نیاز دارن، پس روی این پلتفرم‌ها یا داده گم می‌کنن یا کلاً دیپلوی فیل می‌شه.
+
+به‌جاش از ClickHouse استفاده کن. چون ClickHouse از طریق HTTP در دسترسه، همون کانکشن از هر هاستی کار می‌کنه:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { PostgresStore } from '@mastra/pg'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new PostgresStore({
+      id: 'pg',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    domains: {
+      observability: new ObservabilityStorageClickhouseVNext({
+        url: process.env.CLICKHOUSE_URL!,
+        username: process.env.CLICKHOUSE_USERNAME!,
+        password: process.env.CLICKHOUSE_PASSWORD!,
+      }),
+    },
+  }),
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'mastra',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+دیتابیس رو با یکی از این دو آپشن پروویژن کن:
+
+- **مدیریت‌شده**: از ClickHouse Cloud استفاده کن. `CLICKHOUSE_URL`، `CLICKHOUSE_USERNAME` و `CLICKHOUSE_PASSWORD` رو به‌عنوان متغیر محیطی توی پلتفرم هاستینگت ست کن.
+- **خودمیزبانی روی Railway**: از ایمیج رسمی Docker یه سرویس ClickHouse به پروژهٔ Railway اضافه کن، بعد از طریق نتورکینگ خصوصی Railway توی سرویس اپ رفرنسش بده.
+
+همین رویکرد برای بقیهٔ هاست‌های با فایل‌سیستم گذرا هم صدق می‌کنه. برای داده‌های اپلیکیشنی که باید خارج از هاست هم باشن، این ستاپ رو با یه نمونهٔ PostgreSQL مدیریت‌شده یا LibSQL/Turso برای استوریج `default` جفت کن.
+
+> **هشدار:** بک‌اند جاسازی‌شده‌ای مثل DuckDB رو به مسیری داخل فایل‌سیستم گذرای یه کانتینر اشاره نده. داده‌های نوشته‌شده اونجا وقتی کانتینر ری‌استارت بشه گم می‌شن و روی بعضی پلتفرم‌ها مسیر ریدآنلیه.
+
+## کانفیگ
+
+### آپشن‌های `ClickhouseStore`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | شناسهٔ یکتای این نمونهٔ استوریج. لازم |
+| `url` | `string` | URL سرور ClickHouse (مثلاً `https://your-instance.clickhouse.cloud:8443` یا `http://localhost:8123`). وقتی کلاینت ازپیش‌تنظیم‌شده پاس نمی‌دی لازم است. اختیاری |
+| `username` | `string` | یوزرنیم ClickHouse. وقتی کلاینت ازپیش‌تنظیم‌شده پاس نمی‌دی لازم است. اختیاری |
+| `password` | `string` | پسورد ClickHouse. وقتی کلاینت ازپیش‌تنظیم‌شده پاس نمی‌دی لازم است. برای یوزر پیش‌فرض روی نمونهٔ لوکال می‌تونه خالی باشه. اختیاری |
+| `client` | `ClickHouseClient` | کلاینت ClickHouse ازپیش‌تنظیم‌شده از `@clickhouse/client`. وقتی به ستینگ ریکوئست سفارشی نیاز داری استفادهش کن. با فیلد‌های کریدنشیال بالا ناسازگاره. اختیاری |
+| `ttl` | `object` | کانفیگ TTL به‌ازای جدول که موقع ساخت جدول اعمال می‌شه. TTL‌های رو‌لِول و کالِم‌لِول رو با واحد بازه از `NANOSECOND` تا `YEAR` قبول می‌کنه. اختیاری |
+| `replication` | `{ cluster?: string; zookeeperPath?: string; replicaName?: string }` | کانفیگ جدول ریپلیکیت‌شدهٔ اختیاری برای کلاستر‌های چندرپلیکایی ClickHouse. وقتی ست بشه، Mastra جدول‌های MergeTree ریپلیکیت‌شده می‌سازه. وقتی `cluster` ست بشه، `ON CLUSTER` رو هم به DDL مال Mastra اضافه می‌کنه. اختیاری |
+| `disableInit` | `boolean` | وقتی `true` است، استور موقع اولین استفاده ساخت جدول و مهاجرت‌ها رو اجرا نمی‌کنه. توی اسکریپت‌های دیپلوی‌ت `storage.init()` رو صریح صدا بزن. پیش‌فرض: `false`. اختیاری |
+
+`ClickhouseStore` هر آپشن `ClickHouseClientConfigOptions` رو هم قبول می‌کنه (مثل `database`، `request_timeout`، `compression`، `keep_alive` و `max_open_connections`).
+
+`ClickhouseStore` و `ObservabilityStorageClickhouseVNext`، `clickhouse_settings` رو به هر کوئری‌ای که اجرا می‌کنن اعمال می‌کنن. روی سرویس‌های ClickHouse‌ای که داده رو روی آبجکت استوریج نگه می‌دارن، مثل ClickHouse Cloud، محدودکردن ریداِهد مموری‌ای رو که هر کوئری observability استفاده می‌کنه پایین میاره، ولی کوئری‌هایی که کش لوکال رو میس کنن کندتر اجرا می‌شن:
+
+```typescript title="src/mastra/index.ts"
+const observabilityStore = new ObservabilityStorageClickhouseVNext({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  clickhouse_settings: {
+    filesystem_prefetches_limit: 8,
+  },
+})
+```
+
+### کلاستر‌های ریپلیکیت‌شده
+
+وقتی Mastra از طریق یه لودبالانسر روی یه کلاستر چندرپلیکایی ClickHouse می‌نویسه، از `replication` استفاده کن.
+
+```typescript
+const storage = new ClickhouseStoreVNext({
+  id: 'clickhouse-storage',
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  replication: {
+    cluster: 'company_cluster',
+  },
+})
+```
+
+وقتی `replication` ست بشه، Mastra انجین‌های جدول `MergeTree` و `ReplacingMergeTree` رو به `ReplicatedMergeTree` و `ReplicatedReplacingMergeTree` ری‌رایت می‌کنه. آرگومان‌های پیش‌فرض انجین:
+
+- `zookeeperPath`: `'/clickhouse/tables/{shard}/{database}/{table}'`
+- `replicaName`: `'{replica}'`
+
+پیش‌فرض‌ها با رایج‌ترین قرارداد خودمیزبانی مچ‌ان. اگه جدول‌های موجود کلاسترت لی‌اوت دیگه‌ای دارن (مثلاً `/clickhouse/tables/{shard}/{table}` بدون سگمنت `{database}`)، `zookeeperPath` رو صریح ست کن تا مچ بشه، چون Mastra قرارداد کلاسترت رو از Keeper نمی‌خونه؛ پیش‌فرض نامطابق، متادیتای Mastra رو روی یه برنچ جدا از بقیهٔ کلاستر می‌نویسه.
+
+```typescript
+new ClickhouseStoreVNext({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+  replication: {
+    cluster: 'company_cluster',
+    zookeeperPath: '/clickhouse/tables/{shard}/{table}',
+  },
+})
+```
+
+`cluster` رو ست کن تا `ON CLUSTER` به DDL مال Mastra مثل ساخت جدول، ساخت ماتریالایزد ویو، مهاجرت‌های ستون، تغییرات TTL و دراپ جدول اضافه بشه.
+
+نگهداری دستی مثل `optimizeTable()` و `materializeTtl()` وقتی `cluster` ست بشه روی هر رپلیکا اجرا می‌شه. این عملیات‌ها روی یه کلاستر بزرگ گرونن. ترجیحاً بیرون از پیک اجرا‌شون کن و بذار مرج‌های روتین روی صف مرج بک‌گراند اتفاق بیفتن، به‌جای این‌که هر ری‌استارت تریگرشون کنی.
+
+اگه جدول‌های موجود Mastra از انجین‌های لوکال `MergeTree` یا `ReplacingMergeTree` استفاده کنن، مقداردهی وقتی `replication` فعاله فیل می‌شه. Mastra تبدیل بی‌صدای جدول‌های لوکال رو رد می‌کنه چون کپی‌-و-سواپ بین رپلیکا‌ها ناامنه. برای مهاجرت، جدول‌های آسیب‌دیده رو قبل از فعال‌کردن ریپلیکیشن به‌صورت `Replicated*` از نو بساز. برای مهاجرت امن، جدول لوکال رو رینیم کن، `CREATE TABLE ... ENGINE = ReplicatedMergeTree(...) ON CLUSTER ...` رو اجرا کن، `INSERT INTO ... SELECT * FROM <renamed_local>` رو اجرا کن، بعد `<renamed_local>` رو دراپ کن.
+
+`replication` رو روی ClickHouse Cloud ست نکن. Cloud سمت سرور `MergeTree` رو به `SharedMergeTree` ری‌رایت می‌کنه و انجین‌های صریح `ReplicatedMergeTree` دی‌دی‌ال اشتباه تولید می‌کنن. `replication` فقط برای کلاستر‌های چندرپلیکایی خودمیزبانیه.
+
+### آپشن‌های دامنهٔ observability
+
+`ObservabilityStorageClickhouse` و `ObservabilityStorageClickhouseVNext` همون آپشن‌های کانکشن `ClickhouseStore` رو قبول می‌کنن (`url`، `username`، `password`، یا یه `client` ازپیش‌تنظیم‌شده). `ObservabilityStorageClickhouseVNext` علاوه بر این‌ها `retention`، یعنی TTL به‌ازای سیگنال به روز که توی [TTL نیتیو ClickHouse](/mastra/reference/storage/retention#clickhouse-native-ttl) توضیح داده شده، و `traceQuery`، یعنی لیمیت‌های اجرایی [کوئری‌های تریس](/mastra/reference/observability/tracing/advanced-queries) رو هم قبول می‌کنه.
+
+## مقداردهی
+
+وقتی `ClickhouseStore` رو به کلاس `Mastra` پاس می‌دی، Mastra قبل از استفاده از استور `init()` رو صدا می‌زنه. `init()` اسکیما رو می‌سازه و مهاجرت‌های پندینگ رو اجرا می‌کنه. همین برای `ObservabilityStorageClickhouseVNext` وقتی از طریق `MastraCompositeStore` استفاده می‌شه هم صدق می‌کنه.
+
+اگه استوریج رو بیرون از `Mastra` مدیریت می‌کنی، `init()` رو صریح صدا بزن:
+
+```typescript
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+
+const observability = new ObservabilityStorageClickhouseVNext({
+  url: process.env.CLICKHOUSE_URL!,
+  username: process.env.CLICKHOUSE_USERNAME!,
+  password: process.env.CLICKHOUSE_PASSWORD!,
+})
+
+await observability.init()
+```
+
+توی پایپ‌لاین‌های CI/CD، روی `ClickhouseStore` مقدار `disableInit: true` رو ست کن و `init()` رو از یه استپ دیپلوی با کریدنشیال‌های ارتقایافته اجرا کن. کریدنشیال‌های ران‌تایم اپلیکیشن نیاز دارن:
+
+- `SELECT` و `INSERT` روی جدول‌های Mastra.
+- `ALTER DELETE` روی جدول‌های observability‌ای که ازشون حذف می‌کنی. روی ClickHouse 26.6 و قبلی، حذف‌های lightweight به `ALTER UPDATE` روی همون جدول‌ها هم نیاز دارن. ClickHouse 26.7 این نیازمندی رو حذف کرد.
+
+## observability
+
+ClickHouse بک‌اند پیشنهادی برای observability پروداکشنه:
+
+- **استراتژی insert-only**: `MastraStorageExporter` اسپن‌های تموم‌شده رو بدون آپدیت به‌ازای اسپن و در بچ می‌نویسه که بالاترین throughput در دسترسه.
+- **کمپرشن ستونی**: اتریبیوت‌های اسپن و پیلود‌های لاگ نسبت به همون داده توی دیتابیس‌های رو‌اُرینتَد خوب کمپرِس می‌شن.
+
+برای ماتریس کامل استراتژی‌ها و گایدلاین پروداکشن، مرجع [`MastraStorageExporter`](/mastra/observability/integrations/exporters/mastra-storage#storage-provider-support) رو ببین.
+
+## مرتبط
+
+- [مرور کلی استوریج](/mastra/reference/storage)
+- [استوریج ترکیبی](/mastra/reference/storage/composite)
+- [`MastraStorageExporter`](/mastra/observability/integrations/exporters/mastra-storage)
+- [مرور کلی observability](/mastra/observability)

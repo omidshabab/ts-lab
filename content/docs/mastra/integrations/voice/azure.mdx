@@ -1,0 +1,221 @@
+---
+title: صدا با Azure — Azure
+description: متن‌به‌گفتار و گفتاربه‌متن رو با Azure Speech Services به Mastra اضافه کن؛ با صدا‌های قابل کانفیگ، فرمت‌های صوتی، رونویسی و اعتبارنامه‌ها.
+---
+
+کلاس `AzureVoice` توی Mastra قابلیت متن‌به‌گفتار و گفتاربه‌متن رو با Microsoft Azure Cognitive Services می‌ده.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/voice-azure@latest
+```
+
+## استفاده
+
+### کلید API رو تنظیم کن
+
+یه ریسورس Azure Speech بساز و کلید و ریجن‌ش رو کپی کن. `AzureVoice` وقتی `speechModel` یا `listeningModel`، `apiKey` و `region` رو ست نکرده باشن، `AZURE_API_KEY` و `AZURE_REGION` رو می‌خونه.
+
+```bash title=".env"
+AZURE_API_KEY=your-azure-speech-key
+AZURE_REGION=eastus
+```
+
+### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { AzureVoice } from '@mastra/voice-azure'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new AzureVoice({
+    speechModel: { voiceName: 'en-US-AriaNeural' },
+    listeningModel: { language: 'en-US' },
+  }),
+})
+```
+
+Azure فقط قابلیت‌هایی رو راه می‌ندازه که کانفیگ کنی: برای متن‌به‌گفتار `speechModel` بده و برای گفتاربه‌متن `listeningModel`. بدون `speechModel`، متد `speak()` خطا می‌ده.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### جواب‌های ایجنت رو بگو
+
+صدای ایجنت رو با `getVoice()` بگیر، یه جواب بساز و با `speak()` به صوت تبدیلش کن؛ `speak()` یه استریم صوتی خواندنی برمی‌گردونه. Azure صوت WAV برمی‌گردونه. این مثال صوت رو توی یه فایل ذخیره می‌کنه:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.wav'))
+```
+
+### صوت رو رونویسی کن
+
+با `listen()` و یه استریم صوتی، رونویسی (ترنسکریپت) رو بگیر. `getVoice()` تایپ کلی صدا رو برمی‌گردونه، پس قبل از این‌که نتیجه رو به ایجنت بدی چک کن که رشته باشه: Azure فقط صوت WAV رو رونویسی می‌کنه.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.wav'))
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه جمله رو از طریق صدای ایجنت به گفتار تبدیل کنه و بایت‌های صوتی برگشتی رو بشماره:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+اسکریپت `Voice works: received <n> bytes of audio` رو چاپ می‌کنه. اگه خطا داد، `AZURE_API_KEY` و `AZURE_REGION` رو چک کن.
+
+## کانفیگ
+
+### پارامتر‌های سازنده
+
+- `speechModel` (`AzureSpeechConfig`، اختیاری): کانفیگ ساخت متن‌به‌گفتار.
+  - `apiKey` (`string`، اختیاری): کلید API سرویس‌های Azure Speech (نه کلید Azure OpenAI). اگه نباشه، از متغیر محیطی `AZURE_API_KEY` می‌خونه.
+  - `region` (`string`، اختیاری): ریجن Azure (مثل `'eastus'` یا `'westeurope'`). اگه نباشه، از متغیر محیطی `AZURE_REGION` می‌خونه.
+  - `voiceName` (`string`، اختیاری): آی‌دی صدا برای ساخت گفتار (مثل `'en-US-AriaNeural'` یا `'en-US-JennyNeural'`). فقط توی `speechModel` استفاده می‌شه. لیست صدا‌ها رو پایین‌تر ببین.
+  - `language` (`string`، اختیاری): کد زبان تشخیص (مثل `'en-US'` یا `'fr-FR'`). فقط توی `listeningModel` استفاده می‌شه.
+- `listeningModel` (`AzureSpeechConfig`، اختیاری): کانفیگ تشخیص گفتاربه‌متن.
+  - `apiKey` (`string`، اختیاری): کلید API سرویس‌های Azure Speech (نه کلید Azure OpenAI). اگه نباشه، از متغیر محیطی `AZURE_API_KEY` می‌خونه.
+  - `region` (`string`، اختیاری): ریجن Azure (مثل `'eastus'` یا `'westeurope'`). اگه نباشه، از متغیر محیطی `AZURE_REGION` می‌خونه.
+  - `voiceName` (`string`، اختیاری): آی‌دی صدا برای ساخت گفتار (مثل `'en-US-AriaNeural'` یا `'en-US-JennyNeural'`). فقط توی `speechModel` استفاده می‌شه. لیست صدا‌ها رو پایین‌تر ببین.
+  - `language` (`string`، اختیاری): کد زبان تشخیص (مثل `'en-US'` یا `'fr-FR'`). فقط توی `listeningModel` استفاده می‌شه.
+- `speaker` (`string`، اختیاری): آی‌دی صدای پیش‌فرض برای ساخت گفتار.
+
+## متد‌ها
+
+### `speak()`
+
+متن رو با سرویس متن‌به‌گفتار عصبی Azure به گفتار تبدیل می‌کنه.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی که باید به گفتار تبدیل بشه.
+- `options` (`Options`، اختیاری):
+  - `speaker` (`string`، اختیاری، پیش‌فرض مقدار `speaker` سازنده): آی‌دی صدا برای ساخت گفتار (مثل `'en-US-JennyNeural'`). صدای پیش‌فرض رو اورراید می‌کنه.
+
+برمی‌گردونه: `Promise<NodeJS.ReadableStream>` — استریم صوتی با فرمت WAV.
+
+### `listen()`
+
+صوت رو با سرویس گفتاربه‌متن Azure رونویسی می‌کنه.
+
+- `audioStream` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی. باید با فرمت WAV باشه.
+
+برمی‌گردونه: `Promise<string>` — متن تشخیص‌داده‌شده از صوت.
+
+تنظیمات زبان و تشخیص موقع مقداردهی اولیه توی کانفیگ `listeningModel` ست می‌شن، نه به‌عنوان آپشن به این متد پاس داده می‌شن.
+
+### `getSpeakers()`
+
+یه آرایه از گزینه‌های صدای موجود (بیش از ۲۰۰ صدا) برمی‌گردونه که هر نودش این‌ها رو داره:
+
+- `voiceId` (`string`، اجباری): شناسه‌ی یکتای صدا (مثل `'en-US-JennyNeural'` یا `'fr-FR-DeniseNeural'`).
+- `language` (`string`، اجباری): کد زبانی که از آی‌دی صدا استخراج شده (مثل `'en'` یا `'fr'`).
+- `region` (`string`، اجباری): کد ریجنی که از آی‌دی صدا استخراج شده (مثل `'US'`، `'GB'` یا `'FR'`).
+
+برمی‌گردونه: `Promise<Array<{ voiceId: string; language: string; region: string; }>>`
+
+## نکته‌های مهم
+
+### Azure Speech Services در برابر Azure OpenAI
+
+> **هشدار:** این پکیج از **Azure Speech Services** استفاده می‌کنه که با **Azure OpenAI Services** فرق داره.
+
+- **نکن:** از `AZURE_OPENAI_API_KEY`ت برای این پکیج استفاده نکن.
+- **بکن:** از کلید اشتراک Azure Speech Services استفاده کن (از Azure Portal زیر «Speech Services» بگیر).
+- این‌ها ریسورس‌های جدا‌ی Azure هستن، با کلید‌های API و endpoint‌های متفاوت.
+
+### متغیر‌های محیطی
+
+کلید‌های API و ریجن‌ها رو می‌تونی با آپشن‌های سازنده یا متغیر‌های محیطی بدی:
+
+- `AZURE_API_KEY` — کلید اشتراک Azure Speech Servicesت
+- `AZURE_REGION` — ریجن Azureت (مثل `'eastus'` یا `'westeurope'`)
+
+### قابلیت‌های صدا
+
+- Azure بیش از ۲۰۰ صدای عصبی رو توی بیش از ۵۰ زبان ارائه می‌ده.
+- هر آی‌دی صدا از این فرمت پیروی می‌کنه: `{language}-{region}-{name}Neural` (مثل `'en-US-JennyNeural'`).
+- بعضی صدا‌ها پشتیبانی چندزبانه یا واریانت‌های کیفیت HD دارن.
+- خروجی صوتی با فرمت WAVـه.
+- ورودی صوتی برای تشخیص باید با فرمت WAV باشه.
+
+## صدا‌های موجود
+
+Azure بیش از ۲۰۰ صدای عصبی رو توی زبان‌های زیادی ارائه می‌ده. چند تا از صدا‌های محبوب انگلیسی:
+
+- **انگلیسی آمریکایی (US):**
+  - `en-US-AriaNeural` (زن، پیش‌فرض)
+  - `en-US-JennyNeural` (زن)
+  - `en-US-GuyNeural` (مرد)
+  - `en-US-DavisNeural` (مرد)
+  - `en-US-AvaNeural` (زن)
+  - `en-US-AndrewNeural` (مرد)
+
+- **انگلیسی بریتانیایی (British English):**
+  - `en-GB-SoniaNeural` (زن)
+  - `en-GB-RyanNeural` (مرد)
+  - `en-GB-LibbyNeural` (زن)
+
+- **انگلیسی استرالیایی (Australian English):**
+  - `en-AU-NatashaNeural` (زن)
+  - `en-AU-WilliamNeural` (مرد)
+
+برای گرفتن لیست کامل همه‌ی بیش از ۲۰۰ صدا:
+
+```typescript
+const voices = await voice.getSpeakers()
+console.log(voices) // Array of { voiceId, language, region }
+```
+
+برای اطلاعات بیشتر، [مستندات Azure Neural TTS](https://learn.microsoft.com/en-us/azure/cognitive-services/speech-service/language-support?tabs=tts) رو ببین.

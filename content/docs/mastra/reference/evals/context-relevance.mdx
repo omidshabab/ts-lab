@@ -1,0 +1,405 @@
+---
+title: اسکورر ارتباط کانتکست — Context relevance scorer
+description: با createContextRelevanceScorerLLM() می‌تونی ببینی کانتکستی که دادی چقدر برای جواب ایجنت مرتبط و مفید بوده.
+---
+
+تابع `createContextRelevanceScorerLLM()` یه اسکورر می‌سازه که می‌سنجد کانتکست داده‌شده چقدر برای ساختن جواب ایجنت مرتبط و مفید بوده. با وزن‌های متفاوت برای سطح‌های ارتباط امتیاز می‌ده و اگه کانتکست باارتباط بالا استفاده نشه یا اطلاعاتی کم باشه، جریمه می‌کنه.
+
+به‌خصوص توی این حالت‌ها به دردت می‌خوره:
+
+- سیستم‌های چتی که استفاده درست از کانتکست توشون مهمه
+- پایپ‌لاین‌های RAG که به ارزیابی دقیق ارتباط نیاز دارن
+- سیستم‌هایی که کمبود کانتکست مستقیم کیفیت جواب رو خراب می‌کنه
+
+و وقتی داری این‌ها رو بهینه می‌کنی:
+
+- پوشش کامل کانتکست
+- استفاده مؤثر از کانتکست
+- پیدا کردن خلأ‌های کانتکست
+
+## پارامتر‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | مدل زبانی برای ارزیابی ارتباط کانتکست |
+| `options` | `ContextRelevanceOptions` | بله | تنظیمات اسکورر |
+| `options.context` | `string[]` | نه | آرایه‌ای از تکه‌های کانتکست برای ارزیابی |
+| `options.contextExtractor` | `(input, output) => string[]` | نه | تابعی که کانتکست رو از ورودی و خروجی اجرا به‌صورت پویا درمیاره |
+| `options.scale` | `number` | نه | ضریبی که در امتیاز نهایی ضرب می‌شه (پیش‌فرض: `1`) |
+| `options.penalties` | `object` | نه | تنظیمات جریمه‌های امتیازدهی |
+| `options.penalties.unusedHighRelevanceContext` | `number` | نه | جریمه به‌ازای هر کانتکست باارتباط بالای استفاده‌نشده (پیش‌فرض: `0.1`) |
+| `options.penalties.missingContextPerItem` | `number` | نه | جریمه به‌ازای هر آیتم کانتکست گم‌شده (پیش‌فرض: `0.15`) |
+| `options.penalties.maxMissingContextPenalty` | `number` | نه | بیشترین جریمه کل برای کانتکست گم‌شده (پیش‌فرض: `0.5`) |
+
+> **نکته:** یا `context` رو باید بدی یا `contextExtractor` رو. اگه هر دو رو بدی، `contextExtractor` اولویت داره.
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `score` | `number` | امتیاز ارتباط وزن‌دار بین `0` و `scale` (پیش‌فرض: `0` تا `1`) |
+| `reason` | `string` | توضیح خوانا برای انسان از ارزیابی ارتباط کانتکست |
+
+## جزئیات امتیازدهی
+
+### امتیازدهی با ارتباط وزن‌دار
+
+اسکورر این سه چیز رو در نظر می‌گیره:
+
+1. **سطح‌های ارتباط:** هر تکه کانتکست با یه وزن دسته‌بندی می‌شه:
+   - `high` = `1.0` (مستقیم به پرسش ربط داره)
+   - `medium` = `0.7` (اطلاعات پشتیبان)
+   - `low` = `0.3` (ارتباط حاشیه‌ای)
+   - `none` = `0.0` (نامرتبط)
+2. **تشخیص استفاده:** ردیابی می‌کنه که آیا کانتکست مرتبط واقعاً توی جواب استفاده شده یا نه.
+3. **جریمه‌ها** (قابل تنظیم با `penalties`):
+   - **کانتکست باارتباط بالای استفاده‌نشده:** جریمه `unusedHighRelevanceContext` به‌ازای هر مورد (پیش‌فرض: `0.1`)
+   - **کانتکست گم‌شده:** تا سقف `maxMissingContextPenalty` برای اطلاعات گم‌شده شناسایی‌شده (پیش‌فرض: `0.5`)
+
+### فرمول امتیاز
+
+```text
+Base Score = Σ(relevance_weights) / (num_contexts × 1.0)
+Usage Penalty = count(unused_high_relevance) × unusedHighRelevanceContext
+Missing Penalty = min(count(missing_context) × missingContextPerItem, maxMissingContextPenalty)
+
+Final Score = max(0, Base Score - Usage Penalty - Missing Penalty) × scale
+```
+
+**مقدار‌های پیش‌فرض:**
+
+- `unusedHighRelevanceContext` = `0.1` (۱۰٪ جریمه به‌ازای هر کانتکست باارتباط بالای استفاده‌نشده)
+- `missingContextPerItem` = `0.15` (۱۵٪ جریمه به‌ازای هر آیتم گم‌شده)
+- `maxMissingContextPenalty` = `0.5` (حداکثر ۵۰٪ جریمه برای کانتکست گم‌شده)
+- `scale` = `1`
+
+### تفسیر امتیاز
+
+- **0.9-1.0:** بالا — همه کانتکست‌ها خیلی مرتبط‌ان و استفاده شدن
+- **0.7-0.8:** خوب — بیشترش مرتبطه و فقط چند خلأ کوچیک داره
+- **0.4-0.6:** مخلوط — بخش قابل‌توجهی نامرتبط یا استفاده‌نشده‌ست
+- **0.2-0.3:** ضعیف — بیشتر کانتکست‌ها نامرتبط‌ان
+- **0.0-0.1:** پایین — هیچ کانتکست مرتبطی پیدا نشده
+
+### تحلیل `reason`
+
+فیلد `reason` این‌ها رو بهت نشون می‌ده:
+
+- سطح ارتباط هر تکه کانتکست (`high`/`medium`/`low`/`none`)
+- کدوم کانتکست‌ها واقعاً توی جواب استفاده شدن
+- جریمه‌های اعمال‌شده برای کانتکست باارتباط بالای استفاده‌نشده (قابل تنظیم با `unusedHighRelevanceContext`)
+- کانتکست گم‌شده‌ای که می‌تونست جواب رو بهتر کنه (با `missingContextPerItem` تا سقف `maxMissingContextPenalty` جریمه می‌شه)
+
+### استراتژی‌های بهینه‌سازی
+
+از نتیجه‌ها برای بهتر کردن سیستمت استفاده کن:
+
+- **حذف کانتکست نامرتبط:** تکه‌های `low`/`none` رو قبل از پردازش بنداز بیرون
+- **مطمئن شو استفاده می‌شن:** کانتکست باارتباط بالا رو وارد جواب کن
+- **پر کردن خلأ‌ها:** اطلاعاتی که اسکورر به‌عنوان گم‌شده نشون می‌ده رو اضافه کن
+- **تعادل اندازه کانتکست:** بهترین مقدار کانتکست رو برای بهترین ارتباط پیدا کن
+- **تنظیم حساسیت جریمه:** `unusedHighRelevanceContext`، `missingContextPerItem` و `maxMissingContextPenalty` رو با توجه به تحمل اپت نسبت به کانتکست استفاده‌نشده یا گم‌شده تنظیم کن
+
+### فرقش با context precision
+
+| جنبه | Context Relevance | Context Precision |
+| --- | --- | --- |
+| **الگوریتم** | سطح‌های وزن‌دار با جریمه | Mean Average Precision (MAP) |
+| **ارتباط** | چند سطح (`high`/`medium`/`low`/`none`) | دودویی (بله/نه) |
+| **جایگاه** | در نظر گرفته نمی‌شه | حیاتیه (جای زودتر رو پاداش می‌ده) |
+| **استفاده** | ردیابی و جریمه برای استفاده‌نشده | در نظر گرفته نمی‌شه |
+| **گم‌شده** | خلأ‌ها رو شناسایی و جریمه می‌کنه | ارزیابی نمی‌کنه |
+
+## پیکربندی اسکورر
+
+### پیکربندی جریمه سفارشی
+
+کنترل کن جریمه کانتکست استفاده‌نشده و گم‌شده چطور اعمال بشه:
+
+```typescript
+import { createContextRelevanceScorerLLM } from '@mastra/evals/scorers/prebuilt'
+
+// Stricter penalty configuration
+const strictScorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: [
+      'Einstein won the Nobel Prize for photoelectric effect',
+      'He developed the theory of relativity',
+      'Einstein was born in Germany',
+    ],
+    penalties: {
+      unusedHighRelevanceContext: 0.2, // 20% penalty per unused high-relevance context
+      missingContextPerItem: 0.25, // 25% penalty per missing context item
+      maxMissingContextPenalty: 0.6, // Maximum 60% penalty for missing context
+    },
+    scale: 1,
+  },
+})
+
+// Lenient penalty configuration
+const lenientScorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: [
+      'Einstein won the Nobel Prize for photoelectric effect',
+      'He developed the theory of relativity',
+      'Einstein was born in Germany',
+    ],
+    penalties: {
+      unusedHighRelevanceContext: 0.05, // 5% penalty per unused high-relevance context
+      missingContextPerItem: 0.1, // 10% penalty per missing context item
+      maxMissingContextPenalty: 0.3, // Maximum 30% penalty for missing context
+    },
+    scale: 1,
+  },
+})
+```
+
+### استخراج پویای کانتکست
+
+```typescript
+const scorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    contextExtractor: (input, output) => {
+      // Extract context based on the query
+      const userQuery = input?.inputMessages?.[0]?.content || ''
+      if (userQuery.includes('Einstein')) {
+        return [
+          'Einstein won the Nobel Prize for the photoelectric effect',
+          'He developed the theory of relativity',
+        ]
+      }
+      return ['General physics information']
+    },
+    penalties: {
+      unusedHighRelevanceContext: 0.15,
+    },
+  },
+})
+```
+
+### ضریب مقیاس سفارشی
+
+```typescript
+const scorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: ['Relevant information...', 'Supporting details...'],
+    scale: 100, // Scale scores from 0-100 instead of 0-1
+  },
+})
+
+// Result will be scaled: score: 85 instead of 0.85
+```
+
+### ترکیب چند منبع کانتکست
+
+```typescript
+const scorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    contextExtractor: (input, output) => {
+      const query = input?.inputMessages?.[0]?.content || ''
+
+      // Combine from multiple sources
+      const kbContext = knowledgeBase.search(query)
+      const docContext = documentStore.retrieve(query)
+      const cacheContext = contextCache.get(query)
+
+      return [...kbContext, ...docContext, ...cacheContext]
+    },
+    scale: 1,
+  },
+})
+```
+
+## مثال‌ها
+
+### مثال ارتباط بالا
+
+وقتی همه کانتکست‌ها مستقیم از جواب پشتیبانی می‌کنن:
+
+```typescript
+import { createContextRelevanceScorerLLM } from '@mastra/evals/scorers/prebuilt'
+
+const scorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: [
+      'Einstein won the Nobel Prize for his discovery of the photoelectric effect in 1921.',
+      'He published his theory of special relativity in 1905.',
+      'His general relativity theory, published in 1915, revolutionized our understanding of gravity.',
+    ],
+    scale: 1,
+  },
+})
+
+const result = await scorer.run({
+  input: {
+    inputMessages: [
+      {
+        id: '1',
+        role: 'user',
+        content: "What were Einstein's major scientific achievements?",
+      },
+    ],
+  },
+  output: [
+    {
+      id: '2',
+      role: 'assistant',
+      content:
+        "Einstein's major achievements include the Nobel Prize for the photoelectric effect, special relativity in 1905, and general relativity in 1915.",
+    },
+  ],
+})
+
+console.log(result)
+// Output:
+// {
+//   score: 1.0,
+//   reason: "The score is 1.0 because all context pieces are highly relevant to Einstein's achievements and were effectively used in generating the comprehensive response."
+// }
+```
+
+### مثال مخلوط
+
+ارتباط متوسط؛ بعضی کانتکست‌ها نامرتبط‌ان یا استفاده نمی‌شن. با جریمه پیش‌فرض امتیاز `0.64` می‌گیری؛ با جریمه سبک‌تر (`unusedHighRelevanceContext: 0.05`، `missingContextPerItem: 0.1`، `maxMissingContextPenalty: 0.3`) امتیاز `0.69` می‌شه، چون جریمه کانتکست استفاده‌نشده کمتره.
+
+```typescript
+import { createContextRelevanceScorerLLM } from '@mastra/evals/scorers/prebuilt'
+
+const scorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: [
+      'Solar eclipses occur when the Moon blocks the Sun.',
+      'The Moon moves between the Earth and Sun during eclipses.',
+      'The Moon is visible at night.',
+      'Stars twinkle due to atmospheric interference.',
+      'Total eclipses can last up to 7.5 minutes.',
+    ],
+    scale: 1,
+  },
+})
+
+const result = await scorer.run({
+  input: {
+    inputMessages: [
+      {
+        id: '1',
+        role: 'user',
+        content: 'What causes solar eclipses?',
+      },
+    ],
+  },
+  output: [
+    {
+      id: '2',
+      role: 'assistant',
+      content:
+        'Solar eclipses happen when the Moon moves between Earth and the Sun, blocking sunlight.',
+    },
+  ],
+})
+
+console.log(result)
+// Output with default penalties:
+// {
+//   score: 0.64,
+//   reason: "The score is 0.64 because contexts 1 and 2 are highly relevant and used, context 5 is relevant but unused (10% penalty), while contexts 3 and 4 are irrelevant."
+// }
+```
+
+### مثال ارتباط پایین
+
+بیشتر اطلاعات نامرتبطه و فقط یکی مرتبطه:
+
+```typescript
+import { createContextRelevanceScorerLLM } from '@mastra/evals/scorers/prebuilt'
+
+const scorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    context: [
+      'The Great Barrier Reef is located in Australia.',
+      'Coral reefs need warm water to survive.',
+      'Many fish species live in coral reefs.',
+      'Australia has six states and two territories.',
+      'The capital of Australia is Canberra.',
+    ],
+    scale: 1,
+  },
+})
+
+const result = await scorer.run({
+  input: {
+    inputMessages: [
+      {
+        id: '1',
+        role: 'user',
+        content: 'What is the capital of Australia?',
+      },
+    ],
+  },
+  output: [
+    {
+      id: '2',
+      role: 'assistant',
+      content: 'The capital of Australia is Canberra.',
+    },
+  ],
+})
+
+console.log(result)
+// Output:
+// {
+//   score: 0.26,
+//   reason: "The score is 0.26 because only context 5 is relevant to the query about Australia's capital, while the other contexts about reefs are completely irrelevant."
+// }
+```
+
+### یکپارچه‌سازی با سیستم RAG
+
+با `contextExtractor` کانتکست بازیابی‌شده رو ارزیابی کن. اینجا فقط سند‌هایی نگه داشته می‌شن که `relevanceScore` بالای `0.5` دارن و جریمه‌ها برای RAG تنظیم شدن (`0.12`، `0.18`، سقف `0.45`):
+
+```typescript
+import { createContextRelevanceScorerLLM } from '@mastra/evals/scorers/prebuilt'
+
+const scorer = createContextRelevanceScorerLLM({
+  model: '__GATEWAY_OPENAI_MODEL__',
+  options: {
+    contextExtractor: (input, output) => {
+      // Extract from RAG retrieval results
+      const ragResults = inputData.metadata?.ragResults || []
+
+      // Return the text content of retrieved documents
+      return ragResults.filter(doc => doc.relevanceScore > 0.5).map(doc => doc.content)
+    },
+    penalties: {
+      unusedHighRelevanceContext: 0.12, // Moderate penalty for unused RAG context
+      missingContextPerItem: 0.18, // Higher penalty for missing information in RAG
+      maxMissingContextPenalty: 0.45, // Slightly higher cap for RAG systems
+    },
+    scale: 1,
+  },
+})
+```
+
+## مقایسه با context precision
+
+| مورد استفاده | Context Relevance | Context Precision |
+| --- | --- | --- |
+| **ارزیابی RAG** | وقتی استفاده مهمه | وقتی رتبه‌بندی مهمه |
+| **کیفیت کانتکست** | سطح‌های ظریف | ارتباط دودویی |
+| **تشخیص گم‌شده** | ✓ خلأ‌ها رو پیدا می‌کنه | ✗ ارزیابی نمی‌کنه |
+| **ردیابی استفاده** | ✓ استفاده رو ردیابی می‌کنه | ✗ در نظر نمی‌گیره |
+| **حساسیت به جایگاه** | ✗ مستقل از جایگاه | ✓ جای زودتر رو پاداش می‌ده |
+
+## مرتبط
+
+- [اسکورر Context Precision](/mastra/reference/evals/context-precision): رتبه‌بندی کانتکست رو با MAP ارزیابی می‌کنه
+- [اسکورر Faithfulness](/mastra/reference/evals/faithfulness): می‌سنجد جواب چقدر به کانتکست وفاداره
+- [اسکورر‌های سفارشی](/mastra/evals/custom-scorers): ساخت معیار‌های ارزیابی خودت

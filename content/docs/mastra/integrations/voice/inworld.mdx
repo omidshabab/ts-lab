@@ -1,0 +1,574 @@
+---
+title: صدای Inworld — Inworld
+description: متن‌به‌گفتار استریمینگ و گفتاربه‌متن دسته‌ای Inworld رو با صدا‌ها، مدل‌ها و تنظیمات صوتی قابل‌تنظیم به Mastra اضافه کن.
+---
+
+پیاده‌سازی صدای Inworld توی Mastra قابلیت متن‌به‌گفتار (TTS) استریمینگ و گفتاربه‌متن (STT) دسته‌ای رو با API هوش‌مصنوعی Inworld می‌ده. از چند مدل TTS و STT، انکودینگ‌های صوتی قابل‌تنظیم و استریم پیش‌رونده‌ی صوت پشتیبانی می‌کنه.
+
+برای گفتاربه‌گفتار ریل‌تایم و تمام‌دوطرفه، همون پکیج [`InworldRealtimeVoice`](#realtime) رو هم صادر می‌کنه.
+
+## Voice
+
+### نصب
+
+```bash npm2yarn
+npm install @mastra/voice-inworld@latest
+```
+
+### استفاده
+
+#### کلید API رو تنظیم کن
+
+وقتی `speechModel.apiKey` یا `listeningModel.apiKey` ست نشده باشه، `InworldVoice`، `INWORLD_API_KEY` رو می‌خونه و اگه هیچ کلیدی نباشه، خطا می‌ده. کلید‌های API این‌ورلد از قبل Basic-encoded هستن؛ کلید رو همون‌طوری که Inworld نشون می‌ده پیست کن.
+
+```bash title=".env"
+INWORLD_API_KEY=your-inworld-api-key
+```
+
+#### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { InworldVoice } from '@mastra/voice-inworld'
+
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new InworldVoice(),
+})
+```
+
+مدل پیش‌فرض متن‌به‌گفتار `inworld-tts-2`ـه و مدل پیش‌فرض گفتاربه‌متن `groq/whisper-large-v3`. با `speaker` می‌تونی صدای پیش‌فرض رو عوض کنی، مثلاً `Dennis`.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+#### جواب‌های ایجنت رو بگو
+
+صدای ایجنت رو با `getVoice()` بگیر، یه جواب بساز و با `speak()` به صوت تبدیلش کن؛ `speak()` یه استریم صوتی خواندنی برمی‌گردونه. Inworld پیش‌فرض MP3 برمی‌گردونه. این مثال صوت رو توی یه فایل ذخیره می‌کنه:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+#### صوت رو رونویسی کن
+
+با `listen()` و یه استریم صوتی، متن رونویسی‌شده رو بگیر. `getVoice()` تایپ کلی صدا رو برمی‌گردونه، پس قبل از این‌که نتیجه رو به ایجنت بدی، چک کن که از نوع `string` باشه. Inworld پیش‌فرض انکودینگ صوت رو خودکار تشخیص می‌ده؛ برای ورودی خام PCM، مقدار `audioEncoding` و `sampleRateHertz` رو بده.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.mp3'))
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+### راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه جمله رو از طریق صدای ایجنت به گفتار تبدیل کنه و بایت‌های صوتی برگشتی رو بشماره:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+اسکریپت `Voice works: received <n> bytes of audio` رو چاپ می‌کنه. اگه خطا داد، `INWORLD_API_KEY` رو چک کن.
+
+### پارامتر‌های سازنده
+
+- `speechModel` (`InworldVoiceConfig`، اختیاری، پیش‌فرض `{ name: 'inworld-tts-2' }`): کانفیگ متن‌به‌گفتار.
+  - `name` (`'inworld-tts-2' | 'inworld-tts-1.5-max' | 'inworld-tts-1.5-mini'`، اختیاری، پیش‌فرض `'inworld-tts-2'`): مدل TTS این‌ورلد.
+  - `apiKey` (`string`، اختیاری): کلید API این‌ورلد. اگه نباشه، از متغیر محیطی `INWORLD_API_KEY` می‌خونه.
+- `listeningModel` (`InworldListeningConfig`، اختیاری، پیش‌فرض `{ name: 'groq/whisper-large-v3' }`): کانفیگ گفتاربه‌متن.
+  - `name` (`'groq/whisper-large-v3'`، اختیاری، پیش‌فرض `'groq/whisper-large-v3'`): مدل STT این‌ورلد.
+  - `apiKey` (`string`، اختیاری): کلید API این‌ورلد. اگه نباشه، از متغیر محیطی `INWORLD_API_KEY` می‌خونه.
+- `speaker` (`string`، اختیاری، پیش‌فرض `'Dennis'`): آی‌دی صدای پیش‌فرض برای متن‌به‌گفتار.
+- `audioEncoding` (`'LINEAR16' | 'MP3' | 'OGG_OPUS' | 'ALAW' | 'MULAW' | 'FLAC' | 'PCM' | 'WAV'`، اختیاری، پیش‌فرض `'MP3'`): انکودینگ پیش‌فرض خروجی TTS.
+- `sampleRateHertz` (`number`، اختیاری، پیش‌فرض `48000`): نرخ نمونه‌ی پیش‌فرض خروجی TTS.
+- `language` (`string`، اختیاری، پیش‌فرض `'en-US'`): کد زبان پیش‌فرض BCP-47 برای STT.
+
+### متد‌ها
+
+#### `speak(input, options?)`
+
+متن رو با اندپوینت استریمینگ TTS این‌ورلد به گفتار تبدیل می‌کنه و یه استریم خواندنی برمی‌گردونه که تکه‌های صوت رو به محض رسیدن، پیش‌رونده منتشر می‌کنه.
+
+```typescript
+const audioStream = await voice.speak('Hello, world!', {
+  speaker: 'Olivia',
+  audioEncoding: 'WAV',
+  sampleRateHertz: 24000,
+  speakingRate: 1.2,
+  temperature: 0.8,
+})
+```
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن برای تبدیل به گفتار. اگه استریم بدی، اول به متن تبدیل می‌شه.
+- `options` (`InworldSpeakOptions`، اختیاری): آپشن‌های ساخت گفتار.
+  - `speaker` (`string`، اختیاری): صدای پیش‌فرض رو برای این درخواست عوض می‌کنه.
+  - `audioEncoding` (`AudioEncoding`، اختیاری): انکودینگ پیش‌فرض صوت رو عوض می‌کنه.
+  - `sampleRateHertz` (`number`، اختیاری): نرخ نمونه‌ی پیش‌فرض رو عوض می‌کنه.
+  - `speakingRate` (`number`، اختیاری): سرعت گفتار رو تنظیم می‌کنه.
+  - `temperature` (`number`، اختیاری): تنوع صدا رو کنترل می‌کنه. روی مدل‌های `inworld-tts-1.5-*` اعمال می‌شه و `inworld-tts-2` نادیده‌ش می‌گیره.
+  - `deliveryMode` (`'STABLE' | 'BALANCED' | 'CREATIVE'`، اختیاری): کنترل هدایت سبک اجرا. فقط `inworld-tts-2` اعمالش می‌کنه.
+  - `language` (`string`، اختیاری): کد زبان BCP-47 برای این درخواست. اگه ندی، خودکار تشخیص داده می‌شه.
+
+برمی‌گردونه: `Promise<NodeJS.ReadableStream>`
+
+#### `listen(input, options?)`
+
+گفتار رو با اندپوینت دسته‌ای STT این‌ورلد به متن تبدیل می‌کنه.
+
+```typescript
+const transcript = await voice.listen(audioStream, {
+  audioEncoding: 'MP3',
+  sampleRateHertz: 44100,
+  language: 'ja-JP',
+})
+```
+
+- `input` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+- `options` (`InworldListenOptions`، اختیاری): آپشن‌های رونویسی.
+  - `audioEncoding` (`'LINEAR16' | 'MP3' | 'OGG_OPUS' | 'FLAC' | 'AUTO_DETECT'`، اختیاری، پیش‌فرض `'AUTO_DETECT'`): انکودینگ صوت استریم ورودی.
+  - `sampleRateHertz` (`number`، اختیاری، پیش‌فرض `16000`): نرخ نمونه‌ی صوت ورودی.
+  - `language` (`string`، اختیاری، پیش‌فرض `'en-US'`): کد زبان BCP-47 برای رونویسی.
+  - `numberOfChannels` (`number`، اختیاری، پیش‌فرض `1`): تعداد کانال‌های صوت ورودی.
+
+برمی‌گردونه: `Promise<string>`
+
+#### `getSpeakers()`
+
+یه لیست از صدا‌های موجود رو از API این‌ورلد برمی‌گردونه.
+
+```typescript
+const speakers = await voice.getSpeakers()
+// [{ voiceId: 'Dennis', name: 'Dennis', language: 'en', description: '...', tags: ['friendly'], source: 'SYSTEM' }, ...]
+```
+
+برمی‌گردونه: `Promise<Array<{ voiceId: string; name: string; language: string; description: string; tags: string[]; source: string }>>`
+
+### نکته‌ها
+
+- اندپوینت TTS از استریمینگ پیش‌رونده‌ی NDJSON استفاده می‌کنه، پس پخش صوت می‌تونه قبل از این‌که جواب کامل برسه شروع بشه.
+- کلید API رو می‌تونی با کانفیگ `speechModel` یا `listeningModel`، یا متغیر محیطی `INWORLD_API_KEY` بدی. کلید‌های TTS و STT جداگانه حل می‌شن؛ اگه مقدار‌های متفاوت برای `speechModel.apiKey` و `listeningModel.apiKey` بدی، هر سرویس اعتبار خودش رو استفاده می‌کنه. اگه فقط یه کلید بدی، قبل از متغیر محیطی، برای هر دو سرویس دوباره استفاده می‌شه.
+- `inworld-tts-2` مدل پیش‌فرض و پرچم‌دارـه. با `deliveryMode` (`STABLE` | `BALANCED` | `CREATIVE`) سبک اجرا رو روی این مدل هدایت کن. آپشن `temperature` روی `inworld-tts-2` نادیده گرفته می‌شه.
+- مدل `inworld-tts-1.5-mini` تأخیر کمتر ولی کیفیت صدای پایین‌تری نسبت به `inworld-tts-1.5-max` می‌ده.
+
+## ریل‌تایم
+
+کلاس `InworldRealtimeVoice` تعامل صوتی ریل‌تایم و تمام‌دوطرفه رو با [API ریل‌تایم هوش‌مصنوعی Inworld](https://docs.inworld.ai/realtime/quickstart-websocket) روی WebSocket می‌ده. از گفتاربه‌گفتار، فراخوانی ابزار و دستگیره‌های مخصوص نشست این‌ورلد مثل تشخیص فعالیت صوتی معنایی، مسیردهی ابزار‌های MCP و سرعت پخش پشتیبانی می‌کنه.
+
+پروتکل سیمی این‌ورلد، مشخصات GA ریل‌تایم OpenAIـه، پس اسم رویداد‌های کلاینت و سرور با `@mastra/voice-openai-realtime` یکیه. تفاوت‌های سطح پرووایدر این‌ها هستن: اندپوینت (که یه کلید نشست ساخته‌شده توسط کلاینت رو توی URL داره)، هدر `Authorization: Basic <key>`، فیلد تایپ‌دار `session` توی سازنده برای دستگیره‌های مخصوص این‌ورلد، و یه آبجکت تایپ‌دار `providerData` برای افزونه‌های این‌ورلد (STT، TTS، حافظه، بک‌چنل، پاسخ‌گویی) که زیر `session.providerData` فرستاده می‌شه.
+
+برای متن‌به‌گفتار و گفتاربه‌متن دسته‌ای، [`@mastra/voice-inworld`](#voice) رو ببین.
+
+### نصب
+
+```bash npm2yarn
+npm install @mastra/voice-inworld@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` توی Node.js صوت پخش می‌کنه و میکروفون رو می‌خونه. مثال‌های این صفحه ازش استفاده می‌کنن.
+
+### استفاده
+
+#### کلید API رو تنظیم کن
+
+وقتی `apiKey` ندی، `InworldRealtimeVoice`، `INWORLD_API_KEY` رو می‌خونه. کلید‌های API این‌ورلد از قبل Basic-encoded هستن؛ کلید رو همون‌طوری که Inworld نشون می‌ده پیست کن و پکیج بدون انکود مجدد می‌فرستتش.
+
+```bash title=".env"
+INWORLD_API_KEY=your-inworld-api-key
+```
+
+#### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { InworldRealtimeVoice } from '@mastra/voice-inworld'
+
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new InworldRealtimeVoice({
+    speaker: 'Sarah',
+    session: {
+      audio: {
+        output: { speed: 1.1 },
+        input: { turn_detection: { type: 'semantic_vad', eagerness: 'high' } },
+      },
+    },
+  }),
+})
+```
+
+مدل پیش‌فرض `inworld/models/gemma-4-26b-a4b-it`ـه. `speaker` صدا رو ست می‌کنه و `session` آپشن‌های نشست این‌ورلد مثل سرعت پخش و تشخیص نوبت رو ست می‌کنه. خروجی صوت پیش‌فرض PCM16 با نرخ ۲۴ کیلوهرتزه.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
+})
+```
+
+#### مکالمه کن
+
+صدای ایجنت رو با `getVoice()` بگیر که اینسترا‌کشن‌ها و ابزار‌های ایجنت رو هم به نشست می‌ده. قبل از هر کاری `connect()` رو صدا بزن، رویداد‌ها رو گوش بده و با `send()` صوت میکروفون رو استریم کن:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
+await voice.connect()
+
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
+})
+
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
+  console.log(`${role}: ${text}`)
+})
+
+await voice.speak('Hello, how can I help you today?')
+
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
+await voice.send(microphoneStream)
+
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
+```
+
+### راه‌اندازی ریل‌تایم رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که وصل بشه، از ایجنت بخواه صحبت کنه و تکه‌های صوتی رسیده توی ۱۰ ثانیه‌ی بعد رو بشماره:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+اسکریپت `Realtime voice works: received <n> audio chunks` رو چاپ می‌کنه. اگه خطا داد یا `No audio received` چاپ کرد، `INWORLD_API_KEY` رو چک کن.
+
+### پارامتر‌های سازنده
+
+- `apiKey` (`string`، اختیاری): کلید API این‌ورلد. اگه نباشه، از متغیر محیطی `INWORLD_API_KEY` می‌خونه. کلید‌ها Basic-encoded هستن و عیناً توی هدر Authorization رد می‌شن.
+- `url` (`string`، اختیاری، پیش‌فرض `'wss://api.inworld.ai/api/v1/realtime/session'`): اندپوینت WebSocket ریل‌تایم. یه کلید نشست ساخته‌شده توسط کلاینت و پارامتر پروتکل خودکار بهش اضافه می‌شن.
+- `model` (`string`، اختیاری، پیش‌فرض `'inworld/models/gemma-4-26b-a4b-it'`): آی‌دی مدل روتر LLM. از طریق `session.update` اولیه فرستاده می‌شه، نه توی URL. هر مدلی که روتر این‌ورلد پشتیبانی کنه قبول می‌شه.
+- `speaker` (`string`، اختیاری، پیش‌فرض `'Sarah'`): آی‌دی صدای پیش‌فرض ساخت گفتار. هر صدایی از کاتالوگ این‌ورلد قبول می‌شه.
+- `sessionId` (`string`، اختیاری، پیش‌فرض `'voice-{Date.now()}'`): کلید نشست ساخته‌شده توسط کلاینت که به‌صورت پارامتر `key` توی URL میاد. اگه ندی، یه کلید بر اساس تایم‌استمپ ساخته می‌شه.
+- `instructions` (`string`، اختیاری): پرامپت سیستم که با `session.update` اولیه فرستاده می‌شه.
+- `session` (`Partial<InworldSessionConfig>`، اختیاری): آپشن‌های تایپ‌دار درجه‌اول نشست (audio، tool_choice، output_modalities، temperature و…). توی هر `session.update` عمیق ادغام می‌شه تا فیلد‌های تو‌در‌تو مثل `audio.output.voice` و `audio.output.speed` با هم ترکیب بشن و همدیگه رو بازنویسی نکنن. فیلد `session` پایین‌تر رو ببین.
+- `debug` (`boolean`، اختیاری، پیش‌فرض `false`): رویداد‌های خام سرور رو لاگ می‌کنه.
+- `providerData` (`InworldProviderData`، اختیاری): کانفیگ تایپ‌دار افزونه‌های این‌ورلد (stt، tts، memory، backchannel، responsiveness، به‌علاوه‌ی `user_id` و `metadata`). توی هر `session.update` زیر `session.providerData` فرستاده می‌شه. با هر `session.providerData` ست‌شده از طریق فیلد `session` ترکیب می‌شه؛ آپشن سازنده موقع تداخل کلید‌ها برنده می‌شه.
+- `connectTimeoutMs` (`number`، اختیاری، پیش‌فرض `15000`): بیشینه زمانی که `connect()` برای هندشیک WebSocket و رفت‌وبرگشت اولیه‌ی `session.updated` صبر می‌کنه. خطای قبل از بازشدن یا بسته‌شدن WebSocket، یا تموم‌شدن این تایم‌اوت، به‌جای خطای سوکتِ گرفته‌نشده، یه promise ردشده می‌ده.
+
+#### `session` (دستگیره‌های تایپ‌دار)
+
+برای آپشن‌های مستند ریل‌تایم این‌ورلد از فیلد تایپ‌دار `session` استفاده کن. فیلد‌ها با پیش‌فرض‌های زمان اتصال ترکیب می‌شن (مثلاً `audio.output.voice` که از `speaker` ست شده):
+
+- `output_modalities` (`Array<"text" | "audio">`، اختیاری): حالت‌هایی که مدل باید تولید کنه.
+- `audio.output.voice` (`string`، اختیاری): آی‌دی صدای کاتالوگ. اگه ندی، `speaker` سازنده استفاده می‌شه.
+- `audio.output.speed` (`number`، اختیاری): ضریب سرعت پخش صوت ساخته‌شده (0.25 تا 1.5).
+- `audio.output.model` (`string`، اختیاری): مدل TTS این‌ورلد (مثل `"inworld-tts-2"`).
+- `audio.output.format` (`InworldAudioFormat`، اختیاری): انکودینگ خروجی صوت. یه رشته‌ی کدک (مثل `"audio/pcm"`، `"audio/pcmu"`، `"audio/pcma"`، `"audio/float32"`) یا یه آبجکت `{ type, rate? }`. `rate` (بر حسب هرتز) برای `audio/pcm` و `audio/float32` اعمال می‌شه (پیش‌فرض 24000)؛ `audio/pcmu` و `audio/pcma` ثابت روی 8 کیلوهرتز هستن.
+- `audio.input.format` (`InworldAudioFormat`، اختیاری): انکودینگ صوت ورودی فرستاده‌شده به سرور. همون شکل `audio.output.format`؛ یه رشته‌ی کدک یا آبجکت `{ type, rate? }`.
+- `audio.input.noise_reduction` (`{ type: "near_field" | "far_field" }`، اختیاری): حالت کاهش نویز ورودی که قبل از رونویسی و VAD اعمال می‌شه.
+- `audio.input.transcription` (`{ model?: string; language?: string; prompt?: string }`، اختیاری): رونویسی سمت سرور صوت ورودی کاربر. پیش‌فرض `{ model: "inworld/inworld-stt-1" }`. `prompt` رونویسی رو با hint‌های لغت، املا یا سبک بایاس می‌کنه. با آبجکت خودت عوضش کن؛ با ست‌کردن روی `null`، رونویسی سمت کاربر رو غیرفعال کن.
+- `audio.input.turn_detection` (`InworldTurnDetection | null`، اختیاری): تشخیص فعالیت صوتی / نوبت. پیش‌فرض `{ type: "semantic_vad", eagerness: "medium", create_response: true, interrupt_response: true }`. با آبجکت خودت عوضش کن؛ با ست‌کردن روی `null`، تشخیص نوبت رو کامل غیرفعال کن. فیلد `eagerness` کنترل می‌کنه که VAD معنایی چقدر سریع نوبت کاربر رو تموم کنه؛ `low` برای مکث‌های واضح‌تر صبر می‌کنه (در برابر قطع‌شدن مقاوم‌تر) و `high` نوبت‌ها رو زودتر تموم می‌کنه (سریع‌تر ولی مستعد قطع‌کردن کاربر). پیش‌فرض `medium` هر دو رو متعادل می‌کنه. `idle_timeout_ms` (فقط server_vad) پنجره‌ی بیکاری قبل از این‌که سرور یه نوبت رو ثبت کنه رو ست می‌کنه.
+- `tool_choice` (`string | { type: "function"; name: string } | { type: "mcp"; server_label: string }`، اختیاری): استراتژی انتخاب ابزار. برای مسیردهی فراخوانی ابزار‌ها از طریق یه سرور MCP این‌ورلد تنظیم‌شده، از واریانت mcp استفاده کن.
+- `temperature` (`number`، اختیاری): دمای نمونه‌برداری مدل.
+- `max_output_tokens` (`number | "inf"`، اختیاری): بیشینه توکن‌های ساخته‌شده برای هر جواب.
+- `truncation` (`"auto" | "disabled" | { type: "retention_ratio"; retention_ratio: number }`، اختیاری): استراتژی بریدن مکالمه.
+- `tracing` (`"auto" | { workflow_name?: string; group_id?: string; metadata?: Record<string, unknown> }`، اختیاری): کانفیگ تریسینگ توزیع‌شده. برای پیش‌فرض‌های سرور `"auto"` رو استفاده کن، یا ورک‌فلو/گروه رو صریح اسم ببر.
+- `include` (`Array<"item.input_audio_transcription.logprobs">`، اختیاری): فیلد‌های اضافی‌ای که سرور باید روی رویداد‌های منتشرشده بذاره.
+- `prompt` (`string | null`، اختیاری): ارجاع به یه قالب پرامپت سمت سرور. با `null` پاکش کن.
+
+#### `providerData` (افزونه‌های Inworld)
+
+`providerData` یه آبجکت تایپ‌دار برای افزونه‌های خاص ریل‌تایم این‌ورلده. توی هر `session.update` زیر `session.providerData` فرستاده می‌شه و با هر `session.providerData` ست‌شده از طریق فیلد `session` ترکیب می‌شه؛ آپشن `providerData` سازنده موقع تداخل کلید‌ها برنده می‌شه.
+
+پنج شاخه به‌علاوه‌ی دو فیلد سطح نشست داره:
+
+- `stt`: تنظیم STT، مثل `prompt`، `voice_profile`، `language_hints` و آستانه‌های VAD یا پایان نوبت.
+- `tts`: سگمنتیشن و اجرای TTS، مثل `segmenter_strategy`، `steering_handling`، `delivery_mode`، `conversational` و `user_turn_mode`.
+- `memory`: حافظه‌ی غلتان خودکار، مثل `enabled`، `turn_interval` و `max_facts`. این‌ورلد حالتش رو از طریق رویداد `memory` برمی‌گردونه.
+- `backchannel`: تأیید‌های کوتاه («uh-huh») وقتی کاربر صحبت می‌کنه. صوت روی رویداد `backchannel` می‌رسه.
+- `responsiveness`: صوت پرکننده‌ی اولیه وقتی جواب اصلی داره ساخته می‌شه. صوت پرکننده از رویداد‌های معمول `speaker` و `speaking` استفاده می‌کنه، پس رویداد متمایزی نداره.
+- `user_id` و `metadata`: شناسه‌های سطح نشست که به این‌ورلد رد می‌شن.
+
+```typescript
+const voice = new InworldRealtimeVoice({
+  providerData: {
+    stt: { voice_profile: true, language_hints: ['en-US'] },
+    tts: { delivery_mode: 'CREATIVE', segmenter_strategy: 'balanced' },
+    memory: { enabled: true, turn_interval: 4 },
+    backchannel: { enabled: true, max_per_turn: 1 },
+    user_id: 'user-123',
+  },
+})
+```
+
+### متد‌ها
+
+#### `connect()`
+
+اتصال WebSocket رو باز می‌کنه، `session.update` اولیه رو می‌فرسته و وقتی سرور با `session.updated` تأیید کرد، resolve می‌شه. باید قبل از `speak()`، `listen()` یا `send()` صدا زده بشه.
+
+خطای `error` یا `close` قبل از بازشدن WebSocket (یا هندشیکی که از `connectTimeoutMs` رد بشه، پیش‌فرض 15 ثانیه) به‌جای خطای سوکتِ گرفته‌نشده، یه promise ردشده می‌ده. موقع ردشدن، سوکت نیمه‌باز بسته می‌شه.
+
+```typescript
+await voice.connect()
+```
+
+برمی‌گردونه: `Promise<void>`
+
+#### `speak()`
+
+یه پیام متنی به مدل می‌فرسته و یه جواب صوتی رو راه می‌ندازه. promise برگشتی فقط بعد از این‌که چرخه‌ی کامل جواب تموم شد (`response.done` برای جوابی که این فراخوانی راه انداخته) resolve می‌شه و اگه جواب با گفتار کاربر قطع بشه یا خطای ترنسپورتی بیاد، رد می‌شه.
+
+فراخوانی‌های سریالی `speak()` الگوی پشتیبانی‌شده‌ان. فراخوانی‌های هم‌زمان یه پول لیسنر مشترک دارن و ترتیب پین‌کردن جواب‌شون تعریف‌نشده‌ست.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی برای تبدیل به گفتار.
+- `options` (`Options`، اختیاری): کانفیگ هر فراخوانی.
+  - `speaker` (`string`، اختیاری، پیش‌فرض مقدار `speaker` سازنده): آی‌دی صدا برای این درخواست خاص.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `listen()`
+
+یه بافر صوتی تکی رو به‌عنوان نوبت کاربر می‌فرسته و از مدل می‌خواد فقط با متن جواب بده.
+
+- `audioData` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `send()`
+
+دیتای صوتی رو در لحظه به سرور استریم می‌کنه. برای ورودی پیوسته‌ی میکروفون مفیده.
+
+- `audioData` (`NodeJS.ReadableStream | Int16Array`، اجباری): دیتای صوتی برای استریم. `Int16Array` به‌صورت یه تکه‌ی base64 تکی فرستاده می‌شه؛ استریم خواندنی تکه‌تکه فوروارد می‌شه.
+- `eventId` (`string`، اختیاری): آی‌دی رویداد اختیاری که با هر تکه‌ی صوتی به سرور فوروارد می‌شه.
+
+برمی‌گردونه: `Promise<void>`
+
+#### `updateConfig()`
+
+یه `session.update` به سرور می‌فرسته. فیلد تایپ‌دار `session` عمیق توی پیلود ادغام می‌شه و هر `providerData` سازنده زیر `session.providerData` قرار می‌گیره.
+
+- `sessionConfig` (`InworldSessionConfig | Record<string, unknown>`، اجباری): کانفیگ جزئی نشست برای اعمال.
+
+برمی‌گردونه: `void`
+
+#### `addInstructions()`
+
+اینسترا‌کشن‌های سیستمی رو ست می‌کنه که توی فراخوانی بعدی `connect()` یا `updateConfig()` استفاده می‌شن.
+
+- `instructions` (`string`، اختیاری): پرامپت سیستم برای مدل.
+
+برمی‌گردونه: `void`
+
+#### `addTools()`
+
+ابزار‌هایی رو ثبت می‌کنه که مدل می‌تونه موقع نشست صدا بزنه. وقتی `InworldRealtimeVoice` به یه ایجنت وصل باشه، ابزار‌های کانفیگ‌شده برای ایجنت خودکار در دسترس قرار می‌گیرن.
+
+- `tools` (`ToolsInput`، اختیاری): کانفیگ ابزار‌هایی که تجهیز می‌کنی.
+
+برمی‌گردونه: `void`
+
+#### `answer()`
+
+یه رویداد `response.create` می‌فرسته تا جواب مدل رو راه بندازه، اختیاری با آپشن‌های هر جواب.
+
+- `options` (`Record<string, unknown>`، اختیاری): آپشن‌های جواب که به سرور فوروارد می‌شن.
+
+برمی‌گردونه: `Promise<void>`
+
+#### نوبت‌گیری
+
+##### `commitInput()`
+
+صوت ورودی بافرشده رو دستی به‌عنوان نوبت کاربر ثبت می‌کنه. برای push-to-talk یا نوبت‌گیری دستی وقتی `turn_detection` روی `null` ست شده، ازش استفاده کن.
+
+```typescript
+voice.commitInput()
+```
+
+برمی‌گردونه: `void`
+
+##### `clearInput()`
+
+صوت ورودی بافرشده رو بدون این‌که به‌عنوان نوبت کاربر ثبت کنه، دور می‌ریزه.
+
+```typescript
+voice.clearInput()
+```
+
+برمی‌گردونه: `void`
+
+##### `clearOutput()`
+
+کل بافر صوت خروجی سرور رو پاک می‌کنه و پخش رو متوقف می‌کنه. این کار هر صوت بک‌چنل در حال پرواز رو هم متوقف می‌کنه. مسیر پیش‌فرض barge-in (`response.cancel` روی `interrupted`) برای بک‌چنل امنـه؛ اون رو ترجیح بده. فقط وقتی می‌خوای همه‌چیز رو فلاش کنی از `clearOutput()` استفاده کن.
+
+```typescript
+voice.clearOutput()
+```
+
+برمی‌گردونه: `void`
+
+#### `close()` و `disconnect()`
+
+هر دو متد WebSocket رو می‌بندن و نمونه رو به‌عنوان قطع‌شده علامت می‌زنن.
+
+برمی‌گردونه: `void`
+
+#### `getSpeakers()`
+
+لیست صدا‌های منتخب همراه پکیج رو برمی‌گردونه. کاتالوگ این‌ورلد بزرگ‌تر از این لیسته. هر آی‌دی صدایی رو می‌تونی موقع اجرا به `speaker` بدی.
+
+برمی‌گردونه: `Promise<Array<{ voiceId: string }>>`
+
+#### `on()` و `off()`
+
+لیسنر‌های رویداد رو ثبت و حذف می‌کنن. [رویداد‌ها](#events) پایین‌تر رو ببین.
+
+### رویداد‌ها
+
+کلاس `InworldRealtimeVoice` این رویداد‌ها رو منتشر می‌کنه:
+
+- `speaker`: برای هر جواب یه بار، با یه استریم PassThrough از صوت PCM منتشر می‌شه. وقتی صوت رو به یه پلیر پایپ می‌کنی ازش استفاده کن.
+- `speaking`: برای هر دلتا صوتی منتشر می‌شه. کال‌بک `{ audio: Buffer, response_id: string }` می‌گیره.
+- `speaking.done`: وقتی خروجی صوت یه جواب کامل شد منتشر می‌شه. کال‌بک `{ response_id: string }` می‌گیره.
+- `writing`: وقتی متن رونویسی‌شده در دسترس می‌شه منتشر می‌شه. کال‌بک `{ text: string, response_id: string, role: "assistant" | "user", voiceProfile? }` می‌گیره. روی دلتا‌های audio-transcript و text توی همون جواب deduplicate می‌شه تا یه جواب فقط یه استریم منتشر کنه. روی رویداد‌های کاربر، وقتی `providerData.stt.voice_profile` فعال باشه، `voiceProfile` هست.
+- `speech-started`: لبه‌ی خام VADِ `input_audio_buffer.speech_started` از سرور.
+- `speech-stopped`: لبه‌ی خام VADِ `input_audio_buffer.speech_stopped` از سرور.
+- `interrupted`: سیگنال سنتتیک سمت کلاینت؛ وقتی کاربر شروع به صحبت می‌کنه، برای هر `response_id` در حال پرواز یه بار منتشر می‌شه. برای توقف پخش جواب اصلی روی barge-in ازش استفاده کن. کال‌بک `{ response_id: string }` می‌گیره. فقط آی‌دی‌های جواب اصلی رو داره، هرگز آی‌دی بک‌چنل رو نه؛ پس توقف استریم `speaker` هم‌خوان، استریم‌های `backchannel` رو در حال پخش می‌ذاره (بک‌چنل‌ها قراره روی گفتار کاربر هم‌پوشانی داشته باشن و هرگز با barge-in کنسل نمی‌شن).
+- `turn-suggestion`: hint نقطه‌پایانِ smart-turn برای یه گفته‌ی بافرشده‌ی کاربر. کال‌بک `{ item_id, utterance_index, probability, trailing_silence_ms?, audio_duration_ms?, inference_ms? }` می‌گیره.
+- `turn-suggestion-revoked`: یه پیشنهاد نوبت قبلی پس گرفته شد. کال‌بک `{ item_id, utterance_index }` می‌گیره.
+- `input-committed`: صوت ورودی بافرشده به‌عنوان نوبت کاربر ثبت شد (از طریق `commitInput()` یا auto-VAD). کال‌بک `{ item_id, previous_item_id? }` می‌گیره که `previous_item_id` می‌تونه `null` باشه.
+- `input-cleared`: صوت ورودی بافرشده دور ریخته شد (از طریق `clearInput()`). کال‌بک `{}` می‌گیره.
+- `input-timeout`: یه تایم‌اوت بیکاری server-VAD یه نوبت کاربر رو ثبت کرد. کال‌بک `{ audio_start_ms, audio_end_ms, item_id }` می‌گیره.
+- `output-audio-started`: سرور شروع به انتشار صوت خروجی کرد. کال‌بک `{}` می‌گیره.
+- `output-audio-stopped`: سرور انتشار صوت خروجی برای جواب فعلی رو متوقف کرد. کال‌بک `{}` می‌گیره.
+- `output-audio-cleared`: بافر صوت خروجی سرور فلاش شد و پخش متوقف شد (از طریق `clearOutput()`). کال‌بک `{}` می‌گیره.
+- `memory`: با خلاصه‌ی غلتان و حالت فکت‌های این‌ورلد منتشر می‌شه، deduplicate‌شده بر اساس نسخه. به `providerData.memory.enabled` نیاز داره. کال‌بک `InworldMemoryState` می‌گیره.
+- `backchannel`: با یه استریم PassThrough از صوت PCM بک‌چنل (تأیید‌های کوتاه وقتی کاربر صحبت می‌کنه) منتشر می‌شه. آی‌دی هر استریم (`.id`) یه `backchannel_id`ـه که هرگز توی `interrupted` نمیاد، پس این‌ها رو روی یه ترک جدا پخش کن که barge-in متوقفش نمی‌کنه. به `providerData.backchannel.enabled` نیاز داره.
+- `backchannel.done`: وقتی یه بک‌چنل تموم می‌شه منتشر می‌شه. کال‌بک `{ backchannel_id: string, phrase? }` می‌گیره.
+- `backchannel.skipped`: وقتی decider قبل از تولید هر صوتی یه بک‌چنل رو رد می‌کنه منتشر می‌شه. کال‌بک `{ reason: string }` می‌گیره.
+- `response.created`: وقتی یه جواب جدید شروع می‌شه منتشر می‌شه. کال‌بک کل رویداد سرور رو می‌گیره.
+- `response.done`: وقتی یه جواب کامل می‌شه منتشر می‌شه. کال‌بک کل رویداد سرور رو می‌گیره.
+- `conversation.item.added`: وقتی یه آیتم مکالمه‌ی جدید اضافه می‌شه منتشر می‌شه.
+- `conversation.item.done`: وقتی یه آیتم مکالمه تموم می‌شه منتشر می‌شه.
+- `function_call.arguments`: با آرگومان‌های کامل فراخوانی ابزار منتشر می‌شه. کال‌بک `{ call_id, name, arguments }` می‌گیره.
+- `tool-call-start`: قبل از این‌که یه ابزار ثبت‌شده اجرا بشه منتشر می‌شه.
+- `tool-call-result`: بعد از این‌که یه ابزار ثبت‌شده برگرده منتشر می‌شه.
+- `error`: روی خطا‌های ترنسپورتی یا سرور منتشر می‌شه.
+
+### صدا‌ها
+
+پکیج یه مجموعه‌ی منتخب از آی‌دی‌های صدا شامل می‌شه که از `getSpeakers()` برمی‌گردن:
+
+- `Dennis`
+- `Hades`
+- `Wendy`
+- `Edward`
+- `Olivia`
+- `Sarah`
+- `Timothy`
+- `Priya`
+- `Ronald`
+- `Deborah`
+
+هر آی‌دی صدایی از [کاتالوگ صدای این‌ورلد](https://docs.inworld.ai/quickstart-tts) رو می‌تونی موقع اجرا به `speaker` بدی.
+
+### نکته‌ها
+
+- کلید‌های API رو می‌تونی با آپشن‌های سازنده یا متغیر محیطی `INWORLD_API_KEY` بدی. کلید‌ها از قبل Basic-encoded هستن. دوباره انکودشون نکن.
+- URL WebSocket مقدار `?key=<sessionId>&protocol=realtime` رو اضافه می‌کنه. مدل از طریق `session.update` اولیه کانفیگ می‌شه، نه URL.
+- فراخوانی هر `speak(input, { speaker })` اورراید صدا رو به یه جواب تکی محدود می‌کنه (از طریق فیلد تخت `response.voice`) و نشست رو تغییر نمی‌ده.
+- خروجی صوت پیش‌فرض PCM16 با نرخ ۲۴ کیلوهرتزه. `audio/pcmu` و `audio/pcma` تلفنی با نرخ ۸ کیلوهرتز و `audio/float32` هم از طریق `session.audio.output.format` پشتیبانی می‌شن.
+- قبل از هر فراخوانی send، speak یا listen از `connect()` استفاده کن. رویداد‌های فرستاده‌شده قبل از بازشدن WebSocket صف می‌شن و وقتی سرور `session.updated` رو تأیید کرد فلاش می‌شن.
+- نمونه‌ی صدا باید با `close()` یا `disconnect()` بسته بشه تا WebSocket آزاد بشه.
+- `audio.input.turn_detection` وقتی `session` نداده باشه، پیش‌فرض روی VAD معناییـه. با آبجکت خودت عوضش کن، یا با `null`‌دادن تشخیص نوبت رو کامل غیرفعال کن.
+- `audio.input.transcription` پیش‌فرض روی `{ model: 'inworld/inworld-stt-1' }`ـه، پس رویداد‌های `writing` سمت کاربر از اول کار می‌کنن. با آبجکت خودت عوضش کن، یا با `null`‌دادن رونویسی سمت کاربر رو غیرفعال کن.
+- `on()` و `off()` بر اساس `InworldVoiceEventMap` تایپ شدن. اسم‌های رویداد شناخته‌شده یه پیلود کال‌بک تایپ‌دار می‌دن. اسم‌های ناشناخته به `unknown` برمی‌گردن.

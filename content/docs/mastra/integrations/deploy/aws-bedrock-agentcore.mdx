@@ -1,0 +1,287 @@
+---
+title: استقرار روی Amazon Bedrock AgentCore — Amazon Bedrock AgentCore
+description: یه ایجنت کانتینربندی‌شدهٔ Mastra رو روی Amazon Bedrock AgentCore Runtime دیپلو کن؛ با AgentCore CLI، AWS CodeBuild و چک کردن اندپوینت.
+---
+
+اپلیکیشن Mastra رو روی [Amazon Bedrock AgentCore Runtime](https://docs.aws.amazon.com/bedrock-agentcore/) با [AgentCore CLI](https://github.com/aws/agentcore-cli) دیپلو کن. CLI یه پروژهٔ TypeScript از نوع bring-your-own-code (BYO) اسکفولد می‌کنه، کانتینر رو با AWS CodeBuild می‌سازه و ران‌تایم رو پروویژن می‌کنه. برای دیپلو به Docker لوکال نیاز نداری.
+
+این راهنما از [واک‌ترو رسمی TypeScript برای AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-cli-typescript.html) میاد و طوری تغییرش دادیم که از داخل invocation handler یه ایجنت Mastra رو صدا بزنه.
+
+> **نکته:** برای دیپلو مبتنی بر Lambda از کل سرور Mastra، [راهنمای AWS Lambda](/mastra/integrations/deploy/aws-lambda) رو ببین. برای یه ماشین مجازی طولانی‌مدت، [راهنمای Amazon EC2](/mastra/integrations/deploy/amazon-ec2) رو ببین.
+
+## قبل از شروع
+
+این‌ها رو لازم داری:
+
+- یه [اکانت AWS](https://aws.amazon.com/) با دسترسی‌های Amazon Bedrock AgentCore، AWS CodeBuild، Amazon ECR و AWS IAM
+- [AWS CLI](https://aws.amazon.com/cli/) نصب و احرازشده (`aws configure` یا `aws sso login`)
+- Node.js `v22.13.0` یا بالاتر
+- [Docker](https://www.docker.com/)، [Podman](https://podman.io/) یا [Finch](https://runfinch.com/) برای تست لوکال با `agentcore dev` (برای `agentcore deploy` لازم نیست)
+
+Amazon Bedrock AgentCore Runtime فقط توی [بخشی از ریجن‌های AWS](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-regions.html) هست. یه ریجن انتخاب کن که AgentCore توش باشه و فاندیشن مدل‌هایی که می‌خوای صدا بزنی هم توش فعال باشن.
+
+## ساخت یه پروژهٔ جدید AgentCore
+
+این دستور رو بزن تا یه پروژهٔ جدید AgentCore بسازی:
+
+```bash npm2yarn
+npx @aws/agentcore create --name MastraOnAgentCore --no-agent
+```
+
+برو به دایرکتوری ساخته‌شدهٔ `MastraOnAgentCore`:
+
+```bash
+cd MastraOnAgentCore
+```
+
+یه ایجنت TypeScript از نوع BYO داخل `app/MastraAgent` مقداردهی کن:
+
+```bash npm2yarn
+npx @aws/agentcore add agent --name MastraAgent --type byo --build Container --language TypeScript --framework Strands --model-provider Bedrock --code-location app/MastraAgent
+```
+
+CLI فایل `agentcore/agentcore.json` رو تغییر می‌ده و یه دایرکتوری خالی `app/MastraAgent` می‌سازه.
+
+## راه‌اندازی پروژهٔ ایجنت
+
+برو به `app/MastraAgent` و یه پروژهٔ جدید Node.js مقداردهی کن:
+
+```bash
+cd app/MastraAgent
+npm init -y
+npm pkg set type=module
+```
+
+وابستگی‌های لازم رو نصب کن. پکیج `bedrock-agentcore` سرور HTTP از نوع `BedrockAgentCoreApp` رو می‌ده که [قرارداد سرویس AgentCore Runtime](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-service-contract.html) رو پیاده می‌کنه. پکیج‌های `@ai-sdk/amazon-bedrock` و `@aws-sdk/credential-providers` می‌ذارن ایجنت Mastra از طریق رول اجرایی AgentCore Runtime با Bedrock حرف بزنه:
+
+```bash npm2yarn
+npm install bedrock-agentcore @opentelemetry/auto-instrumentations-node @ai-sdk/amazon-bedrock @aws-sdk/credential-providers --legacy-peer-deps
+```
+
+TypeScript و وابستگی‌های dev مرتبط رو هم نصب کن:
+
+```bash npm2yarn
+npm install --save-dev typescript @types/node tsx
+```
+
+[`mastra init`](/mastra/reference/cli/mastra#mastra-init) رو اجرا کن تا یه پروژهٔ جدید Mastra با ایجنت نمونهٔ آب‌وهوا راه بیفته. قدم بعدی مدل رو عوض می‌کنه، پس پروایدر پاس‌شده به `--llm` فقط برای راه‌اندازی نمونه‌ست:
+
+```bash npm2yarn
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm openai --example
+```
+
+فایل ساخته‌شدهٔ `src/mastra/agents/weather-agent.ts` رو طوری جایگزین کن که از Amazon Bedrock استفاده کنه. `memory: new Memory()` اصلی برداشته می‌شه چون قدم بعدی لایهٔ استوریج رو حذف می‌کنه:
+
+```ts title="app/MastraAgent/src/mastra/agents/weather-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock'
+import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
+import { weatherTool } from '../tools/weather-tool.js'
+
+const bedrock = createAmazonBedrock({
+  credentialProvider: fromNodeProviderChain(),
+})
+
+export const weatherAgent = new Agent({
+  id: 'weather-agent',
+  name: 'Weather Agent',
+  instructions:
+    'You are a helpful weather assistant. Use the weatherTool to fetch current weather data.',
+  model: bedrock('__BEDROCK_MODEL_SONNET_BARE__'),
+  tools: { weatherTool },
+})
+```
+
+> **نکته:** `fromNodeProviderChain()` می‌ذاره ایجنت کردنشال‌های AWS رو از زنجیرهٔ استاندارد رزولوشن SDK برداره (متغیر‌های محیطی، فایل‌های کانفیگ اشتراکی، SSO و رول‌های کانتینر یا EC2) به‌جای فقط متغیر‌های محیطی.
+
+`src/mastra/index.ts` ساخته‌شده رو جایگزین کن تا کانفیگ پیش‌فرض استوریج فایلی و observability حذف بشه. کانتینر‌های AgentCore Runtime با یه یوزر غیرروت و دایرکتوری اپلیکیشن read-only اجرا می‌شن، پس `LibSQLStore` پیش‌فرض نمی‌تونه `./mastra.db` رو باز کنه و ران‌تایم موقع استارت‌آپ fail می‌شه:
+
+```ts title="app/MastraAgent/src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { PinoLogger } from '@mastra/loggers'
+import { weatherWorkflow } from './workflows/weather-workflow.js'
+import { weatherAgent } from './agents/weather-agent.js'
+
+export const mastra = new Mastra({
+  workflows: { weatherWorkflow },
+  agents: { weatherAgent },
+  logger: new PinoLogger({
+    name: 'Mastra',
+    level: 'info',
+  }),
+})
+```
+
+یه فایل `tsconfig.json` با این محتوا بساز:
+
+```json title="app/MastraAgent/tsconfig.json"
+{
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": ".",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "declaration": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["*.ts", "src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}
+```
+
+> **نکته:** بعد از اضافه کردن `tsconfig.json`، ادیتورت داخل پروژهٔ ساخته‌شدهٔ `src/mastra` ارور نشون می‌ده. کانفیگ برای ایمپورت‌های رلتیو پسوند فایل می‌خواد و `npm run build` تا وقتی اضافه‌شون نکنی fail می‌شه. به هر ایمپورت رلتیو `.js` اضافه کن، مثلاً:
+
+```ts title="app/MastraAgent/src/mastra/index.ts"
+// Before
+import { weatherWorkflow } from './workflows/weather-workflow'
+// After
+import { weatherWorkflow } from './workflows/weather-workflow.js'
+```
+
+`package.json` رو آپدیت کن تا entry point و اسکریپت‌های بیلد ست بشن. استفاده از `npm pkg set` وابستگی‌هایی که `mastra init` اضافه کرده رو حفظ می‌کنه:
+
+```bash
+npm pkg set main=dist/agent.js scripts.build=tsc scripts.start="node dist/agent.js" scripts.dev="npx tsx --watch agent.ts"
+```
+
+## مقداردهی ایجنت
+
+یه فایل `agent.ts` بساز. این هندلر برای هر درخواست `POST /invocations` صدا زده می‌شه. ایجنت Mastra رو رزولو کن و داخل هندلر صداش بزن:
+
+```ts title="app/MastraAgent/agent.ts"
+import { BedrockAgentCoreApp } from 'bedrock-agentcore/runtime'
+import { mastra } from './src/mastra/index.js'
+
+const app = new BedrockAgentCoreApp({
+  invocationHandler: {
+    process: async (payload, context) => {
+      const { prompt } = payload as { prompt: string }
+
+      const agent = mastra.getAgentById('weather-agent')
+      const response = await agent.generate(prompt, {
+        runId: context.sessionId,
+      })
+
+      return response.text
+    },
+  },
+})
+
+app.run()
+```
+
+`npm run build` رو اجرا کن تا مطمئن شی پروژه‌ت درست کامپایل می‌شه.
+
+## ساخت Dockerfile
+
+یه `Dockerfile` توی `app/MastraAgent` بساز. دیپلو کانتینری از بیلد چندمرحله‌ای Docker استفاده می‌کنه: استیج بیلدر TypeScript رو به JavaScript کامپایل می‌کنه و استیج پروداکشن فقط خروجی کامپایل‌شده رو اجرا می‌کنه. ایمیج برای امنیت با یه یوزر غیرروت اجرا می‌شه و پورت 8080 (HTTP)، پورت 8000 (MCP) و پورت 9000 (A2A) رو باز می‌کنه. اینسترومنتیشن OpenTelemetry موقع استارت‌آپ خودکار اضافه می‌شه.
+
+```dockerfile title="app/MastraAgent/Dockerfile"
+FROM node:22-slim AS builder
+
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --legacy-peer-deps
+COPY . .
+RUN npm run build
+
+FROM node:22-slim
+WORKDIR /app
+ENV AWS_REGION=us-east-1
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/package*.json ./
+
+RUN useradd -m bedrock_agentcore
+USER bedrock_agentcore
+
+EXPOSE 8080 8000 9000
+CMD ["node", "--require", "@opentelemetry/auto-instrumentations-node/register", "dist/agent.js"]
+```
+
+> **نکته:** یه `AWS_REGION` انتخاب کن که با پیشوند مدل Bedrockت جفت بشه (`us.`، `jp.`، `eu.` یا `global.`).
+
+یه فایل `.dockerignore` هم بساز تا فایل‌های اضافی از کانتکست بیلد Docker حذف بشن:
+
+```bash
+node_modules
+dist
+.git
+*.log
+```
+
+## تست ایجنت
+
+برگرد به ریشهٔ پروژه:
+
+```bash
+cd ../..
+```
+
+ایجنتت رو لوکال تست کن:
+
+```bash npm2yarn
+npx @aws/agentcore dev --runtime MastraAgent
+```
+
+توی یه ترمینال جدا یه درخواست تستی بفرست:
+
+```bash npm2yarn
+npx @aws/agentcore dev "What is the weather in Tokyo?"
+```
+
+## دیپلو ایجنت
+
+اکانت و ریجن AWS رو توی `agentcore/aws-targets.json` ست کن:
+
+```json title="agentcore/aws-targets.json"
+[
+  {
+    "name": "default",
+    "account": "123456789012",
+    "region": "us-east-1"
+  }
+]
+```
+
+روی AgentCore Runtime دیپلو کن. CLI ایمیج رو با AWS CodeBuild می‌سازه، توی Amazon ECR پوش می‌کنه و ران‌تایم و یه اندپوینت `DEFAULT` می‌سازه:
+
+```bash npm2yarn
+npx @aws/agentcore deploy
+```
+
+> **نکته:** کلید‌های API پروایدر و بقیهٔ سیکرت‌ها رو قبل از دیپلو توی `agentcore/agentcore.json` زیر فیلد `environmentVariables` ایجنت ست کن.
+
+> **هشدار:** سیکرت‌های واقعی رو توی `agentcore/agentcore.json` کامیت نکن. مقدار‌ها رو بیرون از ورژن کنترل نگه دار؛ مثلاً فقط توی محیط دیپلوت پرشون کن.
+
+## چک کردن استقرار
+
+ARN ران‌تایم، اندپوینت و invocation‌های اخیر رو چک کن:
+
+```bash
+npx @aws/agentcore status
+```
+
+بعد ایجنت دیپلوشده رو از CLI صدا بزن:
+
+```bash
+npx @aws/agentcore invoke "What is the weather in Tokyo?"
+```
+
+دستور جواب ایجنت رو چاپ می‌کنه. اگه fail شد، `npx @aws/agentcore status` نشون می‌ده ران‌تایم و اندپوینت `DEFAULT`ش آماده‌ان یا نه.
+
+اگه می‌خوای توکن‌ها رو همزمان با تولید استریم کنی، از `--stream` استفاده کن:
+
+```bash
+npx @aws/agentcore invoke --stream "Plan a 3-day trip to Tokyo"
+```
+
+## مرتبط
+
+- [مستندات Amazon Bedrock AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/)
+- [AgentCore CLI روی GitHub](https://github.com/aws/agentcore-cli)

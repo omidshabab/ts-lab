@@ -1,0 +1,105 @@
+---
+title: تعدیل محتوا — ModerationProcessor
+description: با یه مدل زبانی محتوای ورودی و خروجی رو توی دسته‌بندی‌های قابل‌تنظیم چک می‌کنی و محتوای نامناسب رو بلاک یا فیلتر می‌کنی.
+---
+
+`ModerationProcessor` یه **پردازشگر هیبریدیه** که هم برای پردازش ورودی هم خروجی می‌تونی ازش استفاده کنی تا با یه LLM، محتوای نامناسب رو توی چند دسته تشخیص بده. این processor با ارزیاب‌کردن پیام‌ها بر اساس دسته‌بندی‌های قابل‌تنظیم تعدیل و استراتژی‌های انعطاف‌پذیر برای هندل‌کردن محتوای flagشده، به حفظ امنیت محتوا کمک می‌کنه.
+
+## مثال استفاده
+
+```typescript
+import { ModerationProcessor } from '@mastra/core/processors'
+
+const processor = new ModerationProcessor({
+  model: 'openrouter/openai/gpt-oss-safeguard-20b',
+  threshold: 0.7,
+  strategy: 'block',
+  categories: ['hate', 'harassment', 'violence'],
+  lastMessageOnly: true,
+})
+```
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | — | کانفیگ مدل برای ایجنت تعدیل. الزامیه. |
+| `errorStrategy` | `'warn' \| 'strict'` | `'warn'` | رفتار موقع fail کال داخلی مدل. `'warn'` یعنی fail-open: fail رو لاگ می‌کنه و محتوا رو دست‌نخورده رد می‌کنه. `'strict'` یعنی fail-closed: با tripwire متوقف می‌کنه. اختیاریه. |
+| `categories` | `string[]` | `['hate', 'hate/threatening', 'harassment', 'harassment/threatening', 'self-harm', 'self-harm/intent', 'self-harm/instructions', 'sexual', 'sexual/minors', 'violence', 'violence/graphic']` | دسته‌هایی که برای تعدیل چک می‌شن. اگه مشخص نشه، از دسته‌های پیش‌فرض OpenAI استفاده می‌شه. اختیاریه. |
+| `threshold` | `number` | `0.5` | آستانه‌ی اطمینان برای flag‌کردن (۰ تا ۱). محتوا flag می‌شه اگه اسکور هر دسته بزرگ‌تر یا مساوی این آستانه باشه. اختیاریه. |
+| `strategy` | `'block' \| 'warn' \| 'filter'` | `'block'` | استراتژی وقتی محتوا flag شد: `'block'` با خطا رد می‌کنه، `'warn'` هشدار لاگ می‌کنه ولی ردش می‌کنه، `'filter'` پیام‌های flagشده رو حذف می‌کنه. اختیاریه. |
+| `instructions` | `string` | `undefined` | دستور‌های سفارشی تعدیل برای ایجنت. اگه ندی، از دستور‌های پیش‌فرض بر اساس دسته‌ها استفاده می‌شه. اختیاریه. |
+| `includeScores` | `boolean` | `false` | اینکه اسکور‌های اطمینان توی لاگ‌ها بیان یا نه. برای تیون‌کردن آستانه‌ها و دیباگ به کارت میاد. اختیاریه. |
+| `lastMessageOnly` | `boolean` | `false` | اینکه تعدیل فقط روی تازه‌ترین پیام batch اجرا بشه به‌جای همه‌ی پیام‌ها. برای جلوگیری از یه کال LLM اضافه برای هر پیام قبلی توی مکالمه‌های طولانی از این استفاده کن. اختیاریه. |
+| `chunkWindow` | `number` | `0` (بدون پنجره‌ی کانتکست) | تعداد chunkهایی قبلی که موقع تعدیل chunkهای استریم برای کانتکست شامل بشن. اگه `1` باشه، پارت قبلی رو شامل می‌شه و غیره. فقط وقتی `bufferSize` برابر `0` باشه اعمال می‌شه. اختیاریه. |
+| `bufferSize` | `number` | `0` | بافرینگ اختیاری برای متن استریم‌شده. وقتی بزرگ‌تر از `0` باشه، متن استریم‌شده نگه داشته می‌شه و توی یه کال LLM تعدیل می‌شه وقتی جمله تموم شد، به این تعداد کاراکتر رسید، یا پارت غیرمتنی اومد. این‌طوری تماس‌های LLM خیلی کمتر می‌شن و محتوای پاره‌شده بین chunkها رو هم می‌گیره. برای استریمینگ پروداکشن توصیه می‌شه، مثلاً `bufferSize: 200`. با `0`، هر chunk متن کال خودش رو می‌گیره. اختیاریه. |
+| `providerOptions` | `ProviderOptions` | `undefined` | آپشن‌های مختص provider که به ایجنت داخلی تعدیل پاس داده می‌شن. برای کنترل رفتار مدل مثل reasoning effort توی مدل‌های فکرکننده استفاده کن (مثلاً `{ openai: { reasoningEffort: 'low' } }`). اختیاریه. |
+
+## خروجی‌ها
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی processor که روی `'moderation'` ست شده. |
+| `name` | `string` | اسم نمایشی processor؛ همیشه `'Moderation'`ـه. |
+| `processInput` | `(args: { messages: MastraDBMessage[]; abort: (reason?: string) => never; requestContext?: RequestContext } & Partial<ObservabilityContext>) => Promise<MastraDBMessage[]>` | پیام‌های ورودی رو پردازش می‌کنه تا قبل از فرستادن به LLM محتوا رو تعدیل کنه. `requestContext` به ایجنت تعدیل پاس داده می‌شه، از جمله وقتی مدل داینامیک resolve می‌کنه. |
+| `processOutputStream` | `(args: { part: ChunkType; streamParts: ChunkType[]; state: Record<string, any>; abort: (reason?: string) => never; writer?: unknown; requestContext?: RequestContext } & Partial<ObservabilityContext>) => Promise<ChunkType \| null \| undefined>` | پارت‌های خروجی استریمینگ رو پردازش می‌کنه تا موقع استریمینگ محتوا رو تعدیل کنه. وقتی `bufferSize` بزرگ‌تر از `0` باشه و `writer` پاس داده بشه، deltaهای متن بافر می‌شن و با هم چک می‌شن. متد موقع بافر بودن متن `null` برمی‌گردونه و وقتی جمله تموم شد یا بافر پر شد متن flushشده رو برمی‌گردونه. با `strategy: "filter"`، وقتی متن flushشده flag بشه هم `null` برمی‌گردونه و اون متن drop می‌شه. وقتی پارت غیرمتنی مثل `finish` برسه، متد بافر رو flush می‌کنه. اگه flush متن برگردونه، متد اون متن رو برمی‌گردونه و پارت غیرمتنی رو نگه می‌داره تا processor runner دفعه‌ی بعد reprocessش کنه. اگه بافر خالی باشه یا فیلتر متن flushشده رو drop کنه، پارت غیرمتنی مستقیم برمی‌گرده. runner هم هر متن بافرشده‌ی باقی‌مونده رو وقتی استریم تموم شد flush می‌کنه. ایجنت‌ها این رو برات هندل می‌کنن. اگه متد رو مستقیم صدا می‌زنی، پارت‌های نگه‌داشته‌شده رو همین‌طوری reprocess کن، یا `bufferSize` رو روی `0` بذار. بدون `writer`، هر delta متن جدا چک می‌شه. `requestContext` به ایجنت تعدیل پاس داده می‌شه. |
+
+## مثال استفاده‌ی کامل‌تر
+
+### پردازش ورودی
+
+```typescript title="src/mastra/agents/moderated-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModerationProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'moderated-agent',
+  name: 'moderated-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  inputProcessors: [
+    new ModerationProcessor({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      categories: ['hate', 'harassment', 'violence'],
+      threshold: 0.7,
+      strategy: 'block',
+      instructions: 'Detect and flag inappropriate content in user messages',
+      includeScores: true,
+    }),
+  ],
+})
+```
+
+### پردازش خروجی با batching
+
+برای استریمینگ پروداکشن، `bufferSize` رو ست کن (مثلاً `bufferSize: 200`) تا `ModerationProcessor` به‌جای هر chunk، برای هر جمله یه کال تعدیل بزنه. بافرینگ محتوای پاره‌شده بین chunkها رو هم می‌گیره. بعد متن توی تکه‌های اندازه‌ی یه جمله به کلاینت می‌رسه.
+
+وقتی `ModerationProcessor` رو به‌عنوان پردازشگر خروجی استفاده می‌کنی، توصیه می‌شه با `BatchPartsProcessor` ترکیبش کنی تا عملکرد بهینه بشه. `BatchPartsProcessor` chunkهای استریم رو قبل از دادن به moderator با هم batch می‌کنه و تعداد تماس‌های LLM لازم برای تعدیل رو کم می‌کنه.
+
+```typescript title="src/mastra/agents/output-moderated-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { BatchPartsProcessor, ModerationProcessor } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'output-moderated-agent',
+  name: 'output-moderated-agent',
+  instructions: 'You are a helpful assistant',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  outputProcessors: [
+    // Batch stream parts first to reduce LLM calls
+    new BatchPartsProcessor({
+      batchSize: 10,
+    }),
+    // Then apply moderation on batched content
+    new ModerationProcessor({
+      model: 'openrouter/openai/gpt-oss-safeguard-20b',
+      strategy: 'filter',
+      chunkWindow: 1,
+    }),
+  ],
+})
+```
+
+## مرتبط‌ها
+
+- [گاردریل‌ها](/mastra/agents/guardrails)

@@ -1,0 +1,91 @@
+---
+title: هندلر استریم چت مستقل از فریم‌ورک — handleChatStream()
+description: با handleChatStream() می‌تونی استریم چت ایجنت رو با فرمت سازگار با AI SDK، مستقل از فریم‌ورک هندل کنی.
+packages:
+  - "@mastra/ai-sdk"
+---
+
+`handleChatStream()` یه هندلر مستقل از فریم‌ورکه برای استریم‌کردن چت ایجنت با فرمت سازگار با AI SDK. وقتی می‌خوای استریم چت رو بیرون از Hono یا فیچر [apiRoutes](/mastra/server/custom-api-routes) خود Mastra هندل کنی، مستقیم از این فانکشن استفاده کن.
+
+`handleChatStream()` یه `ReadableStream` برمی‌گردونه که می‌تونی با [`createUIMessageStreamResponse()`](https://ai-sdk.dev/docs/reference/ai-sdk-ui/create-ui-message-stream-response) روش بپیچی.
+
+`handleChatStream()` به‌خاطر سازگاری عقب‌رو، پیش‌فرضش AI SDK v5ـه. نسخه‌ای رو بده که به AI SDK نصبت می‌خوره، مثل `version: 'v7'` برای AI SDK v7.
+
+اگه می‌خوای داخل یه سرور Mastra روت چت بسازی، از [`chatRoute()`](/mastra/reference/ai-sdk/chat-route) استفاده کن.
+
+## خروجی ساخت‌یافته توی استریم‌های UI
+
+وقتی `structuredOutput` رو به اجرای پایهٔ ایجنت می‌دی، آبجکت نهایی خروجی ساخت‌یافته توی استریم UI سازگار با AI SDK به‌صورت یه پارت دیتای کاستوم emit می‌شه:
+
+```json
+{
+  "type": "data-structured-output",
+  "data": {
+    "object": {}
+  }
+}
+```
+
+فیلد `object` مقدار کامل خروجی ساخت‌یافته‌ات رو داره. Mastra این رویداد رو فقط برای آبجکت نهایی خروجی ساخت‌یافته emit می‌کنه؛ چانک‌های جزئی خروجی ساخت‌یافته توی استریم UI در معرض دید نیستن.
+
+این رویداد رو با هندلینگ دیتای کاستوم توی AI SDK UI بخون، مثل `onData`، یا از پارت‌های دیتای پیام رندرش کن.
+
+## مثال استفاده
+
+مثال Next.js App Router:
+
+```typescript title="app/api/chat/route.ts"
+import { handleChatStream } from '@mastra/ai-sdk'
+import { createUIMessageStreamResponse } from 'ai'
+import { mastra } from '@/src/mastra'
+
+export async function POST(req: Request) {
+  const params = await req.json()
+  const stream = await handleChatStream({
+    mastra,
+    agentId: 'weatherAgent',
+    version: 'v7',
+    params,
+    messageMetadata: () => ({ createdAt: new Date().toISOString() }),
+  })
+  return createUIMessageStreamResponse({ stream })
+}
+```
+
+## کنسل‌کردن موقع قطع‌شدن
+
+`handleChatStream()` درخواست ورودی رو نمی‌خونه، پس وقتی کلاینت قطع می‌شه تولید رو کنسل نمی‌کنه. برای کنسل‌کردنش، سیگنال درخواست رو توی `params` بده، مثلاً `params: { ...params, abortSignal: req.signal }`. اگه ایجنت حافظه با تاریخچهٔ پیام فعال داشته باشه و `readOnly` ست نشده باشه، Mastra باز هم پیام کاربر و متن دستیار تولیدشده قبل از کنسل رو ذخیره می‌کنه؛ ببین [اجرا‌های abort‌شده و پیام‌های ذخیره‌شده](/mastra/memory/memory-processors#aborted-runs-and-saved-messages).
+
+## زنده نگه‌داشتن کانکشن‌ها
+
+پروکسی‌ها و لود بالانسر‌ها اغلب کانکشنی رو که مدتی بایتی نمی‌فرسته می‌بندن و پاسخ رو وسط reasoning‌های طولانی یا کال‌های کند ابزار می‌ندازن. پاسخ انکودشده رو با [`withSseHeartbeat()`](/mastra/reference/ai-sdk/with-sse-heartbeat) بپیچ تا وقتی استریم idleـه، کامنت‌های دوره‌ای SSE emit بشه:
+
+```typescript title="app/api/chat/route.ts"
+import { handleChatStream, withSseHeartbeat } from '@mastra/ai-sdk'
+import { createUIMessageStreamResponse } from 'ai'
+
+return withSseHeartbeat(createUIMessageStreamResponse({ stream }), 15000)
+```
+
+## پارامتر‌ها
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+|---|---|---|---|
+| `version` | `'v5' \| 'v6' \| 'v7'` | `'v5'` | اختیاری؛ قرارداد استریم AI SDK رو انتخاب می‌کنه. نده یا `'v5'` بده برای رفتار پیش‌فرض فعلی؛ `'v6'` بده وقتی اپت با هلپر‌های پاسخ AI SDK v6 تایپ شده؛ `'v7'` بده وقتی با AI SDK v7 تایپ شده |
+| `mastra` | `Mastra` | — | اجباری؛ اینستنس Mastra شامل ایجنت‌های رجیسترشده |
+| `agentId` | `string` | — | اجباری؛ آی‌دی ایجنت برای چت |
+| `agentVersion` | `{ versionId: string } \| { status?: 'draft' \| 'published' }` | — | اختیاری؛ یه نسخهٔ مشخص ایجنت رو انتخاب می‌کنه. با `{ versionId: '<id>' }` یه نسخهٔ دقیق رو هدف بگیر، یا با `{ status: 'draft' }` / `{ status: 'published' }` بر اساس وضعیت resolve کن. نیاز داره [Editor](/mastra/studio/editor) کانفیگ شده باشه |
+| `params` | `ChatStreamHandlerParams` | — | اجباری؛ پارامتر‌های استریم چت، شامل پیام‌ها و دادهٔ ازسرگیری اختیاری |
+| `params.messages` | `UIMessage[]` | — | اجباری؛ آرایهٔ پیام‌های مکالمه |
+| `params.resumeData` | `Record<string, any>` | — | اختیاری؛ داده برای ازسرگیری یه اجرای متوقف‌شدهٔ ایجنت. نیاز داره `runId` ست شده باشه |
+| `params.runId` | `string` | — | اختیاری؛ آی‌دی اجرا. وقتی `resumeData` دادی لازمه |
+| `params.providerOptions` | `Record<string, Record<string, unknown>>` | — | اختیاری؛ گزینه‌های خاص پرووایدر پاس‌شده به مدل زبانی (مثل `{ openai: { reasoningEffort: "high" } }`). با `defaultOptions.providerOptions` ادغام می‌شه و `params` اولویت داره |
+| `params.requestContext` | `RequestContext` | — | اختیاری؛ request context پاس‌شده به اجرای ایجنت |
+| `defaultOptions` | `AgentExecutionOptions` | — | اختیاری؛ گزینه‌های پیش‌فرض پاس‌شده به اجرای ایجنت. با params ادغام می‌شن و params اولویت داره |
+| `sendStart` | `boolean` | `true` | اختیاری؛ رویداد‌های start توی استریم فرستاده بشن یا نه |
+| `sendFinish` | `boolean` | `true` | اختیاری؛ رویداد‌های finish توی استریم فرستاده بشن یا نه |
+| `sendReasoning` | `boolean` | `false` | اختیاری؛ قدم‌های reasoning توی استریم گنجونده بشن یا نه |
+| `sendSources` | `boolean` | `false` | اختیاری؛ ارجاع‌های منبع توی استریم گنجونده بشن یا نه |
+| `includeSubAgentMetadata` | `boolean` | `true` | اختیاری؛ پیشرفت ساب‌ایجنت به‌صورت پارت‌های `data-tool-agent` و `data-tool-agent-step` استریم بشه یا نه، وقتی ایجنت به ساب‌ایجنت‌ها واگذار می‌کنه. این پارت‌ها می‌تونن reasoning و کال‌ها و نتایج ابزار ساب‌ایجنت رو داشته باشن. اگه کلاینت‌هات نباید این‌ها رو بگیرن، `false` بذار |
+| `onError` | `(error: unknown) => string` | — | اختیاری؛ وقتی استریم به خطا می‌رسه صدا زده می‌شه. رشته‌ای برگردون که به‌عنوان پیام خطا به کلاینت فرستاده می‌شه. ازش برای پاک‌سازی خطا‌ها قبل از رسیدن به کلاینت استفاده کن؛ مثلاً برای این‌که جزئیات زیرساخت داخلی به کاربر نهایی نشت نکنه |
+| `messageMetadata` | `(options: { part: UIMessageStreamPart; traceId?: string }) => Record<string, unknown> \| undefined` | — | اختیاری؛ فانکشن که پارت فعلی استریم رو می‌گیره و متادیتای چسبوندنی به چانک‌های start و finish رو برمی‌گردونه. `traceId` اجرا رو هم می‌گیره (وقتی tracing خاموشه `undefined`ـه)، پس می‌تونی به‌عنوان متادیتا برگردونیش، مثلاً `({ part, traceId }) => (part.type === 'start' ? { traceId } : undefined)`. جزئیات توی [مستندات متادیتای پیام AI SDK](https://ai-sdk.dev/docs/ai-sdk-ui/message-metadata) هست |

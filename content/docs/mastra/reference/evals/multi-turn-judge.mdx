@@ -1,0 +1,109 @@
+---
+title: داور چند‌نوبتی — Multi-turn judge scorer
+description: با createMultiTurnJudgeScorer() می‌تونی کل یه مکالمه رو با یه معیار ساده انگلیسی داوری کنی.
+---
+
+**اضافه‌شده در:** `@mastra/evals@1.9.0`
+
+تابع `createMultiTurnJudgeScorer()` یه اسکورر LLM-as-judge می‌سازه که کل مکالمه رو با یه معیار واحد به انگلیسی ساده نمره می‌ده. امتیازش **دودویی**ـه: وقتی معیار برآورده بشه `1`، وگرنه `0`. فیلد `reason` هم همون معیار رو با توضیح داور برمی‌گردونه.
+
+برخلاف بقیه داور‌های آماده LLM که فقط یه پیام دستیار رو می‌خونن، این اسکورر همه نوبت‌های دستیار انباشته‌شده توی `run.output` رو می‌خونه؛ پس با فرم چند‌نوبتی `inputs` توی [`runEvals()`](/mastra/reference/evals/run-evals) کار می‌کنه (راهنمای [ارزیابی چند‌نوبتی](/mastra/evals/multi-turn) رو ببین).
+
+## پارامتر‌ها
+
+| نام | تایپ | الزامی | توضیح |
+| --- | --- | --- | --- |
+| `model` | `MastraModelConfig` | بله | مدل زبانی استفاده‌شده برای نمره دادن به مکالمه. معمولاً یه مدل کوچیک‌تر و ارزون‌تر برای داوری کافیه. |
+| `criterion` | `string` | بله | چیزی که مکالمه باید برآورده کنه، به انگلیسی ساده؛ مثلاً `"The agent gave forecasts for London and Paris, and weather-appropriate packing advice"`. |
+| `options` | `MultiTurnJudgeScorerOptions` | نه | تنظیمات اسکورر |
+| `options.scale` | `number` | نه | ضریب مقیاس اعمال‌شده روی امتیاز (پیش‌فرض: 1). وقتی معیار برآورده بشه اسکورر `scale` رو برمی‌گردونه وگرنه 0. |
+
+## خروجی `.run()`
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `score` | `number` | وقتی داور معیار رو برآورده‌شده بدونه `1`، وگرنه `0` (ضرب‌شده در scale). |
+| `reason` | `string` | حکم، معیاری که روش داوری شده، و توضیح داور درباره اینکه چرا معیار برآورده شده یا نشده. |
+
+## استفاده با ارزیابی‌های چند‌نوبتی
+
+اسکورر رو کنار یه آرایه `inputs` به `runEvals` بده. همه نوبت‌های دستیار توی پرامپتی که برای داور فرستاده می‌شه میان:
+
+```typescript title="src/evals/trip-planning-eval.ts"
+import { runEvals } from '@mastra/core/evals'
+// highlight-next-line
+import { createMultiTurnJudgeScorer } from '@mastra/evals/scorers/prebuilt'
+import { weatherAgent } from '../agents'
+
+const result = await runEvals({
+  data: [
+    {
+      inputs: [
+        "I'm planning a trip to London, Paris, and Tokyo next week.",
+        "How's the weather looking in London?",
+        'And Paris?',
+        'Tokyo too?',
+        'Should I pack an umbrella for the London leg?',
+      ],
+    },
+  ],
+  target: weatherAgent,
+  scorers: [
+    {
+      // highlight-start
+      scorer: createMultiTurnJudgeScorer({
+        model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+        criterion:
+          'The agent provided weather forecasts for London, Paris, and Tokyo, and gave weather-appropriate packing or clothing advice.',
+      }),
+      // highlight-end
+      threshold: 1,
+    },
+  ],
+})
+```
+
+از `threshold: 1` استفاده کن تا حکم به قبولی/ردی تبدیل بشه؛ امتیاز دودوییـه، پس هر آستانه پایین‌تری همیشه قبول می‌کنه.
+
+## ذخیره امتیاز‌ها
+
+امتیاز‌ها فقط وقتی توی store امتیاز‌ها نوشته می‌شن که اسکورری با همون آیدی روی نمونه Mastra ثبت شده باشه، چون ذخیره‌سازی متادیتای اسکورر رو با `Mastra.getScorerById()` پیدا می‌کنه. فقط آیدی جستجو می‌شه، پس `criterion` نمونه ثبت‌شده می‌تونه placeholder باشه:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+import { createMultiTurnJudgeScorer } from '@mastra/evals/scorers/prebuilt'
+
+export const mastra = new Mastra({
+  agents: { weatherAgent },
+  storage: new LibSQLStore({ url: 'file:./mastra.db' }),
+  scorers: {
+    // highlight-start
+    'multi-turn-judge-scorer': createMultiTurnJudgeScorer({
+      model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+      criterion: 'placeholder',
+    }),
+    // highlight-end
+  },
+})
+```
+
+برای نیاز کامل و هشداری که وقتی اسکورر ثبت نشده می‌گیری، [ذخیره امتیاز](/mastra/evals#score-persistence) رو ببین.
+
+## جزئیات امتیازدهی
+
+اسکورر توی دو فاز کار می‌کنه:
+
+1. **نمره دادن:** پیام‌های دستیار توی `run.output` یه رونوشت شماره‌دار می‌سازن که داور به‌صورت یه کل با معیار ارزیابی‌ش می‌کنه. نوبت‌هایی که فقط tool call دارن یا متن ندارن رد می‌شن.
+2. **امتیاز:** حکم `satisfied` امتیاز `1` می‌گیره و بقیه `0` (ضرب‌شده در `scale`).
+
+داور فقط می‌بینه دستیار چی گفته. نوبت‌های کاربر و نتیجه tool‌ها توش نیستن؛ پس معیار‌ها رو بر اساس پاسخ‌های ایجنت بنویس. این‌طوری متن نمره‌داده‌شده به خروجی خود ایجنت محدود می‌مونه، ولی یه جواب که فقط کنار سؤالش معنا داره («Yes, bring one.») به‌تنهایی قابل داوری نیست. برای معیار‌هایی که به نوبت‌های کاربر وابسته‌ان، هر نوبت رو با `turns[].scorers` نمره بده یا یه [اسکورر سفارشی](/mastra/evals/multi-turn) بنویس که هر دو نقش رو نشون بده.
+
+رونوشت به‌عنوان داده غیرقابل‌اعتماد به داور داده می‌شه، با مرزبندی مشخص حصار می‌شه و بهش می‌گن هرچی داخلش شبیه دستوره نادیده بگیره؛ پس پاسخ ایجنت نمی‌تونه خودش رو با حرف زدن به حکم قبولی برسونه.
+
+## مرتبط
+
+- [ارزیابی‌های چند‌نوبتی](/mastra/evals/multi-turn)
+- [`runEvals()`](/mastra/reference/evals/run-evals)
+- [اسکورر Rubric](/mastra/reference/evals/rubric)
+- [createScorer](/mastra/reference/evals/create-scorer)

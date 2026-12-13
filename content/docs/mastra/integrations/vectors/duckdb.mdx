@@ -1,0 +1,384 @@
+---
+title: وکتور استور DuckDB — DuckDB Vector Store
+description: سرچ وکتوری امبدد رو توی DuckDB با اکستنشن VSS و ایندکس‌های HNSW از Mastra اجرا کن؛ بدون سرور خارجی.
+---
+
+`DuckDBVector` امبدینگ‌ها رو توی [DuckDB](https://duckdb.org/) ذخیره می‌کنه؛ یه دیتابیس تحلیلی درون‌پروسه‌ای که سرچ رو با ایندکس‌های HNSW اکستنشن VSS انجام می‌ده. سرور خارجی نمی‌خواد. با Mastra رجیسترش کن تا روی داکیومنت‌های خودت سرچ کنی، یا به `Memory` بده تا ایجنتت ریکال معنایی داشته باشه. جزو پکیج `@mastra/duckdb`ـه و فیلتر متادیتا رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/duckdb@latest
+```
+
+## استفاده
+
+### دیتابیس رو تنظیم کن
+
+`DuckDBVector` کریدنشال نمی‌خواد. `path` رو بده تا وکتور‌ها توی یه فایل دیتابیس ذخیره بشن؛ فایل توی اولین استفاده ساخته می‌شه. بدون `path` استور از دیتابیس این‌مموری (`:memory:`) استفاده می‌کنه که با خروج پروسس از بین می‌ره.
+
+### وکتور استور رو رجیستر کن
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { DuckDBVector } from '@mastra/duckdb'
+
+export const mastra = new Mastra({
+  vectors: {
+    duckdbVector: new DuckDBVector({
+      id: 'duckdb-vector',
+      path: './vectors.duckdb',
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، استور رو با `mastra.getVector('duckdbVector')` بگیر.
+
+### وکتور‌ها رو ذخیره و کوئری کن
+
+ایندکسی بساز که دایمنشنش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا آپسرت کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('duckdbVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+اسم ایندکس فقط می‌تونه حرف، عدد و `_` داشته باشه و نمی‌تونه با عدد شروع بشه.
+
+وقتی پروسست دیگه به دیتابیس نیاز نداره، `store.close()` رو صدا بزن.
+
+### برای ریکال معنایی ازش استفاده کن
+
+تا ایجنتت پیام‌های قبلی رو بر اساس معنا یادش بیاره، استور رو همراه یه امبددر به `Memory` بده. `Memory` یه storage adapter هم می‌خواد. بدون آپشن `storage`، وقتی ایجنت رو زیر `agents` روی اینستنس `Mastra` رجیستر کنی، از استوریج همون اینستنس استفاده می‌کنه. اگه اینستنس `storage` نداره، یه دونه مثل [libSQL](/mastra/integrations/databases/libsql) اونجا رجیستر کن، یا `storage` رو مستقیم به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/duckdb-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { DuckDBVector } from '@mastra/duckdb'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new DuckDBVector({
+      id: 'duckdb-vector',
+      path: './vectors.duckdb',
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## ستاپ رو تأیید کن
+
+یه اسکریپت کوتاه اجرا کن که ایندکس کوچیکی می‌سازه، یه وکتور آپسرت می‌کنه، برش می‌گردونه و ایندکس رو حذف می‌کنه. وکتورش سه‌بعدیه، پس مدل امبدینگ نمی‌خواد:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('duckdbVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مچ چاپ می‌کنه. اگه خطا داد، چک کن پروسس بتونه توی مسیر فایل دیتابیس بنویسه.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `id` | string | آیندنتیفایر یکتای این اینستنس وکتور استور | |
+| `path` | string | مسیر فایل دیتابیس. برای این‌مموری از `':memory:'` استفاده کن، یا برای ماندگاری مسیر فایل مثل `'./vectors.duckdb'` بده | `':memory:'` |
+| `dimensions` | number | توی کانفیگ ذخیره می‌شه ولی استفاده نمی‌شه. `createIndex()` دایمنشن رو از پارامتر `dimension` خودش می‌گیره | `1536` |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | متریک فاصلهٔ پیش‌فرض برای سرچ شباهت | `'cosine'` |
+
+## متد‌ها
+
+### `createIndex()`
+
+یه کالکشن وکتوری جدید می‌سازه، با ایندکس HNSW آپشنال برای سرچ سریع approximate nearest neighbor.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکسی که می‌سازی | |
+| `dimension` | number | سایز دایمنشن وکتور (باید با مدل امبدینگت مچ بشه) | |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | متریک فاصله برای سرچ شباهت | `'cosine'` |
+
+### `upsert()`
+
+وکتور‌ها و متادیتاشون رو به ایندکس اضافه یا آپدیت می‌کنه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکسی که توش اینسرت می‌کنی | |
+| `vectors` | number[][] | آرایه‌ای از وکتور‌های امبدینگ | |
+| `metadata` | `Record<string, any>[]` | متادیتا برای هر وکتور | اختیاری |
+| `ids` | string[] | آیدی‌های آپشنال وکتور (اگه ندی UUID خودکار تولید می‌شه) | اختیاری |
+
+### `query()`
+
+وکتور‌های مشابه رو با فیلتر متادیتای آپشنال سرچ می‌کنه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکسی که توش سرچ می‌کنی | |
+| `queryVector` | number[] | وکتور کوئری برای پیداکردن وکتور‌های مشابه | |
+| `topK` | number | تعداد نتیجه‌هایی که برمی‌گردونی | `10` |
+| `filter` | Filter | فیلتر‌های متادیتا با سینتکس کوئری شبیه MongoDB | اختیاری |
+| `includeVector` | boolean | اینکه دیتای وکتور توی نتیجه‌ها بیاد یا نه | `false` |
+
+### `describeIndex()`
+
+اطلاعات یه ایندکس رو می‌گیره.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکسی که توصیفش می‌کنی |
+
+خروجی:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `deleteIndex()`
+
+ایندکس و همهٔ دیتاش رو حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکسی که حذفش می‌کنی |
+
+### `listIndexes()`
+
+همهٔ ایندکس‌های وکتوری دیتابیس رو لیست می‌کنه.
+
+خروجی: `Promise<string[]>`
+
+### `updateVector()`
+
+یه وکتور رو با آیدی یا فیلتر متادیتا آپدیت کن. یا `id` یا `filter` رو باید بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور | |
+| `id` | string | آیدی رکورد وکتوری که آپدیتش می‌کنی (با `filter` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص‌کردن وکتور‌هایی که آپدیت می‌شن (با `id` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `update` | object | دیتای آپدیت شامل وکتور و/یا متادیتا | |
+| `update.vector` | number[] | دیتای جدید وکتور برای آپدیت | اختیاری |
+| `update.metadata` | `Record<string, any>` | متادیتای جدید برای آپدیت | اختیاری |
+
+### `deleteVector()`
+
+یه رکورد وکتوری مشخص رو با آیدیش از ایندکس حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور |
+| `id` | string | آیدی رکورد وکتوری که حذفش می‌کنی |
+
+### `deleteVectors()`
+
+چند وکتور رو با آیدی‌ها یا فیلتر متادیتا حذف کن. یا `ids` یا `filter` رو باید بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور‌هایی که حذف می‌شن | |
+| `ids` | string[] | آرایه‌ای از آیدی وکتور‌هایی که حذف می‌شن (با `filter` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص‌کردن وکتور‌هایی که حذف می‌شن (با `ids` نمی‌تونه هم‌زمان باشه) | اختیاری |
+
+### `close()`
+
+کانکشن دیتابیس رو می‌بنده و ریسورس‌ها رو آزاد می‌کنه.
+
+```typescript
+await store.close()
+```
+
+## تایپ‌های خروجی
+
+نتیجه‌های کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+}
+```
+
+## اپراتور‌های فیلتر
+
+وکتور استور DuckDB اپراتور‌های فیلتر شبیه MongoDB رو پشتیبانی می‌کنه:
+
+| دسته | اپراتور‌ها |
+| - | - |
+| مقایسه | `$eq`، `$ne`، `$gt`، `$gte`، `$lt`، `$lte` |
+| منطقی | `$and`، `$or`، `$not`، `$nor` |
+| آرایه | `$in`، `$nin`، `$all` |
+| المان | `$exists` |
+| متن | `$contains` |
+
+### مثال‌های فیلتر
+
+```typescript oxfmt:false
+// Allegato operators
+const results = await store.query({
+  indexName: "docs",
+  queryVector: [...],
+  filter: {
+    $and: [
+      { category: "electronics" },
+      { price: { $gte: 100, $lte: 500 } },
+    ],
+  },
+});
+
+// Nested field access
+const results = await store.query({
+  indexName: "docs",
+  queryVector: [...],
+  filter: { "user.profile.tier": "premium" },
+});
+```
+
+## متریک‌های فاصله
+
+| متریک | توضیح | تفسیر اسکور | بهترین کار |
+| - | - | - | - |
+| `cosine` | شباهت کسینوسی | منفی ۱ تا ۱، محاسبه‌شده با `1 - cosine distance` (۱ = مشابه‌ترین) | امبدینگ متن، وکتور‌های نرمالایزشده |
+| `euclidean` | فاصلهٔ L2 | صفر تا ۱، محاسبه‌شده با `1 / (1 + distance)` (۱ = مشابه‌ترین) | امبدینگ تصویر، دیتای فضایی |
+| `dotproduct` | حاصل‌ضرب داخلی | بزرگ‌تر = مشابه‌تر | وقتی بزرگی وکتور مهمه |
+
+## مدیریت خطا
+
+استور برای کیس‌های مختلف خطا‌های مشخصی پرتاب می‌کنه:
+
+```typescript
+try {
+  await store.query({
+    indexName: 'missing_index',
+    queryVector: [0.1, 0.2, 0.3],
+  })
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message.includes('does not exist')) {
+    console.error('The specified index does not exist')
+  } else if (message.includes('Invalid identifier')) {
+    console.error('Index name contains invalid characters')
+  } else {
+    console.error('Vector store error:', message)
+  }
+}
+```
+
+خطا‌های رایج:
+
+- فرمت نامعتبر اسم ایندکس
+- پیدانشدن ایندکس/جدول
+- عدم مچ دایمنشن بین وکتور کوئری و ایندکس
+- فیلتر خالی یا آرایهٔ `ids` خالی در آپریشن‌های حذف و آپدیت
+- نقض exclusivity (دادن هم `id` و هم `filter`)
+
+## کاربرد‌ها
+
+### سرچ معنایی امبدد
+
+اپلیکیشن‌های AI آفلاین‌پذیر بساز که سرچ معناییشون کامل درون‌پروسه‌ای اجرا می‌شه:
+
+```typescript
+const store = new DuckDBVector({
+  id: 'offline-search',
+  path: './search.duckdb',
+})
+```
+
+### پایپ‌لاین‌های RAG لوکال
+
+داکیومنت‌های حساس رو لوکال پروسس کن بدون فرستادنشون به دیتابیس‌های وکتوری ابری:
+
+```typescript
+const store = new DuckDBVector({
+  id: 'private-rag',
+  path: './confidential.duckdb',
+})
+```
+
+### توسعه و تست
+
+فیچر‌های سرچ وکتوری رو با زیرساخت صفر پروتوتایپ کن:
+
+```typescript
+const store = new DuckDBVector({
+  id: 'dev-store',
+  path: ':memory:', // Fast in-memory for tests
+})
+```
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)
+- [داکیومنت DuckDB](https://duckdb.org/docs/)

@@ -1,0 +1,113 @@
+---
+title: استریم تا بیکاری — Agent.streamUntilIdle()
+description: streamUntilIdle پاسخ ایجنت رو استریم می‌کنه و استریم رو باز نگه می‌داره تا همهٔ تسک‌های پس‌زمینه تموم شن.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.29.0`
+
+> **هشدار:** `streamUntilIdle()` منسوخ شده. به‌جاش از `stream()` با آپشن `untilIdle` استفاده کن:
+
+```ts
+const result = await agent.stream('Research solana for me', {
+  untilIdle: true,
+  memory: { thread: 't1', resource: 'u1' },
+})
+```
+
+برای تنظیم تایم‌اوت بیکاری، `untilIdle: { maxIdleMs: 60_000 }` رو پاس بده.
+
+`streamUntilIdle()` پاسخ ایجنت رو استریم می‌کنه و استریم رو باز نگه می‌داره تا همهٔ تسک‌های پس‌زمینه‌ای که در اجرا dispatch شدن تموم شن. وقتی یه تسک تموم می‌شه، نتیجه‌ش تو حافظه نوشته می‌شه و حلقهٔ ایجنتی خودکار دوباره وارد عمل می‌شه تا LLM بهش واکنش نشون بده. استریم وقتی بسته می‌شه که دیگه تسکی در حال اجرا نباشه و تکمیلی هم در صف نباشه.
+
+وقتی ایجنت تسک پس‌زمینه dispatch می‌کنه (معمولاً ابزار‌های طولانی‌مدت یا زیر‌ایجنت‌ها) و تو یه استریم واحد می‌خوای که پاسخ اولیه **به‌علاوهٔ** همهٔ ادامه‌هایی که تکمیل تسک راه می‌ندازه رو پوشش بده، این رو استفاده کن. برای اجرا‌های فقط فورگراند، یا اگه ترجیح می‌دی ادامه رو دستی مدیریت کنی (دستی به ایجنت بگی نتیجه رو پردازش کنه)، از [`Agent.stream()`](./stream) استفاده کن.
+
+## نمونهٔ استفاده
+
+```ts
+const stream = await agent.streamUntilIdle('Research solana for me', {
+  memory: { thread: 't1', resource: 'u1' },
+})
+
+for await (const chunk of stream.fullStream) {
+  // chunks from the initial turn AND any continuation turns triggered by
+  // background task completions flow through here
+}
+```
+
+> **نکته:** `streamUntilIdle()` هم یه [`BackgroundTaskManager`](/mastra/reference/configuration#backgroundtasks) می‌خواد و هم یه بک‌اند [حافظه](/mastra/memory). اگه یکی نباشه، به‌جاش یه `agent.stream()` ساده صدا می‌زنه.
+
+## پارامتر‌ها
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `messages` | `string \| string[] \| CoreMessage[] \| AiMessageType[] \| UIMessageWithMetadata[]` | پیام‌هایی که به ایجنت می‌فرستی. می‌تونه یه رشته، آرایه‌ای از رشته‌ها، یا آبجکت‌های پیام ساخت‌یافته باشه. |
+| `options` | `AgentExecutionOptions<Output> & { maxIdleMs?: number }` (اختیاری) | هر آپشنی که `Agent.stream()` می‌گیره، به‌علاوهٔ `maxIdleMs`. لیست کامل رو توی مرجع `Agent.stream()` ببین. |
+
+زیرآپشن‌های `options`:
+
+| آپشن | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `maxIdleMs` | `number` (اختیاری) | `300000` | استریم بیرونی رو بعد از این‌همه میلی‌ثانیه بیکاری بین نوبت‌ها می‌بنده. تایمر فقط وقتی کار می‌کنه که wrapper بین نوبت‌ها باشه، پس توکن اول کند استریم رو نمی‌بنده. پیش‌فرض: ۵ دقیقه. |
+| `memory` | `{ thread?: string \| { id: string }; resource?: string }` (اختیاری) | — | thread و resource حافظه برای اجرا. برای اینکه ادامه‌ها نتایج تسک‌های پس‌زمینه رو برگردونن تو مکالمه لازم هستن. |
+| `structuredOutput` | `PublicStructuredOutputOptions<Output>` (اختیاری) | — | خروجی ساخت‌یافته بر اساس اسکیما. همون شکل `Agent.stream()`. یادت باشه پراپرتی‌های تجمیعی فقط روی نوبت اول resolve می‌شن. |
+
+برای بقیهٔ آپشن‌ها (`maxSteps`، `modelSettings`، `toolChoice`، `outputProcessors`، `onFinish`، `onChunk` و…)، [پارامتر‌های `Agent.stream()`](./stream#parameters) رو ببین. `streamUntilIdle()` اونا رو به نوبت اول فوروارد می‌کنه.
+
+## مقدار برگشتی
+
+| فیلد | تایپ | توضیح |
+| --- | --- | --- |
+| `stream` | `MastraModelOutput<Output>` | یه `MastraModelOutput` که `fullStream`ش نوبت اول + همهٔ ادامه‌های خودکار رو پوشش می‌ده. پراپرتی‌های تجمیعی (`text`، `toolCalls`، `toolResults`، `finishReason`، `messageList`، `getFullOutput()`) فقط روی نوبت اول resolve می‌شن. |
+
+### نکتهٔ پراپرتی‌های تجمیعی
+
+`streamUntilIdle()` یه پروکسی روی `MastraModelOutput` نوبت اول برمی‌گردونه. فقط `fullStream` عوض می‌شه و یه استریم ترکیبیه که همهٔ ادامه‌ها رو پوشش می‌ده. هر پراپرتی دیگه (`text`، `toolCalls`، `toolResults`، `finishReason`، `messageList` و `getFullOutput()`) روی بافر داخلی **نوبت اول** resolve می‌شه.
+
+اگه نمای تجمیعی روی همهٔ ادامه‌ها می‌خوای، `fullStream` رو خودت مصرف کن و جمعش کن.
+
+## رفتار ادامه
+
+داخل کار، `streamUntilIdle()` این کارا رو می‌کنه:
+
+1. نوبت اول رو با `agent.stream(...)` اجرا می‌کنه و `fullStream`ش رو می‌فرسته تو استریم بیرونی.
+2. به رویداد‌های تکمیل تسک پس‌زمینه برای اسکوپ حافظهٔ resolveشده subscribe می‌کنه.
+3. هر رویداد پایانی (`background-task-completed`، `background-task-failed`، `background-task-cancelled`، `background-task-suspended`) رو صف می‌کنه و وقتی wrapper بیرونی بین نوبت‌ها بیکاره، `agent.stream([], ...)` رو با یه دستور که `toolCallId`های تموم‌شده رو لیست می‌کنه دوباره صدا می‌زنه. نوبت ادامه تو همون استریم بیرونی جریان پیدا می‌کنه.
+4. استریم بیرونی رو می‌بنده وقتی دیگه تسکی در حال اجرا نباشه و تکمیلی هم در صف نباشه.
+
+## نمونهٔ پیشرفته
+
+### محدود کردن زمان بیکاری بین نوبت‌ها
+
+```ts title="index.ts"
+const stream = await agent.streamUntilIdle('Kick off the long jobs', {
+  memory: { thread: 't1', resource: 'u1' },
+  maxIdleMs: 60_000, // close the stream after 1 minute of idleness between turns
+})
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'background-task-completed') {
+    console.log('Task complete:', chunk.payload.taskId)
+  }
+}
+```
+
+### جمع کردن متن روی همهٔ ادامه‌ها
+
+```ts title="index.ts"
+const stream = await agent.streamUntilIdle('Research and summarize', {
+  memory: { thread: 't1', resource: 'u1' },
+})
+
+let fullText = ''
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'text-delta') {
+    fullText += chunk.payload.text
+  }
+}
+```
+
+## مرتبط
+
+- [تسک‌های پس‌زمینه](/mastra/harness/background-tasks)
+- [مرجع `Agent.stream()`](./stream)
+- [مرجع تنظیمات backgroundTasks](/mastra/reference/configuration#backgroundtasks)
+- [تایپ‌های چانک استریم](/mastra/reference/streaming/ChunkType)

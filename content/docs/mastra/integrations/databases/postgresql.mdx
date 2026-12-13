@@ -1,0 +1,652 @@
+---
+title: PostgreSQL — PostgreSQL
+description: داده‌های اپلیکیشن Mastra رو توی PostgreSQL با PostgresStore ذخیره کن، اتصال‌ها و pool‌ها رو تنظیم کن، schema رو مقداردهی کن و observability رو فعال کن.
+---
+
+پیاده‌سازی استوریج PostgreSQL یه راه‌حل آمادهٔ پروداکشن با PostgreSQL می‌ده. برای اپ‌هایی که داده‌های Mastra مثل پیام‌ها، ورک‌فلو‌ها و تریس‌ها رو نگه می‌داری، این گزینهٔ اصلیه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/pg@latest
+```
+
+## استفاده
+
+کانکشن استرینگ رو توی `.env` بذار. کاربر باید دسترسی ساخت جدول توی schema هدف رو داشته باشه:
+
+```bash title=".env"
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
+```
+
+`PostgresStore` فقط آپشن‌هایی رو می‌خونه که پاس می‌دی. ثبتش کن به‌عنوان `storage` روی نمونهٔ Mastra:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'pg-storage',
+    connectionString: process.env.DATABASE_URL!,
+    pipeline: true,
+  }),
+})
+```
+
+### اضافه‌کردن حافظه به‌ایجنت
+
+برای اضافه‌کردن حافظهٔ PostgreSQL به‌ایجنت، از کلاس `Memory` استفاده کن و یه کلید `storage` جدید بساز با `PostgresStore`. ‏`connectionString` می‌تونه یه جای ریموت باشه یا اتصال به دیتابیس محلی:
+
+```typescript title="src/mastra/agents/example-pg-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { PostgresStore } from '@mastra/pg'
+
+export const pgAgent = new Agent({
+  id: 'pg-agent',
+  name: 'PG Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new PostgresStore({
+      id: 'pg-agent-storage',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    options: {
+      generateTitle: true, // Explicitly enable automatic title generation
+    },
+  }),
+})
+```
+
+### استفاده از ایجنت
+
+با `memory.options` دایرهٔ recall رو توی ریکوئست بعدی مشخص کن. `messageHistory: { maxTokens: 8000 }` تاریخچهٔ ریکال‌شده رو توی بودجهٔ ۸٬۰۰۰ توکن نگه می‌داره. semantic recall همچنین به یه وکتور استور و embedder روی `Memory` نیاز داره. برای اضافه‌کردنشون ببین [PgVector](/mastra/integrations/vectors/pg).
+
+```typescript title="src/test-pg-agent.ts" 
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('pg-agent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## تست تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `DATABASE_URL` رو چک کن و این‌که کاربر می‌تونه جدول بسازه یا نه.
+
+## راه‌اندازی پروداکشن
+
+### PostgreSQL مدیریت‌شده و connection poolerها
+
+`PostgresStore` با کانکشن استرینگی که پروایدر‌های مدیریت‌شدهٔ PostgreSQL می‌دن وصل می‌شه. پکیج مخصوص پروایدر لازم نیست.
+
+`init()` همهٔ تغییرات schema رو روی یه اتصال تکی اجرا می‌کنه، پس از طریق connection poolerهای transaction-mode مثل PgBouncer هم کار می‌کنه. می‌تونی کانکشن استرینگ pooled پروایدر رو استفاده کنی و بذاری Mastra موقع استارت‌آپ schema رو بسازه.
+
+#### مقداردهی جدای schema
+
+اگه رول دیتابیس زمان اجرا نمی‌تونه جدول یا ایندکس بسازه، `init()` رو یه بار موقع دیپلوی با یه رولی اجرا کن که می‌تونه:
+
+```typescript title="scripts/init-storage.ts"
+import { PostgresStore } from '@mastra/pg'
+
+const storage = new PostgresStore({
+  id: 'pg-storage-init',
+  connectionString: process.env.DATABASE_ADMIN_URL,
+})
+
+try {
+  await storage.init()
+  // Only needed if the application uses Knowledge
+  await storage.initKnowledge()
+} finally {
+  await storage.close()
+}
+```
+
+رول زمان اجرا به دسترسی خواندن و نوشتن روی جدول‌هایی که این اسکریپت می‌سازه نیاز داره. ببین [امتیاز‌های PostgreSQL](https://www.postgresql.org/docs/current/ddl-priv.html).
+
+بعد روی استور زمان اجرا `disableInit: true` بذار تا ساخت schema رو رد کنه:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'pg-storage',
+    connectionString: process.env.DATABASE_URL,
+    disableInit: true,
+  }),
+})
+```
+
+`disableInit: true` صدا‌های صریح `init()` رو هم no-op می‌کنه، پس روی استور توی اسکریپت دیپلوی نذارش.
+
+### استفاده با Next.js
+
+وقتی `PostgresStore` رو توی اپ‌های Next.js استفاده می‌کنی، [Hot Module Replacement (HMR)](https://nextjs.org/docs/architecture/fast-refresh) موقع دولوپمنت می‌تونه چندتا نمونهٔ استوریج بسازه و این هشدار رو بده:
+
+```text
+WARNING: Creating a duplicate database object for the same connection.
+```
+
+برای جلوگیری، نمونهٔ `PostgresStore` رو روی آبجکت global نگه دار تا بین ریلود‌های HMR بمونه:
+
+```typescript title="src/mastra/storage.ts"
+import { PostgresStore } from '@mastra/pg'
+import { Memory } from '@mastra/memory'
+
+// Extend the global type to include our instances
+declare global {
+  var pgStore: PostgresStore | undefined
+  var memory: Memory | undefined
+}
+
+// Get or create the PostgresStore instance
+function getPgStore(): PostgresStore {
+  if (!global.pgStore) {
+    if (!process.env.DATABASE_URL) {
+      throw new Error('DATABASE_URL is not defined in environment variables')
+    }
+    global.pgStore = new PostgresStore({
+      id: 'pg-storage',
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false,
+    })
+  }
+  return global.pgStore
+}
+
+// Get or create the Memory instance
+function getMemory(): Memory {
+  if (!global.memory) {
+    global.memory = new Memory({
+      storage: getPgStore(),
+    })
+  }
+  return global.memory
+}
+
+export const storage = getPgStore()
+export const memory = getMemory()
+```
+
+بعد نمونه‌های اکسپورت‌شده رو توی کانفیگ Mastra استفاده کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { storage } from './storage'
+
+export const mastra = new Mastra({
+  storage,
+  // ...other config
+})
+```
+
+این الگو مطمئن می‌شه فقط یه نمونهٔ `PostgresStore` ساخته بشه، مهم نیست ماژول توی دولوپمنت چند بار ریلود بشه. همین الگو رو برای پروایدر‌های دیگه مثل `LibSQLStore` هم می‌تونی استفاده کنی.
+
+> **تیپ:** این الگوی سینغلتن فقط موقع دولوپمنت محلی با HMR لازم می‌شه. توی بیلد پروداکشن، ماژول‌ها فقط یه بار لود می‌شن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | شناسهٔ یکتای این نمونهٔ استوریج |
+| `connectionString` | `string` | کانکشن استرینگ PostgreSQL (مثلاً `postgresql://user:pass@host:5432/dbname`). الزامیه مگر این‌که `pool` یا پارامتر‌های جدا (`host`، `port`، `database`، `user`، `password`) رو استفاده کنی. اختیاری به‌صورت شرطی |
+| `host` | `string` | هاست‌نیم یا IP سرور دیتابیس. همراه بقیهٔ پارامتر‌های هاست‌محور به‌عنوان جایگزین `connectionString` استفاده می‌شه. اختیاری |
+| `port` | `number` | شمارهٔ پورت سرور دیتابیس. پیش‌فرض `5432` اگه مشخص نشه. اختیاری |
+| `database` | `string` | اسم دیتابیسی که بهش وصل می‌شی. اختیاری |
+| `user` | `string` | کاربر دیتابیس برای احراز هویت. اختیاری |
+| `password` | `string` | پسورد کاربر دیتابیس. اختیاری |
+| `pool` | `pg.Pool` | نمونهٔ ازپیش‌کانفیگ‌شدهٔ `pg.Pool`. برای استفادهٔ دوباره از یه پول موجود. وقتی داده بشه، Mastra پول خودش رو نمی‌سازه و موقع `store.close()` هم اون رو نمی‌بنده. اختیاری |
+| `schemaName` | `string` | اسم schema‌ای که استوریج باید استفاده کنه. پیش‌فرض: `'public'`. اختیاری |
+| `ssl` | `boolean \| ConnectionOptions` | کانفیگ SSL برای اتصال؛ `true` بذار برای SSL پیش‌فرض یا یه آبجکت `ConnectionOptions` برای تنظیمات سفارشی بده. اختیاری |
+| `max` | `number` | بیشترین تعداد اتصال توی پول. پیش‌فرض: `20`. اختیاری |
+| `idleTimeoutMillis` | `number` | مدت زمانی که یه اتصال می‌تونه بیکار بمونه قبل از بسته‌شدن. پیش‌فرض: `30000` (۳۰ ثانیه). اختیاری |
+| `pipeline` | `boolean` | توصیه‌شده. statementهای یه ترنزکشن رو بدون صبرکردن برای هر جواب می‌فرسته، که round-tripهای شبکه رو روی نوشتن‌های اجرای ورک‌فلو و بعضی نوشتن‌های حافظهٔ یه اجرای‌ایجنت (ذخیرهٔ پیام‌ها، claim و بستن سیگنال‌ها، آپدیت متادیتای ترد) کم می‌کنه و از طریق PgBouncer توی transaction mode هم کار می‌کنه. با `query_timeout` ترکیبش نکن. پیش‌فرض: `false`. اختیاری |
+| `disableInit` | `boolean` | وقتی `true` است، ساخت/مهاجرت خودکار جدول‌ها غیرفعاله. برای پایپ‌لاین‌های CI/CD خوبه که مهاجرت‌ها جدا اجرا می‌شن. اختیاری |
+| `skipDefaultIndexes` | `boolean` | وقتی `true` است، ایندکس‌های پیش‌فرض موقع مقداردهی ساخته نمی‌شن. اختیاری |
+| `indexes` | `CreateIndexOptions[]` | ایندکس‌های سفارشی که موقع مقداردهی ساخته می‌شن. اختیاری |
+
+## مثال‌های سازنده
+
+`PostgresStore` رو می‌تونی این‌طوری بسازی:
+
+```ts
+import { PostgresStore } from '@mastra/pg'
+import { Pool } from 'pg'
+
+// Using a connection string
+const store1 = new PostgresStore({
+  id: 'pg-storage-1',
+  connectionString: 'postgresql://user:password@localhost:5432/mydb',
+  pipeline: true,
+})
+
+// Using a connection string with pool options
+const store2 = new PostgresStore({
+  id: 'pg-storage-2',
+  connectionString: 'postgresql://user:password@localhost:5432/mydb',
+  schemaName: 'custom_schema',
+  max: 30, // Max pool connections
+  idleTimeoutMillis: 60000, // Idle timeout
+  ssl: { rejectUnauthorized: false },
+})
+
+// Using individual connection parameters
+const store3 = new PostgresStore({
+  id: 'pg-storage-3',
+  host: 'localhost',
+  port: 5432,
+  database: 'mydb',
+  user: 'user',
+  password: 'password',
+  pipeline: true,
+})
+
+// Using a pre-configured pg.Pool (recommended for pool reuse)
+const existingPool = new Pool({
+  connectionString: 'postgresql://user:password@localhost:5432/mydb',
+  max: 20,
+  // ... your custom pool configuration
+})
+
+const store4 = new PostgresStore({
+  id: 'pg-storage-4',
+  pool: existingPool,
+  schemaName: 'custom_schema', // optional
+})
+```
+
+## نکته‌های اضافه
+
+### مدیریت schema
+
+پیاده‌سازی استوریج ساخت و آپدیت schema رو خودکار انجام می‌ده. این جدول‌ها رو می‌سازه:
+
+- `mastra_workflow_snapshot`: وضعیت ورک‌فلو و داده‌های اجرا رو نگه می‌داره
+- `mastra_evals`: نتایج ارزیابی و متادیتا رو نگه می‌داره
+- `mastra_threads`: ترد‌های مکالمه رو نگه می‌داره
+- `mastra_messages`: پیام‌های تکی رو نگه می‌داره
+- `mastra_traces`: داده‌های تلمتری و tracing رو نگه می‌داره
+- `mastra_scorers`: داده‌های اسکورینگ و ارزیابی رو نگه می‌داره
+- `mastra_resources`: داده‌های حافظهٔ کاری ریسورس رو نگه می‌داره
+- `mastra_notifications`: رکورد‌های اینباکس نوتیفیکیشن و متادیتای تحویل رو نگه می‌داره
+
+`PostgresStore` استوریج نوتیفیکیشن رو از طریق `getStore('notifications')` در دسترس می‌ذاره.
+
+### سیگنال‌های در انتظار
+
+دامنهٔ حافظه، [سیگنال‌های در انتظار](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent) ایجنت‌های evented رو به‌صورت ردیف‌هایی توی جدول پیام‌ها نگه می‌داره، زیر آیدی رزرو ترد `mastra-queue:pending:<threadId>`، و زیر `mastra-queue:taken:<threadId>` وقتی یه run اون‌ها رو برمی‌داره، بدون resource ID — و هر پروسسی که دیتابیس رو شیر می‌کنه می‌بینتشون. وقتی run پیام‌هاش رو ذخیره می‌کنه، ردیف به تردش منتقل می‌شه و می‌شه یه پیام عادی. خواندن پیام‌ها بر حسب ترد یا ریسورس، `updateMessages`، ‏`deleteMessages` و کلون‌کردن ترد هیچ‌وقت روی یه سیگنال توی صف کار نمی‌کنن، و حذف یه ترد سیگنال‌های توی صفش رو هم با پیام‌هاش حذف می‌کنه. آیدی ترد‌هایی که با `mastra-queue:` شروع می‌شن رزرو هستن: ذخیرهٔ چنین تردی، کلون به‌سمتش، یا ذخیره یا لیست‌کردن پیام‌هاش فیل می‌شه.
+
+`init()` یه ستون nullable به نام `signalRunId` به جدول threads اضافه می‌کنه. `exportSchemas()` هم شاملش می‌کنه. خواندن و ذخیرهٔ پیام‌ها از این ستون استفاده نمی‌کنن. اگه `disableInit` رو گذاشتی، `init()` رو یه بار اجرا کن یا همون ستون رو با مهاجرت خودت اعمال کن، مثل [مقداردهی جدای schema](#separate-schema-initialization)، قبل از این‌که استور سیگنال‌های در انتظار رو بفرسته یا claim کنه.
+
+`saveMessages`، ‏`updateMessages`، ‏`deleteMessages`، ‏`deleteThread` و `updateThreadResourceId` روی READ COMMITTED اجرا می‌شن، با هر مقداری که `default_transaction_isolation` داشته باشه. ردیف‌های تردی که لمس می‌کنن رو برای کل ترنزکشن قفل می‌کنن، پس نوشتن‌های هم‌زمان روی یه ترد پشت سر هم اجرا می‌شن. [`prune()`](/mastra/reference/storage/retention) هیچ قفل تردی نمی‌گیره و می‌تونه با انتهای یه run که سیگنال‌هاش توی ردیف‌هایی هستن که داره حذف می‌کنه deadlock کنه. Postgres بعد یکی از دو تا ترنزکشن رو cancel می‌کنه. وقتی `prune()` کنسل بشه، با ارور deadlock رد می‌شه و می‌تونی دوباره صداش بزنی. وقتی انتهای run کنسل بشه، Mastra هشدار `Could not close the stored signals of an ended run` رو لاگ می‌کنه.
+
+### Observability
+
+PostgreSQL از observability پشتیبانی می‌کنه و از عهدهٔ حجم کم تریس برمی‌آد. ظرفیت توان عملیاتی به فاکتور‌های دیپلوی مثل سخت‌افزار، طراحی schema، ایندکس‌گذاری و پالیسی‌های نگه‌داری بستگی داره و باید برای محیط خودت اعتبارسنجی بشه. برای محیط‌های پرحجم پروداکشن، در نظر بگیر:
+
+- استفاده از استراتژی tracing ‏`insert-only` در [استراتژی‌های tracing](/mastra/observability/integrations/exporters/mastra-storage#tracing-strategies) برای کم‌کردن عملیات نوشتن دیتابیس
+- راه‌اندازی پارتیشن‌بندی جدول برای نگه‌داری کارآمد داده
+- مهاجرت observability به [ClickHouse از طریق composite storage](/mastra/reference/storage/composite#specialized-storage-for-observability) اگه می‌خوای بیشتر اسکیل کنی
+
+`PostgresStoreVNext` به‌جاش از استراتژی tracing ‏`event-sourced` استفاده می‌کنه. وقتی یه اسپن شروع می‌شه یه ردیف می‌نویسه و وقتی تموم می‌شه یه ردیف دیگه، هیچ‌وقت ردیف رو سر جاش آپدیت نمی‌کنه، و وقتی یه تریس خونده می‌شه اون ردیف‌ها رو collapse می‌کنه. نوشتن‌ها append-only می‌مونن و تریس‌ها وقتی run هنوز در حال اجراست توی Studio ظاهر می‌شن.
+
+#### پیشنهاد‌های فیلتر
+
+صفحه‌های Traces، Logs و Metrics در Studio مقادیر فیلتر می‌دن (تگ‌ها، اسم سرویس‌ها، محیط‌ها، اسم entityها، اسم متریک‌ها و لیبل‌ها) که از داده‌های observabilityت کشف می‌شن. اون مقادیر توی دیتابیس کش می‌شن و وقتی کش کهنه بشه پس‌زمینه دوباره محاسبه می‌شن.
+
+برای این‌که رفرش روی دیتاست‌های بزرگ ارزون بمونه، فقط رویداد‌های ۳۰ روز اخیر رو اسکن می‌کنه. مقداری که فقط توی رویداد‌های قدیمی‌تر ظاهر می‌شه پیشنهاد نمی‌شه، هرچند فیلترکردن باهاش هنوز کار می‌کنه. از `discovery` برای تغییر بازه یا دفعات رفرش استفاده کن:
+
+```typescript
+import { PostgresStoreVNext } from '@mastra/pg'
+
+const storage = new PostgresStoreVNext({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  observability: {
+    connectionString: process.env.OBSERVABILITY_DATABASE_URL,
+    discovery: {
+      lookbackSeconds: 7 * 24 * 60 * 60, // scan the last 7 days; 0 scans all history
+      ttlSeconds: 15 * 60, // refresh at most every 15 minutes
+    },
+  },
+})
+```
+
+اگه رفرش‌ها کٌندن `lookbackSeconds` رو کم کن و اگه بیشتر از تغییر مقادیر فیلترت اجرا می‌شن `ttlSeconds` رو بالا ببر. فقط یه پروسس هر بار یه ورودی کش رو رفرش می‌کنه، پس اضافه‌کردن نمونه‌های سرور کار رو چندبرابر نمی‌کنه.
+
+#### پارتیشن‌های روزانه
+
+`PostgresStoreVNext` رویداد‌های observability رو توی جدول‌هایی نگه می‌داره که بر حسب روز پارتیشن‌بندی شدن. اگه TimescaleDB یا pg_partman نصب باشه، اون اکستنشن پارتیشن‌ها رو برات می‌سازه. بدون اکستنشن، `init()` پارتیشن‌های دیروز، امروز و `futureDays` روز بعدی (پیش‌فرض ۱۴) رو می‌سازه، و یه نوشتن که روزش توی اون بازه است و پارتیشن نداره، قبل از retry اون رو می‌سازه، پس نوشتن‌ها بعد از تموم‌شدن بازهٔ ازپیش‌ساخته‌شده هم کار می‌کنن. ردیف‌های با تاریخی بیرون بازه هنوز رد می‌شن.
+
+ساختن پارتیشن یعنی DDL. اگه رولی که اپت باهاش اجرا می‌شه نمی‌تونه جدول بسازه یا مالک جدول‌های observability نیست، نوشتن با اروری فیل می‌شه که اسم جدول و روز گمشده رو می‌گه، و اکسپورتر اون بچ رو بعد از retryهاش دور می‌ندازه. توی اون ستاپ، `ensurePartitions()` رو زمان‌بندی‌شده صدا بزن، حداقل هر `futureDays` روز یه بار، با یه رولی که می‌تونه جدول بسازه و مالک جدول‌های observability است. فقط بازهٔ پارتیشن روزانهٔ نیتیو رو گسترش می‌ده و با TimescaleDB یا pg_partman کاری نمی‌کنه. همچنین می‌تونی TimescaleDB رو نصب کنی، یا pg_partman رو با ورکر پس‌زمینه‌اش یا یه فراخوانی زمان‌بندی‌شدهٔ `run_maintenance()`، تا دیتابیس خودش پارتیشن‌ها رو نگه داره.
+
+`futureDays` بزرگ‌تر به جاب زمان‌بندی‌شده بین اجرا‌ها وقت بیشتری می‌ده:
+
+```typescript
+import { PostgresStoreVNext } from '@mastra/pg'
+
+const storage = new PostgresStoreVNext({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  observability: {
+    connectionString: process.env.OBSERVABILITY_DATABASE_URL,
+    partitioning: {
+      futureDays: 60, // pre-create 60 days of partitions on init()
+    },
+  },
+})
+```
+
+بعد `ensurePartitions()` رو از جاب زمان‌بندی‌شده صدا بزن:
+
+```typescript
+// OBSERVABILITY_DATABASE_URL connects as a role that owns the observability tables
+await storage.ensurePartitions()
+await storage.close()
+```
+
+### مقداردهی
+
+وقتی استوریج رو به کلاس Mastra می‌دی، `init()` قبل از هر عملیات استوریج خودکار صدا زده می‌شه:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
+
+const storage = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+})
+
+const mastra = new Mastra({
+  storage, // init() is called automatically
+})
+```
+
+اگه استوریج رو مستقیم بدون Mastra استفاده می‌کنی، باید `init()` رو صریح صدا بزنی تا جدول‌ها ساخته بشن:
+
+```typescript
+import { PostgresStore } from '@mastra/pg'
+
+const storage = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+})
+
+// Required when using storage directly
+await storage.init()
+
+// Access domain-specific stores via getStore()
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
+```
+
+> **هشدار:** اگه `init()` صدا زده نشه، جدول‌ها ساخته نمی‌شن و عملیات استوریج بی‌صدا فیل می‌شن یا ارور می‌دن.
+
+### استفاده از پول موجود
+
+اگه از قبل یه `pg.Pool` توی اپلیکیشنت داری (مثلاً شیرشده با یه ORM یا برای Row Level Security)، می‌تونی مستقیم به `PostgresStore` بدیش:
+
+```typescript
+import { Pool } from 'pg'
+import { PostgresStore } from '@mastra/pg'
+
+// Your existing pool (shared across your application)
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 20,
+})
+
+const storage = new PostgresStore({
+  id: 'shared-storage',
+  pool: pool,
+})
+```
+
+**رفتار چرخهٔ حیات پول:**
+
+- وقتی **پول می‌دی**: Mastra از پولت استفاده می‌کنه ولی موقع `store.close()` اون رو **نمی‌بنده**. چرخهٔ حیات پول با خودته.
+- وقتی Mastra **پول می‌سازه**: Mastra مالک پوله و موقع `store.close()` می‌بندتش.
+
+### دسترسی مستقیم به دیتابیس و پول
+
+`PostgresStore` کلاینت و پول زیرین دیتابیس رو برای استفاده‌های پیشرفته در دسترس می‌ذاره:
+
+```typescript
+store.db // DbClient - query interface with helpers (any, one, tx, etc.)
+store.pool // pg.Pool - the underlying connection pool
+```
+
+**استفاده از `store.db` برای کوئری:**
+
+```typescript
+// Execute queries with helper methods
+const users = await store.db.any('SELECT * FROM users WHERE active = $1', [true])
+const user = await store.db.one('SELECT * FROM users WHERE id = $1', [userId])
+const maybeUser = await store.db.oneOrNone('SELECT * FROM users WHERE email = $1', [email])
+
+// Use transactions
+const result = await store.db.tx(async t => {
+  await t.none('INSERT INTO logs (message) VALUES ($1)', ['Started'])
+  const data = await t.any('SELECT * FROM items')
+  return data
+})
+```
+
+**استفادهٔ مستقیم از `store.pool`:**
+
+```typescript
+// Get a client for manual connection management
+const client = await store.pool.connect()
+try {
+  await client.query('SET LOCAL app.user_id = $1', [userId])
+  const result = await client.query('SELECT * FROM protected_table')
+  return result.rows
+} finally {
+  client.release()
+}
+```
+
+وقتی از این فیلد‌ها استفاده می‌کنی:
+
+- مسئول مدیریت درست اتصال و ترنزکشن با خودته.
+- بستن استور (`store.close()`) پول رو فقط وقتی نابود می‌کنه که Mastra ساخته باشتش.
+- دسترسی مستقیم هر منطق یا اعتبارسنجی اضافی متد‌های `PostgresStore` رو دور می‌زنه.
+
+این رویکرد برای سناریو‌های پیشرفته‌ای در نظر گرفته شده که دسترسی سطح‌پایین لازم می‌شه.
+
+## مدیریت ایندکس
+
+استوریج PostgreSQL مدیریت ایندکس می‌ده تا پرفورمنس کوئری بهینه بشه.
+
+### ایندکس‌های پیش‌فرض
+
+استوریج PostgreSQL موقع مقداردهی برای الگو‌های رایج کوئری ایندکس‌های ترکیبی می‌سازه:
+
+- `mastra_threads_resourceid_createdat_idx`: (resourceId, createdAt DESC)
+- `mastra_messages_thread_id_createdat_idx`: (thread_id, createdAt DESC)
+- `mastra_ai_spans_traceid_startedat_idx`: (traceId, startedAt DESC)
+- `mastra_ai_spans_parentspanid_startedat_idx`: (parentSpanId, startedAt DESC)
+- `mastra_ai_spans_name_startedat_idx`: (name, startedAt DESC)
+- `mastra_ai_spans_scope_startedat_idx`: (scope, startedAt DESC)
+- `mastra_scores_trace_id_span_id_created_at_idx`: (traceId, spanId, createdAt DESC)
+- `mastra_workflow_snapshot_name_createdat_idx`: (workflow_name, createdAt DESC)
+- `mastra_workflow_snapshot_name_status_createdat_idx`: (workflow_name, snapshot->>'status', createdAt DESC)، فقط وقتی ساخته می‌شه که ستون `snapshot` از نوع `jsonb` باشه
+
+این ایندکس‌ها پرفورمنس کوئری‌های فیلترشده با مرتب‌سازی رو بهتر می‌کنن، شامل فیلتر‌های `dateRange` روی کوئری‌های پیام و لیست اجرا‌های ورک‌فلو در Studio.
+
+### کانفیگ ایندکس‌ها
+
+ساخت ایندکس رو با آپشن‌های سازنده کنترل کن:
+
+```typescript
+import { PostgresStore } from '@mastra/pg'
+
+// Skip default indexes (manage indexes separately)
+const store = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  skipDefaultIndexes: true,
+})
+
+// Add custom indexes during initialization
+const storeWithCustomIndexes = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  indexes: [
+    {
+      name: 'idx_threads_metadata_type',
+      table: 'mastra_threads',
+      columns: ["metadata->>'type'"],
+    },
+    {
+      name: 'idx_messages_status',
+      table: 'mastra_messages',
+      columns: ["metadata->>'status'"],
+    },
+  ],
+})
+```
+
+برای تایپ‌های پیشرفتهٔ ایندکس، آپشن‌های اضافه مشخص کن:
+
+- `unique: true` برای محدودیت‌های یکتا
+- `where: 'condition'` برای ایندکس‌های partial
+- `method: 'brin'` برای داده‌های سری زمانی
+- `storage: { fillfactor: 90 }` برای جدول‌های پرآپدیت
+- `concurrent: true` برای ساخت غیر‌بلاک‌کننده (پیش‌فرض)
+
+### آپشن‌های ایندکس
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `name` | `string` | اسم یکتای ایندکس |
+| `table` | `string` | اسم جدول (مثلاً `'mastra_threads'`) |
+| `columns` | `string[]` | آرایه‌ای از اسم ستون‌ها با ترتیب مرتب‌سازی اختیاری (مثلاً `['id', 'createdAt DESC']`) |
+| `unique` | `boolean` | یه ایندکس با محدودیت یکتا می‌سازه. اختیاری |
+| `concurrent` | `boolean` | ایندکس رو بدون قفل‌کردن جدول می‌سازه (پیش‌فرض: `true`). اختیاری |
+| `where` | `string` | شرط ایندکس partial (مخصوص PostgreSQL). اختیاری |
+| `method` | `'btree' \| 'hash' \| 'gin' \| 'gist' \| 'spgist' \| 'brin'` | متد ایندکس (پیش‌فرض: `'btree'`). اختیاری |
+| `opclass` | `string` | کلاس عملگر برای ایندکس‌های GIN/GIST. اختیاری |
+| `storage` | `Record<string, any>` | پارامتر‌های استوریج (مثلاً `{ fillfactor: 90 }`). اختیاری |
+| `tablespace` | `string` | اسم tablespace برای جای‌گذاری ایندکس. اختیاری |
+
+### ایندکس‌های مخصوص schema
+
+وقتی schema سفارشی استفاده می‌کنی، اسم ایندکس‌ها با اسم schema پیشوند می‌گیرن:
+
+```typescript
+const storage = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  schemaName: 'custom_schema',
+  indexes: [
+    {
+      name: 'idx_threads_status',
+      table: 'mastra_threads',
+      columns: ['status'],
+    },
+  ],
+})
+
+// Creates index as: custom_schema_idx_threads_status
+```
+
+### مدیریت ایندکس‌ها با SQL
+
+برای مدیریت پیشرفتهٔ ایندکس (لیست‌کردن، حذف، آنالیز)، از کوئری‌های SQL مستقیم از طریق اکسسر `db` استفاده کن:
+
+```typescript
+// List indexes for a table
+const indexes = await storage.db.any(`
+  SELECT indexname, indexdef
+  FROM pg_indexes
+  WHERE tablename = 'mastra_messages'
+`)
+
+// Drop an index
+await storage.db.none('DROP INDEX IF EXISTS idx_my_custom_index')
+
+// Analyze index usage
+const stats = await storage.db.one(`
+  SELECT idx_scan, idx_tup_read
+  FROM pg_stat_user_indexes
+  WHERE indexrelname = 'mastra_messages_thread_id_createdat_idx'
+`)
+```
+
+### تایپ‌های ایندکس و کاربرد‌ها
+
+PostgreSQL تایپ‌های مختلف ایندکس می‌ده که برای سناریو‌های خاص بهینه شدن:
+
+| تایپ ایندکس | بهترین کاربرد | اندازهٔ استوریج | سرعت |
+| - | - | - | - |
+| **btree** (پیش‌فرض) | کوئری‌های رنج، مرتب‌سازی، کاربرد عمومی | متوسط | سریع |
+| **hash** | فقط مقایسهٔ برابری | کوچک | سریع برای `=` |
+| **gin** | JSONB، آرایه‌ها، جست‌وجوی تمام‌متن | بزرگ | سریع برای contains |
+| **gist** | داده‌های هندسی، جست‌وجوی تمام‌متن | متوسط | سریع برای نزدیک‌ترین همسایه |
+| **spgist** | داده‌های نامتوازن، الگو‌های متنی | کوچک | سریع برای الگو‌های خاص |
+| **brin** | جدول‌های بزرگ با ترتیب طبیعی | کوچک | سریع برای رنج‌ها |

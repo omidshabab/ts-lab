@@ -1,0 +1,75 @@
+---
+title: مدیریت خطای prefill — PrefillErrorHandler
+description: وقتی مدل درخواست رو prefill جواب دستیار می‌دونه، این processor یه سیگنال مخفی continue می‌فرسته و کال رو retry می‌کنه.
+---
+
+`PrefillErrorHandler` یه **پردازشگر خطا**ست که خطا‌های prefill جواب دستیار رو هندل می‌کنه. این خطا وقتی میاد که مکالمه با پیام دستیار تموم شده باشه و مدل درخواست رو رد کنه، چون فکر می‌کنه داری جواب دستیار رو از قبل پر می‌کنی (prefill).
+
+وقتی خطا تشخیص داده بشه، processor یه سیگنال مخفی `system-reminder` با محتوای `continue` می‌فرسته و retry رو سیگنال می‌ده. این reminder به‌عنوان متادیتای سیگنال ذخیره می‌شه، پس برای بازسازی retry و تاریخچه‌ی خام در دسترس می‌مونه، ولی تبدیل‌های استاندارد پیام برای UI اون رو مخفی می‌کنن.
+
+Mastra این processor رو به‌صورت پیش‌فرض به `errorProcessors` هر ایجنت اضافه می‌کنه، بعد از `ProviderHistoryCompat` و قبل از `StreamErrorRetryProcessor`. فقط روی اولین تلاش retry عمل می‌کنه، پس نیازی به کانفیگ نداره. می‌تونی نمونه‌ی خودت رو بدی تا تیونش کنی؛ چیزی که از قبل توی لیستت هست نگه داشته می‌شه و پیش‌فرض فقط وقتی اضافه می‌شه که `id`ـش توی لیست نباشه.
+
+## چطور کار می‌کنه
+
+1. کال API به LLM با یه پیام شناخته‌شده‌ی ردشدن prefill دستیار fail می‌شه.
+2. `PrefillErrorHandler` چک می‌کنه که این اولین تلاش retry باشه.
+3. یه سیگنال مخفی `system-reminder` با محتوای `continue` می‌فرسته.
+4. `{ retry: true }` برمی‌گردونه تا سیگنال بده کال LLM با پیام‌های تغییرکرده retry بشه.
+
+این processor حالا به خود ردشدن API واکنش نشون می‌ده، به‌جای اینکه دوباره چک کنه مکالمه الان با پیام دستیار تموم شده یا نه. این‌طوری توی حالت‌هایی هم مقاومه که provider درخواست رو به‌خاطر معنای prefill رد می‌کنه، حتی اگه شکل پیام آخر قبلاً upstream تغییر کرده باشه.
+
+## مثال استفاده
+
+برای تیون‌کردن یا مشخص‌کردن صریح محدوده‌ی بازیابی prefill، نمونه‌ی خودت رو بده. اگه این کار رو بکنی، `PrefillErrorHandler` پیش‌فرض اضافه نمی‌شه:
+
+```typescript title="src/mastra/agents/my-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { PrefillErrorHandler } from '@mastra/core/processors'
+
+export const agent = new Agent({
+  id: 'my-agent',
+  name: 'my-agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  errorProcessors: [new PrefillErrorHandler()],
+})
+```
+
+اگه رفتار بازیابی سفارشی می‌خوای، پردازشگر خطای خودت رو با متد `processAPIError` بده:
+
+```typescript title="src/mastra/agents/custom-error-handling.ts"
+import { Agent } from '@mastra/core/agent'
+import type { Processor } from '@mastra/core/processors'
+
+const customErrorHandler = {
+  id: 'custom-prefill-error-handler',
+  processAPIError({ error, messageList, retryCount }) {
+    // Your custom logic here
+  },
+} satisfies Processor
+
+export const agent = new Agent({
+  id: 'my-agent',
+  name: 'my-agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  errorProcessors: [customErrorHandler],
+})
+```
+
+## پارامتر‌های سازنده
+
+`PrefillErrorHandler` هیچ پارامتر سازنده‌ای نمی‌گیره.
+
+## ویژگی‌ها
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `'prefill-error-handler'` | شناسه‌ی processor. |
+| `name` | `'Prefill Error Handler'` | اسم نمایشی processor. |
+| `processAPIError` | `(args: ProcessAPIErrorArgs) => ProcessAPIErrorResult \| void` | با فرستادن یه سیگنال مخفی system-reminder و سیگنال‌دادن retry، خطا‌های شناخته‌شده‌ی prefill دستیار رو هندل می‌کنه. فقط روی اولین تلاش retry تریگر می‌شه. |
+
+## مرتبط‌ها
+
+- [رابط Processor](/mastra/reference/processors/processor-interface)
+- [گاردریل‌ها](/mastra/agents/guardrails)

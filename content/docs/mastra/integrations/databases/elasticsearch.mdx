@@ -1,0 +1,171 @@
+---
+title: ایلاستیک‌سرچ — Elasticsearch
+description: حافظهٔ ایجنت Mastra، اسنپ‌شات‌های ورک‌فلو و اسکور‌ها رو توی Elasticsearch با کانفیگ اتصال URL، احراز هویت یا کلاینت مشترک ذخیره کن.
+---
+
+پیاده‌سازی استوریج Elasticsearch حافظهٔ ایجنت، اسنپ‌شات ورک‌فلو و استوریج اسکور رو روی یه کلاستر Elasticsearch با کلاینت رسمی [`@elastic/elasticsearch`](https://github.com/elastic/elasticsearch-js) می‌ده. کانفیگ اتصالش با `ElasticSearchVector` یکیه، پس یه کلاستر (و حتی یه نمونهٔ کلاینت) می‌تونه هم حافظهٔ ایجنت رو سرو بده هم semantic recall رو.
+
+`ElasticSearchStore` در حال حاضر دامنه‌های استوریج `memory`، `workflows` و `scores` رو پیاده می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/elasticsearch@latest
+```
+
+## استفاده
+
+URL کلاستر رو به `.env` اضافه کن و اگه کلاستر سکوریتی فعال داره یه API key:
+
+```bash title=".env"
+ELASTICSEARCH_URL=https://my-cluster.example.com:9200
+ELASTICSEARCH_API_KEY=your-api-key
+```
+
+`ElasticSearchStore` فقط آپشن‌هایی رو می‌خونه که پاس می‌دی. ثبتش کن به‌عنوان `storage` روی نمونهٔ Mastra:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { ElasticSearchStore } from '@mastra/elasticsearch'
+
+export const mastra = new Mastra({
+  storage: new ElasticSearchStore({
+    id: 'elasticsearch-storage',
+    url: process.env.ELASTICSEARCH_URL!,
+    auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
+  }),
+})
+```
+
+برای یه کلاستر لوکال بدون سکوریتی مثل `http://localhost:9200`، `auth` رو حذف کن. `auth` مقدار‌های `{ username, password }` یا `{ bearer }` رو هم قبول می‌کنه.
+
+### استفاده از یه کلاینت ازپیش‌تنظیم‌شده
+
+برای کانفیگ‌های پیشرفته (cloud IDها، آپشن‌های TLS، ترانسپورت سفارشی)، یه کلاینت ازپیش‌تنظیم‌شده پاس بده. همون کلاینت رو می‌تونی با `ElasticSearchVector` شیر کنی:
+
+```typescript
+import { Client } from '@elastic/elasticsearch'
+import { ElasticSearchStore, ElasticSearchVector } from '@mastra/elasticsearch'
+
+const client = new Client({
+  node: 'https://my-cluster.example.com:9200',
+  auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
+})
+
+const storage = new ElasticSearchStore({ id: 'elasticsearch-storage', client })
+const vector = new ElasticSearchVector({ id: 'elasticsearch-vector', client })
+```
+
+وقتی کلاینت خودت رو می‌دی، `storage.close()` اون رو نمی‌بنده و مسئولیت چرخهٔ حیاتش با خودته.
+
+### اضافه‌کردن حافظه به ایجنت
+
+```typescript title="src/mastra/agents/elasticsearch-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { ElasticSearchStore } from '@mastra/elasticsearch'
+
+export const elasticsearchAgent = new Agent({
+  id: 'elasticsearch-agent',
+  name: 'Elasticsearch Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new ElasticSearchStore({
+      id: 'elasticsearch-agent-storage',
+      url: process.env.ELASTICSEARCH_URL!,
+      auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
+    }),
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  }),
+})
+```
+
+### مقداردهی
+
+`Mastra` استوری که به‌عنوان `storage` ثبت شده رو مقداردهی می‌کنه، پس خودت `init()` رو صدا نمی‌زنی. اگه استور رو مستقیم بدون Mastra استفاده می‌کنی، اول `init()` رو صدا بزن:
+
+```typescript
+import { ElasticSearchStore } from '@mastra/elasticsearch'
+
+const storage = new ElasticSearchStore({
+  id: 'elasticsearch-storage',
+  url: 'http://localhost:9200',
+})
+
+await storage.init()
+
+// Access domain-specific stores via getStore()
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
+```
+
+## وریفای تنظیمات
+
+یه اسکریپت کوتاه اجرا کن که یه ترد رو از طریق استور ثبت‌شده ذخیره می‌کنه، برمی‌گردونه و حذفش می‌کنه:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `ELASTICSEARCH_URL` و API key رو چک کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `id` | `string` | شناسهٔ یکتای نمونهٔ استوریج. لازم |
+| `url` | `string` | URL نود Elasticsearch (مثلاً `http://localhost:9200`). اختیاری |
+| `auth` | `ElasticSearchAuth` | آپشن‌های احراز هویت: `{ apiKey }`، `{ username, password }` یا `{ bearer }`. اختیاری |
+| `client` | `Client` | کلاینت Elasticsearch ازپیش‌تنظیم‌شده (از `@elastic/elasticsearch`) برای ستاپ‌های پیشرفته. اختیاری |
+| `disableInit` | `boolean` | مقداردهی خودکار رو غیرفعال می‌کنه؛ قبل از استفاده `storage.init()` رو صریح صدا بزن. اختیاری |
+
+> **نکته:** باید یا `url` بدی یا `client`. این آپشن‌ها با هم ناسازگارن.
+
+## نکته‌های اضافه
+
+### ساختار ایندکس
+
+هر جدول استوریج Mastra به یه ایندکس Elasticsearch با همون اسم نگاشت می‌شه (مثلاً `mastra_threads`، `mastra_messages`، `mastra_workflow_snapshot`، `mastra_scorers`). رکورد‌ها به‌صورت داکیومنت‌های JSON اُپیک با یه فیلد keyword به اسم `key` ذخیره می‌شن، پس نیازی نیست مپینگ‌های ایندکس رو دستی مدیریت کنی. ایندکس‌ها موقع اولین استفاده ساخته می‌شن.
+
+### ثبات
+
+جست‌وجوی Elasticsearch نزدیک‌به‌ریِل‌تایمه. همهٔ رایت‌ها با یه ریفرش فوری انجام می‌شن تا رید‌ها و سرچ‌های بعدی ببیننشون و رید‌های نقطه‌ای از لوکاپ‌های ریِل‌تایم get-by-ID استفاده می‌کنن.
+
+### بستن کانکشن‌ها
+
+موقع خاموش‌کردن اپلیکیشنت، کانکشن رو ببند:
+
+```typescript
+await storage.close()
+```
+
+این فقط کلاینت‌هایی رو می‌بنده که `ElasticSearchStore` از یه `url` ساخته. کلاینت‌هایی که کاربر داده باز می‌مونن.

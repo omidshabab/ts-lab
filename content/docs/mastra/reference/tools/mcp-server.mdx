@@ -1,0 +1,2010 @@
+---
+title: سرور MCP — MCPServer
+description: با `MCPServer` می‌تونی toolها و ایجنت‌های Mastraـت رو به‌عنوان سرور Model Context Protocol منتشر کنی تا کلاینت‌های خارجی مثل Cursor و Claude Desktop بهش وصل بشن.
+packages:
+  - "@mastra/mcp"
+---
+
+کلاس `MCPServer` بهت اجازه می‌ده toolها و Agentهای فعلی Mastraـت رو به‌عنوان سرور Model Context Protocol (MCP) عمومی کنی. هر کلاینت MCP مثل Cursor، Windsurf یا Claude Desktop می‌تونه بهش وصل بشه و ازشون برای یه ایجنت استفاده کنه.
+
+اگه فقط می‌خوای از toolها یا ایجنت‌هات مستقیم توی اپ Mastra خودت استفاده کنی، لازم نیست سرور MCP بسازی. این API مخصوص عمومی‌کردن‌شون برای کلاینت‌های MCP **خارجیه**.
+
+برای اینکه بدون تعریف سرور، همه‌ی ایجنت‌ها، ورک‌فلو‌ها و toolهای اپت رو عمومی کنی، از [سرور MCP توکار](/mastra/server/mcp) روی `/api/mcp` استفاده کن. اون سرور لیست toolهاش رو برای هر caller می‌سازه و هر کال رو از چک‌های auth و permission همون مسیر HTTP رد می‌کنه. از `MCPServer` استفاده کن تا یه مجموعه‌ی انتخابی از toolها و ایجنت‌ها رو با prompt و resource خودت منتشر کنی، یا روی stdio سرو بدی.
+
+ترنسپورت‌های stdio (ساب‌پروسس) و Streamable HTTP مربوط به بازبینی MCP `2026-07-28` رو پشتیبانی می‌کنه؛ ببین: [ترنسپورت‌های MCP](https://modelcontextprotocol.io/docs/concepts/transports).
+
+> **نکته:** از `@mastra/mcp` نسخه‌ی 1.x آپگرید می‌کنی؟ [راهنمای مهاجرت](/mastra/reference/migrations/mcp-v2) رو ببین.
+
+## ساخت سرور
+
+برای ساخت `MCPServer` جدید، یه‌سری اطلاعات پایه از سرورت، toolهایی که ارائه می‌ده و به‌صورت اختیاری ایجنت‌هایی که می‌خوای به‌عنوان tool عمومی کنی رو لازم داری:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { createTool } from '@mastra/core/tools'
+import { MCPServer } from '@mastra/mcp'
+import { z } from 'zod'
+import { dataProcessingWorkflow } from '../workflows/dataProcessingWorkflow'
+
+const myAgent = new Agent({
+  id: 'my-example-agent',
+  name: 'MyExampleAgent',
+  description: 'A generalist to help with basic questions.',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+})
+
+const weatherTool = createTool({
+  id: 'getWeather',
+  description: 'Gets the current weather for a location.',
+  inputSchema: z.object({ location: z.string() }),
+  execute: async inputData => `Weather in ${inputData.location} is sunny.`,
+})
+
+const server = new MCPServer({
+  id: 'my-custom-server',
+  name: 'My Custom Server',
+  version: '1.0.0',
+  description: 'A server that provides weather data and agent capabilities',
+  instructions:
+    'Use the available tools to help users with weather information and data processing tasks.',
+  tools: { weatherTool },
+  agents: { myAgent }, // this agent will become tool "ask_myAgent"
+  workflows: {
+    dataProcessingWorkflow, // this workflow will become tool "run_dataProcessingWorkflow"
+  },
+})
+```
+
+## اسکیمای tool و نتیجه‌های ساخت‌یافته
+
+اسکیمای ورودی و خروجی toolهای MCP به‌صورت JSON Schema 2020-12 معرفی می‌شن و dialect توی `$schema` اعلام می‌شه. اسکیما‌های تبلیغ‌شده‌ی toolهای Mastra رفرنس‌های پشتیبانی‌شده، کلیدواژه‌های composition و شکل‌های تاپل (`prefixItems`) رو نگه می‌دارن.
+
+یه tool با `outputSchema` می‌تونه هر مقدار JSON‌ای برگردونه؛ آبجکت، آرایه، رشته، عدد، بولی یا `null`. مقدار بدون wrap توی آبجکت، به‌عنوان `structuredContent` فرستاده می‌شه. سرور خروجی ساخت‌یافته‌ی موفق رو قبل از برگردوندن، در برابر اسکیمای خروجی tool ولیدیت می‌کنه.
+
+### ویژگی‌های پیکربندی
+
+سازنده یه آبجکت `MCPServerConfig` می‌گیره:
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `id` | `string` | شناسه‌ی یکتای سرور. وقتی سرور با Mastra رجیستر می‌شه همین ID حفظ می‌شه و می‌تونی باهاش از طریق `getMCPServerById()` سرور رو بگیری. اگه نذاریش، Mastra از کلید رجیستری سرور استفاده می‌کنه. بدون کلید هم، از جمله با `addMCPServer(server)` بدون آرگومان کلید، سرور یه UUID تولیدشده نگه می‌داره که با ریکریت‌شدن سرور عوض می‌شه. اگه ID پایدار می‌خوای، `id` ست کن یا زیر یه کلید رجیستر کن. | آره |
+| `name` | `string` | اسم توصیف‌کننده‌ی سرورت (مثلاً `'My Weather and Agent Server'`). | نه |
+| `version` | `string` | نسخه‌ی سمنتیک سرورت (مثلاً `'1.0.0'`). | نه |
+| `tools` | `ToolsInput` | آبجکتی که کلیداش اسم tool و مقداراش تعریف toolهای Mastra هستن (ساخته‌شده با `createTool` یا Vercel AI SDK). این toolها مستقیم عمومی می‌شن. | نه |
+| `agents` | `Record<string, Agent>` | آبجکتی که کلیداش شناسه‌ی ایجنت و مقداراش نمونه‌های Agent هستن. هر ایجنت خودکار به toolی با اسم `ask_<agentIdentifier>` تبدیل می‌شه. ایجنت **باید** یه پروپرتی `description` رشته‌ای غیرخالی توی کانفیگ سازنده‌اش داشته باشه. این توضیح توی توضیح tool استفاده می‌شه. اگه توضیح ایجنت نباشه یا خالی باشه، موقع مقداردهی `MCPServer` خطا پرتاب می‌شه. | آره |
+| `workflows` | `Record<string, Workflow>` | آبجکتی که کلیداش شناسه‌ی ورک‌فلو و مقداراش نمونه‌های Workflow هستن. هر ورک‌فلو به toolی با اسم `run_<workflowKey>` تبدیل می‌شه. `inputSchema` ورک‌فلو می‌شه اسکیمای ورودی tool. ورک‌فلو **باید** یه پروپرتی `description` رشته‌ای غیرخالی داشته باشه که برای توضیح tool استفاده می‌شه. اگه توضیح ورک‌فلو نباشه یا خالی باشه، خطا پرتاب می‌شه. tool ورک‌فلو رو با `workflow.createRun()` و بعد `run.start({ inputData: <tool_input> })` اجرا می‌کنه. اگه اسم tool مشتق‌شده از ایجنت یا ورک‌فلو (مثل `ask_myAgent` یا `run_myWorkflow`) با اسم یه tool صریح یا اسم مشتق‌شده‌ی دیگه برخورد کنه، tool صریح اولویت داره و یه هشدار لاگ می‌شه. ایجنت‌ها و ورک‌فلوهایی که باعث برخورد بعدی می‌شن رد می‌شن. | آره |
+| `description` | `string` | توضیح اختیاری اینکه سرور MCP چی کار می‌کنه. به کلاینت‌های MCP به‌عنوان بخشی از هویت سرور اعلام می‌شه و توی registry server info هم برمی‌گرده. | آره |
+| `title` | `string` | عنوان نمایشی اختیاری و خوانا برای انسان که به کلاینت‌های MCP اعلام می‌شه (مثلاً `'Weather Server'`). وقتی ست نشده باشه، کلاینت‌ها به `name` برمی‌گردن. | آره |
+| `websiteUrl` | `string` | URL اختیاری وب‌سایت سرور که به کلاینت‌های MCP اعلام می‌شه. | آره |
+| `icons` | `{ src: string; mimeType?: string; sizes?: string[]; theme?: 'light' \| 'dark' }[]` | آیکون‌های اختیاری که کلاینت‌ها می‌تونن برای سرور نشون بدن. `src` یه URL با `https:` یا یه `data:` URIـه؛ `sizes` مقادیری مثل `'48x48'` یا `'any'` می‌گیره. | آره |
+| `instructions` | `string` | دستورالعمل‌های اختیاری که توضیح می‌دن چطوری از سرور و قابلیت‌هاش استفاده کنی. | آره |
+| `mapAuthInfoToUser` | `({ authInfo, extra, requestContext }) => unknown \| null \| undefined \| Promise<unknown \| null \| undefined>` | دیتای auth ترنسپورت MCP از `extra.authInfo` رو به مقدار `user` مورداستفاده توی چک‌های FGA مپ می‌کنه. وقتی سرور MCPـت با OAuth محافظت شده و روی نمونه‌ی Mastra با پرووایدر FGA رجیستر شده، ازش استفاده کن. | آره |
+| `fga` | `{ resourceMapping?: Partial<Record<'tool' \| 'tools', { fgaResourceType: string; deriveId?: ({ user, resourceId, requestContext }) => string \| undefined }>>; permissionMapping?: Record<string, string> }` | مپینگ‌های resource و permission رو برای این سرور MCPـت روی چک‌های FGA مربوط به `tools/list` و `tools/call` اورراید می‌کنه. وقتی می‌خوای مجوز MCP با اجرای داخلی tool ایجنت یا ورک‌فلو فرق داشته باشه، ازش استفاده کن. | آره |
+| `requestState` | `{ key?: string \| Uint8Array; ttlSeconds?: number }` | محافظت از یکپارچگی state ادامه‌ی `input_required`. `key` یه کلید HMAC با حداقل 32 بایته که هر نمونه‌ای که قراره به continuation جواب بده باید share کنه؛ `ttlSeconds` (پیش‌فرض 600) مدت زمانیـه که یه راند suspend‌شده قابل جوابه. بدون کلید، سرور برای هر پروسس یکی تولید می‌کنه. بخش پرسیدن ورودی از caller رو ببین. | آره |
+| `cacheHints` | `MCPServerCacheHints` | هینت‌های کش (`ttlMs` / `cacheScope`) که روی نتیجه‌های قابل کش تبلیغ می‌شن و بر اساس عملیات کلید می‌خورن: `'tools/list'`، `'prompts/list'`، `'resources/list'`، `'resources/templates/list'`، `'resources/read'` و `'server/discover'`. | آره |
+| `serverCard` | `boolean \| MCPServerCardOptions` | یه [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) آزمایشی رو از `startHTTP()` روی `<httpPath>/server-card` سرو می‌کنه: متادیتای عمومی‌ای که کلاینت‌ها و رجیستری‌ها قبل از وصل‌شدن می‌خونن. `true` همه‌ی فیلد‌ها رو از سرور مشتق می‌کنه. یه آبجکت می‌تونه `name`، `title`، `description`، `websiteUrl`، `repository`، `icons` یا `url` رو اورراید کنه (`url` اندپوینت عمومی به‌صورت URL مطلق `http` یا `https` بدون credential و بدون templateـه که به‌شکل نرمال‌شده لیست می‌شه و همین باعث می‌شه کش‌های اشتراکی هم بتونن کارتش رو ذخیره کنن). سازنده اورراید‌های `name`، `title`، `description`، `url` و `websiteUrl` رو چک می‌کنه و روی مورد نامعتبر خطا پرتاب می‌کنه، مثل `title` با بیش از 100 کاراکتر یا `websiteUrl` نسبی. `repository` و `icons` همون‌طوری که دادی منتشر می‌شن. به‌صورت پیش‌فرض خاموشه. | آره |
+| `legacy` | `'reject' \| 'stateless'` | اینکه درخواست‌های HTTP از کلاینت‌های دوران 2025 (اونایی که با `initialize` باز می‌شن، مثل VS Code و Cursor) چطوری سرو بشن. `'reject'` (پیش‌فرض) با خطای unsupported-protocol-version جواب می‌ده. `'stateless'` هر درخواست رو بدون سشن جواب می‌ده: لیست‌کردن و صدازدن toolها، خوندن resourceها و گرفتن promptها کار می‌کنن، درخواست‌های سشنی `GET` و `DELETE` مقدار `405` می‌گیرن و قابلیت‌هایی که 2026-07-28 می‌خوان (suspend/resume، `subscriptions/listen`، رویداد‌ها) برای این کلاینت‌ها در دسترس نیستن. | آره |
+| `maxRequestBodySize` | `number` | حد بالا، به بایت، برای بدنه‌ی درخواست HTTP‌ای که سرور از استریم درخواست می‌خونه. بدنه‌ی بزرگ‌تر قبل از پارس‌شدن با خطای JSON-RPC از نوع `413` جواب می‌گیره، پس هیچ toolی اجرا نمی‌شه. فقط بدنه‌ای رو محدود می‌کنه که سرور خودش می‌خونه: وقتی میدلویر پارس بدنه، بدنه‌ی پارس‌شده رو می‌ده، این حد اعمال نمی‌شه، پس محدودیت سایز رو روی اون پارسر هم ست کن. پیش‌فرضش `4194304` ـه (4 MiB). روی سرورهایی که payloadهای بزرگ `tools/call` می‌گیرن، مثل سند‌های base64، بالاش ببر. باید عدد مثبت باشه. روی `stdio` اعمال نمی‌شه که بدنه‌ی درخواست نداره. | آره |
+| `toolResult` | `MCPServerToolResultOptions` | کنترل می‌کنه نتیجه‌های کامل‌شده‌ی tool چطوری نتیجه‌ی MCP بشن. `modelOutput: true` محتوای نتیجه رو از `toModelOutput` هر tool می‌سازه، پس toolها می‌تونن عکس، صدا و فایل برگردونن. `transform` قبل از فرستادن، نتیجه رو بازنویسی می‌کنه. جزئیات توی [نتیجه‌های tool](#tool-results). | آره |
+| `jsonSchemaValidator` | `jsonSchemaValidator` | ولیدیتور سفارشی JSON Schema که برای ورودی، خروجی و جواب‌های continuation tool استفاده می‌شه، برای ران‌تایم‌هایی که پیش‌فرض SDK در دسترسشون نیست. | آره |
+| `repository` | `Repository` | اطلاعات اختیاری ریپوی کد سرور (`{ url: string; source: string; id: string; }`). | آره |
+| `releaseDate` | `string` | تاریخ انتشار اختیاری این نسخه سرور (رشته‌ی ISO 8601). اگه ندیش، پیش‌فرضش زمان نمونه‌سازیه. | آره |
+| `isLatest` | `boolean` | فلگ اختیاری اینکه این آخرین نسخه‌ست یا نه. اگه ندیش، پیش‌فرض `true`ـه. | آره |
+| `packageCanonical` | `'npm' \| 'docker' \| 'pypi' \| 'crates' \| string` | فرمت پکیجینگ کانونی اختیاری اگه سرور به‌صورت پکیج توزیع بشه (مثل `'npm'`، `'docker'`). | آره |
+| `packages` | `PackageInfo[]` | لیست اختیاری پکیج‌های قابل نصب برای این سرور. | آره |
+| `remotes` | `RemoteInfo[]` | لیست اختیاری نقاط دسترسی ریموت برای این سرور. | آره |
+| `resources` | `MCPServerResources` | آبجکتی که تعریف می‌کنه سرور چطوری resourceهای MCP رو هندل کنه. بخش مدیریت resource رو ببین. | آره |
+| `prompts` | `MCPServerPrompts` | آبجکتی که تعریف می‌کنه سرور چطوری promptهای MCP رو هندل کنه. بخش مدیریت prompt رو ببین. | آره |
+| `appResources` | `AppResources` | مپی از URIهای `ui://` به کانفیگ resource اپ. هر ورودی یه UI تعاملی HTMLـه که از طریق اکستنشن MCP Apps (SEP-1865) سرو می‌شه. بخش اپ‌های MCP رو ببین. | آره |
+| `appsRequireClientSupport` | `boolean` | اپ‌های MCP رو فقط به کلاینت‌هایی سرو بده که پشتیبانی MCP Apps رو اعلام کردن. بقیه‌ی کلاینت‌ها سرور رو انگار بدون اپ می‌بینن. پیش‌فرض: `false`. بخش [سرو فقط به کلاینت‌های پشتیبانی‌کننده](#serving-apps-only-to-supporting-clients) رو ببین. | آره |
+
+## نتیجه‌های tool
+
+به‌صورت پیش‌فرض، خروجی tool به‌صورت یه بلوک متنی تکی برای کلاینت MCP فرستاده می‌شه. رشته همون‌طوری فرستاده می‌شه و هر مقدار دیگه‌ای به‌صورت JSON می‌ره. یه tool با `outputSchema` مقدار رو به‌عنوان `structuredContent` هم برمی‌گردونه.
+
+با آپشن `toolResult` می‌تونی خروجی روبه‌روی مدل tool رو بفرستی، یا قبل از فرستادن نتیجه‌ها رو بازنویسی کنی:
+
+```typescript title="src/mastra/mcp/server.ts"
+import { MCPServer } from '@mastra/mcp'
+import { screenshotTool } from '../tools/screenshot'
+
+const server = new MCPServer({
+  id: 'media-server',
+  name: 'Media Server',
+  version: '1.0.0',
+  tools: { screenshotTool },
+  toolResult: {
+    modelOutput: true,
+  },
+})
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `modelOutput` | `boolean` | محتوای نتیجه رو از [`toModelOutput`](/mastra/agents/tools#shape-output-for-the-model) tool می‌سازه، همون خروجی‌ای که یه ایجنت به مدلش می‌فرستاد. toolهای بدون `toModelOutput` و مپرهایی که `undefined` یا شکل ناشناخته برمی‌گردونن، نتیجه‌ی پیش‌فرض رو نگه می‌دارن. پیش‌فرض: `false`. | آره |
+| `transform` | `(context: { toolName: string; output: unknown; result: CallToolResult; requestContext: RequestContext }) => CallToolResult \| undefined \| Promise<CallToolResult \| undefined>` | نتیجه‌ی هر کال کامل‌شده‌ی tool رو بازنویسی می‌کنه، از جمله toolهای ایجنت `ask_*` و toolهای ورک‌فلو `run_*`. `output` خروجی خام tool و `result` نتیجه‌ایـه که سرور می‌فرستاد، بعد از مپینگ `modelOutput`. برای نگه‌داشتن `result` مقدار `undefined` برگردون. برای کال‌های مستقیم و تسک‌های tool اجرا می‌شه، ولی نه برای خطا‌های پرتاب‌شده‌ی tool و نه تسک‌های ورک‌فلو. | آره |
+
+> **هشدار:** پیش‌فرض `modelOutput` توی نسخه‌ی اصلی بعدی `@mastra/mcp` مقدار `true` می‌شه. اگه کلاینت‌های MCPـت متن خام JSON toolهایی که `toModelOutput` دارن رو پارس می‌کنن، از الان `modelOutput: false` ست کن تا رفتار فعلی بمونه.
+
+با `modelOutput: true` سرور مقادیر `toModelOutput` رو اینطوری به محتوای MCP مپ می‌کنه:
+
+| مقدار `toModelOutput` | نتیجه‌ی MCP |
+|---|---|
+| `{ type: 'text', value }` | بلوک متنی |
+| `{ type: 'json', value }` | بلوک متنی با مقدار JSON |
+| `{ type: 'error-text' }` یا `{ type: 'error-json' }` | بلوک متنی با `isError: true` |
+| پارت `content` از نوع `text` | بلوک متنی |
+| پارت `content` از نوع `media`، `image-data` یا `file-data` | بلوک `image` برای `image/*`، بلوک `audio` برای `audio/*`، وگرنه یه `resource` امبدشده با `blob` |
+| پارت `content` از نوع `image-url` یا `file-url` با `data:` URI | مثل مدیا |
+| پارت `content` از نوع `image-url` یا `file-url` با URL ریموت | بلوک متنی با URL |
+
+برای tool با `outputSchema` نتیجه `structuredContent` و بلوک متنی JSONـش رو اول نگه می‌داره و بلوک‌های مپ‌شده بعدش میان. اگه `toModelOutput` یا `transform` خطا پرتاب کنن، کلاینت نتیجه‌ی خطای tool رو می‌گیره.
+
+با `transform` می‌تونی نتیجه‌هایی رو فوروارد کنی که از اول MCP‌شکل هستن، مثلاً از toolهایی که از طریق `MCPClient` پروکسی شدن:
+
+```typescript title="src/mastra/mcp/proxy-server.ts"
+import { MCPClient, MCPServer, type MCPServerToolResultContext } from '@mastra/mcp'
+
+const upstream = new MCPClient({
+  servers: { files: { url: new URL('https://files.example.com/mcp') } },
+})
+
+const server = new MCPServer({
+  id: 'proxy-server',
+  name: 'Proxy Server',
+  version: '1.0.0',
+  tools: await upstream.listTools(),
+  toolResult: {
+    // Unstructured upstream tools return the upstream MCP result as their output
+    transform: ({ output }) => {
+      const upstreamResult = output as MCPServerToolResultContext['result']
+      return Array.isArray(upstreamResult?.content) ? upstreamResult : undefined
+    },
+  },
+})
+```
+
+## عمومی‌کردن ایجنت‌ها به‌عنوان tool
+
+وقتی ایجنت‌ها رو توی پروپرتی `agents` می‌ذاری، `MCPServer` هر ایجنت رو خودکار به یه tool تبدیل می‌کنه:
+
+- **اسم tool:** `ask_<agentKey>`، که `<agentKey>` همون کلیدیـه که توی آبجکت `agents` براش گذاشتی. مثلاً با `agents: { myAgentKey: myAgentInstance }` یه tool با اسم `ask_myAgentKey` ساخته می‌شه.
+- **توضیح tool:** به فرمت `"Ask agent <AgentName> a question. Agent description: <agent description>"`.
+- **ورودی:** یه آبجکت با پروپرتی `message` (رشته) می‌خواد، به‌علاوه‌ی `threadId` و `resourceId` اختیاری (رشته) برای ادامه‌ی مکالمه وقتی ایجنت حافظه داره: `{ message: "Your question for the agent", threadId: "...", resourceId: "..." }`.
+- **اجرا:** وقتی این tool صدا زده بشه، متد `generate()` ایجنت متناظر رو با `message` داده‌شده صدا می‌زنه.
+- **خروجی:** نتیجه‌ی مستقیم `generate()` ایجنت به‌عنوان خروجی tool برمی‌گرده. وقتی کال با حافظه اجرا بشه (بخش ادامه‌ی مکالمه با حافظه)، خروجی یه فیلد `threadId` هم داره که اسم مکالمه‌ی استفاده‌شده‌ی ران‌ـه.
+
+برای اینکه ایجنت به tool تبدیل بشه **باید** یه پروپرتی `description` رشته‌ای غیرخالی توی کانفیگش موقع نمونه‌سازی داشته باشه (مثل `new Agent({ id: 'my-agent', name: 'myAgent', description: 'This agent does X.', ... })`). اگه ایجنت رو با توضیح گمشده یا خالی به `MCPServer` بدی، موقع نمونه‌سازی خطا پرتاب می‌شه و ستاپ سرور fail می‌شه.
+
+**برخورد اسم‌ها:** اگه یه tool صریح توی کانفیگ `tools` هم‌اسم tool مشتق‌شده از ایجنت باشه (مثلاً toolی با اسم `ask_myAgentKey` کنار ایجنتی با کلید `myAgentKey`)، **tool صریح اولویت داره**. ایجنت توی این مورد متناقض به tool تبدیل نمی‌شه و یه هشدار لاگ می‌شه. همین قانون برای ورک‌فلو‌ها هم صدق می‌کنه.
+
+اینطوری کلاینت‌های MCP می‌تونن با کوئری‌های زبان طبیعی با ایجنت‌هات حرف بزنن، مثل هر tool دیگه‌ای.
+
+### ادامه‌ی مکالمه با حافظه
+
+وقتی ایجنت با [حافظه](/mastra/memory) کانفیگ شده باشه، caller می‌تونه با پاس‌دادن `threadId` و `resourceId` کنار `message` از طریق tool تولیدشده‌ی `ask_<agentKey>` مکالمه رو ادامه بده:
+
+- **هر دوتای `threadId` و `resourceId`:** همون مکالمه‌ی مشخص رو می‌خونه و می‌نویسه.
+- **فقط `resourceId`:** یه مکالمه‌ی جدید شروع می‌کنه. سرور یه `threadId` تازه می‌سازه، برای ران ازش استفاده می‌کنه و توی خروجی tool به‌عنوان فیلد `threadId` برمی‌گردونه. اون مقدار رو توی کال‌های بعدی برگردون تا همون مکالمه ادامه پیدا کنه.
+- **هیچ‌کدوم:** کال stateless می‌مونه، دقیقاً مثل قبل از این رفتار. ایجنت بدون حافظه اجرا می‌شه و چیزی ذخیره نمی‌شه.
+
+آیدی ترد و ریسورس مکالمه رو انتخاب می‌کنن. احراز هویت caller نمی‌کنن. ایجنت باز هم چک می‌کنه ترد مال ریسورسه، و یه `thread id` بدون `resource id` رد می‌شه. یه دیپلویمنت که به ایزولیشن تننت نیاز داره باید هویت مورداعتماد رو خودش بسازه، یا از طریق احراز هویت ترنسپورت، یا با ست‌کردن کلید‌های رزرو request-context توی [`mapAuthInfoToUser`](#authentication-context). وقتی کانتکست درخواست مورداعتماد از قبل اون کلید‌ها رو داره (`mastra__threadId` و `mastra__resourceId`)، اونا روی آیدی‌هایی که caller توی آرگومان‌های tool می‌فرسته اولویت دارن، پس بدنه‌ی درخواست نمی‌تونه حافظه رو به ترد کاربر دیگه‌ای روت کنه.
+
+### دسترسی به کانتکست MCP توی toolها
+
+toolهایی که از طریق `MCPServer` عمومی می‌شن، کانتکست پروتکل درخواست فعلی رو به‌عنوان `context.mcp` می‌گیرن:
+
+| عضو | توضیح |
+|---|---|
+| `context.mcp.extra.signal` | وقتی کلاینت درخواست رو کنسل کنه یا disconnect بشه abort می‌شه |
+| `context.mcp.extra.requestId` | آیدی JSON-RPC درخواست |
+| `context.mcp.extra.authInfo` | هرچی ترنسپورت احراز هویت کرده (بخش کانتکست احراز هویت رو ببین) |
+| `context.mcp.extra._meta` | متادیتای درخواست: هدر‌های تریس، آپت‌این سطح لاگ و توکن پیشرفت |
+| `context.mcp.log()` | یه پیام لاگ برای کلاینت صدازننده می‌فرسته (بخش لاگ‌گیری رو ببین) |
+| `context.mcp.progress()` | پیشرفت رو به کلاینت صدازننده گزارش می‌ده (بخش اعلان‌های پیشرفت رو ببین) |
+| `context.mcp.protocolVersion` | `'2026-07-28'` |
+
+همین درخواست، `context.requestContext`، کانتکست مورداعتماد اپ رو هم پر می‌کنه؛ با `authInfo`، مقدار `user` برگشتی از `mapAuthInfoToUser` و `traceContext` از نوع W3C که کلاینت فرستاده. toolهایی که ایجنتی صدا زده که کلاینت MCP ازش خواسته (`ask_<agent>`)، `context.mcp` نمی‌گیرن، ولی کانتکست درخواست به ایجنت فوروارد می‌شه، پس وقتی tool می‌تونه از هر دو راه برسه، دیتای auth رو از اونجا بخون:
+
+```typescript
+const authInfo = context.mcp?.extra.authInfo ?? context.requestContext?.get('authInfo')
+```
+
+#### مثال: toolی که از هویت caller با اعتبار جدا استفاده می‌کنه
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+import { apiCredentials } from '../lib/api-credentials'
+
+const fetchUserData = createTool({
+  id: 'fetchUserData',
+  description: 'Fetches data for the authenticated MCP caller',
+  inputSchema: z.object({
+    resourceId: z.string().describe('The ID of the record to fetch'),
+  }),
+  execute: async (inputData, context) => {
+    const authInfo = context.mcp?.extra.authInfo ?? context.requestContext?.get('authInfo')
+    const user = authInfo?.extra?.user as { id?: string } | undefined
+
+    if (!user?.id) {
+      throw new Error('Authentication required')
+    }
+
+    // Resolve the owner from trusted context, not from model input
+    const credential = await apiCredentials.getForUser(user.id)
+
+    const response = await fetch(
+      `https://api.example.com/users/${encodeURIComponent(user.id)}/records/${encodeURIComponent(inputData.resourceId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${credential.token}`,
+        },
+        signal: context.mcp?.extra.signal,
+      },
+    )
+
+    return response.json()
+  },
+})
+```
+
+از `authInfo` برای هویت caller استفاده کن، بعد اعتباری رو انتخاب کن که برای سرویسی در نظر گرفته شده که tool صدا می‌زنه. مدل ورودی بیزنسی مثل `resourceId` رو می‌ده، ولی کد مورداعتماد اعتبار رو انتخاب می‌کنه. توکن دسترسی MCP برای سرور MCP توست، پس نباید به API دیگه‌ای فورواردش کنی. ببین: [دسترسی امن به سرویس‌های آپ‌استریم](/mastra/guides/mcp-authentication-authorization#access-upstream-services-safely).
+
+#### `authInfo` از کجا میاد
+
+وقتی سرور MCP رو سرور Mastra سرو می‌کنه، `extra.authInfo` از پرینسیپالی پر می‌شه که `server.auth` رزولوش کرده. چیز اضافه‌ای لازم نیست:
+
+```typescript
+export const mastra = new Mastra({
+  mcpServers: { myServer },
+  server: {
+    auth: new MastraJwtAuth({ secret: process.env.JWT_SECRET! }),
+  },
+})
+```
+
+کاربر احراز‌شده اینطوری به `authInfo` مپ می‌شه:
+
+| فیلد `authInfo` | مقدار |
+|---|---|
+| `token` | توکن bearer یا مقدار کوکی سشن که برای درخواست استفاده شده |
+| `clientId` | اولین موجود از `user.id`، `user.sub`، `user.userId`، `user.email` |
+| `scopes` | `user.scopes`، `user.scope` یا `user.permissions` که به آرایه نرمال شدن |
+| `extra.user` | آبجکت کامل کاربر برگشتی از پرووایدر auth |
+
+اگه میدلویر خودت وریفیکیشن رو انجام می‌ده، `server.mcpOptions.setRequestAuth` رو ست کن تا `authInfo` رو خودت بسازی. این هوک مپینگ پیش‌فرض رو ریپلیس می‌کنه:
+
+```typescript
+export const mastra = new Mastra({
+  mcpServers: { myServer },
+  server: {
+    middleware: [verifyBearerToken], // stores the payload on the request context
+    mcpOptions: {
+      setRequestAuth: (req, requestContext) => {
+        const payload = requestContext.get('bearerPayload')
+        req.auth = {
+          token: payload.token,
+          clientId: payload.sub,
+          scopes: payload.scope.split(' '),
+        }
+      },
+    },
+  },
+})
+```
+
+خالی‌گذاشتن `req.auth` توی هوک، درخواست رو کامل از auth info بیرون می‌کنه.
+
+## پرسیدن ورودی از caller
+
+toolی که قبل از تموم‌شدن به چیزی از کاربر نیاز داره، `context.suspend(payload)` رو صدا می‌زنه و برمی‌گرده، دقیقاً مثل داخل ایجنت یا ورک‌فلو. سرور درخواست رو به‌عنوان نتیجه‌ی `input_required` تموم می‌کنه که فرمی رو حمل می‌کنه که `resumeSchema` tool توصیفش کرده. وقتی کلاینت جواب بده، سرور tool رو با جواب توی `context.resumeData` و payload ساسپندشده توی `context.suspendPayload` دوباره اجرا می‌کنه. هر راند یه درخواست جداست: سرور هیچ‌وقت راند‌های قبلی رو ریپلی نمی‌کنه، پس state‌ای که راند بعدی لازم داره رو توی payload بذار و بر اساسش برنچ بزن.
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const bookDelivery = createTool({
+  id: 'bookDelivery',
+  description: 'Books a delivery for an order after confirming the address.',
+  inputSchema: z.object({ orderId: z.string() }),
+  outputSchema: z.object({ confirmed: z.boolean() }),
+  suspendSchema: z.object({ phase: z.literal('address'), message: z.string() }),
+  resumeSchema: z.object({ address: z.string() }),
+  execute: async ({ orderId }, context) => {
+    if (!context.resumeData) {
+      await context.suspend?.({ phase: 'address', message: 'Delivery address?' })
+      return
+    }
+    await book(orderId, context.resumeData.address)
+    return { confirmed: true }
+  },
+})
+```
+
+`resumeSchema` می‌شه فرمی که caller پرش می‌کنه، پس باید یه آبجکت فلت از پریمیتیو‌ها رو توصیف کنه (رشته، عدد، بولی، enumها). callerی که فرم رو رد کنه یا کنسلش کنه، کال رو با خطا تموم می‌کنه و tool دوباره اجرا نمی‌شه. یه tool می‌تونه با عوض‌کردن فاز توی payloadـش بیش از یه بار suspend کنه.
+
+### state ادامه
+
+ادامه به‌صورت یه رشته‌ی `requestState` اپک حرکت می‌کنه که کلاینت با جوابش اکو می‌کنه. سرور با `requestState.key` ساینش می‌کنه و state دست‌کاری‌شده، منقضی یا بیگانه (tool دیگه، آرگومان‌های دیگه یا caller دیگه) رو قبل از اجرای هندلرت رد می‌کنه. caller همون سابجکت توکنه وقتی لایه‌ی مجوز یکی بده، وگرنه `id` کاربری که `mapAuthInfoToUser` برمی‌گردونه، وگرنه خود توکن bearer؛ پس دو کاربر پشت یه OAuth client نمی‌تونن راند‌های همدیگه رو resume کنن.
+
+روی سروری بدون مجوز، همه‌ی callerها یه پرینسیپال ناشناس رو share می‌کنن، پس `requestState` مثل یه اعتبار bearer رفتار می‌کنه تا وقتی `ttlSeconds`ـش تموم بشه: هرکی به دستش بیاره می‌تونه به راند جواب بده. toolهایی که ساسپندشون اختیار حمل می‌کنه (رایت، خرید، تغییر اکانت) رو پشت مجوز بذار.
+
+payload ساین شده، نه انکریپت‌شده، پس کوچیک و غیرمحرمانه نگهش دار (آیدی‌ها و فاز، نه دیتای محرمانه). `requestState.key` رو از انوایرمنت ست کن تا هر نمونه‌ای که ممکنه به continuation جواب بده همون کلید رو share کنه. بدونش سرور برای هر پروسس یه کلید تولید می‌کنه و continuationها فقط روی همون پروسس موفق می‌شن.
+
+```typescript
+const server = new MCPServer({
+  id: 'booking',
+  name: 'Booking',
+  version: '1.0.0',
+  tools: { bookDelivery },
+  requestState: { key: process.env.MCP_REQUEST_STATE_KEY!, ttlSeconds: 600 },
+})
+```
+
+کالبک‌های resource و prompt هم می‌تونن همینطوری suspend کنن. ببین: [مدیریت resource](#resource-handling) و [مدیریت prompt](#prompt-handling).
+
+## متد‌ها
+
+این‌ها توابعین که روی نمونه‌ی `MCPServer` می‌تونی صدا بزنی تا رفتارش رو کنترل کنی و اطلاعات بگیری.
+
+### `startStdio()`
+
+با این متد سرور رو شروع کن تا با ورودی و خروجی استاندارد (stdio) ارتباط برقرار کنه. معمولاً وقتی سرور رو به‌عنوان برنامه‌ی خط فرمان اجرا می‌کنی، اینطوریه:
+
+```typescript oxfmt:false
+async startStdio(): Promise<void>
+```
+
+شروع سرور با stdio اینطوریه:
+
+```typescript
+const server = new MCPServer({
+  id: 'my-server',
+  name: 'My Server',
+  version: '1.0.0',
+  tools: {/* ... */},
+})
+await server.startStdio()
+```
+
+### `startHTTP()`
+
+این متد کمکت می‌کنه سرور MCP رو با یه وب‌سرور موجود اینتگریت کنی تا از Streamable HTTP برای ارتباط استفاده کنه. وقتی وب‌سرورت درخواست HTTP می‌گیره، از کدش صداش می‌زنی.
+
+```typescript oxfmt:false
+async startHTTP({
+  url,
+  httpPath,
+  req,
+  res,
+  options,
+}: {
+  url: URL;
+  httpPath: string;
+  req: http.IncomingMessage;
+  res: http.ServerResponse<http.IncomingMessage>;
+  options?: MCPServerHTTPRequestOptions;
+}): Promise<void>
+```
+
+هر درخواست مستقل و خودکفاست: سشنی برای ساخت یا resume نیست، پس `options` فقط گارد‌های درخواست رو حمل می‌کنه.
+
+| آپشن | رفتار |
+|---|---|
+| `enableDnsRebindingProtection` | وقتی `true`ـه، هدر `Host` در برابر `allowedHosts` و هدر `Origin` در برابر `allowedOrigins` قبل از هندل درخواست چک می‌شه. یه چک فقط وقتی اجرا می‌شه که لیستش غیرخالی باشه. درخواست ردشده خطای JSON-RPC از نوع `403` می‌گیره. |
+| `allowedHosts` | هاست‌نیم‌هایی که توی هدر `Host` پذیرفته می‌شن. مچینگ از پورت مستقلـه: `localhost:3000` توی لیست، هر پورتی روی `localhost` رو مجاز می‌کنه. آدرس‌های IPv6 رو با براکت بنویس (`[::1]`). |
+| `allowedOrigins` | مبداهایی که توی هدر `Origin` پذیرفته می‌شن. فقط هاست‌نیم مقایسه می‌شه، پس `https://app.example.com:8443` هر اسکیم و پورتی روی `app.example.com` رو مجاز می‌کنه. درخواست‌های بدون هدر `Origin` رد می‌شن چون کلاینت‌های MCP غیرمرورگری نمی‌فرستنش. |
+
+اگه گارد درخواست لازم نداری، `options` رو نذار.
+
+یه نمونه اینکه چطوری از `startHTTP` داخل هندلر درخواست یه سرور HTTP استفاده کنی. توی این نمونه کلاینت MCP می‌تونه روی `http://localhost:1234/mcp` به سرورت وصل بشه:
+
+```typescript
+import http from 'http'
+
+const httpServer = http.createServer(async (req, res) => {
+  await server.startHTTP({
+    url: new URL(req.url || '', 'http://localhost:1234'),
+    httpPath: `/mcp`,
+    req,
+    res,
+  })
+})
+
+httpServer.listen(PORT, () => {
+  console.log(`HTTP server listening on port ${PORT}`)
+})
+```
+
+چون هر درخواست خودکفاست، بین فراخوانی‌ها چیزی نیاز به موندگاری نداره، پس `startHTTP` توی محیط‌های سرورلس هم کار می‌کنه (Supabase Edge Functions، Cloudflare Workers، Vercel Edge، AWS Lambda، Deno Deploy). متد آبجکت‌های استایل Node یعنی `http.IncomingMessage` و `http.ServerResponse` می‌گیره، پس ران‌تایم Fetch-محور باید `Request`ـش رو با اداپتری مثل `fetch-to-node` تبدیل کنه و نتیجه رو برگردونه به `Response`:
+
+```typescript
+// Supabase Edge Function example
+import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
+import { MCPServer } from '@mastra/mcp'
+// Note: You will need to convert req/res format from Deno to Node
+import { toReqRes, toFetchResponse } from 'fetch-to-node'
+
+const server = new MCPServer({
+  id: 'my-serverless-mcp',
+  name: 'My Serverless MCP',
+  version: '1.0.0',
+  tools: {/* your tools */},
+})
+
+serve(async req => {
+  const url = new URL(req.url)
+
+  if (url.pathname === '/mcp') {
+    // Convert Deno Request to Node.js-compatible format
+    const { req: nodeReq, res: nodeRes } = toReqRes(req)
+
+    await server.startHTTP({ url, httpPath: '/mcp', req: nodeReq, res: nodeRes })
+
+    return toFetchResponse(nodeRes)
+  }
+
+  return new Response('Not found', { status: 404 })
+})
+```
+
+قابلیت‌های اسکوپ‌شده برای درخواست (راند‌های `input_required`، پیشرفت، لاگ‌های هر درخواست) داخل همون درخواستی استریم می‌شن که تریگرشون کرده. اعلان‌هایی که عمرشون از درخواست بیشتره (`resources.notifyUpdated()`، `prompts.notifyListChanged()`، `toolActions.notifyListChanged()`) روی استریم `subscriptions/listen` تحویل داده می‌شن که کلاینت باز نگهش می‌داره، پس فقط وقتی به کلاینت می‌رسن که اون استریم توسط نمونه‌ی در حال اجرا سرو بشه.
+
+جزئیات مقادیر لازم `startHTTP`:
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `url` | `URL` | آدرس وبی که کاربر درخواستش می‌کنه. | نه |
+| `httpPath` | `string` | بخش مشخص URL که سرور MCP روش درخواست‌های HTTP رو هندل می‌کنه (مثل `'/mcp'`). | نه |
+| `req` | `http.IncomingMessage` | آبجکت درخواست ورودی از وب‌سرورت. | نه |
+| `res` | `http.ServerResponse` | آبجکت پاسخ وب‌سرورت، برای برگردوندن دیتا به کاربر. | نه |
+| `options` | `MCPServerHTTPRequestOptions` | گارد‌های اختیاری درخواست. جدول آپشن‌های بالا رو برای جزئیات ببین. | آره |
+
+### `close()`
+
+این متد سرور رو می‌بنده و همه‌ی ریسورس‌ها رو آزاد می‌کنه.
+
+```typescript oxfmt:false
+async close(): Promise<void>
+```
+
+### `getServerCard()`
+
+این متد MCP Server Card سرور رو برای اندپوینت Streamable HTTPـش روی `url` برمی‌گردونه، با اعمال اورراید‌های `serverCard`. ازش استفاده کن تا کارت رو از فریم‌ورک HTTP خودت سرو بدی. وقتی `name` از قبل اسم reverse-DNS مثل `com.example/weather` نباشه، اسم کارت از هاست `url` و `id` سرور ساخته می‌شه. `title` یا `description`ـی که از سرور اومده تا 100 کاراکتر کوتاه می‌شه و خالی بودنش می‌افته روی `name` سرور. اورراید `title` یا `description` بالای 100 کاراکتر کوتاه نمی‌شه: سازنده ردش می‌کنه.
+
+```typescript oxfmt:false
+getServerCard({ url }: { url: string }): ServerCard
+```
+
+### `getServerInfo()`
+
+این متد اطلاعات پایه‌ی سرور رو برمی‌گردونه.
+
+```typescript oxfmt:false
+getServerInfo(): ServerInfo
+```
+
+### `getServerDetail()`
+
+این متد جزئیات اطلاعات سرور رو برمی‌گردونه.
+
+```typescript oxfmt:false
+getServerDetail(): ServerDetailInfo
+```
+
+### `getToolListInfo()`
+
+این متد toolهایی رو برمی‌گردونه که موقع ساخت سرور ست شده بودن. یه لیست ریدآنلیـه و برای دیباگ مفیده.
+
+```typescript oxfmt:false
+getToolListInfo(): { tools: ToolInfo[] }
+```
+
+### `getToolInfo()`
+
+این متد جزئیات یه tool مشخص رو برمی‌گردونه.
+
+```typescript oxfmt:false
+getToolInfo(toolId: string): ToolInfo | undefined
+```
+
+### `executeTool()`
+
+یه tool رو بدون کلاینت پروتکل اجرا می‌کنه؛ همینطوری روت REST ماستری `POST /api/mcp/:serverId/tools/:toolId/execute` و Studio هم toolها رو صدا می‌زنن. ببین: [احراز هویت برای روت‌های MCP رجیسترشده](/mastra/guides/mcp-authentication-authorization#routes-mastra-registers-for-an-mcp-server) و [رفرنس روت‌های MCP](/mastra/reference/server/routes#mcp).
+
+```typescript oxfmt:false
+async executeTool(
+  toolId: string,
+  args: unknown,
+  executionContext?: {
+    messages?: any[];
+    toolCallId?: string;
+    requestContext?: RequestContext;
+    resumeData?: unknown;
+    suspendPayload?: unknown;
+  },
+): Promise<MCPToolExecutionResultV2>
+```
+
+نتیجه برای کال تموم‌شده `{ status: 'completed', output }`ـه، یا وقتی tool ورودی خواسته `{ status: 'suspended', suspendPayload, resumeSchema }`. با صداکردن دوباره با همون `args` به‌علاوه‌ی `resumeData` و `suspendPayload` اکورشده ادامه بده. toolی که خطا پرتاب کنه، یا ورودی یا دیتای resume که اسکیماش رو fail کنه، پرومیس رو ریجکت می‌کنه.
+
+```typescript
+const result = await server.executeTool('bookDelivery', { orderId })
+if (result.status === 'suspended') {
+  const answer = await askUser(result.suspendPayload, result.resumeSchema)
+  await server.executeTool(
+    'bookDelivery',
+    { orderId },
+    { resumeData: answer, suspendPayload: result.suspendPayload },
+  )
+}
+```
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `toolId` | `string` | آیدی/اسم toolی که قراره اجرا بشه. | نه |
+| `args` | `unknown` | آرگومان‌هایی که به تابع execute tool پاس داده می‌شن و در برابر اسکیمای ورودیش ولیدیت می‌شن. | نه |
+| `executionContext` | `object` | کانتکست اختیاری اجرای tool. برای ادامه‌ی tool ساسپندشده، `resumeData` و `suspendPayload` رو پاس بده. | آره |
+
+### `tools()`
+
+رجیستری toolهای رجیسترشده رو برمی‌گردونه، کلیدخورده بر اساس آیدی tool.
+
+```typescript oxfmt:false
+tools(): Readonly<Record<string, ConvertedTool>>
+```
+
+## مدیریت resourceها
+
+### resourceهای MCP چی‌ان؟
+
+resourceهای MCP دیتای سرور رو در معرض می‌ذارن که کلاینت‌ها می‌تونن بخونن و به‌عنوان کانتکست برای تعامل‌های LLM استفاده کنن. نمونه‌ها:
+
+- محتوای فایل‌ها
+- رکورد‌های دیتابیس
+- پاسخ‌های API
+- دیتای زنده‌ی سیستم
+- اسکرین‌شات‌ها و عکس‌ها
+- فایل‌های لاگ
+
+resourceها با URIهای یکتا مشخص می‌شن (مثل `file:///home/user/documents/report.pdf`، `postgres://database/customers/schema`) و می‌تونن متنی (انکود UTF-8) یا باینری (انکود base64) باشن.
+
+کلاینت‌ها resourceها رو از این راه‌ها کشف می‌کنن:
+
+1. **resourceهای مستقیم:** سرور‌ها از طریق اندپوینت `resources/list` لیستی از resourceهای مشخص رو عمومی می‌کنن.
+2. **قالب‌های resource:** برای resourceهای تعریف‌شده توی ران‌تایم، سرور‌ها قالب‌های URI (RFC 6570) رو عمومی می‌کنن که کلاینت‌ها باهاشون URIهای resource می‌سازن.
+
+برای خوندن resource، کلاینت‌ها درخواست `resources/read` با URI می‌دن. سرور‌ها همچنین می‌تونن درباره‌ی تغییر لیست resourceها (`notifications/resources/list_changed`) یا آپدیت محتوای مشخص یه resource (`notifications/resources/updated`) به کلاینت‌ها اطلاع بدن، اگه کلاینت برای اون resource گوش بده.
+
+برای اطلاعات بیشتر، [داک رسمی MCP روی Resources](https://modelcontextprotocol.io/docs/concepts/resources) رو ببین.
+
+### تایپ `MCPServerResources`
+
+آپشن `resources` یه آبجکت از تایپ `MCPServerResources` می‌گیره. این تایپ کالبک‌هایی رو تعریف می‌کنه که سرورت باهاشون درخواست‌های resource رو هندل می‌کنه:
+
+```typescript
+export type MCPServerResources = {
+  // Callback to list available resources
+  listResources: (params: {
+    extra: MCPRequestHandlerExtra
+    requestContext: RequestContext
+  }) => Promise<Resource[]>
+
+  // Callback to get the content of a specific resource
+  getResourceContent: (
+    params: { uri: string } & MCPServerRequest,
+  ) => Promise<MCPServerResourceContent | MCPServerResourceContent[] | void>
+
+  // Optional callback to list available resource templates
+  resourceTemplates?: (params: {
+    extra: MCPRequestHandlerExtra
+    requestContext: RequestContext
+  }) => Promise<ResourceTemplate[]>
+
+  // Optional callback to suggest template variable values; see Argument completion
+  complete?: (params: { uri: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
+  // Shape of the answer a suspended getResourceContent expects
+  resumeSchema?: StandardSchemaWithJSON
+}
+
+export type MCPServerResourceContent = { text?: string } | { blob?: string }
+```
+
+هر کالبک `extra` رو می‌گیره، همون کانتکست پروتکل که toolها به‌عنوان `context.mcp.extra` می‌بینن (کنسل‌سازی با `signal`، `requestId`، `authInfo`، `_meta`)، و `requestContext`، کانتکست مورداعتماد اپ که `authInfo` و کاربر مپ‌شده توسط `mapAuthInfoToUser` رو حمل می‌کنه. ازشون استفاده کن تا محدود کنی caller چه چیزی رو می‌تونه لیست و بخونه.
+
+درخواست `resources/read` اول URIـش رو در برابر `listResources` رزولوش می‌کنه. وقتی هیچ resource لیست‌شده‌ای مچ نشه، URI در برابر `resourceTemplates`ـه caller مچ می‌شه و `getResourceContent` URI گسترش‌یافته رو می‌گیره. عبارت‌های اختیاری مثل `{?format}` یا `{/section}` ممکنه از URI حذف شده باشن. مقادیر متغیر باید percent-encode شده باشن همونطوری که گسترش RFC 6570 تولید می‌کنه، پس `file://data?format=a/b` با `file://data{?format}` مچ نمی‌شه. پاسخ از `mimeType` و `_meta` resource یا قالب مچ‌شده استفاده می‌کنه. URIای که با هیچ‌کدوم مچ نشه با `Resource not found` فیل می‌شه.
+
+`getResourceContent` همچنین `suspend`، `resumeData` و `suspendPayload` (اعضای `MCPServerRequest`) رو می‌گیره. برای اینکه `suspend` قابل‌استفاده بشه `resumeSchema` رو اعلام کن. دقیقاً مثل toolها کار می‌کنه.
+
+مثال:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+import type {
+  MCPServerResourceContent,
+  MCPServerResources,
+  Resource,
+  ResourceTemplate,
+} from '@mastra/mcp'
+
+// Resources/resource templates will generally be dynamically fetched.
+const myResources: Resource[] = [
+  { uri: 'file://data/readme', name: 'Readme', mimeType: 'text/plain' },
+]
+
+const myResourceContents: Record<string, MCPServerResourceContent> = {
+  'file://data/readme': { text: 'Read this first.' },
+  // Not listed; readable as an expansion of the `file://data/{id}` template
+  'file://data/123': { text: 'This is the content of data file 123.' },
+}
+
+const myResourceTemplates: ResourceTemplate[] = [
+  {
+    uriTemplate: 'file://data/{id}',
+    name: 'Data File',
+    description: 'A file containing data.',
+    mimeType: 'text/plain',
+  },
+]
+
+const myResourceHandlers: MCPServerResources = {
+  listResources: async () => myResources,
+  getResourceContent: async ({ uri, extra }) => {
+    if (myResourceContents[uri]) {
+      return myResourceContents[uri]
+    }
+    throw new Error(`Resource content not found for ${uri}`)
+  },
+  resourceTemplates: async () => myResourceTemplates,
+}
+
+const serverWithResources = new MCPServer({
+  id: 'resourceful-server',
+  name: 'Resourceful Server',
+  version: '1.0.0',
+  tools: {/* ... your tools ... */},
+  resources: myResourceHandlers,
+})
+```
+
+### اطلاع‌دادن تغییر resourceها به کلاینت‌ها
+
+اگه resourceهای موجود یا محتواشون عوض بشه، سرورت می‌تونه به کلاینت‌هایی که برای اون resource مشخص گوش می‌دن اطلاع بده.
+
+#### `server.resources.notifyUpdated({ uri: string })`
+
+وقتی محتوای یه resource مشخص (مشخص‌شده با `uri`ـش) آپدیت شده، این متد رو صدا بزن. کلاینت‌های سابسکرایب‌شده به این URI روی استریم `subscriptions/listen`ـشون پیام `notifications/resources/updated` می‌گیرن.
+
+```typescript oxfmt:false
+async server.resources.notifyUpdated({ uri: string }): Promise<void>
+```
+
+مثال:
+
+```typescript
+// After updating the content of 'file://data.txt'
+await serverWithResources.resources.notifyUpdated({ uri: 'file://data.txt' })
+```
+
+#### `server.resources.notifyListChanged()`
+
+وقتی لیست resourceهای موجود عوض شده (مثلاً resourceی اضافه یا حذف شده)، این متد رو صدا بزن. پیام `notifications/resources/list_changed` رو برای کلاینت‌های در حال گوش می‌فرسته و وادارشون می‌کنه لیست resourceها رو دوباره بگیرن.
+
+```typescript oxfmt:false
+async server.resources.notifyListChanged(): Promise<void>
+```
+
+مثال:
+
+```typescript
+// After adding a new resource to the list managed by 'myResourceHandlers.listResources'
+await serverWithResources.resources.notifyListChanged()
+```
+
+## مدیریت promptها
+
+### promptهای MCP چی‌ان؟
+
+promptها قالب‌ها یا ورک‌فلو‌های قابل‌استفاده‌ی دوباره‌ان که سرور‌های MCP به کلاینت‌ها ارائه می‌دن. می‌تونن آرگومان بگیرن و کانتکست resource رو شامل بشن. تعامل‌های LLM رو استاندارد می‌کنن.
+
+promptها با یه اسم یکتا مشخصن و می‌تونن توی ران‌تایم تعریف بشن یا استاتیک باشن.
+
+### تایپ `MCPServerPrompts`
+
+آپشن `prompts` یه آبجکت از تایپ `MCPServerPrompts` می‌گیره. این تایپ کالبک‌هایی رو تعریف می‌کنه که سرورت باهاشون درخواست‌های prompt رو هندل می‌کنه:
+
+```typescript
+export type MCPServerPrompts = {
+  // Callback to list available prompts
+  listPrompts: (params: {
+    extra: MCPRequestHandlerExtra
+    requestContext: RequestContext
+  }) => Promise<Prompt[]>
+
+  // Callback to get the messages for a specific prompt
+  getPromptMessages?: (
+    params: { name: string; args?: Record<string, unknown> } & MCPServerRequest,
+  ) => Promise<PromptMessage[] | void>
+
+  // Optional callback to suggest argument values; see Argument completion
+  complete?: (params: { name: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
+  // Shape of the answer a suspended getPromptMessages expects
+  resumeSchema?: StandardSchemaWithJSON
+}
+```
+
+کالبک‌ها همون `extra` و `requestContext` کالبک‌های resource رو می‌گیرن، و `getPromptMessages` می‌تونه وقتی `resumeSchema` اعلام شده باشه همونطوری `suspend` کنه. سرور آرگومان‌های اجباری prompt رو قبل از صدازدن `getPromptMessages` ولیدیت می‌کنه.
+
+مثال:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+import type { Prompt, PromptMessage, MCPServerPrompts } from '@mastra/mcp'
+
+const prompts: Prompt[] = [
+  {
+    name: 'analyze-code',
+    description: 'Analyze code for improvements',
+    arguments: [{ name: 'code', description: 'The code to analyze', required: true }],
+  },
+]
+
+const myPromptHandlers: MCPServerPrompts = {
+  listPrompts: async () => prompts,
+  getPromptMessages: async ({ name, args }) => {
+    if (name === 'analyze-code') {
+      return [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: `Analyze this code: ${args?.code}`,
+          },
+        },
+      ]
+    }
+    throw new Error('Prompt not found')
+  },
+}
+
+const serverWithPrompts = new MCPServer({
+  id: 'prompt-server',
+  name: 'Prompt Server',
+  version: '1.0.0',
+  tools: {/* ... your tools ... */},
+  prompts: myPromptHandlers,
+})
+```
+
+### اطلاع‌دادن تغییر promptها به کلاینت‌ها
+
+اگه promptهای موجود عوض بشن، سرورت می‌تونه به کلاینت‌های در حال گوش اطلاع بده.
+
+#### `server.prompts.notifyListChanged()`
+
+وقتی لیست promptهای موجود عوض شده (مثلاً promptی اضافه یا حذف شده)، این متد رو صدا بزن. پیام `notifications/prompts/list_changed` رو برای کلاینت‌های گوش‌دهنده می‌فرسته و وادارشون می‌کنه لیست promptها رو دوباره بگیرن.
+
+```typescript oxfmt:false
+await serverWithPrompts.prompts.notifyListChanged();
+```
+
+### بهترین روش‌ها برای مدیریت prompt
+
+- اسم‌ها و توضیح‌های prompt رو واضح و توصیف‌کننده بذار.
+- همه‌ی آرگومان‌های اجباری رو توی `getPromptMessages` ولیدیت کن.
+- برای prompt ناشناخته یا آرگومان اجباری گمشده خطا برگردون.
+- هر وقت promptها عوض شدن به کلاینت‌ها اطلاع بده.
+
+## تکمیل آرگومان
+
+کلاینت‌ها می‌تونن از سرور بخوان وقتی کاربر داره آرگومان prompt یا متغیر قالب resource رو پر می‌کنه، مقدار پیشنهاد بده (`completion/complete`). یه کالبک `complete` به `prompts`، `resources` یا هر دو اضافه کن. سرور قابلیت `completions` رو فقط وقتی اعلام می‌کنه که حداقل یه کالبک `complete` ست شده باشه. بدونش، `completion/complete` با `Method not found` فیل می‌شه.
+
+```typescript oxfmt:false
+// On MCPServerPrompts
+complete?: (
+  params: { name: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+// On MCPServerResources; `uri` is the template's `uriTemplate`
+complete?: (
+  params: { uri: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+export interface MCPServerCompletionRequest {
+  argument: { name: string; value: string }
+  context?: { arguments?: Record<string, string> }
+  extra: MCPRequestHandlerExtra
+  requestContext: RequestContext
+}
+
+export interface MCPServerCompletion {
+  values: string[]
+  total?: number
+  hasMore?: boolean
+}
+```
+
+`argument.value` همون چیزیـه که کاربر تا الان تایپ کرده. `context.arguments` مقادیر آرگومان‌هایی رو نگه می‌داره که کاربر از قبل انتخاب کرده، پس کالبک می‌تونه پیشنهاداش رو باریک کنه. کالبک همون `extra` و `requestContext` کالبک‌های دیگه‌ی prompt و resource رو می‌گیره.
+
+سرور هر درخواست رو قبل از صدازدن کالبکت چک می‌کنه:
+
+- prompt باید توی `listPrompts`ـه caller باشه و `argument.name` باید یکی از `arguments`ـش باشه.
+- `ref.uri` باید یکی از `resourceTemplates`ـه caller باشه، یا `uriTemplate`ـش یا یه URI مشخصی که باهاش مچ بشه، و `argument.name` باید یکی از متغیرهاش باشه. کالبک همیشه `uriTemplate` قالب رو به‌عنوان `uri` می‌گیره.
+- وگرنه درخواست با `Invalid params` (`-32602`) فیل می‌شه. اگه کالبک خطا پرتاب کنه یا چیزی غیر از `{ values: string[] }` برگردونه، درخواست با `Internal error` (`-32603`) فیل می‌شه.
+
+وقتی فقط یکی از `prompts.complete` و `resources.complete` ست شده باشه، درخواست معتبر برای جنس دیگه هیچ مقداری برنمی‌گردونه.
+
+پاسخ حداکثر 100 مقدار حمل می‌کنه. وقتی کالبک بیشتر برگردونه، سرور 100 تای اولو می‌فرسته، `hasMore: true` ست می‌کنه و `total` رو به تعداد برگشتی ست می‌کنه مگه اینکه کالبک خودش ست کرده باشه. سرور وقتی `total` از تعداد مقدار فرستاده‌شده بیشتره هم `hasMore: true` ست می‌کنه، پس کالبکی که یه صفحه نتیجه و `total` کامل رو برمی‌گردونه لازم نیست خودش `hasMore` ست کنه.
+
+مثال:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+
+const languages = ['javascript', 'python', 'rust', 'typescript']
+const frameworks = new Map([['python', ['django', 'fastapi', 'flask']]])
+
+const server = new MCPServer({
+  id: 'review-server',
+  name: 'Review Server',
+  version: '1.0.0',
+  tools: {},
+  prompts: {
+    listPrompts: async () => [
+      {
+        name: 'code-review',
+        arguments: [{ name: 'language', required: true }, { name: 'framework' }],
+      },
+    ],
+    getPromptMessages: async ({ args }) => [
+      { role: 'user', content: { type: 'text', text: `Review this ${args?.language} code.` } },
+    ],
+    complete: async ({ argument, context }) => {
+      const options =
+        argument.name === 'language'
+          ? languages
+          : (frameworks.get(context?.arguments?.language ?? '') ?? [])
+      return { values: options.filter(value => value.startsWith(argument.value)) }
+    },
+  },
+})
+```
+
+## مدیریت پویای toolها
+
+روی سرور در حال اجرا tool اضافه و حذف کن. کلاینت‌های وصل‌شده با `notifications/tools/list_changed` باخبر می‌شن.
+
+پروپرتی اسمش `toolActions`ـه چون `tools()` متدیه که رجیستری toolهای رجیسترشده رو برمی‌گردونه.
+
+### `toolActions.add(tools)`
+
+toolهای جدید رو روی سرور در حال اجرا رجیستر می‌کنه و به کلاینت‌های وصل‌شده اطلاع می‌ده. toolها بر اساس کلید رکوردشون کلید می‌خورن، همونطوری که toolهای پاس‌داده‌شده به سازنده. اضافه‌کردن tool زیر کلید موجود، جایگزینش می‌کنه.
+
+```typescript oxfmt:false
+async server.toolActions.add(tools: ToolsInput): Promise<void>
+```
+
+مثال:
+
+```typescript
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const searchTool = createTool({
+  id: 'search',
+  description: 'Searches the knowledge base.',
+  inputSchema: z.object({ query: z.string() }),
+  execute: async ({ query }) => ({ results: [] }),
+})
+
+await server.toolActions.add({ searchTool })
+```
+
+### `toolActions.remove(toolIds)`
+
+toolها رو از سرور در حال اجرا بر اساس آیدی tool حذف می‌کنه و به کلاینت‌های وصل‌شده اطلاع می‌ده. آیدی‌های ناشناخته نادیده گرفته می‌شن. اعلان فقط وقتی فرستاده می‌شه که حداقل یه tool حذف شده باشه.
+
+```typescript oxfmt:false
+async server.toolActions.remove(toolIds: string[]): Promise<void>
+```
+
+مثال:
+
+```typescript
+await server.toolActions.remove(['searchTool'])
+```
+
+### `toolActions.notifyListChanged()`
+
+پیام `notifications/tools/list_changed` رو به کلاینت‌های وصل‌شده می‌فرسته بدون اینکه رجیستری toolها رو دست بزنه. وقتی در دسترس‌بودن toolها از راه دیگه‌ای عوض شده (مثلاً تغییر مجوز) صداش بزن.
+
+```typescript oxfmt:false
+async server.toolActions.notifyListChanged(): Promise<void>
+```
+
+### هم‌گام‌سازی با رجیستری Mastra
+
+وقتی سرور روی نمونه‌ی Mastra رجیستر شده باشه، `toolActions.add()` و `toolActions.remove()` رجیستری toolهای نمونه‌ی Mastra رو هم آپدیت می‌کنن، مطابق رجیستری خودکار toolها موقع استارت‌آپ. toolهای اضافه‌شده از طریق `mastra.listTools()` در دسترس می‌شن (کلیدخورده بر اساس `id` ذاتی tool وقتی باشه)، و toolهای حذف‌شده از رجیستری پاک می‌شن.
+
+## لاگ‌گیری
+
+toolها پیام‌های لاگ ساخت‌یافته رو با `notifications/message` برای کلاینت صدازننده می‌فرستن. تحویل به‌صورت هر درخواست آپت‌این می‌شه: کلاینت کلید متادیتای `io.modelcontextprotocol/logLevel` رو به درخواستش می‌چسبونه و سرور پیام‌ها رو در سطح شدت اون یا بالاتر (با ترتیب RFC 5424) فقط برای همون درخواست تحویل می‌ده. بدون آپت‌این هیچی تحویل داده نمی‌شه. راند بعدی همون کال tool یه درخواست جدیده و باید دوباره آپت‌این کنه. `MCPClient` ماستری وقتی `enableServerLogs` روشن باشه، این کلید رو روی هر درخواستی می‌فرسته.
+
+لاگر و observability ماستری تحت‌تأثیر نیستن: `context.mcp.log()` فقط کنترل می‌کنه کلاینت MCP چی بگیره.
+
+### `context.mcp.log()`
+
+داخل تابع `execute` یه tool از `context.mcp.log()` استفاده کن تا پیام لاگ برای کلاینت صدازننده‌ی tool بفرستی.
+
+```typescript oxfmt:false
+async context.mcp.log(
+  level: LoggingLevel,
+  message: string,
+  data?: Record<string, unknown>
+): Promise<void>
+```
+
+مثال:
+
+```typescript
+execute: async ({ location }, context) => {
+  await context.mcp?.log?.('debug', 'Fetching weather', { location })
+  const weather = await fetchWeather(location)
+  await context.mcp?.log?.('info', 'Weather fetched')
+  return weather
+}
+```
+
+## اعلان‌های پیشرفت
+
+toolهای طولانی‌مدت می‌تونن با `notifications/progress` به کلاینت صدازننده پیشرفت گزارش بدن. پیشرفت فقط وقتی فرستاده می‌شه که caller با گذاشتن `progressToken` توی `_meta` درخواست، ردیابی پیشرفت رو خواسته باشه (`MCPClient` ماستری وقتی `enableProgressTracking` ست شده باشه این کار رو می‌کنه). وقتی توکنی فرستاده نشده باشه، `context.mcp.progress()` بی‌اثره.
+
+### `context.mcp.progress()`
+
+```typescript oxfmt:false
+async context.mcp.progress(params: {
+  progress: number;
+  total?: number;
+  message?: string;
+}): Promise<void>
+```
+
+مثال:
+
+```typescript
+execute: async ({ items }, context) => {
+  for (const [index, item] of items.entries()) {
+    await processItem(item)
+    await context.mcp?.progress?.({
+      progress: index + 1,
+      total: items.length,
+      message: `Processed ${item.name}`,
+    })
+  }
+  return { done: true }
+}
+```
+
+## ردیابی
+
+وقتی سرور روی نمونه‌ی `Mastra` با observability کانفیگ‌شده رجیستر شده باشه، هر درخواستی که هندل می‌کنه یه اسپن روت `MCP_SERVER_REQUEST` تولید می‌کنه: `tools/list`، `tools/call`، `resources/*` و `prompts/*`. `executeTool()` هم همون اسپن رو تولید می‌کنه، پس صفحه‌ی سرور MCP توی استودیو هم مثل کلاینت MCP تریس می‌شه.
+
+اسپن بر اساس متد و تارگت نام‌گذاری می‌شه (مثلاً `tools/call lookupOrder`). پارام‌های درخواست رو به‌عنوان ورودی و پاسخ رو به‌عنوان خروجی ذخیره می‌کنه و اسم و نسخه‌ی سرور، نسخه‌ی پروتکل نِگوشیت‌شده و اسم و نسخه‌ی کلاینت رو وقتی کلاینت گزارش کرده ثبت می‌کنه. `tools/call`ی که `isError: true` برگردونه اسپن رو فیل می‌کنه. ایجنت‌ها و ورک‌فلوهایی که به‌عنوان tool عمومی‌ان اسپن‌های `AGENT_RUN` و `WORKFLOW_RUN`ـشون رو زیرش می‌چسبونن. tool سرو‌شده اسپن `TOOL_CALL` خودش رو نمی‌گیره. toolهایی که ایجنت داخل درخواست صدا می‌زنه می‌گیرن.
+
+`MCPServer` مستقل بدون نمونه‌ی `mastra` هیچ اسپنی تولید نمی‌کنه.
+
+### لینک به تریس caller
+
+درخواستی که W3C `traceparent` حمل کنه تریس، اسپن روت و خلاصه‌ی تریس خودش رو نگه می‌داره. اسپن درخواستش به اسپن caller لینک می‌شه، پس می‌تونی کال tool رو از تریس caller تا درخواستی که شروعش کرده دنبال کنی.
+
+با بریج تریسینگ، اسپن درخواست زیر اسپنی شروع می‌شه که وقتی درخواست می‌رسه اکتیوه. اگه اینسترومنتیشن HTTP روی سرور تریس caller رو از هدر `traceparent` ادامه بده، درخواست به تریس caller می‌پیونده به‌جای اینکه تریس خودش رو شروع کنه. لینکش اون‌موقع به اسپنی تو همون تریس اشاره می‌کنه.
+
+سرور `traceparent` و `tracestate` رو از دو جا می‌خونه، به این ترتیب:
+
+1. `_meta` درخواست. `MCPClient` برای هر کال tool تریس‌شده‌ی ایجنت یا ورک‌فلو، روی HTTP و stdio، `traceparent` رو اونجا می‌فرسته.
+2. هدر‌های HTTP. اینسترومنتیشن OpenTelemetry HTTP توی caller غیرMastra اون‌ها رو اونجا می‌فرسته.
+
+اسپن درخواست همچنین `traceparent` معتبر رو به‌عنوان اتربیوت `callerTraceparent` ثبت می‌کنه و `tracestate` فرستاده‌شده باهاش رو به‌عنوان `callerTracestate`، با سقف 512 کاراکتر. اکسپورتر‌های بدون پشتیبانی اسپن‌لینک باز هم این اتربیوت‌ها رو حمل می‌کنن. درخواستی بدون `traceparent` معتبر نه لینک می‌گیره نه اتربیوت caller. فیلد‌های تریس از ورودی اسپن بیرونن.
+
+لینک جهت دیگه هم کار می‌کنه. وقتی درخواست `tools/call` یه `traceparent` حمل کرده باشه، `_meta.mastra.traceparent` پاسخ، اسپن درخواست رو نام می‌بره و `MCPClient` از اسپن کال toolـش بهش لینک اضافه می‌کنه. callerهایی که کانتکست تریس نفرستادن چیزی برنمی‌گیرن.
+
+استوریج Mastra لینک‌ها رو با اسپن‌ها ذخیره می‌کنه. اکسپورتر OpenTelemetry، [`OtelBridge`](/mastra/integrations/observability/opentelemetry#bridge)، `DatadogBridge`، `DatadogExporter` و `SentryExporter` اون‌ها رو به‌عنوان اسپن‌لینک می‌فرستن. `DatadogExporter` و `SentryExporter` به اسپن‌ها آیدی خودشون رو می‌دن، پس لینک بین دو اسپن Mastra توی اون بک‌اند‌ها رزولوش نمی‌شه.
+
+## تحویل اعلان‌ها
+
+اعلان‌های اسکوپ‌شده برای درخواست (`context.mcp.log()`، `context.mcp.progress()`) داخل درخواستی استریم می‌شن که تریگرشون کرده، پس دقیقاً به همون caller می‌رسن. اعلان‌هایی که عمرشون از درخواست بیشتره (`resources.notifyListChanged()`، `prompts.notifyListChanged()`، `toolActions.notifyListChanged()`، `resources.notifyUpdated()`) روی استریم `subscriptions/listen` تحویل داده می‌شن که هر کلاینت علاقه‌مند باز نگهش می‌داره. `resources.notifyUpdated()` فقط به کلاینت‌هایی می‌رسه که استریمشون اون resource URI رو شامل می‌شه. اعلان‌های list-changed به همه‌ی کلاینت‌هایی می‌رسن که برای اون لیست گوش می‌دن. روی stdio خود کانکشن استریم رو حمل می‌کنه.
+
+## مثال‌ها
+
+برای نمونه‌ی عملی پکیج‌کردن سرور stdio، [پکیج سرور stdio منتشر کن](/mastra/connections/mcp#publish-a-stdio-server-package) رو ببین.
+
+مثال ابتدای این صفحه هم نشون می‌ده چطوری `MCPServer` رو با هم toolها و هم ایجنت‌ها نمونه‌سازی کنی.
+
+## محافظت با OAuth
+
+برای محافظت سرور MCPـت با احراز هویت OAuth طبق [مشخصات مجوز MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)، از تابع `createOAuthMiddleware` استفاده کن:
+
+```typescript
+import http from 'node:http'
+import { MCPServer, createOAuthMiddleware, createStaticTokenValidator } from '@mastra/mcp'
+
+const mcpServer = new MCPServer({
+  id: 'protected-server',
+  name: 'Protected MCP Server',
+  version: '1.0.0',
+  tools: {/* your tools */},
+})
+
+// Create OAuth middleware
+const oauthMiddleware = createOAuthMiddleware({
+  oauth: {
+    resource: 'https://mcp.example.com/mcp',
+    authorizationServers: ['https://auth.example.com'],
+    scopesSupported: ['mcp:read', 'mcp:write'],
+    resourceName: 'My Protected MCP Server',
+    validateToken: createStaticTokenValidator(['allowed-token-1']),
+  },
+  mcpPath: '/mcp',
+})
+
+// Create HTTP server with OAuth protection
+const httpServer = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '', 'https://mcp.example.com')
+
+  // Apply OAuth middleware first
+  const result = await oauthMiddleware(req, res, url)
+  if (!result.proceed) return // Middleware handled response (401, metadata, etc.)
+
+  // Token is valid, proceed to MCP handler
+  await mcpServer.startHTTP({ url, httpPath: '/mcp', req, res })
+})
+
+httpServer.listen(3000)
+```
+
+میدلویر این کار‌ها رو خودکار می‌کنه:
+
+- **Protected Resource Metadata** رو روی `/.well-known/oauth-protected-resource` سرو می‌کنه (RFC 9728)
+- وقتی احراز هویت لازم باشه، `401 Unauthorized` با هدر‌های درست `WWW-Authenticate` برمی‌گردونه
+- توکن‌های bearer رو با ولیدیتورت ولیدیت می‌کنه
+
+### ولیدیشن توکن
+
+برای پروداکشن، از ولیدیشن درست توکن استفاده کن:
+
+```typescript
+import { createOAuthMiddleware, createIntrospectionValidator } from '@mastra/mcp'
+
+// Option 1: Token introspection (RFC 7662)
+const middleware = createOAuthMiddleware({
+  oauth: {
+    resource: 'https://mcp.example.com/mcp',
+    authorizationServers: ['https://auth.example.com'],
+    validateToken: createIntrospectionValidator('https://auth.example.com/oauth/introspect', {
+      clientId: 'mcp-server',
+      clientSecret: 'secret',
+    }),
+  },
+})
+
+// Option 2: Custom validation (JWT, database lookup, etc.)
+const customMiddleware = createOAuthMiddleware({
+  oauth: {
+    resource: 'https://mcp.example.com/mcp',
+    authorizationServers: ['https://auth.example.com'],
+    validateToken: async (token, resource) => {
+      const decoded = await verifyJWT(token)
+      if (!decoded) {
+        return { valid: false, error: 'invalid_token' }
+      }
+      return {
+        valid: true,
+        scopes: decoded.scope?.split(' ') || [],
+        subject: decoded.sub,
+      }
+    },
+  },
+})
+```
+
+وقتی می‌تونی از ولیدیتورت `subject` برگردون. سرور continuationهای `input_required` رو بهش بایند می‌کنه، پس کاربرهایی که یه OAuth client رو share می‌کنن هیچ‌وقت continuation رو share نمی‌کنن.
+
+### آپشن‌های میدلویر OAuth
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `oauth.resource` | `string` | URL کانونی سرور MCP تو. این توی Protected Resource Metadata برمی‌گرده. | نه |
+| `oauth.authorizationServers` | `string[]` | URLهای سرور‌های مجوزی که می‌تونن برای این ریسورس توکن صادر کنن. | نه |
+| `oauth.scopesSupported` | `string[]` | اسکوپ‌های پشتیبانی‌شده توسط این سرور MCP. پیش‌فرض: `['mcp:read', 'mcp:write']`. | آره |
+| `oauth.resourceName` | `string` | اسم خوانا برای انسان این سرور ریسورس. | آره |
+| `oauth.validateToken` | `(token: string, resource: string) => Promise<TokenValidationResult>` | تابعی برای ولیدیت‌کردن توکن‌های دسترسی. اگه ندیش، توکن‌ها بدون ولیدیشن پذیرفته می‌شن (برای پروداکشن **توصیه نمی‌شه**). | آره |
+| `mcpPath` | `string` | مسیری که اندپوینت MCP روش سرو می‌شه. فقط درخواست‌های به این مسیر احراز هویت می‌خوان. پیش‌فرض: `'/mcp'`. | آره |
+
+## کانتکست احراز هویت
+
+toolها وقتی از ترنسپورت HTTP استفاده می‌کنی می‌تونن از طریق `context.mcp.extra` به متادیتای درخواست دسترسی داشته باشن. می‌تونی اطلاعات احراز هویت و کانتکست کاربر، به‌علاوه‌ی دیتای سفارشی میدلویر HTTPـت رو به toolهای MCPـت پاس بدی.
+
+### چطوری کار می‌کنه
+
+هرچی روی `req.auth` توی میدلویر HTTPـت ست کنی، توی toolهات به‌عنوان `context.mcp.extra.authInfo` و توی کالبک‌های resource و prompt به‌عنوان `requestContext.get('authInfo')` در دسترس می‌شه:
+
+```text
+req.auth = { ... }  →  context.mcp.extra.authInfo = { ... }
+```
+
+### مپ دیتای auth برای FGA
+
+وقتی `MCPServer` روی نمونه‌ی Mastra با پرووایدر مجوز ریزدانه (FGA) رجیستر شده باشه، Mastra قبل از لیست یا صدازدن toolها، `requestContext.get('user')` رو چک می‌کنه. ترنسپورت HTTP دیتای احراز‌شده رو به‌عنوان `extra.authInfo` پاس می‌ده، پس از `mapAuthInfoToUser` استفاده کن تا شکل user موردانتظار پرووایدر FGAـت رو ست کنی.
+
+```typescript
+const server = new MCPServer({
+  id: 'my-server',
+  name: 'My Server',
+  version: '1.0.0',
+  tools: { getUserData },
+  mapAuthInfoToUser: ({ authInfo }) => {
+    const user = authInfo as {
+      extra?: {
+        userId?: string
+        organizationMembershipId?: string
+      }
+    }
+
+    if (!user.extra?.userId) {
+      return null
+    }
+
+    return {
+      id: user.extra.userId,
+      organizationMembershipId: user.extra.organizationMembershipId,
+    }
+  },
+})
+```
+
+### جدا اسکوپ‌کردن FGA برای toolهای MCP
+
+وقتی کلاینت‌های MCP به اسکوپ مجوز متفاوتی از اجرای داخلی tool ایجنت یا ورک‌فلو نیاز دارن، از `fga.resourceMapping` و `fga.permissionMapping` استفاده کن. اورراید فقط روی چک‌های `tools/list` و `tools/call` برای این سرور MCP اعمال می‌شه.
+
+```typescript
+import { MastraFGAPermissions } from '@mastra/core/auth/ee'
+
+const server = new MCPServer({
+  id: 'my-server',
+  name: 'My Server',
+  version: '1.0.0',
+  tools: { getUserData },
+  mapAuthInfoToUser: ({ authInfo }) => {
+    const user = authInfo as {
+      extra?: {
+        userId?: string
+        organizationMembershipId?: string
+      }
+    }
+
+    if (!user.extra?.userId) {
+      return null
+    }
+
+    return {
+      id: user.extra.userId,
+      organizationMembershipId: user.extra.organizationMembershipId,
+    }
+  },
+  fga: {
+    resourceMapping: {
+      tool: {
+        fgaResourceType: 'user',
+        deriveId: ({ user }) => (user as { id: string }).id,
+      },
+    },
+    permissionMapping: {
+      [MastraFGAPermissions.TOOLS_EXECUTE]: 'read',
+    },
+  },
+})
+```
+
+### ستاپ میدلویر احراز هویت
+
+برای پاس‌دادن دیتا به toolهات، روی آبجکت درخواست Node.js توی میدلویر سرور HTTPـت، قبل از صدازدن `server.startHTTP()`، مقدار `req.auth` رو پر کن.
+
+```typescript
+import express from 'express'
+
+type MCPAuthenticatedRequest = express.Request & {
+  auth?: {
+    token: string
+    clientId: string
+    scopes: string[]
+    expiresAt?: number
+    extra?: Record<string, unknown>
+  }
+}
+
+const app = express()
+
+// Auth middleware - set req.auth before the MCP handler
+app.use('/mcp', async (req, res, next) => {
+  const authorization = req.headers.authorization
+
+  if (!authorization?.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Missing bearer token' })
+    return
+  }
+
+  const token = authorization.slice('Bearer '.length)
+
+  try {
+    const user = await verifyToken(token)
+
+    // This entire object becomes context.mcp.extra.authInfo
+    const authenticatedRequest = req as MCPAuthenticatedRequest
+    authenticatedRequest.auth = {
+      token,
+      clientId: user.clientId,
+      scopes: user.scopes,
+      expiresAt: user.expiresAt,
+      extra: {
+        sub: user.userId,
+        email: user.email,
+      },
+    }
+    next()
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired token' })
+  }
+})
+
+app.all('/mcp', async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`)
+  await server.startHTTP({ url, httpPath: '/mcp', req, res })
+})
+```
+
+`extra.sub` (یا `extra.subject`) رو روی شناسه‌ی کاربر ست کن. سرور ازش استفاده می‌کنه تا continuationهای `input_required` رو به اون کاربر بایند کنه.
+
+### دسترسی به دیتای auth توی toolها
+
+آبجکت `req.auth` توی تابع execute toolـت به‌عنوان `context.mcp.extra.authInfo` در دسترسـه:
+
+```typescript
+execute: async (inputData, context) => {
+  // Access the auth data you set in middleware
+  const authInfo = context.mcp?.extra.authInfo
+
+  if (!authInfo?.extra?.sub) {
+    return { error: 'Authentication required' }
+  }
+
+  // Use the auth data
+  console.log('User ID:', authInfo.extra.sub)
+  console.log('Email:', authInfo.extra.email)
+
+  // Use a credential intended for the API being called, not the MCP token.
+  // See https://mastra.ai/docs/guides/mcp-authentication-authorization#access-upstream-services-safely
+  const credential = await apiCredentials.getForUser(authInfo.extra.sub as string)
+
+  const response = await fetch('/api/data', {
+    headers: { Authorization: `Bearer ${credential.token}` },
+    signal: context.mcp?.extra.signal,
+  })
+
+  return response.json()
+}
+```
+
+### پاس‌دادن `RequestContext` به ایجنت
+
+`context.requestContext` از قبل `authInfo` و `user` مپ‌شده رو حمل می‌کنه، پس وقتی tool ایجنت صدا می‌زنه مستقیم پاسش بده:
+
+```typescript
+execute: async (inputData, context) => {
+  const authInfo = context.mcp?.extra.authInfo
+
+  if (!authInfo?.extra?.sub) {
+    return { error: 'Authentication required' }
+  }
+
+  const agent = context.mastra?.getAgentById('some-agent-id')
+
+  if (!agent) {
+    return { error: "Agent 'some-agent-id' not found" }
+  }
+
+  const response = await agent.generate(prompt, { requestContext: context.requestContext })
+
+  return response.text
+}
+```
+
+### آبجکت `extra`
+
+آبجکت کامل `context.mcp.extra` شامل این‌هاست:
+
+| پروپرتی | توضیح |
+|---|---|
+| `authInfo` | هرچی روی `req.auth` توی میدلویرت ست کردی |
+| `requestId` | آیدی JSON-RPC درخواست فعلی |
+| `signal` | AbortSignal برای کنسل‌سازی درخواست |
+| `_meta` | متادیتای درخواست فرستاده‌شده توسط کلاینت: فیلد‌های تریس W3C، آپت‌این سطح لاگ `io.modelcontextprotocol/logLevel` و `progressToken` |
+| `sendNotification`، `sendRequest` | منسوخ‌شده. پروتکل درخواست سرور-آغازشده نداره، پس هر دو با پیامی که جایگزین رو نام می‌بره خطا پرتاب می‌کنن: `context.mcp.log()`، `context.mcp.progress()` یا `context.suspend()`. |
+
+### مثال کامل
+
+[`jose`](https://github.com/panva/jose) رو نصب کن تا JSON Web Tokenها (JWT) رو در برابر JSON Web Key Set (JWKS) پرووایدر هویتت وریفای کنی:
+
+```shell npm2yarn
+npm install jose
+```
+
+مثال زیر قبل از پاس‌دادن دیتای کاربر به tool، امضا، صادرکننده، audience، الگوریتم، انقضا و claimهای اجباری توکن رو ولیدیت می‌کنه:
+
+```typescript
+import express from 'express'
+import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { MCPServer } from '@mastra/mcp'
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+type MCPAuthenticatedRequest = express.Request & {
+  auth?: {
+    token: string
+    clientId: string
+    scopes: string[]
+    expiresAt?: number
+    extra?: Record<string, unknown>
+  }
+}
+
+const issuer = process.env.JWT_ISSUER
+const audience = process.env.JWT_AUDIENCE
+const jwksUri = process.env.JWT_JWKS_URI
+
+if (!issuer || !audience || !jwksUri) {
+  throw new Error('JWT_ISSUER, JWT_AUDIENCE, and JWT_JWKS_URI are required')
+}
+
+const jwks = createRemoteJWKSet(new URL(jwksUri))
+
+const verifyToken = async (token: string) => {
+  const { payload } = await jwtVerify(token, jwks, {
+    issuer,
+    audience,
+    algorithms: ['RS256'],
+    requiredClaims: ['exp'],
+  })
+
+  const clientId =
+    typeof payload.client_id === 'string'
+      ? payload.client_id
+      : typeof payload.azp === 'string'
+        ? payload.azp
+        : undefined
+
+  if (!payload.sub || typeof payload.email !== 'string' || !clientId || !payload.exp) {
+    throw new Error('Token must contain sub, email, exp, and client_id or azp claims')
+  }
+
+  return {
+    userId: payload.sub,
+    clientId,
+    email: payload.email,
+    expiresAt: payload.exp,
+    scopes: typeof payload.scope === 'string' ? payload.scope.split(' ') : [],
+  }
+}
+
+// 1. Define your tool that uses auth context
+const getUserData = createTool({
+  id: 'get-user-data',
+  description: 'Fetches data for the authenticated user',
+  inputSchema: z.object({}),
+  execute: async (inputData, context) => {
+    const authInfo = context.mcp?.extra.authInfo
+
+    if (!authInfo?.extra?.sub) {
+      return { error: 'Authentication required' }
+    }
+
+    // Access the data you set in middleware
+    return {
+      userId: authInfo.extra.sub,
+      email: authInfo.extra.email,
+    }
+  },
+})
+
+// 2. Create the MCP server with your tools
+const server = new MCPServer({
+  id: 'my-server',
+  name: 'My Server',
+  version: '1.0.0',
+  tools: { getUserData },
+})
+
+// 3. Set up Express with auth middleware
+const app = express()
+
+app.use('/mcp', async (req, res, next) => {
+  const authorization = req.headers.authorization
+
+  if (!authorization?.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Missing bearer token' })
+    return
+  }
+
+  const token = authorization.slice('Bearer '.length)
+
+  try {
+    const user = await verifyToken(token)
+
+    // This entire object becomes context.mcp.extra.authInfo
+    const authenticatedRequest = req as MCPAuthenticatedRequest
+    authenticatedRequest.auth = {
+      token,
+      clientId: user.clientId,
+      scopes: user.scopes,
+      expiresAt: user.expiresAt,
+      extra: {
+        sub: user.userId,
+        email: user.email,
+      },
+    }
+    next()
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired token' })
+  }
+})
+
+app.all('/mcp', async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`)
+  await server.startHTTP({ url, httpPath: '/mcp', req, res })
+})
+
+app.listen(3000)
+```
+
+## اپ‌های MCP (`appResources`)
+
+آپشن `appResources` می‌ذاره از سرور MCPـت از طریق [اکستنشن MCP Apps](https://github.com/modelcontextprotocol/ext-apps) UIهای تعاملی HTML سرو بدی. هر ورودی یه URI از نوع `ui://` رو به یه اپ HTML مپ می‌کنه که توی آی‌فریم سندباکس‌شده توی Mastra Studio رندر می‌شه.
+
+### تایپ `AppResources`
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| کلید (URI) | `string` | یه URI از نوع `ui://` که resource اپ رو مشخص می‌کنه (مثل `ui://calculator/main`). | نه |
+
+هر مقدار یه آبجکت `AppResource`ـه:
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `name` | `string` | اسم نمایشی resource UI. | نه |
+| `description` | `string` | توضیح اختیاری resource UI. | آره |
+| `html` | `string` | محتوای HTML این‌لاین UI. یا `html` بده یا `htmlPath`. | آره |
+| `htmlPath` | `string` | مسیر یه فایل HTML. موقع استارت‌آپ سرور رزولوش می‌شه. یا `html` بده یا `htmlPath`. | آره |
+| `meta` | `McpUiResourceMeta` | متادیتای resource UI (CSP، پرمیژن‌ها، ترجیح‌های رندر) از SDK رسمی ext-apps. | آره |
+
+### مثال
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const calculatorTool = createTool({
+  id: 'calculatorWithUI',
+  description: 'An interactive calculator',
+  inputSchema: z.object({
+    num1: z.number(),
+    num2: z.number(),
+    operation: z.enum(['add', 'subtract']),
+  }),
+  mcp: {
+    _meta: { ui: { resourceUri: 'ui://calculator/main' } },
+  },
+  execute: async ({ num1, num2, operation }) => {
+    const result = operation === 'add' ? num1 + num2 : num1 - num2
+    return {
+      content: [{ type: 'text', text: 'An interactive calculator is displayed.' }],
+      structuredContent: { result },
+    }
+  },
+})
+
+const server = new MCPServer({
+  id: 'app-server',
+  name: 'App Server',
+  version: '1.0.0',
+  tools: { calculatorTool },
+  appResources: {
+    'ui://calculator/main': {
+      name: 'Interactive Calculator',
+      html: '<html><body><h2>Calculator</h2>...</body></html>',
+    },
+  },
+})
+```
+
+tool رو با ست‌کردن `mcp._meta.ui.resourceUri` توی `createTool()` روی URI منطبق `ui://` به resource اپش لینک کن. سرور این متادیتا رو برای هاست‌های قدیمی‌تر موقع لیست toolها نرمال می‌کنه و همین لینک رو روی نتیجه‌های موفق کال tool هم برمی‌گردونه. برای API کامل بریج اپ و الگو‌های استفاده، [MCP Apps](/mastra/connections/mcp) رو ببین.
+
+### سرو فقط به کلاینت‌های پشتیبانی‌کننده
+
+به‌صورت پیش‌فرض، همه‌ی کلاینت‌ها resourceهای اپ، لینک‌های اپ روی toolها و toolهای علامت‌خورده با `visibility: ['app']` رو می‌بینن. `appsRequireClientSupport: true` رو ست کن تا فقط به کلاینت‌هایی سرو بدی که اکستنشن `io.modelcontextprotocol/ui` رو اعلام کردن:
+
+```typescript
+const server = new MCPServer({
+  id: 'app-server',
+  name: 'App Server',
+  version: '1.0.0',
+  tools: { calculatorTool },
+  appResources: {
+    'ui://calculator/main': { name: 'Interactive Calculator', html: '<html>...</html>' },
+  },
+  appsRequireClientSupport: true,
+})
+```
+
+کلاینتی که اکستنشن رو اعلام نکنه، سرور رو انگار بدون اپ می‌بینه. سرور resourceهای `ui://`ـش، لینک‌های اپ روی toolها و نتیجه‌های tool و toolهای فقط‌اپ و قابلیت MCP Apps رو از اون کلاینت پنهان می‌کنه.
+
+اعلامیه روی هر درخواست خونده می‌شه. کلاینت‌های روی پروتکل 2026-07-28 اون رو با هر درخواست می‌فرستن. کلاینت‌های روی نسخه‌های قدیمی‌تر پروتکل یه بار، موقع `initialize` اعلامش می‌کنن. روی HTTP استیت‌لس، سرور به اون `initialize` با `Mcp-Session-Id` جواب می‌ده و کلاینت اون رو روی هر درخواست بعدی برمی‌گردونه. اون آیدی فقط کلاینت رو به‌عنوان کلاینتی که اپ رندر می‌کنه علامت می‌زنه: سرور رکوردی ازش نگه نمی‌داره و دسترسی‌ای نمی‌ده. کلاینتی که اکستنشن رو اعلام نکنه سشن آیدی نمی‌گیره و بقیه‌ی ترافیک استیت‌لسش بدون تغییر می‌مونه.
+
+## اسکیل‌های ایجنت (`skills`)
+
+آپشن `skills`، [Agent Skills](https://agentskills.io) رو روی [اکستنشن MCP Skills](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`) سرو می‌کنه. کلاینت‌هایی که پشتیبانیش می‌کنن، مثل VS Code و ChatGPT، اسکیل‌هات رو لیست می‌کنن، توضیحاشون رو به مدل نشون می‌دن و وقتی تسک لازمشون داشت، فایل‌های یه اسکیل رو لود می‌کنن.
+
+هر فولدری که `SKILL.md` نگه می‌داره یه اسکیله، با اسم فولدر. فایل‌هاش به‌عنوان resourceهای `skill://` سرو می‌شن. `files` رو روی یه [فایل‌سیستم ورک‌اسپیس](/mastra/sandbox/filesystem) بذار، مثل `LocalFilesystem`:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+import { LocalFilesystem } from '@mastra/core/workspace'
+
+const server = new MCPServer({
+  id: 'docs-server',
+  name: 'Docs Server',
+  version: '1.0.0',
+  tools: {},
+  skills: { files: new LocalFilesystem({ basePath: './skills' }) },
+})
+```
+
+با `git-workflow/SKILL.md` و `git-workflow/references/REFERENCE.md` توی فولدر اسکیل‌ها، سرور `skill://git-workflow/SKILL.md` و `skill://git-workflow/references/REFERENCE.md` رو سرو می‌کنه.
+
+`basePath` نسبی از دایرکتوری‌ای رزولوش می‌شه که سرور توش اجرا می‌شه. اون زیر `mastra dev` می‌شه `src/mastra/public` و بعد از `mastra build` می‌شه `.mastra/output`، که `src/mastra/public` رو کپی می‌کنه توی خروجی‌ش. برای اینکه توی هر دو از همون مسیر استفاده کنی، اسکیل‌ها رو توی `src/mastra/public/skills` نگه دار یا مسیر مطلق پاس بده.
+
+وقتی فولدر نباشه، لیست‌کردن اسکیل‌ها فیل می‌شه و سرور هشدار لاگ می‌کنه.
+
+برای سرو اسکیل‌ها توی ورک‌اسپیس ایجنت، فایل‌سیستمش و فولدر نگه‌دارنده‌شون رو پاس بده: `{ files: workspace.filesystem, root: 'skills' }`. `root` رو روی فولدر اسکیل‌ها ست کن نه ریشه‌ی ورک‌اسپیس، چون سرور هر فولدر زیر `root` رو برای پیدا‌کردن اسکیل‌ها واک می‌کنه.
+
+سرور هر فایل رو یه بار می‌خونه تا با سایز و دایجست SHA-256 لیستش کنه، بعد وقتی کلاینت خواست دوباره می‌خونتش. فقط همون متادیتا رو توی حافظه نگه می‌داره، نه محتوای فایل رو. اگه فایلی از وقتی لیست شده عوض شده باشه، خوندنش فیل می‌شه و درخواست بعدی اسکیل‌ها رو از نو لیست می‌کنه. سیم‌لینک‌ها اسکیپ می‌شن.
+
+`files` این‌ها رو هم می‌گیره:
+
+- آبجکتی از محتوا، کلیدخورده بر اساس مسیر جدا‌شده با `/`: `{ 'git-workflow/SKILL.md': '---\nname: git-workflow\n...' }`. مقدار می‌تونه رشته یا `Uint8Array` باشه. روی ران‌تایم‌های بدون فایل‌سیستم ازش استفاده کن، مثل Cloudflare Workers.
+- یه اداپتر `SkillFiles` از MCP SDK، آبجکتی با `list(dir)` و `read(path)`، برای استوریج‌های دیگه.
+
+سرور به `skills/list`، `skills/get` و `resources/directory/read` جواب می‌ده و `SKILL.md` هر اسکیل رو توی `resources/list` لیست می‌کنه. کلاینت‌های بدون اکستنشن باز هم می‌تونن با `resources/read` فایل‌ها رو بخونن.
+
+`SKILL.md` باید با فرانت‌متر شروع بشه که `name` منطبق با فولدرش و یه `description` داره. اسکیلی که این چک‌ها رو رد کنه اسکیپ می‌شه، با هشدار توی لاگ سرور.
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `files` | `Record<string, string \| Uint8Array> \| SkillFilesystem \| SkillFiles` | فایل‌های اسکیل کجان: آبجکتی از محتوا، فایل‌سیستمی با `readdir` و `readFile`، یا اداپتر `SkillFiles` از MCP SDK. فایل‌های بیرون فولدر اسکیل سرو نمی‌شن. به‌جاش `source` پاس بده تا `SkillSource` خودت رو سرو بدی. | نه |
+| `root` | `string` | فولدر داخل `files` که اسکیل‌ها رو نگه می‌داره. پیش‌فرضش ریشه‌شـه. | آره |
+| `prefix` | `string` | مسیری که قبل از هر اسکیل سرو می‌شه. با `prefix: 'acme'`، اسکیل روی `skill://acme/<skill>/SKILL.md` سرو می‌شه. | آره |
+| `pageSize` | `number` | ورودی در هر صفحه از `skills/list` و `resources/directory/read`. پیش‌فرض: `100`. | آره |
+| `cacheHint` | `{ ttlMs: number; cacheScope: 'public' \| 'private' }` | چقدر کلاینت‌ها اجازه دارن لیست‌ها و خوندن‌های دایرکتوری رو کش کنن. پیش‌فرض: `{ ttlMs: 0, cacheScope: 'private' }`. | آره |
+
+### سورس‌های سفارشی اسکیل
+
+برای اینکه خودت تصمیم بگیری هر caller چی بگیره، به‌جای `files` یه `SkillSource` از MCP SDK رو به‌عنوان `source` پاس بده. برای اسکیل‌هایی که برای هر کاربر فرق دارن، موقع درخواست تولید می‌شن یا توی رجیستری ریموتن ازش استفاده کن. سرور سورس رو روی هر درخواست صدا می‌زنه و `cacheHint` رو اضافه می‌کنه:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+import type { MCPSkill, SkillSource } from '@mastra/mcp'
+
+// Your own store of skill entries and file contents
+interface SkillRegistry {
+  listSkills(): Promise<MCPSkill[]>
+  getSkill(uri: string): Promise<MCPSkill | undefined>
+  readFile(uri: string): Promise<string | undefined>
+}
+
+function registrySource(registry: SkillRegistry): SkillSource {
+  return {
+    async list() {
+      return { skills: await registry.listSkills() }
+    },
+    async get(uri) {
+      return registry.getSkill(uri)
+    },
+    async read(uri) {
+      const text = await registry.readFile(uri)
+      return text === undefined ? undefined : { text }
+    },
+  }
+}
+
+declare const registry: SkillRegistry
+const source = registrySource(registry)
+
+const server = new MCPServer({
+  id: 'registry-server',
+  name: 'Registry Server',
+  version: '1.0.0',
+  tools: {},
+  skills: { source },
+})
+```
+
+هر اسکیل فایل‌هاش رو با دایجست‌هاشون لیست می‌کنه، یا `resources: 'dynamic'` وقتی فایل‌هاش خیلی زیاد عوض می‌شن و نمی‌شه هششون کرد. `read` مقدار `{ text }` یا `{ bytes }` رو برمی‌گردونه، با `mimeType` اختیاری، یا `undefined` برای فایلی که سرو نمی‌کنه. سورس ممکنه فایل‌ها رو زیر اسکیم URI خودش سرو بده، مثل `github://`. `resources/read` اول از سورس می‌پرسه و وقتی `undefined` برگردونه، می‌افته روی بقیه‌ی resourceهای سرور. سورس همچنین می‌تونه `readDirectory` رو پیاده کنه تا به `resources/directory/read` جواب بده و `listResources` رو برای اضافه‌کردن ورودی به `resources/list`. بدون `readDirectory` سرور هیچ خوندن دایرکتوری‌ای اعلام نمی‌کنه.
+
+برای خوندن اسکیل‌ها از سرور، از [`MCPClient` و پروپرتی `skills`ـش](/mastra/reference/tools/mcp-client#skills-property) استفاده کن.
+
+## رویداد‌ها (آزمایشی)
+
+> **هشدار:** رویداد‌ها [SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3415) رو پیاده می‌کنن، یه اکستنشن درفت MCP. فرمت وایر و این API ممکنه توی هر ریلیزی عوض بشن.
+
+برای واک‌ترو سرتاسری، [رویداد‌های MCP](/mastra/connections/mcp#mcp-events) رو ببین.
+
+آپشن `events` می‌ذاره کلاینت‌ها به چیزهایی که روی سرورت اتفاق می‌افته سابسکرایب کنن، مثل ساخته‌شدن یه تیکت یا تموم‌شدن یه بیلد. سرور اکستنشن `io.modelcontextprotocol/events` رو تبلیغ می‌کنه و روی هر دوتا stdio و Streamable HTTP به `events/list`، `events/poll` و `events/stream` جواب می‌ده. با ست‌بودن [`eventsOptions.webhook`](#webhook-delivery)، همچنین به `events/subscribe` و `events/unsubscribe` جواب می‌ده و وقوع‌ها رو به URLهای وبهوک کلاینت POST می‌کنه.
+
+هر تایپ رویداد رو با `defineEvent()` اعلام کن و وقوع‌ها رو با `server.events.emit()` منتشر کن:
+
+```typescript
+import { MCPServer, defineEvent } from '@mastra/mcp'
+import { z } from 'zod'
+
+const server = new MCPServer({
+  id: 'tickets',
+  name: 'Tickets',
+  version: '1.0.0',
+  tools: {},
+  events: {
+    'ticket.created': defineEvent({
+      description: 'A ticket was created',
+      inputSchema: z.object({ project: z.string().optional() }),
+      payloadSchema: z.object({ id: z.string(), project: z.string() }),
+      match: (args, data) => !args.project || data.project === args.project,
+    }),
+  },
+})
+
+await server.events.emit('ticket.created', { id: 't-1', project: 'web' })
+```
+
+کلاینتی که با `{ project: 'web' }` سابسکرایب کرده این وقوع رو می‌گیره. کلاینتی که با `{ project: 'api' }` سابسکرایب کرده نمی‌گیره.
+
+`match` بر اساس آرگومان‌هایی فیلتر می‌کنه که کلاینت انتخاب می‌کنه، پس کنترل نمی‌کنه کی می‌تونه سابسکرایب کنه. برای محدودکردن callerها، `authorize` اضافه کن. اون آرگومان‌های ولیدیت‌شده و `requestContext`ـه caller رو می‌گیره، که وقتی `mapAuthInfoToUser` رو ست کرده باشی شامل `user` هست:
+
+```typescript
+const ticketCreated = defineEvent({
+  inputSchema: z.object({ project: z.string() }),
+  payloadSchema: z.object({ id: z.string(), project: z.string() }),
+  match: (args, data) => data.project === args.project,
+  authorize: ({ arguments: args, requestContext }) => {
+    const user = requestContext.get('user') as { projects: string[] } | undefined
+    return user?.projects.includes(args.project) ?? false
+  },
+})
+```
+
+`authorize` روی هر `events/poll`، هر بازشدن `events/stream` و هر وبهوک `events/subscribe` اجرا می‌شه، از جمله رفرش‌ها. استریم باز تا وقتی ری‌کانکت نشه دوباره چک نمی‌شه، و سابسکریپشن وبهوک تا رفرش بعدیش. callerی که دسترسیش رو از دست بده تا اون موقع وقوع‌ها رو می‌گیره. برای محدودکردن رویداد‌ها از `authorize` استفاده کن چون FGA روشون اعمال نمی‌شه.
+
+### آپشن‌های `defineEvent()`
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `description` | `string` | توضیحی که توسط `events/list` برگردونده می‌شه. | آره |
+| `inputSchema` | `StandardSchemaWithJSON` | اسکیمای `arguments` سابسکریپشن. به‌صورت JSON Schema تبلیغ می‌شه. آرگومان‌های ناموفق در ولیدیشن با خطای `-32602` رد می‌شن و `match` و `poll` مقدار پارس‌شده رو می‌گیرن. | آره |
+| `payloadSchema` | `StandardSchemaWithJSON` | اسکیمای `data` رویداد. به‌صورت JSON Schema تبلیغ می‌شه و توسط `server.events.emit()` اعمال می‌شه. | آره |
+| `match` | `(args, data) => boolean` | تصمیم می‌گیره رویداد منتشرشده به سابسکریپشنی با این آرگومان‌ها برسه یا نه. روی استریم‌های پوش و pollهای سروشده از بافر اعمال می‌شه. پیش‌فرضش تحویل هر رویداده. | آره |
+| `authorize` | `(context) => boolean \| Promise<boolean>` | تصمیم می‌گیره caller اجازه داره این تایپ رو با این آرگومان‌ها بگیره یا نه. `arguments`، `requestContext` و `delivery` (`'poll'`، `'push'` یا `'webhook'`) رو می‌گیره. روی هر `events/poll` (قبل از صدازدن سورس `poll`)، هر بازشدن `events/stream` و هر `events/subscribe` وبهوک، از جمله رفرش‌ها اجرا می‌شه. برگردوندن `false` درخواست رو با `-32024` رد می‌کنه. رفرش ردشده همچنین سابسکریپشن وبهوک رو حذف می‌کنه. اگه خطا پرتاب کنه، کلاینت خطای جنریک `-32603` می‌گیره و جزئیات روی سرور لاگ می‌شه. پیش‌فرضش اجازه‌دادنه به همه‌ی callerهاست. | آره |
+| `poll` | `(context) => Promise<MCPServerEventPollResult>` | سورس پولی برای `events/poll`. `arguments`، `cursor` (`null` یعنی شروع از الان)، `maxEvents`، `maxAgeMs`، `requestContext` و `signal` رو می‌گیره. مقدار `{ events, cursor, hasMore?, nextPollMs?, truncated? }` رو برمی‌گردونه. هر رویداد به `data` و یه `eventId` پایدار نیاز داره (کلاینت‌ها بر اساسش دی‌داپ می‌کنن، پس هر وقت همون وقوع poll شد همون آیدی رو برگردون)؛ وقتی `cursor`ـه `null`ـه، نقطه‌ی شروع رو یه بار رزولوش کن و آیدی آخرین وقوع رو برگردون، یا خود نقطه‌ی شروع رو وقتی نتیجه خالیـه؛ `timestamp` گمشده پیش‌فرضش الانه. اگه `poll` یا `match` خطا پرتاب کنن، کلاینت خطای جنریک `-32603` می‌گیره و جزئیات روی سرور لاگ می‌شه. | آره |
+| `delivery` | `Array<'poll' \| 'push' \| 'webhook'>` | مود‌های تحویل تبلیغ‌شده رو به این لیست محدود می‌کنه. فقط مود‌های جدول پایین رو باریک می‌کنه و تعریفی که بدون مود بمونه موقع ساخت سرور خطا پرتاب می‌کنه. | آره |
+| `bufferSize` | `number` | تعداد رویداد‌های منتشرشده نگه‌داشته‌شده توی حافظه برای ریپلی و pollهای بافری. پیش‌فرض: `1000`. | آره |
+| `pollIntervalMs` | `number` | مقداری که به‌عنوان `nextPollMs` به کلاینت‌هایی پیشنهاد می‌شه که بافر رو poll می‌کنن. | آره |
+
+### مود‌های تحویل
+
+اینکه یه تایپ چطوری سرو بشه بستگی داره رویدادهاش از کجا میان:
+
+| تعریف | `delivery` تبلیغ‌شده | سورس |
+|---|---|---|
+| بدون `poll` | `['push', 'poll']`، به‌علاوه‌ی `'webhook'` وقتی `eventsOptions.webhook` ست شده باشه | `server.events.emit()`. pollها بافر این‌میموری رو می‌خونن. |
+| با `poll` | `['poll']` | تابع `poll` تو، برای هر `events/poll` صدا زده می‌شه. |
+
+تایپی که سورس `poll` داره نمی‌تونه پوش هم بشه: `delivery` نمی‌تونه `'push'` بهش اضافه کنه و `server.events.emit()` براش خطا پرتاب می‌کنه. مود‌های تبلیغ‌شده بعد از استارت سرور هیچ‌وقت عوض نمی‌شن، چون کلاینت‌ها فقط از `events/list` یادشون می‌گیرن. برای پوش‌کردن رویداد‌ها، تایپی بدون `poll` تعریف کن و بهش emit کن.
+
+درخواست مودی که تایپ تبلیغش نکرده با `-32026` فیل می‌شه. اسم رویداد ناشناخته با `-32023` فیل می‌شه.
+
+### استریم‌های پوش
+
+هر درخواست `events/stream` یه سابسکریپشنـه. سرور اول `notifications/events/active` می‌فرسته، بعد برای هر وقوع مچ‌شده یه `notifications/events/event`. هر اعلان آیدی درخواست رو به‌عنوان `_meta["io.modelcontextprotocol/subscriptionId"]` حمل می‌کنه. وقتی درخواست `cursor` داشته باشه، رویداد‌های بافری بعد از اون قبل از رویداد‌های زنده ریپلی می‌شن. اگه اون کرسر از بافر قدیمی‌تر باشه، `active` مقدار `truncated: true` گزارش می‌کنه.
+
+وقتی هیچ پیام دیگه‌ای برای `heartbeatIntervalMs` فرستاده نشده باشه، استریم `notifications/events/heartbeat` با کرسر فعلی می‌فرسته. کنسل‌کردن درخواست، یا صدازدن `server.close()`، استریم رو تموم می‌کنه و لیسنر و تایمرش رو آزاد می‌کنه.
+
+### `eventsOptions`
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `heartbeatIntervalMs` | `number` | طولانی‌ترین فاصله بین پیام‌ها روی استریم پوش. پیش‌فرض: `30000`. | آره |
+| `listPageSize` | `number` | تعداد تایپ‌های رویداد در هر صفحه‌ی `events/list`. پیش‌فرض: `100`. | آره |
+| `maxStreams` | `number` | بیشترین استریم پوش باز هم‌زمان در همه‌ی کلاینت‌ها. درخواست‌های بعدی `events/stream` تا وقتی یکیش بسته بشه با `-32025` رد می‌شن. کلاینت Mastra موقع ری‌کانکت سابسکریپشن برقرارشده، ردشدن رو ری‌ترای می‌کنه؛ کال جدید `subscribe()` باهاش ریجکت می‌شه. پیش‌فرض: `1024`. | آره |
+| `webhook` | `MCPServerWebhookOptions` | [تحویل وبهوک](#webhook-delivery) رو برای تایپ‌های رویداد بدون سورس `poll` فعال می‌کنه. بدونش، سرور `webhook` رو تبلیغ نمی‌کنه و به `events/subscribe` جواب نمی‌ده. | آره |
+
+### تحویل وبهوک
+
+با ست‌بودن `eventsOptions.webhook` کلاینت می‌تونه با `events/subscribe` یه URL کالبک رجیستر کنه و سرور هر وقوع مچ‌شده رو با امضای HMAC-SHA256 از نوع [Standard Webhooks](https://www.standardwebhooks.com/) بهش POST می‌کنه.
+
+```typescript
+const server = new MCPServer({
+  id: 'tickets',
+  name: 'Tickets',
+  version: '1.0.0',
+  tools: {},
+  events: {
+    'ticket.created': defineEvent({ payloadSchema: z.object({ id: z.string() }) }),
+  },
+  eventsOptions: {
+    webhook: { ttl: { defaultMs: 30 * 60_000 } },
+  },
+})
+```
+
+سرور این قانون‌ها رو اعمال می‌کنه:
+
+- **احراز هویت:** سابسکریپشن‌های وبهوک به caller احرازشده نیاز دارن. بدون `authInfo` روی درخواست، `events/subscribe` با `-32024` فیل می‌شه. سابسکریپشن با caller، URL، اسم رویداد و آرگومان‌ها مشخص می‌شه، پس تکرار `events/subscribe` همون سابسکریپشن رو رفرش می‌کنه و همون `id` رو برمی‌گردونه.
+- **مجوز:** `authorize` روی هر سابسکرایب و هر رفرش اجرا می‌شه. وقتی رفرش رو رد کنه، سابسکریپشن حذف می‌شه و وقوع دیگه‌ای POST نمی‌شه. کلاینت Mastra نمی‌تونه این `-32024` رو از اونی که برای caller احرازهوایت‌نشده‌ست تشخیص بده، پس توی مود تحویل پیش‌فرضش `MCP_EVENTS_WEBHOOK_UNAVAILABLE` گزارش می‌کنه، پوش رو امتحان می‌کنه و بعد با همون `-32024` ریجکت می‌شه.
+- **URLهای کالبک:** URL باید `https` استفاده کنه. هر آدرسی که بهش رزولوش می‌شه باید به‌صورت عمومی روت‌پذیر باشه: رنج‌های لوپ‌بک، پرایوت، لینک‌لوکال و بقیه‌ی رنج‌های خاص‌منظوره با `-32602` و `data.reason` رد می‌شن. چک قبل از هر تحویل دوباره اجرا می‌شه و درخواست به آدرسی وصل می‌شه که پاس کرده، برای جلوگیری از DNS rebinding. ریدایرکت‌ها هیچ‌وقت فالو نمی‌شن.
+- **وریفیکیشن:** قبل از اولین تحویل به یه URL، سرور یه چلنج وریفیکیشن ساین‌شده POST می‌کنه و اندپوینت باید اکوش کنه. اندپوینت فیل یا دسترس‌ناپذیر باعث می‌شه `events/subscribe` با `-32027` و `data.reason`ای مثل `challenge_failed` یا `timeout` فیل بشه. نتیجه برای هر caller و URL کش می‌شه. URLهایی که `allowedUrls` پذیرفته باشه این مرحله رو اسکیپ می‌کنن.
+- **طول عمر:** هر سابسکریپشن در زمان برگشتی `refreshBefore` منقضی می‌شه مگه اینکه کلاینت رفرشش کنه. `ttlMs` درخواستی به باند‌های `ttl` کلمپ می‌شه.
+- **ریترای‌ها:** هر وقوع با بک‌آف نمایی ریترای می‌شه تا وقتی با `2xx` اکنالج بشه، `retry.maxAttempts` برسه یا `retry.maxWindowMs` بگذره. پاسخ `410` یا `413` ریترای‌ها رو برای اون وقوع متوقف می‌کنه. `cursor` توی هر بدنه فقط از وقوع‌هایی رد می‌شه که اکنالج شدن یا رهاشون کردن.
+- **ساسپند:** وقتی بیشتر تحویل‌های یه سابسکریپشن توی `suspend.windowMs` فیل بشن، سرور متوقفش می‌کنه و توی رفرش بعدی توی `deliveryStatus` مقدار `active: false` گزارش می‌کنه. رفرش تحویل رو از سر می‌گیره.
+- **خطا‌ها:** کلاینت‌ها فقط یه دسته‌ی فیل مثل `timeout` یا `http_5xx` می‌بینن، هیچ‌وقت بدنه یا هدر‌های پاسخ اندپوینت رو.
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `ttl` | `{ defaultMs?: number; minMs?: number; maxMs?: number }` | طول عمر سابسکریپشنی که وقتی کلاینت `ttlMs` رو نذاره داده می‌شه، و باندهایی که `ttlMs` درخواستی بهشون کلمپ می‌شه. پیش‌فرض: 30 دقیقه، 60 ثانیه و 24 ساعت. | آره |
+| `allowNoExpiry` | `boolean` | به درخواست‌های `ttlMs: null` سابسکریپشنی می‌ده که هیچ‌وقت منقضی نمی‌شه. وگرنه `ttl.maxMs` می‌گیرن. فقط با `store` بادوام فعالش کن، چون کلاینت‌هایی با سابسکریپشن بدون‌انقضا بعد از ری‌استارت سرور لازم نیست رفرش کنن. پیش‌فرض: `false`. | آره |
+| `store` | `WebhookSubscriptionStore` | رکورد‌های سابسکریپشن (هویت، secret، انقضا) رو با متد‌های async به اسم `get`، `set`، `delete` و `list` ذخیره می‌کنه. پیش‌فرضشون رو این‌میموری نگه می‌داره، پس سابسکریپشن‌ها موقع ری‌استارت از دست می‌رن تا وقتی کلاینت‌ها رفرش کنن. پیش‌فرض: `InMemoryWebhookSubscriptionStore`. | آره |
+| `url` | `{ allowPrivate?: boolean; allowInsecure?: boolean; lookup?: WebhookLookup }` | پالیسی URL کالبک. `allowPrivate` آدرس‌های غیرعمومی رو می‌پذیره و `allowInsecure` مقدار `http` رو. فقط برای دولوپمنت لوکال ازشون استفاده کن. `lookup` رزولوشن DNS رو ریپلیس می‌کنه. | آره |
+| `allowedUrls` | `(url: URL) => boolean` | برای URLهایی که بهشون اعتماد داری `true` برمی‌گردونه و اونا بعدش چلنج وریفیکیشن رو اسکیپ می‌کنن. | آره |
+| `verificationTtlMs` | `number` | چقدر یه وریفیکیشن موفق برای caller و URL به خاطر سپرده می‌شه. پیش‌فرض: `86400000`. | آره |
+| `timeoutMs` | `number` | تایم‌اوت هر تلاش تحویل. پیش‌فرض: `5000`. | آره |
+| `retry` | `{ maxAttempts?: number; initialDelayMs?: number; maxDelayMs?: number; maxWindowMs?: number }` | پالیسی ریترای برای هر وقوع. پیش‌فرض: 5 تلاش، تأخیر اولیه‌ی 1 ثانیه، بیشینه تأخیر 5 دقیقه و پنجره‌ی 15 دقیقه. زمان صرف‌شده در حالت ساسپند جزو پنجره حساب نمی‌شه. | آره |
+| `suspend` | `{ windowMs?: number; minAttempts?: number; failureRate?: number }` | وقتی حداقل `failureRate` از حداقل `minAttempts` تلاش توی `windowMs` فیل بشن، سابسکریپشن رو ساسپند می‌کنه. پیش‌فرض‌ها: 0.95، 100 و 60 دقیقه. | آره |
+| `maxPending` | `number` | وقوع‌های تحویل‌نداده نگه‌داشته‌شده برای هر سابسکریپشن. موقع سرریز، قدیمی‌ترین‌ها دراپ می‌شن و کلاینت بدنه‌ی `gap` می‌گیره، پس `truncated: true` گزارش می‌کنه. پیش‌فرض: `1000`. | آره |
+| `maxSubscriptions` | `number` | بیشترین سابسکریپشن وبهوک که این پروسس در همه‌ی callerها نگه می‌داره. سابسکریپشن‌های جدید بعد از حد با `-32025` رد می‌شن و کلاینت Mastra می‌افته روی پوش یا poll مگه اینکه تحویل وبهوک رو اجبار کرده باشه. رفرش سابسکریپشن موجود باز هم کار می‌کنه. پیش‌فرض: `1000`. | آره |
+| `maxSubscriptionsPerPrincipal` | `number` | بیشترین سابسکریپشن وبهوکی که یه caller احرازشده می‌تونه نگه داره. پیش‌فرض: `100`. | آره |
+| `secretGraceMs` | `number` | بعد از اینکه کلاینت secretـش رو روتیت کنه، تحویل‌ها برای این مدت با هر دو secret ساین می‌شن. پیش‌فرض: `300000`. | آره |
+| `transport` | `WebhookTransport` | کلاینت HTTPای که تحویل‌ها رو می‌فرسته ریپلیس می‌کنه، مثلاً توی تست‌ها. | آره |
+
+### `server.events.emit(name, data, options?)`
+
+یه وقوع رو ثبت می‌کنه، به استریم‌های پوش و سابسکریپشن‌های وبهوک مچ‌شده تحویلش می‌ده و با `eventId`، `timestamp` و `cursor`ـش برمی‌گردونه. `options.eventId` و `options.timestamp` پیش‌فرض‌ها رو اورراید می‌کنن (یه UUID رندوم و زمان فعلی). وقتی `name` کانفیگ نشده باشه، وقتی `data` ـه `payloadSchema` رو فیل کنه، یا وقتی تایپ سورس `poll` داشته باشه خطا پرتاب می‌کنه.
+
+`server.events.list()` همون دیسکریپتورهایی رو برمی‌گردونه که `events/list` سرو می‌کنه.
+
+### محدودیت‌ها
+
+- رویداد‌های منتشرشده توی پروسسی می‌مونن که منتشرشون کرده. استریم‌های پوش، سابسکریپشن‌های وبهوک و pollهای بافری فقط وقوع‌هایی رو می‌بینن که همون نمونه‌ی `MCPServer` منتشر کرده، پس دیپلویمنت سرورلس یا چندنمونه‌ای به سورس `poll` پشتش استوریج اشتراکی نیاز داره.
+- بافر این‌میموریه. سرور ری‌استارت‌شده کرسر‌های قبلی رو به‌عنوان gap حساب می‌کنه و `truncated: true` گزارش می‌کنه.
+- state تحویل وبهوک (ریترای‌های pending، ساسپند، نتیجه‌های وریفیکیشن) این‌میموریه و وقتی کلاینت‌ها رفرش کنن ری‌بیلد می‌شه.
+- اعلام‌های تغییر لیست رویداد به فیلتر `eventsListChanged` روی `subscriptions/listen` نیاز دارن که نسخه‌ی MCP TypeScript SDK مورداستفاده‌ی `@mastra/mcp` حملش نمی‌کنه. تا وقتی اون پشتیبانی در دسترس بشه، سرور نه `listChanged` رو تبلیغ می‌کنه نه `notifications/events/list_changed` می‌فرسته. کلاینت‌ها باید `events/list` رو دوباره اجرا کنن تا تایپ‌های رویداد عوض‌شده رو ببینن.
+
+## تسک‌ها (آزمایشی)
+
+> **هشدار:** تسک‌ها SEP-2663، اکستنشن MCP به‌اسم `io.modelcontextprotocol/tasks` رو پیاده می‌کنن. این API ممکنه توی هر ریلیزی عوض بشه.
+
+آپشن `tasks` می‌ذاره یه tool، ورک‌فلو (`run_*`) یا ایجنت (`ask_*`) به‌جای نتیجه با یه تسک به `tools/call` جواب بده. کلاینت هندل تسک رو فوری می‌گیره و `tasks/get` رو پول می‌کنه تا تسک تموم بشه. نتیجه عمرش از درخواست بیشتره و محدود به تایم‌اوت‌های HTTP نیست. وقتی حداقل یکیشون بتونه با تسک جواب بده، سرور اکستنشن رو تبلیغ می‌کنه و روی هر دو stdio و Streamable HTTP به `tasks/get`، `tasks/update` و `tasks/cancel` جواب می‌ده. بدون آپشن `tasks` هیچ‌کدوم رو انجام نمی‌ده.
+
+فقط کلاینت‌هایی که اکستنشن رو روی درخواست اعلام کردن تسک می‌گیرن. بقیه‌ی کلاینت‌ها جواب همگام می‌گیرن، مگه اینکه tool توی `required` لیست شده باشه.
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+
+const server = new MCPServer({
+  id: 'reports',
+  name: 'Reports',
+  version: '1.0.0',
+  tools: { buildReport, lookupCustomer },
+  tasks: {
+    tools: {
+      buildReport: 'always',
+      lookupCustomer: { mode: 'auto', syncWindowMs: 1000 },
+    },
+  },
+})
+```
+
+### مود‌ها
+
+| مود | کلاینت اکستنشن رو اعلام کرده | کلاینت اعلام نکرده |
+|---|---|---|
+| `'off'` | جواب همگام. | جواب همگام. |
+| `'always'` | هندل تسک فوری. | جواب همگام، یا خطای `-32021` وقتی tool توی `required` هست. |
+| `'auto'` | جواب همگام اگه tool توی `syncWindowMs` تموم بشه. وگرنه هندل تسک و همون ران ادامه پیدا می‌کنه. | جواب همگام، یا خطای `-32021` وقتی tool توی `required` هست. |
+
+سرور تسک رو قبل از جواب‌دادن می‌سازه، پس `tasks/get`ی که درست بعد از رسیدن هندل فرستاده بشه موفق می‌شه.
+
+### آپشن‌های `tasks`
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `default` | `'off' \| 'auto' \| 'always'` | مود برای هر tool، ورک‌فلو و ایجنتی که توی `tools`، `workflows` یا `agents` لیست نشده، از جمله toolهایی که بعداً با `toolActions.add()` اضافه می‌شن. toolهای `run_*` و `ask_*` رو هم پوشش می‌ده، پس `default: 'always'` هر ورک‌فلو و ایجنت رو به‌عنوان تسک سرو می‌کنه؛ یکی رو `'off'` لیست کن تا همگام بمونه. پیش‌فرض: `'off'`. | آره |
+| `tools` | `Record<string, 'off' \| 'auto' \| 'always' \| { mode; syncWindowMs?; ttlMs?; recover? }>` | مود برای هر اسم tool. `syncWindowMs` (پیش‌فرض `2000`) مدت زمانیـه که `'auto'` منتظر جواب همگام می‌مونه. `ttlMs` و `recover` مقدار‌های `tasks.ttlMs` و `tasks.recover` رو برای اون tool اورراید می‌کنن. اسمی که یکی از toolهای سرور نباشه موقع ساخت سرور خطا پرتاب می‌کنه. | آره |
+| `required` | `string[]` | toolهایی که فقط به‌عنوان تسک اجرا می‌شن، با اسمی که کلاینت‌ها صدا می‌زنن: کلید tool، `run_<workflow>` یا `ask_<agent>`. کلاینتی که اکستنشن رو اعلام نکرده باشه خطای `-32021` می‌گیره به‌جای جواب همگام. هر اسم باید به‌عنوان تسک سرو بشه. | آره |
+| `ttlMs` | `number \| null` | چقدر یه تسک بعد از ساخته‌شدن نگه داشته می‌شه، به میلی‌ثانیه. تسکی که موقع انقضاش هنوز در حال اجراست abort می‌شه و `failed` تموم می‌شه. با استور این‌میموری، `null` تسک‌ها رو تا بسته‌شدن سرور نگه می‌داره و نتیجه‌های تموم‌شده تا پایان TTLـشون توی حافظه می‌مونن؛ `maxRetainedTasksPerClient` و `maxRetainedTasks` محدود می‌کنن چقدر نگه می‌داره. تسک با TTLـه `null` تا بسته‌شدن سرور علیه‌شون حساب می‌شه. توی استوریج Mastra، سرور ردیف تسک تموم‌شده رو یه بار که TTLـش تموم بشه پاک می‌کنه، `null` ردیف رو تا وقتی خودت پاکش کنی نگه می‌داره، و تسکی که هنوز بعد از حدود 24.8 روز (طولانی‌ترین تایمری که Node.js پشتیبانی می‌کنه) در حال اجراست `failed` تموم می‌شه. پیش‌فرض: `86400000`. | آره |
+| `recover` | `boolean` | اینکه تسک tool یا ایجنتی که سرورش وسط ران ایستاده، روی نمونه‌ی دیگه از اول دوباره اجرا بشه یا نه. فقط روی تسک‌هایی اعمال می‌شه که توی استوریج Mastra نگه داشته شدن. تسک‌های ورک‌فلو نادیده‌ش می‌گیرن، ببین: [تسک‌های ورک‌فلو](#workflow-tasks). ببین: [ریکاوری بعد از کرش](#recovery-after-a-crash). پیش‌فرض: `false`. | آره |
+| `store` | `MCPTaskStore` | تسک‌ها کجا نگه داشته می‌شن. به‌صورت پیش‌فرض، سروری که روی نمونه‌ی Mastra با بک‌گراند تسک‌ها رجیستر شده باشه اون‌ها رو توی استوریج Mastra نگه می‌داره (ببین: [تسک‌ها در چند نمونه](#tasks-across-instances))؛ هر سرور دیگه‌ای اون‌ها رو این‌میموری، توی همین پروسس نگه می‌داره. | آره |
+| `maxOpenTasksPerClient` | `number` | بیشترین تسک باز (`working` یا `input_required`) که یه caller می‌تونه نگه داره. ببین: [سقف‌های تسک باز](#open-task-caps). پیش‌فرض: `100`. | آره |
+| `maxOpenTasks` | `number` | بیشترین تسک باز در همه‌ی callerها. ببین: [سقف‌های تسک باز](#open-task-caps). پیش‌فرض: `1000`. | آره |
+| `maxRetainedTasksPerClient` | `number` | بیشترین تسک که یه caller می‌تونه توی استور داشته باشه، باز یا تموم‌شده، تا وقتی هرکدوم فراموش بشه. فقط استور این‌میموری اعمالش می‌کنه. ببین: [سقف‌های تسک نگه‌داشته‌شده](#retained-task-caps). پیش‌فرض: `1000`. | آره |
+| `maxRetainedTasks` | `number` | بیشترین تسک توی استور در همه‌ی callerها، باز یا تموم‌شده. ببین: [سقف‌های تسک نگه‌داشته‌شده](#retained-task-caps). پیش‌فرض: `10000`. | آره |
+| `authorize` | `(context: { principal: string; task: MCPDetailedTask; requestContext: RequestContext }) => boolean \| Promise<boolean>` | روی هر `tasks/get`، `tasks/update` و `tasks/cancel`، بعد از مچ‌شدن caller با تسک اجرا می‌شه. برای ردکردن `false` برگردون؛ caller همون خطای تسک ناشناخته رو می‌گیره. | آره |
+| `workflows` | `Record<string, 'off' \| 'auto' \| 'always' \| { mode; syncWindowMs?; ttlMs? }>` | مود برای هر کلید ورک‌فلو، برای toolـه `run_<key>`ـش. کلیدی که یکی از `workflows`ـه سرور نباشه موقع ساخت سرور خطا پرتاب می‌کنه. ببین: [تسک‌های ورک‌فلو](#workflow-tasks). | آره |
+| `agents` | `Record<string, 'off' \| 'auto' \| 'always' \| { mode; syncWindowMs?; ttlMs?; recover? }>` | مود برای هر کلید ایجنت، برای toolـه `ask_<key>`ـش. کلیدی که یکی از `agents`ـه سرور نباشه موقع ساخت سرور خطا پرتاب می‌کنه. ببین: [تسک‌های ایجنت](#agent-tasks). | آره |
+
+### دسترسی به تسک‌ها
+
+آیدی تسک یه توکن bearer حدس‌نزدنیه و هر تسک به callerای که ساختتش بایند می‌شه. caller همونطوری مشخص می‌شه که برای [state ادامه](#continuation-state) هست: بر اساس سابجکت OAuth، کاربر مپ‌شده، یا هش توکن bearer. caller دیگه‌ای که تسک رو بخواد و callerی که `authorize` ردش کنه، هر دو خطای `-32602` می‌گیرن، همون جوابی که برای آیدی ناموجوده. کلاینت‌ها نمی‌تونن تسک‌ها رو روی MCP لیست کنن.
+
+### تسک‌ها توی Studio
+
+صفحه‌ی Studio سروری با `tasks` نشون می‌ده کدوم toolها به‌عنوان تسک اجرا می‌شن (`always` یا `auto`، به‌علاوه‌ی `required` و `recover`) و تسک‌های سرور رو در همه‌ی callerها، جدیدترین اول، لیست می‌کنه: وضعیت‌شون، کلاینتی که فرستادتشون، درخواست‌های ورودی باز و وقتی منقضی می‌شن. می‌تونی لیست رو بر اساس وضعیت، tool یا کلاینت فیلتر کنی، تسک‌های قدیمی‌تر رو لود کنی، یا آیدی تسک MCP‌ای که کلاینت نشون می‌ده پیست کنی تا اون تسک باز بشه. بازکردن تسک نتیجه یا خطاش رو نشون می‌ده. از اونجا می‌تونی کنسلش کنی، یا به الیسیتی‌یشنی که منتظرشه جواب بدی. کنسل و جواب‌دادن همون کد `tasks/cancel` و `tasks/update` رو اجرا می‌کنن، ولی `authorize` رو اسکیپ می‌کنن.
+
+- Studio تسک رو با هش آیدیش مشخص می‌کنه و caller رو با هش هویتیش. هیچ‌کدوم روی MCP قابل‌استفاده نیستن و مقادیر خام هیچ‌وقت برای Studio فرستاده نمی‌شن. آیدی تسکی که پیست می‌کنی توی بدنه‌ی درخواست فرستاده می‌شه و روی سرور هش می‌شه.
+- کلاینت به‌صورت آیدی کلاینتش با سابجکت توکن یا آیدی کاربر نشون داده می‌شه. callerای که فقط با توکنش مشخص شده، با پیشوند کوتاهی از هش توکن نشون داده می‌شه. لیبل هیچ‌وقت اعتبار نیست.
+- با پرووایدر RBAC، لیست و لوک‌آپ تسک به `mcp:read` نیاز دارن. کنسل و جواب‌دادن به `mcp:write` نیاز دارن که رول پیش‌فرض `admin` داره و `member` و `viewer` ندارن. بدونش، Studio تسک رو بدون اون اکشن‌ها نشون می‌ده.
+- فقط سشن‌های استودیو بدون اسکوپ ریسورس لیست رو می‌گیرن. callerهای MCP و ریسورس‌های Mastra هویت‌های جداان، پس سشنی که به ریسورس اسکوپ شده هیچ تسکی نمی‌گیره و نمی‌تونه تسکی رو کنسل یا جواب بده.
+- استور‌های توکار تسک لیست رو پشتیبانی می‌کنن. استور سفارشی باید `MCPTaskStoreAdmin` (`list`، `updateByKey`، `cancelByKey`) رو هم پیاده کنه؛ وگرنه Studio می‌گه استور قابل لیست نیست.
+
+### سقف‌های تسک باز
+
+تسک وقتی باز حساب می‌شه که `working` یا `input_required` باشه. وقتی کامل بشه، فیل بشه، کنسل بشه یا منقضی بشه از حساب‌کردن می‌افته. وقتی کال می‌خواد از `maxOpenTasksPerClient` یا `maxOpenTasks` رد بشه، سرور تسکی نمی‌سازه:
+
+- toolـه `'always'` اجرا نمی‌شه. کال با `isError: true` و پیامی مثل `Too many open tasks for this client (limit 100). Wait for one to finish or cancel one.` جواب می‌ده.
+- toolـه `'auto'` که وقتی پنجره‌ی همگامش تموم می‌شه هنوز در حال اجراست، زیر درخواست ادامه می‌ده و همگام جواب می‌ده، همونطوری که بدون تسک جواب می‌داد. کنسل‌کردن درخواست باز هم abortـش می‌کنه.
+- تسک‌های `run_<workflow>` و `ask_<agent>` علیه همون سقف‌ها حساب می‌شن و علیه [سقف‌های تسک نگه‌داشته‌شده](#retained-task-caps). ورک‌فلوـه `'always'` رانی شروع نمی‌کنه و ایجنتـه `'always'` اجرا نمی‌شه. ران ورک‌فلوـه `'auto'` که suspend کنه فقط از طریق تسک قابل‌جوابه، پس در سقف سرور کنسلش می‌کنه و با `isError: true` جواب می‌ده.
+
+هر دو مقدار باید اینتیجر مثبت باشن. سرور اون‌ها رو به‌عنوان `limits` به `store.create()` پاس می‌ده و استور با پرتاب `MCPTaskLimitError` اعمالشون می‌کنه. استور سفارشی‌ای که `limits` رو نادیده بگیره، تسک باز رو سقف نمی‌کنه.
+
+### سقف‌های تسک نگه‌داشته‌شده
+
+استور این‌میموری نتیجه‌ی تسک تموم‌شده رو توی حافظه نگه می‌داره تا کلاینت باز هم بتونه بخونتش، تا وقتی `ttlMs` تسک تموم بشه به‌علاوه‌ی یه دقیقه‌ی دیگه. تموم‌شدن تسک اسلات بازش رو آزاد می‌کنه ولی حافظه‌ش رو نه، پس کلاینتی که پشت سر هم تسک‌های کوتاه اجرا می‌کنه می‌تونست حافظه رو بدون حد رشد بده. `maxRetainedTasksPerClient` و `maxRetainedTasks` هر تسکی رو که استور هنوز نگه می‌داره سقف می‌کنن، باز یا تموم‌شده.
+
+- کالی که از سقف نگه‌داشته رد بشه همون جواب سقف باز رو می‌گیره. toolـه `'always'` با `isError: true` و پیامی مثل `Too many recent tasks for this client (limit 1000). Try again once older tasks expire.` جواب می‌ده. toolـه `'auto'` همگام جواب می‌ده.
+- تسک‌های ساخته‌شده از قبل `ttlMs` کامل‌شون رو نگه می‌دارن. استور هیچ‌وقت نتیجه‌ای رو زودتر دراپ نمی‌کنه تا جا باز کنه. اسلات وقتی آزاد می‌شه که استور تسکی رو فراموش کنه.
+- هر تسک باز نگه‌داشته هم هست. وقتی فقط یکی از یه جفت رو ست کنی، اون یکی ازش پیروی می‌کنه: پایین‌آوردن `maxRetainedTasksPerClient` زیر 100، پیش‌فرض `maxOpenTasksPerClient` رو هم به همون مقدار پایین میاره و بالا‌بردن `maxOpenTasks` بالای 10000 پیش‌فرض `maxRetainedTasks` رو بالا می‌بره. ست‌کردن هر دو با سقف نگه‌داشته زیر سقف باز موقع ساخت سرور خطا پرتاب می‌کنه.
+
+فقط استور این‌میموری سقف‌های نگه‌داشته رو اعمال می‌کنه. تسک‌هایی که توی استوریج Mastra نگه داشته شدن (ببین: [تسک‌ها در چند نمونه](#tasks-across-instances)) نتیجه‌های تموم‌شده‌شون رو توی دیتابیس نگه می‌دارن، پس سقف‌های نگه‌داشته روشون اعمال نمی‌شه. سقف‌های تسک باز اعمال می‌شن. استور سفارشی‌ای که نتیجه‌های تموم‌شده رو جای دیگه نگه داره می‌تونه اون‌ها رو هم نادیده بگیره.
+
+### پرسیدن ورودی داخل تسک
+
+toolی که داخل تسک `suspend()` صدا بزنه، تسک رو به `input_required` می‌بره. درخواست ورودیش همون فرمیـه که کال همگام می‌گرفت، ساخته‌شده از `resumeSchema` tool. وقتی کلاینت با `tasks/update` جواب بده، سرور `execute` رو با `resumeData` دوباره اجرا می‌کنه، مثل کال همگام. کار قبل از `suspend()` رو امن برای تکرار نگه دار.
+
+درخواست ورودی ردشده یا کنسل‌شده تسک رو با `isError: true` کامل می‌کنه. جواب به کلیدهایی که تسک نخواسته نادیده گرفته می‌شن.
+
+### ران تسک چی می‌گیره
+
+ران‌های تسک از چیزی ری‌بیلد می‌شن که تسک موقع ساخته‌شدن ذخیره کرده. این کار استور تسک رو آزاد می‌کنه تا بعد از ری‌استارت دوباره اجراشون کنه. هر ران تسک کانتکست درخواست ذخیره‌شده رو می‌گیره و `context.mcp` نداره. استثناش اولین ران toolـه `'auto'`ـه که زیر درخواست شروع شده بود قبل از اینکه پنجره‌ی همگام بگذره.
+
+- توکن bearer قبل از ذخیره‌شدن کانتکست درخواست از `authInfo` حذف می‌شه. بقیه‌ی چیز‌ها بدون تغییر ذخیره می‌شن، از جمله `authInfo.extra` و `user` برگشتی از `mapAuthInfoToUser`. اعتبارهایی اونجا نذار که استور تسک نباید نگهشون داره.
+- مقادیر به‌صورت JSON ذخیره می‌شن. ران آبجکت‌های پلین برمی‌خونه، پس نمونه‌ی کلاس `user` به‌صورت آبجکت پلین با همون فیلد‌ها می‌رسه.
+- کلیدی که نتونه به‌صورت JSON ذخیره بشه حذف می‌شه و سرور موقع ساخت تسک هشدار لاگ می‌کنه. اگه اون کلید `user` باشه، چک‌های مجوز روی ران‌های بعدی فیل می‌شن.
+- کنسل‌سازی رو از `context.abortSignal` بخون، چون `context.mcp` در دسترس نیست.
+- هر ران علیه کانتکست درخواست ذخیره‌شده دوباره مجوز می‌گیره، مثل هر راند کال همگام.
+
+### کنسل‌سازی و خطا‌ها
+
+- `tasks/cancel` سیگنال abort tool رو abort می‌کنه و تسک `cancelled` تموم می‌شه. توقف کار toolه. نتیجه‌ای که بعدش برگردونه دور ریخته می‌شه.
+- toolی که خطا پرتاب کنه تسک رو با `isError: true` و خطای سریالایزشده کامل می‌کنه، مثل جواب کال همگام.
+- تسک فقط وقتی `failed` تموم می‌شه که سرور نتونه اجراش کنه، مثلاً وقتی TTLـش منقضی بشه.
+
+### تسک‌های ورک‌فلو
+
+تسکـه `run_<key>` یه ران ورک‌فلو رو دنبال می‌کنه. ران یه بار شروع می‌شه، زیر `tools/call`ای که تسک رو می‌سازه، با آیدی ران خودش. آیدی تسک هیچ‌وقت آیدی ران نیست.
+
+```typescript
+const server = new MCPServer({
+  id: 'reports',
+  name: 'Reports',
+  version: '1.0.0',
+  workflows: { nightly },
+  tasks: {
+    workflows: { nightly: { mode: 'auto', syncWindowMs: 1000 } },
+  },
+})
+```
+
+- رانی که `success` یا `bailed` تموم بشه تسک رو با همون متنی کامل می‌کنه که کال همگام جواب می‌ده: `status`، `input`، `steps` و `result`.
+- رانی که `failed`، `tripwire` یا `canceled` تموم بشه تسک رو با `isError: true` و پیام خطا کامل می‌کنه. توی مود `'auto'`، رانی که توی `syncWindowMs` فیل بشه همونطوری جواب می‌ده، بدون تسک. فقط کلاینت بدون اکستنشن Tasks، یا ورک‌فلویی که مودش `'off'`ـه، جواب پلین `run_` می‌گیره که ران فیل‌شده بدون `isError` برمی‌گرده.
+- توی مود `'auto'`، رانی که توی `syncWindowMs` ساسپند کنه به‌عنوان تسک ادامه می‌ده، پس می‌تونه ورودی بپرسه.
+- آرگومان‌های نامعتبر با `isError: true` قبل از اینکه ران یا تسکی وجود داشته باشه جواب داده می‌شن.
+- استپی که suspend کنه تسک رو به `input_required` می‌بره، با فرمی ساخته‌شده از `resumeSchema` استپ و payload ساسپندش به‌عنوان پیام. سرور هر بار یه استپ ساسپندشده می‌پرسه. `tasks/update` ران رو با جواب به‌عنوان `resumeData` resume می‌کنه. رزومه به استوریج Mastra نیاز داره.
+- ران حداکثر یه بار برای هر ساسپند resume می‌شه. اگه از قبل resume شده باشه، مثلاً از استودیو یا توسط نمونه‌ی دیگه، جواب دراپ می‌شه و تسک ران رو دنبال می‌کنه: وقتی ران دوباره suspend کنه، حتی روی همون استپ توی لوپ، تسک با درخواست ورودی جدید دوباره می‌پرسه. رزومه از بیرون تسک که هم‌زمان با رزومه‌ی خود تسک به ران برسه باز هم می‌تونه بذاره جواب کهنه ساسپند بعدی همون استپ رو resume کنه.
+- استپی که `resumeSchema`ـش نتونه به‌صورت فرم نشون داده بشه، مثل استپی با آبجکت‌های توکار، تسک رو `working` می‌ذاره. ران رو یه راه دیگه resume کن، مثلاً از استودیو، و تسک دنبالش می‌کنه. تا اون موقع تسک هر ثانیه state ران رو می‌خونه و روی بک‌گراند تسک‌های Mastra، اسلات بک‌گراند تسک نگه می‌داره، مثل وقتی که ران رو دنبال می‌کنه که نمونه‌ی دیگه‌ای اجرا می‌کنه.
+- ردکردن درخواست ورودی، `tasks/cancel` و انقضای TTL ران رو کنسل می‌کنن، از جمله رانی که منتظر ورودیـه، از هر نمونه‌ای. رانی که روی نمونه‌ی هندل‌کننده‌ی کنسل در حال اجراست همونجا می‌ایسته. رانی که روی نمونه‌ی دیگه در حال اجراست وقتی اون نمونه لیز تسک رو رینیو کنه می‌ایسته، توی حدود یه لیز.
+- سروری که شات‌داون می‌شه، یا تسک رو به ورکر دیگه می‌بازه، دنبال‌کردن ران رو متوقف می‌کنه ولی اجراش رو می‌ذاره ادامه بده. نمونه‌ی دیگه تسک رو برمی‌داره و ران رو تا انتهاش دنبال می‌کنه.
+- با `store` پاس‌داده‌شده توی `tasks`، سرور ران رو فقط وقتی کنسلش می‌کنه که کلاینت رد کنه. از کنسل و انقضای استورت بخواه کانتکست تسک رو با `isWorkflowTaskContext()` چک کنه و `mastra.getWorkflow(context.workflowKey).createRun({ runId: context.runId })` رو صدا بزنه، بعد `run.cancel()` روش. توی پروسس اجرایی ران، اون هندل همون ران در حال اجراست، پس `cancel()` همونجا متوقفش می‌کنه.
+
+وقتی سرور اجرایی تسک ورک‌فلو متوقف بشه، [ریکاوری ورک‌فلو](/mastra/reference/core/mastra-class) ماستری ران رو روی نمونه‌ی بعدی‌ای که استارت بشه ادامه می‌ده و تسک هم اونجا دنبالش می‌کنه. این به `recovery.workflows` برابر `'auto'` نیاز داره، که پیش‌فرضـه. با `'off'`، تسک تا انقضای TTLـش `working` می‌مونه. استپی که موقع توقف سرور در حال اجرا بود دوباره اجرا می‌شه، پس استپ‌ها رو امن برای تکرار نگه دار. تسکی که رانش هیچ‌وقت ذخیره نشده بود، یا فالوئرش برای بار دوم متوقف می‌شه، `failed` تموم می‌شه.
+
+### تسک‌های ایجنت
+
+تسکـه `ask_<key>` متد `generate()` ایجنت رو به‌عنوان کار تسک اجرا می‌کنه، مثل تسک tool: `tasks/cancel` سیگنال abort ایجنت رو abort می‌کنه، خطا تسک رو با `isError: true` کامل می‌کنه و `recover` اعمال می‌شه.
+
+ایجنتِی که برای تأیید tool یا ورودی دیگه‌ای پاز کنه، تسک رو با `isError: true` کامل می‌کنه. تسک‌ها هنوز نمی‌تونن به درخواست‌های تأیید ایجنت جواب بدن.
+
+### تسک‌ها در چند نمونه
+
+سرور رو روی نمونه‌ی Mastra با [بک‌گراند تسک‌ها](/mastra/harness/background-tasks) فعال رجیستر کن و تسک‌هاش توی استوریج Mastra نگه داشته می‌شن. هر نمونه‌ای که اون استوریج رو share می‌کنه می‌تونه برای تسک به `tasks/get`، `tasks/update` و `tasks/cancel` جواب بده و اجراش کنه.
+
+```typescript
+import { Mastra } from '@mastra/core/mastra'
+import { LibSQLStore } from '@mastra/libsql'
+
+export const mastra = new Mastra({
+  // A local file is only shared by instances on the same host. Use a database every instance can reach.
+  storage: new LibSQLStore({ id: 'mastra', url: 'file:./mastra.db' }),
+  backgroundTasks: {
+    enabled: true,
+    // MCP tasks share the per-agent limit (5) unless their owner gets its own
+    perOwnerConcurrency: { 'mcp-server:reports': 50 },
+  },
+  mcpServers: { reports: server },
+})
+```
+
+- این به اداپتر استوریجی نیاز داره که برای هر تسک TTL نگه داره. روی اداپتر قدیمی‌تر سرور به حافظه برمی‌گرده و موقع رجیسترشدن هشدار لاگ می‌کنه. `store` پاس‌داده‌شده توی `tasks` همیشه برنده‌ست.
+- سروری که قبل از رجیسترشدن تسک سرو کرده بود اون‌ها رو این‌میموری نگه داشته. بعد از رجیستر، روی اون نمونه باز هم از حافظه سرو‌شون می‌کنه و تسک‌های جدید رو توی استوریج Mastra نگه می‌داره.
+- همون سرور رو، با همون آیدی و toolها، روی هر نمونه رجیستر کن. نمونه‌ای بدونش نمی‌تونه تسک‌های اون سرور رو اجرا کنه و به‌جاش فیل‌شون می‌کنه. آیدی رو با `id` ست کن، یا سرور رو زیر کلید توی `mcpServers` رجیستر کن: آیدی تولیدشده روی هر استارت عوض می‌شه و سرور هشدار لاگ می‌کنه.
+- هر تسک علیه `perOwnerConcurrency` برای `mcp-server:<server id>` (یا `perAgentConcurrency` وقتی ست نشده) و علیه `globalConcurrency` حساب می‌شه. `backpressure` رو روی پیش‌فرضش، `'queue'`، نگه دار. با مقادیر دیگه صف پر کال رو فیل می‌کنه.
+- جوابی که با `tasks/update` فرستاده می‌شه قبل از اکنالج ذخیره می‌شه. تسک حتی اگه نمونه‌ای که جواب رو گرفته قبل از اجراش متوقف بشه هم resume می‌شه.
+- سرور ردیف تسک تموم‌شده رو حدود یه دقیقه بعد از تموم‌شدن `ttlMs`ـش پاک می‌کنه، بدون `backgroundTasks.cleanup`. فقط ردیف‌های خودش رو پاک می‌کنه. تسک با `ttlMs: null` ردیفش رو تا وقتی خودت پاکش کنی نگه می‌داره.
+- تسک‌های منقضی‌شده فیل می‌شن و تسک‌های جواب‌داده‌ی منتظر resume می‌شن، توسط سویپ دوره‌ای روی هر نمونه. سویپ وقتی شروع می‌شه که سرور رجیستر بشه. نمونه حتی قبل از اینکه کلاینتی بهش درخواست تسک بفرسته هم سویپ می‌کنه. هر سویپ حداکثر 100 تسک منقضی‌شده رو هندل می‌کنه و 100 تسک باز دیگه رو چک می‌کنه و توی سویپ بعدی می‌ره سراغ 100 تای بعدی. تسکی که نمونه‌ی متوقف‌شده منتظر گذاشته رو فقط وقتی ری‌استارت می‌کنه که اسلات خالی باشه. بقیه منتظر سویپ بعدی می‌مونن.
+- `maxOpenTasksPerClient` و `maxOpenTasks` تسک‌های باز توی استوریج رو در هر نمونه حساب می‌کنن، پس برای کل دیپلویمنت برقرارن. هر کال قبل از اضافه‌کردن تسکش حساب می‌شه، پس کال‌هایی که هم‌زمان روی نمونه‌های مختلف می‌رسن می‌تونن از سقف رد بشن تا تعداد اون کال‌ها.
+- `tasks/cancel` می‌تونه به هر نمونه‌ای برسه. اگه اولین تلاش تسک هنوز روی نمونه‌ی شروع‌کننده‌اش منتظر اسلات باشه، اون نمونه توی سویپ بعدیش متوقفش می‌کنه، تا یه لیز (`leaseDurationMs`) بعد.
+
+تسک‌ها ردیف‌هایی توی استوریج بک‌گراند تسک‌هاان، متعلق به آیدی ایجنت `mcp-server:<server id>` با آیدی ریسورس `mcp-server:<server id>:<caller>`:
+
+- به هیچ ایجنت، ترد یا حافظه‌ای تعلق ندارن، پس هیچ‌وقت توی مکالمه‌ی ایجنت نمیان.
+- روت‌های `/background-tasks` اون‌ها رو به caller اسکوپ‌شده به ریسورس برنمی‌گردونن. callerهای بدون اسکوپ ریسورس می‌تونن لیستشون کنن، همان‌طور که هوک‌های گلوبال `onTaskComplete` و `onTaskFailed` می‌تونن. توی هوک‌هایی که فقط انتظار تسک ایجنت دارن، `task.agentId.startsWith('mcp-server:')` رو چک کن.
+- ردیف با هش آیدی تسک و هش پرینسیپال caller لوک‌آپ می‌شه و هیچ‌کدوم از مقادیر و نه توکن bearer رو ذخیره نمی‌کنه. کانتکست درخواست بدون توکن bearer رو ذخیره می‌کنه و یه `metadata.clientLabel` خوانا که آیدی کلاینت رو با سابجکت یا آیدی کاربر نگه می‌داره (بولت بعدی). `authInfo.extra` و `user` بدون تغییر ذخیره می‌شن، پس برای هرکی که بتونه ردیف رو بخونه قابل‌مشاهده‌ان.
+- برای نشون‌دادن اینکه کدوم کلاینت تسک رو فرستاده، `metadata.clientLabel` آیدی کلاینت OAuth رو با سابجکت توکن (`<client id>:sub:<subject>`) نگه می‌داره، یا با آیدی کاربری که `mapAuthInfoToUser` برگردونده (`<client id>:user:<user id>`). بدون هیچ‌کدوم، آیدی کلاینت و 8 کاراکتر اول هش توکن رو نگه می‌داره (`<client id>:token:<hash prefix>`). لیبل فقط برای دیباگـه: سرور callerها رو روی پرینسیپال هش‌شده مچ می‌کنه، هیچ‌وقت روی لیبل.
+
+### ریکاوری بعد از کرش
+
+وقتی نمونه‌ی اجرایی تسک متوقف بشه، نمونه‌ی دیگه توی سویپ بعدیش متوجهش می‌شه: بعد از لپس‌شدن لیز تسک اگه نمونه کرش کرده باشه، یا فوراً اگه نمونه شات‌داون شده و لیز رو برگردونده باشه. هر نمونه‌ای با سرور رجیسترشده روی نمونه‌ی Mastra با بک‌گراند تسک‌ها سویپ می‌کنه، چه درخواست تسکی سرو کرده باشه چه نه. نمونه‌ای که تسک‌ها رو این‌میموری نگه می‌داره، یا سرور روش رجیستر نشده، سویپ نمی‌کنه. اتفاق بعدی بستگی به `recover` داره:
+
+- `recover: false` (پیش‌فرض): تسک با `task lost: the server restarted while it was running` مبنی بر `failed` تموم می‌شه. `execute` هیچ‌وقت دوبار اجرا نمی‌شه.
+- `recover: true`: نمونه‌ی دیگه `execute` رو از اول، یه بار، دوباره اجرا می‌کنه. فقط برای toolهایی روشنش کن که امنن برای تکرار.
+
+با `recover: true` همون ری‌ترای تکی تلاشی رو پوشش می‌ده که به دلیلی غیر از tool فیل بشه، مثل فیل‌شدن رایت استوریج وقتی تسک ثبت می‌کنه به ورودی نیاز داره. خطا از خود tool ری‌ترای نمی‌شه: تسک رو با نتیجه‌ی `isError` تموم می‌کنه.
+
+`recover` روی تسک منتظر ورودی اثری نداره: جواب‌دادن بهش اون رو به هر حال روی هر نمونه‌ای resume می‌کنه.
+
+### ردیابی
+
+هر تسک یه تریسه. `tools/call`ی که تسک رو می‌سازه اسپن روتشـه و یه بار که تسک شروع بشه بدون خطا تموم می‌شه. هر ران tool یه اسپن `task attempt <tool> #<n>` زیرشه، از جمله ران‌های resume و ریکاورشده روی نمونه‌های دیگه، و اسپن‌های خود tool داخل تلاشش می‌شینن. درخواست‌های `tasks/update` و `tasks/cancel` به همون تریس می‌پیوندن. پول‌های `tasks/get` تریس نمی‌شن.
+
+همین برای تسک‌های `run_<workflow>` و `ask_<agent>` هم صدق می‌کنه. ران تسک ورک‌فلو زیر اولین تلاشش می‌شینه، یا زیر روت توی مود `'auto'`، و هر ران resume‌شده بعد از `tasks/update` زیر تلاشی می‌شینه که resumeـش کرده، روی هر نمونه‌ای که باشه. `agent run` تسک ایجنت زیر تلاشش می‌شینه. رانی که ریکاوری ورک‌فلو Mastra بعد از کرش ری‌استارت می‌کنه تریس خودش رو شروع می‌کنه، از روی عمد. ورک‌فلو‌ها و ایجنت‌های بادوام تریسینگ در کرش رو پوشش می‌دن. تلاش تسکی که ران ری‌استارت‌شده رو دنبال می‌کنه توی تریس تسک می‌مونه.
+
+جزئیات تسک توی متادیتای اسپنن: `mcpTaskKey` (هش SHA-256 آیدی تسک)، `attempt`، `resumed`، `recovered` و `mcpTaskStatus`. اسپن‌ها هیچ‌وقت خود آیدی تسک رو ثبت نمی‌کنن. سرور اسپن روت رو به محض شروع تسک می‌نویسه. تریسی بدون روتش از لیست‌های تریس می‌افته و این کار باعث می‌شه لیست‌شده بمونه حتی اگه اون نمونه قبل از اکسپورت بعدیش متوقف بشه. تلاش‌ها در نمونه‌ها شماره‌گذاری می‌شن، پس ران ریکاورشده بعد از کرش به‌صورت `#2` نشون داده می‌شه حتی وقتی اسپن تلاش کرش‌کرده با نمونه‌ش از دست رفته باشه.
+
+### محدودیت‌ها
+
+- بدون بک‌گراند تسک‌های Mastra، تسک‌ها این‌میموری نگه داشته می‌شن. وقتی پروسس ری‌استارت بشه از دست می‌رن و دیپلویمنت چندنمونه‌ای نیاز داره هر درخواست `tasks/*` برای تسک به نمونه‌ای برسه که ساختتش. درخواست‌های Streamable HTTP آیدی تسک رو توی هدر `Mcp-Name` حمل می‌کنن، پس لودبالانسر می‌تونه روش روت کنه.
+- اعلان‌های پیشرفت و لاگ که بعد از جواب‌دادن هندل تسک فرستاده می‌شن دراپ می‌شن.
+
+## اطلاعات مرتبط
+
+- برای وصل‌شدن به سرور‌های MCP توی Mastra، [داک `MCPClient`](/mastra/reference/tools/mcp-client) رو ببین.
+- مهاجرت از `@mastra/mcp` نسخه‌ی 1.x: [مهاجرت `@mastra/mcp` از v1 به v2](/mastra/reference/migrations/mcp-v2).
+- برای اطلاعات بیشتر درباره‌ی Model Context Protocol، [داک `@modelcontextprotocol/sdk`](https://github.com/modelcontextprotocol/typescript-sdk) رو ببین.

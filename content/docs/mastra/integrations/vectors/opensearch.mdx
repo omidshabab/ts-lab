@@ -1,0 +1,252 @@
+---
+title: استور برداری OpenSearch — OpenSearch
+description: جست‌وجوی شباهت برداری k-NN رو روی ایندکس‌های OpenSearch از Mastra اجرا می‌کنی، با فیلتر متادیتا.
+---
+
+`OpenSearchVector` امبدینگ‌ها رو توی [OpenSearch](https://opensearch.org/) ذخیره می‌کنه؛ یه موتور جست‌وجو و آنالیتیکس متن‌باز، و با پلاگین k-NNـش سرچ‌شون می‌کنه. با Mastra ثبتش کن تا روی سند‌های خودت سرچ کنی، یا به `Memory` بده تا ایجنتت معنایی به‌یاد بیاره. جزو پکیج `@mastra/opensearch`ـه و فیلتر متادیتا رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash
+npm install @mastra/opensearch@latest
+```
+
+## استفاده
+
+### اتصال رو تنظیم کن
+
+به یه کلاستر OpenSearch با پلاگین k-NN نیاز داری، که توزیع پیش‌فرض OpenSearch شاملش می‌شه. `OpenSearchVector` تنظیمات اتصال رو به‌صورت آپشن سازنده می‌گیره و خودش متغیر محیطی نمی‌خونه. این راهنما از `.env` می‌خونه‌شون:
+
+```bash title=".env"
+OPENSEARCH_URL=https://localhost:9200
+OPENSEARCH_USERNAME=admin
+OPENSEARCH_PASSWORD=your-password
+```
+
+سازنده همهٔ [آپشن‌های کلاینت OpenSearch](https://opensearch.org/docs/latest/clients/javascript/index/) رو قبول می‌کنه، پس می‌تونی تنظیمات `ssl` یا `auth` با AWS SigV4 برای Amazon OpenSearch Service هم بدی. برای کلاستری که امنیتش خاموشه، `auth` رو جا بنداز.
+
+### استور برداری رو ثبت کن
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { OpenSearchVector } from '@mastra/opensearch'
+
+export const mastra = new Mastra({
+  vectors: {
+    opensearchVector: new OpenSearchVector({
+      id: 'opensearch-vector',
+      node: process.env.OPENSEARCH_URL!,
+      auth: {
+        username: process.env.OPENSEARCH_USERNAME!,
+        password: process.env.OPENSEARCH_PASSWORD!,
+      },
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، با `mastra.getVector('opensearchVector')` استور رو بگیر.
+
+### بردار ذخیره و کوئری کن
+
+یه ایندکس بساز که بعدش با مدل امبدینگت یکی باشه، بردار‌ها رو با متادیتا upsert کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('opensearchVector')
+
+await store.createIndex({
+  indexName: 'my-collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my-collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+اسم ایندکس‌های OpenSearch باید lowercase باشن.
+
+### یادآوری معنایی
+
+برای اینکه ایجنت پیام‌های قبلی رو معنی‌ای به‌یاد بیاره، استور رو همراه با یه embedder به `Memory` بده. Memory یه storage adapter هم لازم داره. اگه آپشن `storage` رو ندی، وقتی ایجنت رو زیر `agents` روی همون اینستنس ثبت کنی، از storage اینستنس `Mastra` استفاده می‌کنه. اگه اینستنس `storage` نداره، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن، یا `storage` رو مستقیم به `Memory` بده.
+
+```bash
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/opensearch-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { OpenSearchVector } from '@mastra/opensearch'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new OpenSearchVector({
+      id: 'opensearch-vector',
+      node: process.env.OPENSEARCH_URL!,
+      auth: {
+        username: process.env.OPENSEARCH_USERNAME!,
+        password: process.env.OPENSEARCH_PASSWORD!,
+      },
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه بردار upsert می‌کنه، برمی‌گردونه و ایندکس رو حذف می‌کنه. از بردار سه‌بعدی استفاده می‌کنه، پس مدل امبدینگ لازم نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('opensearchVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مطابق چاپ می‌کنه. اگه خطا داد، `OPENSEARCH_URL`، `OPENSEARCH_USERNAME` و `OPENSEARCH_PASSWORD` رو چک کن، و اینکه پلاگین k-NN روی کلاستر نصب باشه.
+
+## پارامتر‌های سازنده
+
+سازنده همهٔ [ClientOptions‌های OpenSearch](https://opensearch.org/docs/latest/clients/javascript/index/) رو به‌علاوهٔ یه فیلد الزامی `id` قبول می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتای این اینستنس استور برداری |
+| `node` | `string \| string[] \| NodeOptions \| NodeOptions[]` | آدرس‌های نود OpenSearch (مثلاً `'http://localhost:9200'`) |
+| `auth` | `BasicAuth \| BearerAuth \| AwsSigv4Auth` (اختیاری) | تنظیمات احراز هویت |
+| `ssl` | `ConnectionOptions` (اختیاری) | تنظیمات SSL/TLS |
+| `compression` | `'gzip'` (اختیاری) | فعال‌کردن فشرده‌سازی gzip |
+
+## متد‌ها
+
+### `createIndex()`
+
+یه ایندکس جدید با تنظیمات مشخص می‌سازه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که می‌سازی |
+| `dimension` | `number` | بعد بردار‌هایی که توی ایندکس ذخیره می‌شن |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` (اختیاری، پیش‌فرض: `cosine`) | متریک فاصله برای شباهت برداری |
+
+### `listIndexes()`
+
+همهٔ ایندکس‌های اینستنس OpenSearch رو لیست می‌کنه.
+
+برمی‌گردونه: `Promise<string[]>`
+
+### `describeIndex()`
+
+اطلاعات یه ایندکس رو می‌گیره.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که توصیف می‌کنی |
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که حذف می‌کنی |
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که داخلش بردار upsert می‌کنی |
+| `vectors` | `number[][]` | آرایهٔ امبدینگ‌های برداری برای درج |
+| `metadata` | `Record<string, any>[]` (اختیاری) | آرایهٔ آبجکت‌های متادیتا متناظر با هر بردار |
+| `ids` | `string[]` (اختیاری) | آرایهٔ اختیاری ID‌ها برای بردار‌ها. اگه ندی، ID‌های تصادفی ساخته می‌شن |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که کوئری می‌زنی |
+| `queryVector` | `number[]` | بردار کوئری برای پیدا کردن بردار‌های مشابه |
+| `topK` | `number` (اختیاری، پیش‌فرض: `10`) | تعداد نتایجی که برمی‌گرده |
+| `filter` | `VectorFilter` (اختیاری) | فیلتر اختیاری برای کوئری (سینتکس کوئری به سبک MongoDB) |
+
+### `updateVector()`
+
+یه بردار رو با ID یا فیلتر متادیتا آپدیت می‌کنه. باید یکی از `id` یا `filter` رو بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که بردار‌ها رو داخلش آپدیت می‌کنی |
+| `id` | `string` (اختیاری) | ID برداری که آپدیت می‌کنی (متقابلاً انحصاری با filter) |
+| `filter` | `Record<string, any>` (اختیاری) | فیلتر متادیتا برای شناسایی بردار (متقابلاً انحصاری با id) |
+| `update` | `{ vector?: number[]; metadata?: Record<string, any>; }` | آبجکت حاوی بردار و/یا متادیتای آپدیت |
+
+### `deleteVector()`
+
+یه بردار رو با IDش از ایندکس حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که بردار رو ازش حذف می‌کنی |
+| `id` | `string` | ID برداری که حذف می‌کنی |
+
+### `deleteVectors()`
+
+چند بردار رو با ID یا فیلتر متادیتا حذف می‌کنه. باید یکی از `ids` یا `filter` رو بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکس حاوی بردار‌ها |
+| `ids` | `string[]` (اختیاری) | آرایهٔ ID بردار‌هایی که حذف می‌شن (متقابلاً انحصاری با filter) |
+| `filter` | `Record<string, any>` (اختیاری) | فیلتر متادیتا برای شناسایی بردار‌ها (متقابلاً انحصاری با ids) |
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

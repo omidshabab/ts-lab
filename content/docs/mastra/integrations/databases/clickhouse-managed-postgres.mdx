@@ -1,0 +1,92 @@
+---
+title: Postgres مدیریت‌شده ClickHouse — ClickHouse Managed Postgres
+description: دیتای Mastra رو توی ClickHouse Managed Postgres با PostgresStore و TLS وریفای‌شده ذخیره کن.
+---
+
+[ClickHouse Managed Postgres](https://clickhouse.com/cloud/postgres) از طریق [`PostgresStore`](/mastra/integrations/databases/postgresql) به Mastra وصل می‌شه که از درایور `pg` نود استفاده می‌کنه.
+
+## کانکشن رو تنظیم کن
+
+توی کنسول ClickHouse Cloud، اینستنس Postgresـت رو باز کن و **Connect** رو انتخاب کن. **via PgBouncer** رو خاموش کن و آدرس کانکشن مستقیم رو کپی کن. باندل سرتیفیکیت CA اینستنس رو از **Settings** دانلود کن.
+
+این متغیر‌های محیطی رو توی اپلیکیشنت بذار:
+
+```bash
+DATABASE_URL=postgresql://postgres:YOUR_PASSWORD@YOUR_HOST:5432/postgres
+PG_CA_CERT_PATH=/absolute/path/to/ca-certificate.pem
+```
+
+پسورد رو از ورژن کنترل دور نگه دار. از هاست‌نیم **Connect** استفاده کن و پارامتر‌های کوئری SSL رو توی `DATABASE_URL` نذار. آبجکت `ssl` پایین‌تر وریفای سرتیفیکیت رو کانفیگ می‌کنه.
+
+جزئیات کانکشن و سرتیفیکیت‌ها رو توی [داکیومنتیشن کانکشن ClickHouse](https://clickhouse.com/docs/products/managed-postgres/connection) ببین.
+
+## استوریج رو کانفیگ کن
+
+پکیج استوریج PostgreSQL رو نصب کن:
+
+```bash
+npm install @mastra/pg@latest
+```
+
+استور رو روی Mastra رجیستر کن:
+
+```typescript
+import { readFileSync } from 'node:fs'
+import { Mastra } from '@mastra/core/mastra'
+import { PostgresStore } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'clickhouse-managed-postgres-storage',
+    connectionString: process.env.DATABASE_URL!,
+    ssl: {
+      ca: readFileSync(process.env.PG_CA_CERT_PATH!, 'utf8'),
+      rejectUnauthorized: true,
+    },
+  }),
+})
+```
+
+سرتیفیکیت CA مخصوص اینستنس خودته. مطمئن شو اپلیکیشن دیپلوی‌شده‌ت می‌تونه توی `PG_CA_CERT_PATH` بهش دسترسی پیدا کنه.
+
+Mastra موقع استارت اپلیکیشن تیبل‌های استوریجش رو اینیشالایز می‌کنه. رول دیتابیس باید پرمیشن ساختن اون تیبل‌ها و ایندکس‌ها رو داشته باشه. برای رول‌های جدا برای اینیشیالایزیشن اسکیما و ران‌تایم، [راهنمای استوریج PostgreSQL](/mastra/integrations/databases/postgresql) رو ببین.
+
+## تنظیمات رو وریفای کن
+
+```typescript
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، `DATABASE_URL` و `PG_CA_CERT_PATH` رو چک کن. برای اینکه تیبل‌های ساخته‌شده Mastra رو ببینی، این کوئری رو توی SQL Console اینستنس اجرا کن:
+
+```sql
+SELECT table_schema, table_name
+FROM information_schema.tables
+WHERE table_name LIKE 'mastra_%'
+ORDER BY table_schema, table_name;
+```

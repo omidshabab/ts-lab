@@ -1,0 +1,394 @@
+---
+title: وکتور استور Lance — Lance Vector Store
+description: امبدینگ‌ها رو با LanceVectorStore توی LanceDB ذخیره کن؛ سرچ شباهت امبدد برای لوکال، S3 و کلاد مدیریت‌شده.
+---
+
+`LanceVectorStore` امبدینگ‌ها رو توی [LanceDB](https://lancedb.github.io/lancedb/) ذخیره می‌کنه؛ یه دیتابیس وکتوری امبدد روی فرمت ستونی Lance. درون‌پروسه‌ای روی یه دایرکتوری لوکال، استوریج آبجکتی مثل Amazon S3 یا LanceDB Cloud اجرا می‌شه. با Mastra رجیسترش کن تا روی داکیومنت‌های خودت سرچ کنی، یا به `Memory` بده تا ایجنتت ریکال معنایی داشته باشه. جزو پکیج `@mastra/lance`ـه و فیلتر متادیتا رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/lance@latest
+```
+
+## استفاده
+
+### دیتابیس رو تنظیم کن
+
+دیتابیس لوکال LanceDB کریدنشال نمی‌خواد: مسیر یه دایرکتوری رو به `create()` بده و LanceDB توی اولین استفاده می‌سازتش. برای استوریج آبجکتی یا LanceDB Cloud، URI و آپشن‌های اتصالِ [مثال‌های کانستراکتور](#constructor-examples) رو بده.
+
+### وکتور استور رو رجیستر کن
+
+`LanceVectorStore` به‌صورت async وصل می‌شه، پس به‌جای `new` با متد استاتیک `create()` بسازش. منتظرش بمون و زیر `vectors` روی اینستنس `Mastra` رجیسترش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LanceVectorStore } from '@mastra/lance'
+
+const lanceVector = await LanceVectorStore.create('./lancedb', { id: 'lance-vector' })
+
+export const mastra = new Mastra({
+  vectors: {
+    lanceVector,
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، استور رو با `mastra.getVector('lanceVector')` بگیر.
+
+### وکتور‌ها رو ذخیره و کوئری کن
+
+ایندکسی بساز که دایمنشنش با مدل امبدینگت مچ بشه، وکتور‌ها رو با متادیتا آپسرت کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('lanceVector')
+
+await store.createIndex({
+  indexName: 'my_vectors',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_vectors',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_vectors',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+وقتی فقط `indexName` رو بدی، استور ازش به‌عنوان اسم جدول LanceDB استفاده می‌کنه و ستون `vector` رو ایندکس می‌کنه. `createIndex()` اگه جدول وجود نداشته باشه می‌سازتش.
+
+### برای ریکال معنایی ازش استفاده کن
+
+تا ایجنتت پیام‌های قبلی رو بر اساس معنا یادش بیاره، استور رو همراه یه امبددر به `Memory` بده. `Memory` یه storage adapter هم می‌خواد. بدون آپشن `storage`، وقتی ایجنت رو زیر `agents` روی اینستنس `Mastra` رجیستر کنی، از استوریج همون اینستنس استفاده می‌کنه. اگه اینستنس `storage` نداره، یه دونه مثل [libSQL](/mastra/integrations/databases/libsql) اونجا رجیستر کن، یا `storage` رو مستقیم به `Memory` بده.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/lance-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { LanceVectorStore } from '@mastra/lance'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: await LanceVectorStore.create('./lancedb', { id: 'lance-vector' }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## ستاپ رو تأیید کن
+
+یه اسکریپت کوتاه اجرا کن که ایندکس کوچیکی می‌سازه، یه وکتور آپسرت می‌کنه، برش می‌گردونه و ایندکس رو حذف می‌کنه. وکتورش سه‌بعدیه، پس مدل امبدینگ نمی‌خواد:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('lanceVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مچ چاپ می‌کنه. اگه خطا داد، چک کن پروسس بتونه توی مسیر دیتابیس بنویسه.
+
+## متد فکتوری
+
+`LanceVectorStore` از پترن فکتوری برای ساخت استفاده می‌کنه. به‌جای کانستراکتور مستقیم، از متد استاتیک `create()` استفاده کن.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `uri` | string | مسیر دیتابیس LanceDB یا URI برای دیپلویمنت‌های ابری | |
+| `options` | `ConnectionOptions & { id?: string }` | آپشن‌های اتصال اضافی LanceDB. `id` رو بده تا استور اسم بگیره؛ وگرنه UUID تصادفی استفاده می‌شه | اختیاری |
+
+## مثال‌های کانستراکتور
+
+می‌تونی اینستنس `LanceVectorStore` رو با متد استاتیک create بسازی:
+
+```ts
+import { LanceVectorStore } from '@mastra/lance'
+
+// Connect to a local database
+const vectorStore = await LanceVectorStore.create('/path/to/db')
+
+// Connect to a LanceDB cloud database
+const cloudStore = await LanceVectorStore.create('db://host:port')
+
+// Connect to a cloud database with options
+const s3Store = await LanceVectorStore.create('s3://bucket/db', {
+  storageOptions: { timeout: '60s' },
+})
+```
+
+## متد‌ها
+
+### `createIndex()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `tableName` | string | اسم جدولی که توش ایندکس می‌سازی | |
+| `indexName` | string | اسم ایندکس (اسم ستون) که می‌سازی | |
+| `dimension` | number | دایمنشن وکتور (باید با مدل امبدینگت مچ بشه) | |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` | متریک فاصله برای سرچ شباهت | `'cosine'` |
+| `indexConfig` | LanceIndexConfig | کانفیگ ایندکس | `"{ type: 'hnsw' }"` |
+
+#### `LanceIndexConfig`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `type` | `'ivfflat' \| 'ivfpq' \| 'hnsw'` | تایپ ایندکس: `ivfflat` وکتور‌ها رو توی پارتیشن‌ها کلاستر و وکتور کامل ذخیره می‌کنه؛ سرچ فقط فاصلهٔ دقیق رو توی پارتیشن‌های probed حساب می‌کنه، پس ممکنه وکتور‌های نزدیک‌تر توی پارتیشن‌های دیگه جا بیفتن. `ivfpq` ایندکس IVF با product quantizationـه؛ مموری کمتر از `ivfflat` ولی ریکال پایین‌تر. `hnsw` ایندکس گراف‌محوره؛ سرچ سریع و ریکال بالا | `'hnsw'` |
+| `numPartitions` | number | تعداد پارتیشن‌ها برای ایندکس‌های IVF | `128` |
+| `numSubVectors` | number | تعداد زیر‌وکتور‌ها برای product quantization. فقط برای `ivfpq` | `16` |
+| `hnsw` | HNSWConfig | کانفیگ HNSW: `m` (number، حداکثر کانکشن هر نود، پیش‌فرض ۱۶، اختیاری) و `efConstruction` (number، پیچیدگی زمان ساخت، پیش‌فرض ۱۰۰، اختیاری) | اختیاری |
+
+### `createTable()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `tableName` | string | اسم جدولی که می‌سازی | |
+| `data` | `Record<string, unknown>[] \| TableLike` | دیتای اولیهٔ جدول | |
+| `options` | `Partial<CreateTableOptions>` | آپشن‌های اضافی ساخت جدول | اختیاری |
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `tableName` | string | اسم جدولی که توش وکتور‌ها رو آپسرت می‌کنی | |
+| `vectors` | number[][] | آرایه‌ای از وکتور‌های امبدینگ | |
+| `metadata` | `Record<string, any>[]` | متادیتا برای هر وکتور | اختیاری |
+| `ids` | string[] | آیدی‌های آپشنال وکتور (اگه ندی خودکار تولید می‌شن) | اختیاری |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `tableName` | string | اسم جدولی که کوئریش می‌کنی | |
+| `queryVector` | number[] | وکتور کوئری | |
+| `topK` | number | تعداد نتیجه‌هایی که برمی‌گردونی | `10` |
+| `filter` | `Record<string, any>` | فیلتر‌های متادیتا | اختیاری |
+| `includeVector` | boolean | اینکه وکتور توی نتیجه بیاد یا نه | `false` |
+| `columns` | string[] | ستون‌های مشخصی که توی نتیجه میان | `[]` |
+| `includeAllColumns` | boolean | اینکه همهٔ ستون‌ها توی نتیجه بیان یا نه | `false` |
+
+### `listTables()`
+
+آرایه‌ای از اسم جدول‌ها رو به‌صورت رشته برمی‌گردونه.
+
+```typescript
+const tables = await vectorStore.listTables()
+// ['my_vectors', 'embeddings', 'documents']
+```
+
+### `getTableSchema()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `tableName` | string | اسم جدولی که توصیفش می‌کنی |
+
+اسکیما‌ی جدول مشخص‌شده رو برمی‌گردونه.
+
+### `deleteTable()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `tableName` | string | اسم جدولی که حذفش می‌کنی |
+
+### `deleteAllTables()`
+
+همهٔ جدول‌های دیتابیس رو حذف می‌کنه.
+
+### `listIndexes()`
+
+آرایه‌ای از اسم ایندکس‌ها رو به‌صورت رشته برمی‌گردونه.
+
+### `describeIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکسی که توصیفش می‌کنی |
+
+اطلاعات ایندکس رو برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+### `getIndexCoverage()`
+
+برای هر ایندکس روی جدول یه رکورد برمی‌گردونه:
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `tableName` | string | جدولی که بازرسیش می‌کنی. اگه حذف بشه پیش‌فرضش `indexName`ـه | اختیاری |
+| `indexName` | string | وقتی `tableName` حذف بشه، به‌عنوان اسم جدول استفاده می‌شه؛ مچ با `upsert()` و `query()` | اختیاری |
+
+```typescript
+interface LanceIndexCoverage {
+  indexName: string
+  indexType: string
+  columns: string[]
+  numIndexedRows: number
+  numUnindexedRows: number
+}
+```
+
+### `optimize()`
+
+نگه‌داری جدول LanceDB رو اجرا می‌کنه: فایل‌های دیتا رو کامپکت می‌کنه، ردیف‌های نوشته‌شده از زمان ساخت ایندکس رو به ایندکس موجود اضافه می‌کنه و نسخه‌های قدیمی جدول رو حذف می‌کنه. Mastra هیچ‌وقت خودکار صداش نمی‌زنه. کال‌های هم‌زمان برای یه جدول توی یه پروسس، یه اجرای مشترک دارن.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `tableName` | string | جدولی که بهینه‌سازیش می‌کنی. اگه حذف بشه پیش‌فرضش `indexName`ـه | اختیاری |
+| `indexName` | string | وقتی `tableName` حذف بشه، به‌عنوان اسم جدول استفاده می‌شه | اختیاری |
+| `cleanupOlderThan` | Date | نسخه‌های جدول قدیمی‌تر از این تاریخ رو حذف کن. اگه حذف بشه، LanceDB نسخه‌های ۷ روز اخیر رو نگه می‌داره | اختیاری |
+| `deleteUnverified` | boolean | فایل‌های تأییدنشدهٔ جدیدتر از ۷ روز رو هم حذف کن. فقط وقتی ست کن که هیچ پروسس دیگه‌ای روی جدول ننویسه، وگرنه جدول خراب می‌شه | `false` |
+
+`OptimizeStats` LanceDB (تعداد‌های کامپکشن و pruning) رو برمی‌گردونه.
+
+#### کی بهینه‌سازی کنی؟
+
+`upsert()` ردیف‌ها رو خارج از ایندکس وکتوری موجود می‌نویسه. `query()` اون ردیف‌ها رو هم برمی‌گردونه، چون بدون ایندکس اسکنشون می‌کنه؛ پس نتیجه‌ها کامل می‌مونن، ولی با رشد ردیف‌های ایندکس‌نشده کوئری‌ها کندتر می‌شن. `fastSearch()` لنس‌دی‌بی ردیف‌های ایندکس‌نشده رو کامل رد می‌کنه.
+
+`optimize()` ردیف‌های جدید رو بدون retrain به ایندکس موجود اضافه می‌کنه. اگه توزیع دیتات خیلی عوض شده، به‌جاش ایندکس رو با `deleteIndex()` و `createIndex()` از نو بساز.
+
+LanceDB پیشنهاد می‌کنه بعد از حدود ۱۰۰٬۰۰۰ ردیف تغییریافته یا ۲۰ آپریشن نوشتن بهینه‌سازی کنی. با `getIndexCoverage()` سیاست خودت رو بساز:
+
+```typescript
+const [coverage] = await store.getIndexCoverage({ indexName: 'docs' })
+const total = coverage.numIndexedRows + coverage.numUnindexedRows
+
+if (coverage.numUnindexedRows >= 1_000 && coverage.numUnindexedRows / total >= 0.1) {
+  await store.optimize({ indexName: 'docs' })
+}
+```
+
+LanceDB Cloud و Enterprise مدیریت‌شده جدول‌ها رو خودکار نگه می‌دارن، پس اونجا لازم نیست `optimize()` رو صدا بزنی.
+
+### `deleteIndex()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکسی که حذفش می‌کنی |
+
+### `updateVector()`
+
+یه وکتور رو با آیدی آپدیت کن، یا همهٔ وکتور‌های مچ با فیلتر متادیتا رو. یا `id` یا `filter` رو باید بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور | |
+| `id` | string | آیدی وکتوری که آپدیتش می‌کنی (با `filter` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص‌کردن وکتور‌هایی که آپدیت می‌شن (با `id` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `update` | `{ vector?: number[]; metadata?: Record<string, any>; }` | آبجکتی شامل وکتور و/یا متادیتایی که آپدیتش می‌کنی | |
+
+### `deleteVector()`
+
+| پارامتر | تایپ | توضیح |
+| - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور |
+| `id` | string | آیدی وکتوری که حذفش می‌کنی |
+
+### `deleteVectors()`
+
+چند وکتور رو با آیدی‌ها یا فیلتر متادیتا حذف کن. یا `ids` یا `filter` رو باید بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| - | - | - | - |
+| `indexName` | string | اسم ایندکس دارای وکتور‌هایی که حذف می‌شن | |
+| `ids` | string[] | آرایه‌ای از آیدی وکتور‌هایی که حذف می‌شن (با `filter` نمی‌تونه هم‌زمان باشه) | اختیاری |
+| `filter` | `Record<string, any>` | فیلتر متادیتا برای مشخص‌کردن وکتور‌هایی که حذف می‌شن (با `ids` نمی‌تونه هم‌زمان باشه) | اختیاری |
+
+### `close()`
+
+کانکشن دیتابیس رو می‌بنده.
+
+## تایپ‌های خروجی
+
+نتیجه‌های کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+  document?: string // Document text if available
+}
+```
+
+## مدیریت خطا
+
+استور خطا‌های تایپ‌دار پرتاب می‌کنه که می‌تونی catch کنی:
+
+```typescript
+try {
+  await store.query({
+    tableName: 'my_vectors',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  if (error instanceof Error) {
+    console.log(error.message)
+  }
+}
+```
+
+## بهترین کار‌ها
+
+- تایپ ایندکس مناسب کیس‌یوست رو انتخاب کن:
+  - HNSW برای ریکال و پرفورمنس بهتر، وقتی مموری محدود نیست
+  - IVF برای بهره‌وری مموری بهتر با دیتاست‌های بزرگ
+- برای پرفورمنس بهتر روی دیتاست‌های بزرگ، تنظیم `numPartitions` و `numSubVectors` رو در نظر بگیر
+- وقتی با دیتابیس تموم شدی، کانکشن‌ها رو با `close()` ببند
+- متادیتا رو با یه اسکیما‌ی یکدست ذخیره کن تا فیلترکردن ساده‌تر بشه
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)

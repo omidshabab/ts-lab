@@ -1,0 +1,358 @@
+---
+title: ای‌پی‌آی کنترلر ایجنت — Agent Controller API
+description: با Agent Controller API می‌تونی از یه پروسهٔ دیگه به سشن کنترلر ایجنت وصل بشی، رویدادهاش رو استریم کنی و پیام، تأیید و پاسخ suspension بفرستی.
+---
+
+ای‌پی‌آی کنترلر ایجنت به یه [`AgentController`](/mastra/reference/agent-controller/agent-controller-class) ثبت‌شده روی یه نمونهٔ Mastra از طریق روت‌های HTTP اش وصل می‌شه. از مرورگر یا هر پروسه‌ای که مالک کنترلر نیست ازش استفاده کن. اگه پروسه‌ات خود کنترلر رو نگه می‌داره، به‌جاش از [`Session`](/mastra/reference/agent-controller/session) داخل‌پروسه‌ای استفاده کن.
+
+## مثال استفاده
+
+```typescript
+import { MastraClient } from '@mastra/client-js'
+
+const client = new MastraClient({ baseUrl: 'http://localhost:4111' })
+const session = client.getAgentController('coding-controller').session('user-123')
+
+await session.create()
+
+const subscription = await session.subscribe({
+  onEvent: event => handleEvent(event),
+  onError: error => showDisconnected(error),
+  onReconnect: () => {
+    void session.state().then(resync).catch(showDisconnected)
+  },
+  reconnect: true,
+})
+
+await session.sendMessage('Summarize the open pull requests')
+
+// Call when the UI disconnects.
+subscription.unsubscribe()
+```
+
+## لیست‌کردن کنترلر‌های ایجنت
+
+کنترلرهایی رو که روی نمونهٔ Mastra متصل میزبانی می‌شن بگیر:
+
+```typescript
+const controllers = await client.listAgentControllers()
+```
+
+آیدی هر آیتم (`id`) همون کلیدیه که کنترلر زیرش توی `new Mastra({ agentControllers })` ثبت شده، نه `id` خود کنترلر.
+
+## کار با یه کنترلر مشخص
+
+یه نمونه از کنترلر رو با همون کلیدی بگیر که زیرش توی `new Mastra({ agentControllers })` ثبت شده. این کلید می‌تونه با `id` کنترلر فرق کنه. توی این مثال `'coding'` رو بفرست، نه `'coding-controller'`:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { AgentController } from '@mastra/core/agent-controller'
+
+const codingController = new AgentController({ id: 'coding-controller', agent, modes })
+
+export const mastra = new Mastra({
+  agentControllers: { coding: codingController },
+})
+```
+
+```typescript
+const controller = client.getAgentController('coding')
+```
+
+### `listModes()`
+
+مود‌های پیکربندی‌شده روی کنترلر رو لیست می‌کنه، مثل `build` و `plan`.
+
+برمی‌گردونه: `Promise<AgentControllerModeInfo[]>`
+
+### `listModels()`
+
+مدل‌های در دسترس روی کنترلر رو با وضعیت auth و تعداد استفاده‌شون لیست می‌کنه.
+
+برمی‌گردونه: `Promise<AgentControllerAvailableModel[]>`
+
+### `listActiveRuns()`
+
+اجرا‌های در جریان روی کنترلر رو توی همهٔ resource‌ها لیست می‌کنه.
+
+برمی‌گردونه: `Promise<AgentControllerActiveRun[]>`
+
+### `workspaceStatus()`
+
+وضعیت workspace کنترلر رو برمی‌گردونه.
+
+برمی‌گردونه: `Promise<AgentControllerWorkspaceStatus>`
+
+### `session(sessionId)`
+
+یه `AgentControllerSession` برمی‌گردونه که با آیدی سشنش آدرس‌دهی می‌شه. هر درخواستی به `/agent-controller/:controllerId/sessions/:sessionId/...` می‌ره. سشن‌ها روی سرور get-or-create هستن، پس صدا زدن `create()` با همون `sessionId` مکالمهٔ موجود رو از سر می‌گیره، به‌جای اینکه یه شاخهٔ جدید بسازه.
+
+سشن‌هایی که resource مشترک دارن ولی `sessionId`‌های مختلف دارن، حلقهٔ اجرای جدا، اتصال ترد جدا، مود، مدل و state جدا می‌گیرن. ترد‌ها و حافظهٔ resource‌محور ذخیره‌شده‌شون مال resource مشترکه. resource رو به `create()` بفرست:
+
+```typescript
+const runA = client.getAgentController('code').session('run-a')
+await runA.create({ resourceId: 'factory-1' })
+
+const runB = client.getAgentController('code').session('run-b')
+await runB.create({ resourceId: 'factory-1' })
+```
+
+## متد‌های سشن
+
+### `create(options?)`
+
+سشن رو می‌سازه یا از سر می‌گیره.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `resourceId` | `string` | اختیاری. resource حافظه‌ای که مالک ترد‌های سشنه. پیش‌فرضش آیدی سشنه، پس سشنی که فقط با آیدی ساخته بشه یه resource جدا برای خودش نگه می‌داره. |
+| `tags` | `Record<string, string>` | اختیاری. انتخاب اولیهٔ ترد رو محدود می‌کنه. یه ترد فقط وقتی نامزد resume ـه که متادیتاش با همهٔ تگ‌ها جور باشه. |
+| `threadId` | `string` | اختیاری. سشن رو به یه ترد مشخص وصل می‌کنه و اگه وجود نداشته باشه با همون آیدی می‌سازتش. |
+
+برمی‌گردونه: `Promise<CreateAgentControllerSessionResponse>`
+
+### `subscribe(options)`
+
+به استریم رویداد‌های سشن از طریق SSE وصل می‌شه. وقتی استریم برقرار شد promise resolve می‌شه و وقتی نتونه وصل بشه reject می‌شه. یه فراخوانی reject‌شده هیچ‌چیزی رو توی پس‌زمینه اجرا نمی‌ذاره. `reconnect` فقط وصل‌شدن دوبارهٔ استریمی رو کنترل می‌کنه که بعد از برقرارشدن قطع شده. برای تلاش دوبارهٔ اتصال اولیه، دور `subscribe()` حلقه بزن.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `onEvent` | `(event: AgentControllerEvent) => void` | برای هر رویدادی که از استریم میاد صدا زده می‌شه. تایپ رویداد‌ها رو توی بخش رویداد‌ها ببین. |
+| `onError` | `(error: unknown) => void` | اختیاری. وقتی استریم خطا می‌ده یا تموم می‌شه و تلاش دیگه‌ای برای reconnect نمی‌شه صدا زده می‌شه. بعد از اجراش اشتراک مرده‌ست. |
+| `onReconnect` | `() => void` | اختیاری. هر بار که استریم بعد از قطعی دوباره برقرار می‌شه صدا زده می‌شه. سرور رویداد‌های ازدست‌رفته موقع قطعی رو replay نمی‌کنه، پس از اینجا با `session.state()` و برای فاصلهٔ پیام‌ها با `session.listMessages()` دوباره همگام شو. |
+| `reconnect` | `boolean \| { maxRetries?: number; delayMs?: number; maxDelayMs?: number }` | اختیاری. استریم برقرارشده رو بعد از قطعی دوباره وصل می‌کنه. تلاش‌ها به‌صورت نمایی از `delayMs` (پیش‌فرض `1000`) تا `maxDelayMs` (پیش‌فرض `30000`) عقب می‌رن. `maxRetries` (پیش‌فرض `Infinity`) تلاش‌ها رو برای هر قطعی محدود می‌کنه و بعد از وصل‌شدن دوباره ریست می‌شه. وقتی تلاش‌ها تموم بشن `onError` اجرا می‌شه. یه reconnect که با خطای 4xx (به‌جز `408` و `429`) یا `501` fail بشه فوراً تلاش رو متوقف می‌کنه و همون `MastraClientError` رو به `onError` می‌ده. |
+| `idleTimeoutMs` | `number` | اختیاری، پیش‌فرض `60000`. اگه این‌همه میلی‌ثانیه هیچ داده‌ای نیاد، استریم رو قطع‌شده حساب می‌کنه. heartbeatهای سرور که هر ۲۵ ثانیه فرستاده می‌شن تایمر رو ریست می‌کنن، پس فقط یه اتصال ساکت، مثل اتصالی که با خواب لپ‌تاپ یا تایم‌اوت پروکسی نیمه‌باز مونده، تریپ می‌ده. تایم‌اوت مثل هر قطعی دیگه‌ای رفتار می‌کنه: وقتی reconnect فعاله `reconnect` و `onReconnect` رو اجرا می‌کنه، وگرنه `onError` رو. بازشدن استریم رو هم محدود می‌کنه: اگه پاسخی به‌موقع نرسه `subscribe()` reject می‌شه و یه تلاش reconnect fail حساب می‌شه. برای غیرفعال‌کردن `0` بذار. |
+| `displayState` | `boolean` | اختیاری، پیش‌فرض `true`. اگه `false` بذاری هیچ اسنپ‌شات `display_state_changed` ـی نمی‌گیری، حتی اونی که استریم رو باز می‌کنه. اون‌وقت استریم با state سشن به‌صورت رویداد‌های عادی باز می‌شه: یه `message_start` برای پاسخی که در جریانه، آخرین `om_status` و یه `usage_update` با مجموع توکن‌ها. وقتی کلاینت state خودش رو از رویداد‌ها نگه می‌داره ازش استفاده کن، چون هر اسنپ‌شات کل display state رو میاره. |
+
+برمی‌گردونه: `Promise<AgentControllerSubscription>`، آبجکتی با متد `unsubscribe()` که خوندن رو متوقف می‌کنه و استریم رو آزاد می‌کنه.
+
+### `sendMessage(message, options?)`
+
+یه پیام کاربر به سشن می‌فرسته. یه رشته بفرست، یا `{ content, files }` تا فایل‌های base64‌شده ضمیمه کنی، که هر فایلش `{ data, mediaType, filename? }` ـه. پاسخ به‌صورت رویداد‌های `message_*` روی اشتراک میاد، نه مقدار بازگشتی فراخوانی.
+
+`options.requestContext` رو بفرست تا کانتکست سفارشی رو توی request context اجرا ادغام کنی. کلید‌های کنترل‌شده توسط سرور برنده‌ان.
+
+### `steer(message, options?)`
+
+اجرای در جریان رو abort می‌کنه، بعد پیام رو به‌عنوان یه نوبت جدید می‌فرسته. یه رشته بفرست، یا `{ content, files }` با همون شکل `sendMessage()`.
+
+### `followUp(message, options?)`
+
+یه پیام follow-up رو توی صف می‌ذاره. اگه سشن بیکاره فوراً می‌فرسته. اگه یه اجرا فعاله برای بعد از تموم‌شدن اجرا صف می‌کنه. یه رشته بفرست، یا `{ content, files }` با همون شکل `sendMessage()`.
+
+### `abort()`
+
+اجرای در جریان رو abort می‌کنه.
+
+### `approveTool(toolCallId, approved, options?)`
+
+یه فراخوانی tool در انتظار رو که رویداد `tool_approval_required` بلندش کرده تأیید یا رد می‌کنه.
+
+### `respondToToolSuspension(toolCallId, resumeData, options?)`
+
+یه tool تعاملی suspend‌شده رو که رویداد `tool_suspended` بلندش کرده از سر می‌گیره. شکل `resumeData` به tool بستگی داره: یه `string` یا `string[]` برای `ask_user`، مقدار `"Yes"` یا `"No"` برای `request_access` و یه `PlanResume` برای `submit_plan`.
+
+```typescript
+interface PlanResume {
+  action: 'approved' | 'rejected'
+  feedback?: string
+  path?: string
+  title?: string
+  plan?: string
+}
+```
+
+### `state(options?)`
+
+مود، مدل و ترد فعلی سشن رو برای hydrate اولیهٔ UI و همگام‌سازی بعد از reconnect برمی‌گردونه. `{ threadId }` بفرست تا state یه ترد مشخص رو بخونی.
+
+برمی‌گردونه: `Promise<AgentControllerSessionState>`
+
+### `setState(updates)`
+
+جفت‌های key-value رو توی state سشن ادغام می‌کنه. کلید‌های موجودی که توی payload نیستن حفظ می‌شن.
+
+### `switchMode(modeId)`
+
+مود فعال رو عوض می‌کنه.
+
+### `switchModel(modelId, options?)`
+
+مدل فعال سشن رو عوض می‌کنه و به‌عنوان مدل فعلی ترد فعال ذخیره‌اش می‌کنه، مستقل از تغییر مود. `{ thinkingLevel }` رو به‌عنوان آرگومان دوم بفرست تا یه thinking level رو با مدل اعمال و ذخیره کنی.
+
+```typescript
+await session.switchModel('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
+  thinkingLevel: 'high',
+})
+```
+
+### `listThreads(options?)`
+
+ترد‌های سشن رو از جدیدترین لیست می‌کنه. `{ limit }` بفرست تا تعداد رو محدود کنی و `{ tags }` تا به تردهایی محدود بشی که با همهٔ تگ‌ها جورن. یه عدد خالی خلاصهٔ `{ limit }` ـه.
+
+برمی‌گردونه: `Promise<AgentControllerThreadInfo[]>`
+
+### `switchThread(threadId)`
+
+سشن رو به یه ترد موجود سوئیچ می‌کنه و استریم و state رو rebind می‌کنه.
+
+### `createThread(title?)`
+
+یه ترد جدید می‌سازه و سشن رو بهش وصل می‌کنه.
+
+برمی‌گردونه: `Promise<CreateAgentControllerThreadResponse>`
+
+### `cloneThread(options?)`
+
+یه ترد و پیام‌هاش رو clone می‌کنه، بعد سشن رو به clone وصل می‌کنه. `{ sourceThreadId?, title? }` رو می‌گیره.
+
+برمی‌گردونه: `Promise<CreateAgentControllerThreadResponse>`
+
+### `renameThread(threadId, title)`
+
+یه ترد رو rename می‌کنه.
+
+### `deleteThread(threadId)`
+
+یه ترد رو حذف می‌کنه. اگه ترد فعال باشه، اول از اجراش خواسته می‌شه تا پنج ثانیه صبر کنه و متوقف بشه و بعد سشن unbind می‌شه.
+
+### `listMessages(threadId, limit?)`، `listMessages(threadId, options)`
+
+پیام‌های یه ترد رو با `createdAt` هایدریت‌شده به `Date` لیست می‌کنه. بدون آرگومان دوم یا با `limit` عددی، آرایه‌ای از پیام‌ها برمی‌گردونه. یه آبجکت آپشن با `page`، `perPage`، `orderBy`، `filter` یا `include` بفرست تا به‌جاش نتیجهٔ صفحه‌بندی‌شده بگیری.
+
+برمی‌گردونه: `Promise<MastraDBMessage[]>` برای فرم `limit`، یا `Promise<AgentControllerListMessagesResult>` (`{ messages, total, page, perPage, hasMore }`) برای فرم آپشن
+
+### `getGoal()`، `setGoal(objective, options?)`، `updateGoal(options)`، `clearGoal()`
+
+هدف ترد سشن رو می‌خونه، می‌ذاره، آپدیت می‌کنه و پاک می‌کنه. `setGoal` مقدار `{ judgeModelId?, maxRuns? }` رو می‌گیره. `updateGoal` مقدار `status: 'active' | 'paused' | 'done'` رو هم می‌گیره. judge داخل‌حلقهٔ ایجنت پیشرفت رو بعد از هر نوبت ارزیابی می‌کنه و به‌صورت رویداد‌های `goal_evaluation` گزارشش می‌ده.
+
+### `getPermissions()`، `setPermissionForCategory(category, policy)`، `setPermissionForTool(toolName, policy)`
+
+policyهای تأیید per-category و per-tool رو می‌خونه و می‌ذاره. `getPermissions()` مقدار `grants` رو هم برمی‌گردونه: دسته‌ها و toolهایی که روی ترد فعلی بدون پرسیدن اجرا می‌شن، با احتساب انتخاب‌های «Always allow».
+
+### `revokeCategoryGrant(category)`
+
+یه grant دستهٔ «Always allow» رو روی ترد فعلی سشن لغو می‌کنه، تا toolهای اون دسته دوباره از policy دسته پیروی کنن.
+
+برمی‌گردونه: `Promise<{ revoked: boolean }>`. وقتی ترد برای اون دسته grant نداشته باشه `revoked` برابر `false` ـه.
+
+### `getResourceIds()`، `setResourceId(newResourceId)`
+
+آیدی‌های resource شناخته‌شدهٔ سشن رو می‌خونه و هویت resource سشن رو عوض می‌کنه.
+
+### `getOMRecord()`
+
+رکورد observational memory ترد سشن رو برمی‌گردونه.
+
+### `sendNotification(input)`
+
+یه سیگنال notification به سشن می‌فرسته. policy تحویل ایجنت تصمیم می‌گیره notification یه ترد بیکار رو فوراً بیدار کنه یا نگهش داره و بعداً خلاصه‌اش کنه.
+
+برمی‌گردونه: `Promise<SendNotificationResult>`
+
+## رویداد‌ها
+
+`onEvent` هر رویدادی رو که سشن emit می‌کنه می‌گیره و با `event.type` از هم جدا می‌شن:
+
+| گروه | رویداد‌ها |
+| --- | --- |
+| اجرا | `agent_start`، `agent_end`، `usage_update`، `goal_evaluation`، `task_complete_evaluation`، `follow_up_queued` |
+| پیام‌ها | `message_start`، `message_update`، `message_end` |
+| tool‌ها | `tool_input_start`، `tool_input_delta`، `tool_input_end`، `tool_start`، `tool_update`، `tool_end`، `shell_output`، `command_exit`، `tool_approval_required`، `tool_suspended`، `tool_suspension_cancelled`، `task_updated` |
+| سشن | `state_changed`، `display_state_changed`، `mode_changed`، `model_changed`، `thread_changed`، `thread_created`، `thread_deleted`، `thread_title_updated`، `thread_owner_changed` |
+| زیر‌ایجنت‌ها | `subagent_start`، `subagent_text_delta`، `subagent_tool_start`، `subagent_tool_end`، `subagent_end`، `subagent_model_changed` |
+| حافظه | `om_observation_start`، `om_observation_end`، `om_observation_failed`، `om_reflection_start`، `om_reflection_end`، `om_reflection_failed`، `om_buffering_start`، `om_buffering_end`، `om_buffering_failed`، `om_model_changed`، `om_activation`، `om_status`، `om_thread_title_updated` |
+| workspace | `workspace_ready`، `workspace_error`، `workspace_status_changed` |
+| تشخیص | `info`، `error` |
+
+`usage_update` مقدار `usage` اون قدم و، از سرورهایی که بفرستنش، `total` رو میاره: مجموع توکن در حال اجرای ترد بعد از اون قدم.
+
+Notificationها به‌صورت سیگنال‌های ایجنت روی پیام‌ها تحویل داده می‌شن، نه به‌صورت رویداد‌های کنترلری `notification` یا `notification_summary`.
+
+چرخهٔ حیات یه پیام سه شکل رویداد داره:
+
+- `message_start` پیام اولیهٔ `MastraDBMessage` رو میاره، با `createdAt` هایدریت‌شده به `Date`.
+- `message_update` آیدی پیام و یه آپدیت فشردهٔ text، reasoning یا part رو میاره.
+- `message_end` آیدی پیام تموم‌شده رو میاره.
+
+`thread_created` یه ترد رو هم میاره که timestampهاش به `Date` هایدریت شدن.
+
+یه کنترلر می‌تونه رویدادهایی emit کنه که SDK تایپشون نکرده. `AgentControllerEvent` اجتماع `KnownAgentControllerEvent` و `OtherAgentControllerEvent` ـه. چون `OtherAgentControllerEvent.type` از نوع `string` ـه، مقایسهٔ `event.type` با یه literal یونیون رو narrow نمی‌کنه. اول با `isKnownAgentControllerEvent(event)` narrow کن، بعد پیام‌ها رو با آیدی بازسازی کن:
+
+```typescript
+import {
+  isKnownAgentControllerEvent,
+  type AgentControllerEvent,
+  type KnownAgentControllerEvent,
+  type MastraDBMessage,
+} from '@mastra/client-js'
+
+type MessageUpdate = Extract<KnownAgentControllerEvent, { type: 'message_update' }>['event']
+
+const activeMessages = new Map<string, MastraDBMessage>()
+
+function applyUpdate(message: MastraDBMessage, update: MessageUpdate): MastraDBMessage {
+  const parts = [...message.content.parts]
+
+  if (update.type === 'text-delta') {
+    const index = parts.findLastIndex(part => part.type === 'text')
+    const part = parts[index]
+
+    if (part?.type === 'text') {
+      parts[index] = { ...part, text: part.text + update.delta }
+    } else {
+      parts.push({ type: 'text', text: update.delta })
+    }
+  } else if (update.type === 'reasoning-delta') {
+    const part = parts[update.index]
+    const reasoning = part?.type === 'reasoning' ? part.reasoning + update.delta : update.delta
+    parts[update.index] = {
+      ...(part?.type === 'reasoning' ? part : { type: 'reasoning' as const }),
+      reasoning,
+      details: [{ type: 'text', text: reasoning }],
+    }
+  } else {
+    parts[update.index] = update.part
+  }
+
+  return { ...message, content: { ...message.content, parts } }
+}
+
+function handleEvent(event: AgentControllerEvent) {
+  if (!isKnownAgentControllerEvent(event)) return
+
+  switch (event.type) {
+    case 'message_start':
+      activeMessages.set(event.message.id, structuredClone(event.message))
+      break
+    case 'message_update': {
+      const message = activeMessages.get(event.id)
+      if (!message) break
+
+      const updated = applyUpdate(message, event.event)
+      activeMessages.set(event.id, updated)
+      render(updated)
+      break
+    }
+    case 'message_end': {
+      const message = activeMessages.get(event.id)
+      if (!message) break
+
+      renderComplete(message)
+      activeMessages.delete(event.id)
+      break
+    }
+    case 'tool_approval_required':
+      showApproval(event.toolCallId)
+      break
+  }
+}
+```
+
+با `agentControllerMessageText(message)` متن ساده رو از partهای تو‌در‌توی یه پیام بازسازی‌شده بیرون بکش.
+
+## مرتبط‌ها
+
+- [کنترلر ایجنت](/mastra/harness/agent-controller)
+- [`AgentController`](/mastra/reference/agent-controller/agent-controller-class)
+- [`Session`](/mastra/reference/agent-controller/session)

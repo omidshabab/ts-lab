@@ -1,0 +1,361 @@
+---
+title: اکسپورتر پلتفرم ماسترا — MastraPlatformExporter
+description: با MastraPlatformExporter تریس‌ها رو با کردنشال پروژه، بچینگ و retry می‌تونی به Mastra Platform بفرستی؛ سازگار با CloudExporter.
+packages:
+  - "@mastra/observability"
+---
+
+**اضافه‌شده در:** `@mastra/observability@1.12.0`. نسخه‌های قبل‌تر (`@mastra/observability@1.8.0` تا `1.11.x`) همین اکسپورتر رو به اسم deprecated `CloudExporter` می‌دادن.
+
+اسپن‌های تریسینگ، لاگ‌ها، متریک‌ها، اسکور‌ها و فیدبک رو به پلتفرم Mastra می‌فرسته، برای ویژوالایز و مانیتور آنلاین.
+
+> **نکته:** `MastraPlatformExporter` قبلاً اسمش `CloudExporter` بود. کلاس اصلی `CloudExporter` هنوز از `@mastra/observability` اکسپورت می‌شه تا ایمپورت‌های فعلی کار کنن، ولی deprecatedـه و توی نسخه‌ی major بعدی حذف می‌شه. توی کد جدید از `MastraPlatformExporter` استفاده کن.
+
+## پیش‌نمایش اسپن‌ها
+
+`MastraPlatformExporter` خلاصه‌های کوتاه و خوانای `inputPreview`، `outputPreview` و `errorPreview` بر اساس تایپ اسپن خودش می‌سازه. هر پیش‌نمایش حداکثر ۱۰۰ کاراکتر داره و اگه truncate بشه روش ellipsis می‌اد. پیلود‌های کامل جدا در دسترسن.
+
+## کانستراکتور
+
+```typescript
+new MastraPlatformExporter(config?: MastraPlatformExporterConfig)
+```
+
+| آرگومان | تایپ | توضیح |
+| --- | --- | --- |
+| `config` | `MastraPlatformExporterConfig` | آپشن‌های کانفیگ. اختیاریه. |
+
+## `MastraPlatformExporterConfig`
+
+```typescript
+interface MastraPlatformExporterConfig extends BaseExporterConfig {
+  /** Maximum number of buffered events per batch (spans, logs, metrics, scores, feedback). Default: 1000 */
+  maxBatchSize?: number
+
+  /** Maximum wait time before flushing in milliseconds. Default: 5000 */
+  maxBatchWaitMs?: number
+
+  /** Opt into byte-triggered batches and upload concurrency control */
+  byteBatching?: {
+    maxBatchBytes?: number // Default: 8 MiB
+    maxConcurrentUploads?: number // Default: 2
+    uploadTimeoutMs?: number // Default: 30000
+  }
+
+  /** Maximum retry attempts for collector batches. Default: 3 */
+  maxRetries?: number
+
+  /**
+   * Mastra Observability access token.
+   * A string is captured at construction. A function is called before every
+   * request and is not cached by the exporter, so a long-lived host can rotate
+   * a short-lived token.
+   */
+  accessToken?: string | (() => string | Promise<string>)
+
+  /** Project ID for project-scoped collector routes (letters, numbers, hyphens, underscores) */
+  projectId?: string
+
+  /** Base observability endpoint */
+  endpoint?: string
+
+  /** Explicit traces endpoint override */
+  tracesEndpoint?: string
+
+  /** Explicit logs endpoint override */
+  logsEndpoint?: string
+
+  /** Explicit metrics endpoint override */
+  metricsEndpoint?: string
+
+  /** Explicit scores endpoint override */
+  scoresEndpoint?: string
+
+  /** Explicit feedback endpoint override */
+  feedbackEndpoint?: string
+
+  /**
+   * When false, `accessToken`, `projectId` and the traces endpoint are taken
+   * from config only and the environment variables below are ignored. Use this
+   * when embedding Mastra in another tool so a user project's `.env` cannot
+   * redirect the host's own telemetry. Default: true
+   */
+  resolveFromEnv?: boolean
+}
+```
+
+از `BaseExporterConfig` extend می‌کنه که این‌ها رو داره:
+
+- `logger?: IMastraLogger` — اینستنس لاگر
+- `logLevel?: LogLevel | 'debug' | 'info' | 'warn' | 'error'` — سطح لاگ (پیش‌فرض: INFO)
+
+## متغیر‌های محیطی
+
+اگه توی کانفیگ داده نشده باشن، اکسپورتر این متغیر‌های محیطی رو می‌خونه:
+
+- `MASTRA_PLATFORM_ACCESS_TOKEN` — توکن احراز هویت برای ریکوئست‌های `MastraPlatformExporter`
+- `MASTRA_PROJECT_ID` — Project ID برای ساخت routeهای collector اسکوپ‌شده به پروژه مثل `/projects/:projectId/ai/spans/publish`
+- `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` — override اندپوینت observability، خونده‌شده توسط اکسپورتر در `@mastra/observability@1.17.4` و بعدتر. یا یه base origin مثل `https://observability.eu.mastra.ai` بده یا یه URL کامل traces publish که به `/spans/publish` ختم بشه. بقیه‌ی اندپوینت‌های سیگنال ازش مشتق می‌شن. پیش‌فرض: `https://observability.mastra.ai`
+- `MASTRA_CLOUD_TRACES_ENDPOINT` — override لگسی اندپوینت تریس‌ها. وقتی هر دو ست باشن، روی `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` اولویت داره.
+
+وقتی `resolveFromEnv` برابر `false` باشه، همه‌ی این‌ها نادیده گرفته می‌شن.
+
+## پراپرتی‌ها
+
+```typescript
+readonly name = 'mastra-platform-exporter';
+```
+
+کلاس deprecated `CloudExporter` برای سازگاری عقب‌رونده همچنان `'mastra-cloud-observability-exporter'` رو به‌عنوان `name` استفاده می‌کنه.
+
+## متد‌ها
+
+### `exportTracingEvent`
+
+```typescript
+async exportTracingEvent(event: TracingEvent): Promise<void>
+```
+
+رویداد‌های تریسینگ رو برای اکسپورت به پلتفرم Mastra پردازش می‌کنه.
+
+فقط رویداد‌های تریسینگ `SPAN_ENDED` اکسپورت می‌شن. `SPAN_STARTED` و `SPAN_UPDATED` نادیده گرفته می‌شن. اسپن‌های منطبق بافر می‌شن و توی فلاش بعدی به اندپوینت تریس‌ها آپلود می‌شن.
+
+| آرگومان | تایپ | توضیح |
+| --- | --- | --- |
+| `event` | `TracingEvent` | رویداد تریسینگی که باید اکسپورت بشه. **الزامیه.** |
+
+**برمی‌گردونه:** `Promise<void>` بعد از اینکه رویداد تریسینگ برای بافر شدن قبول شد یا نادیده گرفته شد.
+
+### `onLogEvent`
+
+```typescript
+async onLogEvent(event: LogEvent): Promise<void>
+```
+
+سیگنال‌های لاگ رو برای اکسپورت پردازش می‌کنه.
+
+هر `LogEvent`ـی که به این هندلر پاس بشه بافر می‌شه و به اندپوینت لاگ‌هایی که از base endpoint کانفیگ‌شده مشتق شده اکسپورت می‌شه. برخلاف تریسینگ، توی سطح `MastraPlatformExporter` فیلتر اضافه‌ای روی وضعیت رویداد نیست. اگه اکسپورتر غیرفعال باشه، این متد no-op می‌شه.
+
+| آرگومان | تایپ | توضیح |
+| --- | --- | --- |
+| `event` | `LogEvent` | رویداد لاگی که باید اکسپورت بشه. **الزامیه.** |
+
+**برمی‌گردونه:** `Promise<void>` بعد از اینکه رویداد لاگ برای بافر شدن قبول شد.
+
+### `onMetricEvent`
+
+```typescript
+async onMetricEvent(event: MetricEvent): Promise<void>
+```
+
+سیگنال‌های متریک رو برای اکسپورت پردازش می‌کنه.
+
+هر `MetricEvent`ـی که به این هندلر پاس بشه بافر می‌شه و به اندپوینت متریک‌هایی که از base endpoint کانفیگ‌شده مشتق شده اکسپورت می‌شه. توی `MastraPlatformExporter` فیلتر اضافه‌ای بر اساس subtype متریک یا وضعیت انجام نمی‌شه. اکسپورتر هر رویداد متریکی رو فوروارد می‌کنه مگر اینکه غیرفعال باشه.
+
+| آرگومان | تایپ | توضیح |
+| --- | --- | --- |
+| `event` | `MetricEvent` | رویداد متریکی که باید اکسپورت بشه. **الزامیه.** |
+
+**برمی‌گردونه:** `Promise<void>` بعد از اینکه رویداد متریک برای بافر شدن قبول شد.
+
+### `onScoreEvent`
+
+```typescript
+async onScoreEvent(event: ScoreEvent): Promise<void>
+```
+
+با رفتار [تحویل فیدبک و اسکور](#feedback-and-score-delivery)، اسکور رو برای اکسپورت زمان‌بندی می‌کنه. وقتی اکسپورتر غیرفعاله یا shutdown شروع شده، رویداد‌ها نادیده گرفته می‌شن. اگه Platform نیاز داشته باشه تریس رو lookup کنه، trace ID گمشده باعث می‌شه رکورد دور انداخته بشه.
+
+| آرگومان | تایپ | توضیح |
+| --- | --- | --- |
+| `event` | `ScoreEvent` | اسکوری که باید اکسپورت بشه. **الزامیه.** |
+
+**برمی‌گردونه:** `Promise<void>` وقتی رویداد زمان‌بندی یا نادیده گرفته شد. `flush()` رو صدا بزن تا برای تحویل‌های pending صبر کنی، چون این مقدار برگشتی تحویل رو تأیید نمی‌کنه.
+
+### `onFeedbackEvent`
+
+```typescript
+async onFeedbackEvent(event: FeedbackEvent): Promise<void>
+```
+
+با رفتار [تحویل فیدبک و اسکور](#feedback-and-score-delivery)، فیدبک رو برای اکسپورت زمان‌بندی می‌کنه. وقتی اکسپورتر غیرفعاله یا shutdown شروع شده، رویداد‌ها نادیده گرفته می‌شن. اگه Platform نیاز داشته باشه تریس رو lookup کنه، trace ID گمشده باعث می‌شه رکورد دور انداخته بشه.
+
+| آرگومان | تایپ | توضیح |
+| --- | --- | --- |
+| `event` | `FeedbackEvent` | فیدبکی که باید اکسپورت بشه. **الزامیه.** |
+
+**برمی‌گردونه:** `Promise<void>` وقتی رویداد زمان‌بندی یا نادیده گرفته شد. `flush()` رو صدا بزن تا برای تحویل‌های pending صبر کنی، چون این مقدار برگشتی تحویل رو تأیید نمی‌کنه.
+
+### flush
+
+```typescript
+async flush(): Promise<void>
+```
+
+رویداد‌های بافرشده رو بدون خاموش کردن اکسپورتر به زور به پلتفرم Mastra فلاش می‌کنه. توی محیط‌های serverless مفیده که باید مطمئن بشی اسپن‌ها قبل از تموم شدن runtime اکسپورت شدن.
+
+### shutdown
+
+```typescript
+async shutdown(): Promise<void>
+```
+
+رویداد‌های باقی‌مونده رو فلاش می‌کنه و cleanup انجام می‌ده.
+
+## رفتار
+
+### احراز هویت
+
+اگه توکن دسترسی با کانفیگ یا متغیر محیطی داده نشده باشه، اکسپورتر:
+
+- یه وارنینگ با اطلاعات sign-up لاگ می‌کنه
+- به‌صورت no-op کار می‌کنه (همه‌ی رویداد‌ها رو دور می‌ندازه)
+
+### بچینگ
+
+اکسپورتر تریس‌ها، لاگ‌ها و متریک‌ها رو بچ می‌کنه، همراه با فیدبک و اسکور‌هایی که از قبل جزئیات تریسشون رو دارن:
+
+- وقتی تعداد کل رویداد‌های بافرشده به `maxBatchSize` برسه فلاش می‌کنه
+- وقتی `maxBatchWaitMs` از اولین سیگنال بافرشده‌ی بچ گذشته باشه فلاش می‌کنه
+- روی `shutdown()` فلاش می‌کنه
+
+### تحویل فیدبک و اسکور
+
+فیدبک و اسکور‌هایی که اکسپورتر می‌گیره، می‌تونن به یه تریس ذخیره‌شده توی Platform با trace ID و یه span ID اختیاری رفرنس بدن. اگه رکورد به جزئیات اون تریس نیاز داشته باشه، اکسپورتر بی‌درنگ می‌فرستتش به‌جای صبر برای بچ.
+
+قبل از تموم کردن یه پروسس کوتاه‌عمر `flush()` رو صدا بزن، یا وقتی اکسپورتر رو متوقف می‌کنی `shutdown()` رو، تا برای تحویل‌ها و retryهای pending صبر کنی. این متد‌ها وقتی تموم می‌شن که رکورد‌ها قبول یا بعد از خطا دور انداخته شده باشن. فیدبک و اسکور‌های قبول‌شده ممکنه مدتی طول بکشه تا توی Platform ظاهر بشن.
+
+### بچینگ بر اساس بایت
+
+`byteBatching` رو ست کن تا بر اساس سایز سریالایزشده‌ی بایت فلاش کنی و آپلود‌های هم‌زمان رو کنترل کنی:
+
+```typescript
+import { MastraPlatformExporter } from '@mastra/observability'
+
+const exporter = new MastraPlatformExporter({
+  byteBatching: {
+    maxBatchBytes: 8 * 1024 * 1024,
+    maxConcurrentUploads: 2,
+    uploadTimeoutMs: 30_000,
+  },
+})
+```
+
+بدون `byteBatching` اکسپورتر رفتار بچینگ بر اساس تعداد فعلیش رو نگه می‌داره.
+
+- `maxBatchBytes` وقتی یه بچ به‌طور پیش‌فرض به 8 MiB برسه آپلود رو تریگر می‌کنه. رکورد‌های بزرگ‌تر دست‌نخورده فرستاده می‌شن، بدون truncation یا حذف بر اساس سایز.
+- `maxConcurrentUploads` آپلود‌های هم‌زمان بچ‌های collector رو کنترل می‌کنه. پیش‌فرضش دوـه.
+- `uploadTimeoutMs` مهلت آپلود رو ست می‌کنه، شامل retryها. پیش‌فرضش ۳۰ ثانیه‌ست.
+
+تریگر‌های فلاش بر اساس تعداد رکورد و تایمر همچنان اعمال می‌شن. رکورد‌های صف‌شده وقتی آپلود‌ها عقب می‌افتن نگه داشته می‌شن، پس حافظه‌ی صف می‌تونه بزرگ بشه.
+
+صف فعلی رو با `exporter.getByteBatchingStats()` ببین.
+
+### هندلینگ خطا
+
+- برای بچ‌های collector با `maxRetries` تلاش، retry با backoff نمایی استفاده می‌کنه
+- بعد از اینکه همه‌ی retryها fail بشن، بچ‌ها رو دور می‌ندازه
+- خطا‌ها رو لاگ می‌کنه ولی پردازش رویداد‌های جدید رو ادامه می‌ده
+
+خطا‌هایی که `MastraPlatformExporter` می‌ده از پیشوند `id` به اسم `MASTRA_PLATFORM_EXPORTER_*` استفاده می‌کنن. `CloudExporter` deprecated همچنان `id`های `CLOUD_EXPORTER_*` می‌ده.
+
+### توقف به‌خاطر سهمیه (quota pause)
+
+وقتی یه سازمان سهمیه‌ی observabilityش رو تموم کرده باشه، پلتفرم Mastra ریکوئست‌های publish رو با `402 Payment Required` به‌همراه هدر `x-mastra-observability: disabled` رد می‌کنه. وقتی اکسپورتر روی هر route publishـی `402` (یا هدر رو) ببینه:
+
+- بچ ردشده رو بدون retry دور می‌ندازه
+- بچ‌های collector برای تریس‌ها، لاگ‌ها، متریک‌ها، اسکور‌ها و فیدبک رو متوقف می‌کنه و رکورد‌های بافرشده و ورودی بچ رو دور می‌ندازه
+- یه وارنینگ لاگ می‌کنه که telemetry متوقفه
+- پلتفرم رو دوره‌ای با یه بچ خالی probe می‌کنه، با بازه‌ای که از هدر `x-mastra-observability-retry-after` (ثانیه) میاد، یا هر ۵ دقیقه اگه هدر نباشه
+- وقتی پلتفرم دیگه با `402` رد نکرد، اکسپورت رو خودکار از سر می‌گیره و یه وارنینگ لاگ می‌کنه
+
+تایمر probe پروسس Node.js رو زنده نگه نمی‌داره، پس پروسس‌های کوتاه‌عمر و serverless وقتی متوقفن عادی تموم می‌شن.
+
+هر ریکوئست collector (آپلود‌های بچ و probe بازیابی تریس‌ها) هدر `x-mastra-observability-capabilities: quota-pause-v1` رو شامل می‌شه. این به پلتفرم می‌گه کلاینت قرارداد quota-pause رو می‌فهمه، پس می‌تونه با خیال راحت با `402` جواب بده به‌جای اینکه بی‌صدا telemetry کلاینت‌های قدیمی‌تر رو دور بندازه که اونو retry می‌کردن.
+
+### روتینگ اندپوینت
+
+- base originها اندپوینت‌های سیگنال رو خودکار مشتق می‌کنن
+- بدون `projectId` routeهای مشتق‌شده از `/ai/{signal}/publish` استفاده می‌کنن
+- با `projectId` یا `MASTRA_PROJECT_ID` routeهای مشتق‌شده از `/projects/:projectId/ai/{signal}/publish` استفاده می‌کنن
+- URLهای کامل publish صریح همون‌طوری که هستن استفاده می‌شن، حتی وقتی `projectId` کانفیگ شده باشه
+
+### پردازش رویداد
+
+- `exportTracingEvent()` فقط رویداد‌های تریسینگ `SPAN_ENDED` رو اکسپورت می‌کنه
+- `onLogEvent()` و `onMetricEvent()` رویداد‌ها رو بافر می‌کنن
+- `onScoreEvent()` و `onFeedbackEvent()` رکورد‌ها رو طبق [تحویل فیدبک و اسکور](#feedback-and-score-delivery) تحویل می‌دن
+- همه‌ی بچ‌های سیگنال پشتیبانی‌شده موقع `flush()` و `shutdown()` به اندپوینت‌های publish منطبق‌شون آپلود می‌شن
+
+## فرمت سیم اسپن
+
+شکل هر اسپنی که به پلتفرم Mastra فرستاده می‌شه فقط برای رفرنس اینجا مستند شده: از `@mastra/observability` اکسپورت نمی‌شه و نباید ایمپورت بشه. اکسپورتر `AnyExportedSpan` اصلی رو spread می‌کنه (پس اسم فیلد‌های منبع حفظ می‌شن) و یه دسته‌ی کوچیک alias سازگار با پلتفرم روش می‌ذاره:
+
+```typescript
+type MastraPlatformSpanRecord = AnyExportedSpan & {
+  // Aliases derived from the source span
+  spanId: string // alias for span.id
+  spanType: string // alias for span.type
+  startedAt: Date // alias for span.startTime
+  endedAt: Date | null // alias for span.endTime ?? null
+  error: AnyExportedSpan['errorInfo'] | null
+
+  // Stamped at export time
+  createdAt: Date
+  updatedAt: Date | null
+}
+```
+
+`AnyExportedSpan` spread‌شده `id`، `type`، `name`، `traceId`، `parentSpanId`، `isRootSpan`، `isEvent`، `startTime`، `endTime`، `entityType`، `entityId`، `entityName`، `tags`، `attributes`، `metadata`، `input`، `output` و `errorInfo` اصلی رو هم حمل می‌کنه. برای `AnyExportedSpan` ببین [اینترفیس‌ها](/mastra/reference/observability/tracing/interfaces).
+
+## استفاده
+
+```typescript
+import { MastraPlatformExporter } from '@mastra/observability'
+
+// Uses environment variable for token
+const exporter = new MastraPlatformExporter()
+
+// Explicit configuration
+const customExporter = new MastraPlatformExporter({
+  accessToken: 'your-token',
+  projectId: 'project_123',
+  maxBatchSize: 500,
+  maxBatchWaitMs: 2000,
+  logLevel: 'debug',
+})
+```
+
+## مهاجرت از `CloudExporter`
+
+هر دو کلاس امضای کانستراکتور، متغیر‌های محیطی و رفتار یکسانی دارن. برای مهاجرت، ایمپورت و کانستراکتور رو عوض کن:
+
+```typescript
+// Before
+import { CloudExporter } from '@mastra/observability'
+const exporter = new CloudExporter()
+
+// After
+import { MastraPlatformExporter } from '@mastra/observability'
+const exporter = new MastraPlatformExporter()
+```
+
+`CloudExporter` اصلی دست‌نخورده حفظ شده تا داشبورد‌ها یا قانون‌های alert که با IDهای خطای قبلی `CLOUD_EXPORTER_*` یا اسم اکسپورتر `mastra-cloud-observability-exporter` مچ می‌شن، تا وقتی مهاجرت کنی کار کنن.
+
+## ببین هم‌چنین
+
+### داکیومنت‌ها
+
+- [نمای کلی تریسینگ](/mastra/observability/tracing): راهنمای کامل
+
+### اکسپورتر‌های دیگه
+
+- [MastraStorageExporter](/mastra/reference/observability/tracing/exporters/mastra-storage-exporter): ماندگاری استوریج
+- [ConsoleExporter](/mastra/reference/observability/tracing/exporters/console-exporter): خروجی دیباگ
+- [Langfuse](/mastra/reference/observability/tracing/exporters/langfuse): یکپارچه‌سازی Langfuse
+- [Braintrust](/mastra/reference/observability/tracing/exporters/braintrust): یکپارچه‌سازی Braintrust
+
+### مرجع
+
+- [پیکربندی](/mastra/reference/observability/tracing/configuration): آپشن‌های کانفیگ
+- [اینترفیس‌ها](/mastra/reference/observability/tracing/interfaces): تعریف تایپ‌ها

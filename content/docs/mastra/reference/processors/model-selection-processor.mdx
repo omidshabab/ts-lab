@@ -1,0 +1,217 @@
+---
+title: انتخاب مدل — ModelSelectionProcessor
+description: درخواست ورودی رو یه بار طبقه‌بندی کن و وقتی کلاسیفایر مطمئنه مدل ارزون‌تر جواب می‌ده، ایجنت رو به اون مدل ارزون downgrade کن.
+---
+
+`ModelSelectionProcessor` درخواست ورودی رو یه بار طبقه‌بندی می‌کنه، بعد مشخص می‌کنه کدوم مدل ران رو اجرا کنه. برای routing هزینه‌ای ساخته شده: یه مدل توانمند رو به‌عنوان پیش‌فرض کانفیگ‌شده‌ی ایجنت نگه دار و بذار processor وقتی مدل تصمیم مطمئنه مدل ارزون‌تر از پس درخواست برمیاد، downgrade کنه.
+
+> **هشدار:** ممکنه routing بیشتر از چیزی که صرفه‌جویی می‌کنه هزینه داشته باشه. کش‌های پرامپت provider بین مدل‌ها share نمی‌شن. هر switch مکالمه رو از نو با قیمت کامل می‌خره، و مدل ارزون‌تر ممکنه قدم‌های بیشتری برای تموم‌کردن یه کار برداره. قبل از فعال‌کردنش هزینه و کیفیت رو روی traffic خودت اندازه بگیر. [معاوضه‌های هزینه](#cost-tradeoffs) رو ببین.
+
+هر مدل رو کنار نوع درخواستی که باید هندل کنه توصیف کن. processor [کلاسیفایر](/mastra/reference/classifier/classifier) رو برات می‌سازه. آپشن `model` خود processor یه مدل تصمیم می‌گیره (`DecisionModelV4 | EvaluationModelV4 | MastraDecisionModel`)، همون تایپی که `Classifier` قبول می‌کنه. رشته‌ی `'provider/model'` برای این آپشن پشتیبانی نمی‌شه. برای setup مربوط به provider، [مدل‌های تصمیم](/mastra/reference/classifier/classifier#decision-models) رو ببین:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelSelectionProcessor } from '@mastra/core/processors'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+
+export const agent = new Agent({
+  name: 'support-agent',
+  instructions: 'Answer the user concisely.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  inputProcessors: [
+    new ModelSelectionProcessor({
+      model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+      choices: [
+        {
+          model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+          criteria:
+            'Answerable in one or two sentences from general knowledge, with no reasoning steps',
+        },
+        {
+          model: '__GATEWAY_OPENAI_MODEL__',
+          criteria:
+            'Requires multi-step reasoning, planning, weighing trade-offs, or careful judgment',
+        },
+      ],
+    }),
+  ],
+})
+```
+
+هر choice یه مدل و درخواست‌هایی رو نام می‌بره که باید برعهده بگیره. هر درخواست بر اساس اون توصیف‌ها طبقه‌بندی می‌شه و مدلی سرویسش می‌ده که برنده بشه.
+
+به‌صورت پیش‌فرض تصمیم روی همه‌ی قدم‌های ران اعمال می‌شه. `scope: 'first-step'` رو ست کن تا فقط کال شروع routing بشه و قدم‌های بعدی روی مدل کانفیگ‌شده‌ی ایجنت بمونن؛ این‌طوری رانی که معلوم می‌شه از پیام اولش سخت‌تره از تصمیم فرار می‌کنه. این امن‌تر به نظر میاد ولی خیلی کمتر صرفه‌جویی می‌کنه، به دلیلی که زیر [دامنه‌ی routing](#routing-scope) گفته شده.
+
+## پارامتر‌های سازنده
+
+`choices` و `classifier` دو روش جایگزین برای توصیف تصمیم‌ان. از `choices` استفاده کن مگر اینکه به کلاسیفایری نیاز داشته باشی که از قبل داری؛ توی اون صورت با `select` پاسش بده.
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `choices` | `ModelChoice[]` | — | دو choice یا بیشتر. processor ازشون کلاسیفایر می‌سازه و از هر رشته‌ی `criteria` استفاده می‌کنه تا توصیف کنه اون مدل کی باید انتخاب بشه. با `classifier` متقابلاً انحصاریـه. زیرپارامتر‌های `ModelChoice`: `model` از تایپ `SelectableModel` (مدلی که وقتی این choice انتخاب شد استفاده می‌شه)؛ `criteria` از تایپ `string` (نوع درخواستی که این مدل باید هندل کنه؛ کلاسیفایر درخواست رو بر اساس همین متن قضاوت می‌کنه)؛ `name` از تایپ `string` و اختیاری (اسمی که توی `onDecision` گزارش می‌شه؛ پیش‌فرضش model IDـه؛ وقتی همون مدل توی دو choice میاد ست کن). |
+| `model` | `DecisionModelV4 \| EvaluationModelV4 \| MastraDecisionModel` | — | مدل تصمیمی که برای routing تصمیم می‌گیره، همون تایپ آپشن `model` مربوط به `Classifier`. رشته‌ی provider/model پشتیبانی نمی‌شه. همراه `choices` الزامیه و به مدل‌هایی که بهشون routing می‌کنی ربطی نداره. |
+| `instructions` | `string` | — | هدفی که processor براش بهینه می‌کنه، همراه `choices` استفاده می‌شه. پیش‌فرضش انتخاب کم‌توانمندترین مدلیه که می‌تونه درخواست رو درست هندل کنه. برای هدف دیگه، مثل اولویت دادن دقت به هزینه، ست کن. |
+| `onDecision` | `(decision: ModelSelectionDecision) => void \| Promise<void>` | — | برای هر درخواست یه بار با تصمیم routing صدا زده می‌شه، از جمله abstainها. خطا‌هایی که اینجا throw بشن لاگ می‌شن و درخواست رو fail نمی‌کنن. |
+| `classifier` | `Classifier \| string` | — | نمونه‌ی کانفیگ‌شده‌ی `Classifier`، یا ID یه کلاسیفایر ثبت‌شده با Mastra. IDهای رشته‌ای موقع درخواست از طریق `mastra.getClassifierById()` resolve می‌شن. همراه `select` استفاده می‌شه و با `choices` متقابلاً انحصاریـه. |
+| `select` | `(answers, { result }) => SelectableModel \| undefined \| Promise<SelectableModel \| undefined>` | — | جواب‌های کلاسیفایر رو به یه مدل مپ می‌کنه. جواب‌های تایپ‌دار و نتیجه‌ی کامل کلاسیفایر رو می‌گیره و یه مدل برمی‌گردونه، یا `undefined` تا abstain کنه. همراه `classifier` الزامیه. |
+| `minProbability` | `number` | — | همراه `choices` استفاده می‌شه. قبل از اعمال مدل انتخاب‌شده، احتمال حداقل به این اندازه رو بخواه. حذفش کن تا فقط بر اساس choice انتخاب‌شده routing کنی. یادداشت پایین رو ببین، چون این آپشن fail-closedـه. |
+| `id` | `string` | `'model-selection'` | شناسه‌ای که توی خطا‌ها و لاگ‌ها استفاده می‌شه. |
+| `scope` | `'run' \| 'first-step'` | `'run'` | تصمیم روی کدوم کال‌های مدل اعمال بشه. `'run'` همه‌ی قدم‌ها رو routing می‌کنه. `'first-step'` فقط کال شروع رو routing می‌کنه که صرفه‌جویی خیلی کمتری داره، چون کانتکست در طول یه ران انباشته می‌شه. |
+| `providerOptions` | `SharedV4ProviderOptions` | — | آپشن‌های مختص provider که به `Classifier.decide()` forward می‌شن. |
+
+## کال‌بک تصمیم
+
+`onDecision` برای هر درخواست یه بار با تصمیم اجرا می‌شه، از جمله وقتی processor abstain می‌کنه. برای لاگ‌کردن اینکه کدوم مدل به یه درخواست سرویس داده و انتخاب چقدر مطمئن بوده ازش استفاده کن:
+
+```typescript
+import { ModelSelectionProcessor } from '@mastra/core/processors'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { PinoLogger } from '@mastra/loggers'
+
+const logger = new PinoLogger({ name: 'model-selection' })
+
+new ModelSelectionProcessor({
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  choices: [
+    { model: '__GATEWAY_OPENAI_MODEL_LUNA__', criteria: 'Simple lookups' },
+    { model: '__GATEWAY_OPENAI_MODEL__', criteria: 'Multi-step reasoning' },
+  ],
+  onDecision: decision => {
+    logger.info('model routing', decision)
+  },
+})
+```
+
+decision مدل اعمال‌شده، criterion انتخاب‌شده، اطمینان نسبت به اون انتخاب، و وقتی مدلی اعمال نشد دلیلش رو داره. با `select`، decision هیچ‌وقت `choice` یا `probability` نداره. توی اون کیس‌ها `abstained: 'no-text'` یا `abstained: 'error'` داره، و وقتی `select` مقدار `undefined` برمی‌گردونه نه `model` داره نه `abstained`:
+
+| نام | تایپ | توضیح |
+| --- | --- | --- |
+| `model` | `SelectableModel` | مدلی که ران بهش routing شد. وقتی processor abstain کرده غایبه. |
+| `choice` | `string` | choiceای که کلاسیفایر انتخاب کرد. وقتی processor abstain کرده و با `select` غایبه. |
+| `probability` | `number` | اطمینان به choice انتخاب‌شده، گرفته‌شده از توزیع جواب. وقتی مدل تصمیم توزیعی برنمی‌گردونه غایبه. |
+| `abstained` | `'below-threshold' \| 'no-model-for-choice' \| 'no-text' \| 'error' \| 'refused'` | دلیل اینکه چرا مدلی اعمال نشد. روی routing موفق و وقتی `select` مقدار `undefined` برمی‌گردونه غایبه. |
+
+## کلاسیفایر‌های موجود
+
+به‌جای `choices`، ‏`classifier` رو بده تا روی [کلاسیفایری](/mastra/reference/classifier/classifier) که خودت کانفیگ کردی routing کنی؛ این وقتی مفیده که همون کلاسیفایر پشت یه اسکورر یا processor دیگه هم باشه. برای مپ‌کردن جواب‌هاش به یه مدل از `select` استفاده کن:
+
+```typescript
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+
+const triage = new Classifier({
+  id: 'triage',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    complexity: {
+      type: 'choice',
+      criteria: {
+        trivial: 'Answerable in one or two sentences with no reasoning steps',
+        complex: 'Requires multi-step reasoning or careful judgment',
+      },
+    },
+  },
+})
+
+new ModelSelectionProcessor({
+  classifier: triage,
+  select: ({ complexity }) =>
+    complexity.choice === 'trivial' ? '__GATEWAY_OPENAI_MODEL_LUNA__' : undefined,
+})
+```
+
+برگردوندن `undefined` یعنی abstain، و مدل کانفیگ‌شده‌ی ایجنت استفاده می‌شه.
+
+## دامنه‌ی routing
+
+هر قدم توی یه ران، مکالمه و همه‌ی نتیجه‌های tool تا اون لحظه رو به مدل می‌فرسته. این یعنی کال شروع ارزون‌ترین کالـه، نه گرون‌ترین، پس routing فقط همون کال چیز کمی رو می‌گیره.
+
+روی یه ران چهارقدمه، کال شروع حدود ۱۴٪ توکن‌های ورودی رو داره، پس routing تنهاییش کمتر از یک‌دهم صرفه‌جویی موجود رو می‌گیره. اون عدد هر توکن ورودی رو با قیمت کامل می‌شماره. با کش‌کردن پرامپت، بیشتر ورودی یه قدم بعدی خواندن کش با تخفیفه، پس routing قدم‌های بعدی کمتر از سهم توکن‌شون صرفه‌جویی می‌کنه.
+
+`scope: 'run'` به همین دلیل پیش‌فرضه. از `scope: 'first-step'` وقتی استفاده کن که ترجیح می‌دی یه ران طولانی به مدل توانمند برگرده تا اینکه به یه تصمیم قفل بشه، و قبول کن که روی ران‌های چندقدمه نزدیک به صفر صرفه‌جویی می‌کنه.
+
+ران‌های تک‌قدمه تحت تأثیر قرار نمی‌گیرن، چون وقتی فقط یه کال مدل وجود داره دو دامنه یکی‌ان.
+
+## چند بُعد
+
+criteria مربوط به choiceها متقابلاً انحصاری‌ان، که وقتی routing به بُعد‌های مستقل بستگی داره شکل اشتباهیه. چند سؤال بپرس و جواب‌ها رو توی `select` ترکیب کن. جواب‌های کاملاً تایپ‌دار رو می‌گیره و سیاست routing کد توست:
+
+```typescript
+import { Classifier } from '@mastra/core/classifier'
+import { typeSafeAi } from '@ai-sdk/typesafe-ai'
+import { ModelSelectionProcessor } from '@mastra/core/processors'
+
+const triage = new Classifier({
+  id: 'triage',
+  model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
+  questions: {
+    complexity: {
+      type: 'choice',
+      criteria: {
+        trivial: 'Answerable in one or two sentences with no reasoning steps',
+        complex: 'Requires multi-step reasoning or careful judgment',
+      },
+    },
+    sensitive: {
+      type: 'boolean',
+      criteria: {
+        true: 'Involves money, credentials, legal, medical, or safety consequences',
+        false: 'Routine request with no sensitive consequences',
+      },
+    },
+  },
+})
+
+new ModelSelectionProcessor({
+  classifier: triage,
+  select: ({ complexity, sensitive }) => {
+    // Never downgrade a sensitive request, however simple it looks.
+    if (sensitive.probability >= 0.3) return undefined
+    return complexity.choice === 'trivial' ? '__GATEWAY_OPENAI_MODEL_LUNA__' : undefined
+  },
+})
+```
+
+## احتمال‌ها و `minProbability`
+
+جواب choice یه توزیع روی criteriaها داره، و اطمینان به یه تصمیم routing حجم توده روی همون criterionـیه که واقعاً انتخاب شده. هر مدل تصمیمی اون توزیع رو گزارش نمی‌ده.
+
+به همین دلیله که `minProbability` پیش‌فرض نداره. هر تنظیم صریح رفتار می‌کنه:
+
+- **حذف‌شده**: بر اساس choice انتخاب‌شده routing کن. جواب کلاسیفایر خود تصمیمه.
+- **ست‌شده**: احتمال حداقل برابر آستانه رو بخواه. اگه مدل اصلاً توزیعی برنگردونه، processor **abstain** می‌کنه، چون آستانه‌ای که قابل ارزیابی نیست نباید رد بشه.
+
+اگه مدل تصمیم‌ت توزیع choice گزارش نمی‌ده، processor وقتی `minProbability` ست بشه روی هر درخواست abstain می‌کنه. برای چک‌کردن `onDecision` رو لاگ کن: مقدار `abstained` برابر `below-threshold` بدون `probability` یعنی توزیع غایبه، نه اینکه اطمینان کم بوده.
+
+## رفتار fail
+
+routing fail-openـه. اگه کلاسیفایر خطا بده یا ID کلاسیفایر ثبت نشده باشه، processor هشدار لاگ می‌کنه و مدل کانفیگ‌شده‌ی ایجنت استفاده می‌شه. اگه درخواست متن کاربری برای طبقه‌بندی نداشته باشه، processor بدون لاگ abstain می‌کنه و `abstained: 'no-text'` رو به `onDecision` گزارش می‌ده. با فرم `choices`، اگه مدل تصمیم سؤال routing رو refuse کنه، processor abstain می‌کنه و `abstained: 'refused'` رو گزارش می‌ده. با فرم `select`، کال‌بک‌ت جواب refusal رو می‌گیره و تصمیم می‌گیری مدل برگردونی یا `undefined`. این جهت امن برای یه بهینه‌سازی هزینه‌ست: بدترین حالت اینه که هزینه‌ی مدلی رو بدی که از قبل کانفیگ کردی.
+
+این خلاف stance fail-closedـیه که برای [تأیید tool](/mastra/agents/human-in-the-loop) مناسبه، جایی که عدم‌اطمینان باید escalate بشه نه اینکه رد بشه.
+
+fail-open تصمیم routing رو پوشش می‌ده، نه مدل انتخاب‌شده رو. اگه مدل انتخاب‌شده fail بشه و ایجنت [مدل‌های fallback](https://mastra.ai/models#model-fallbacks) کانفیگ کرده باشه، processor دیگه override نمی‌کنه و مدل بعدی کانفیگ‌شده درخواست رو سرو می‌ده. با یه مدل کانفیگ‌شده‌ی تکی چیزی برای fallback وجود نداره، پس خطای مدل انتخاب‌شده ران رو fail می‌کنه.
+
+## معاوضه‌های هزینه
+
+routing یه کال کلاسیفایر روی هر درخواست رو با یه مدل ارزون‌تر روی بعضی درخواست‌ها معاوضه می‌کنه. اینکه پول صرفه‌جویی می‌کنه یا نه به trafficـت بستگی داره:
+
+- **کش‌کردن پرامپت**: providerها پیشوند پرامپت رو per-model کش می‌کنن و ورودی کش‌شده رو با کسری از قیمت معمول bill می‌کنن. کش‌ها بین مدل‌ها share نمی‌شن. وقتی یه کال به مدلی متفاوت از کال قبلی می‌ره، اون مدل برای هر بخش از مکالمه که کش نکرده قیمت کامل ورودی رو می‌ده، و روی بعضی providerها هزینه‌ی cache-write هم. هر درخواست جدا طبقه‌بندی می‌شه، پس نوبت‌های پشت‌سرهم توی یه ترد می‌تونن بین مدل‌ها جابه‌جا بشن. روی ایجنت‌هایی با system prompt بزرگ، کانتکست بازیابی‌شده، یا تاریخچه‌ی طولانی، یه switch می‌تونه بیشتر از چیزی که مدل ارزون‌تر صرفه‌جویی می‌کنه هزینه داشته باشه.
+- **کار اضافه از مدل ارزون‌تر**: مدل ارزون‌تر می‌تونه اشتباه‌های بیشتری بکنه، قدم‌های بیشتری برداره، یا toolهای بیشتری صدا بزنه تا همون کار رو تموم کنه. وقتی کال بعدی به مدل توانمند برمی‌گرده، مثلاً درخواست بعدی توی ترد یا قدم دوم زیر `scope: 'first-step'`، هر قدمی که مدل ارزون‌تر برداشته، از جمله کال‌ها و نتیجه‌های toolـش، به‌عنوان ورودی بدون کش روی مدل توانمند bill می‌شه.
+
+routing فقط وقتی مفیده که مدل‌هایی که بین‌شون routing می‌کنی روی trafficـت واقعاً با هم فرق داشته باشن. اگه مدل ارزون‌تر درخواست‌هات رو به دقت مدل توانمند جواب می‌ده، به‌جاش مستقیم همون مدل ارزون‌تر رو کانفیگ کن.
+
+قبل از فعال‌کردن routing، یه نمونه از trafficـت رو با و بدون processor اجرا کن و هزینه‌ی کل هر کار تموم‌شده رو مقایسه کن، نه قیمت هر توکن. خواندن و نوشتن کش، کال‌های کلاسیفایر، قدم‌های اضافه و درخواست‌های پیگیری رو شامل کن، و جواب‌های درخواست‌هایی رو که processor downgrade کرد چک کن. [متریک‌های مصرف توکن](/mastra/reference/observability/metrics/automatic-metrics#token-usage-metrics) توکن‌های خواندن و نوشتن کش رو برای هر کال مدل گزارش می‌دن.
+
+## نکته‌های رفتاری
+
+- کلاسیفایر **یه بار per request** اجرا می‌شه، توی `processInput`، نه یه بار per step. تصمیم توی state per-request stash می‌شه و هر قدم خوانده می‌شه.
+- فقط **آخرین پیام کاربر** طبقه‌بندی می‌شه. system prompt، کانتکست بازیابی‌شده و نوبت‌های قبلی به کلاسیفایر فرستاده نمی‌شن، که کال routing رو وقتی کانتکست رشد می‌کنه تخت نگه می‌داره. یه پیگیری کوتاه مثل `"now apply that to the rest"` پس فقط بر اساس همون جمله routing می‌شه. اگه پیگیری‌هات اغلب به‌جای اعمال یه نتیجه‌ی قبلی، استدلال سخت رو از نو باز می‌کنن، اونا رو با گذاشتن مدل توانمند به‌عنوان پیش‌فرض روی همون مدل نگه دار.
+- فقط downgrade کن. مدل توانمند رو به‌عنوان پیش‌فرض کانفیگ‌شده‌ی ایجنت نگه دار و از processor برای پایین‌رفتن استفاده کن. تصمیم اشتباه بعد کیفیت اون درخواست رو هزینه می‌ده. با `scope: 'run'` پیش‌فرض، downgrade بد روی هر قدم ران اعمال می‌شه. رانی که معلوم می‌شه از پیام اولش سخت‌تره روی مدل ارزون‌تر می‌مونه.
+- processor یه round-trip کلاسیفایر به مسیر بحرانی هر درخواست اضافه می‌کنه، از جمله درخواست‌هایی که روش abstain می‌کنه.
+- با `choices`، هر criterion به نام مدلش نام‌گذاری می‌شه، پس `onDecision` مدل انتخاب‌شده رو به‌عنوان `choice` گزارش می‌ده.
+
+## مرتبط‌ها
+
+- [کلاسیفایر](/mastra/reference/classifier/classifier)
+- [ClassifierProcessor](/mastra/reference/processors/classifier-processor)
+- [اینترفیس processor](/mastra/reference/processors/processor-interface)

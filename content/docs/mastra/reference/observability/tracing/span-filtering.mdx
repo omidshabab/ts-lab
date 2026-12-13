@@ -1,0 +1,99 @@
+---
+title: فیلتر کردن اسپن‌ها — Span Filtering
+description: با فیلتر اسپن مشخص می‌کنی کدوم اسپن‌ها export بشن تا نویز و هزینه‌ی هر اسپن رو بیاری پایین.
+---
+
+فیلتر اسپن مشخص می‌کنه کدوم اسپن‌ها از یه کانفیگ observability export بشن. ازش استفاده کن تا نویز رو کم کنی یا هزینه‌ی هر اسپن رو بیاری پایین. می‌تونی فقط اسپن‌هایی رو نگه داری که برای یه exporter یا environment خاص مهمن.
+
+برای یه overview کوتاه‌تر از کانفیگ tracing، [تریسینگ](/mastra/observability/tracing) رو ببین.
+
+## مثال استفاده
+
+این مثال نشون می‌ده چطور `excludeSpanTypes` و `spanFilter` رو توی یه کانفیگ observability با هم ترکیب کنی:
+
+```ts title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { SpanType } from '@mastra/core/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+import { LangfuseExporter } from '@mastra/langfuse'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-app',
+        exporters: [new MastraStorageExporter(), new LangfuseExporter()],
+        excludeSpanTypes: [SpanType.MODEL_CHUNK, SpanType.MODEL_STEP],
+        spanFilter: span => {
+          if (span.type === SpanType.TOOL_CALL && span.attributes?.success) {
+            return false
+          }
+
+          return true
+        },
+      },
+    },
+  }),
+})
+```
+
+## گزینه‌های کانفیگ
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `excludeSpanTypes` | `SpanType[]` | اسپن‌ها رو بر اساس تایپ drop می‌کنه، قبل از اینکه processor‌ها و `spanFilter` اجرا بشن. برای فیلتر کلی با overhead کم از این استفاده کن. اختیاریه. |
+| `spanFilter` | `(span: AnyExportedSpan) => boolean` | اسپن exportشده رو می‌گیره و `true` برمی‌گردونه تا نگهش داری یا `false` تا dropش کنی. وقتی فیلتر به attributes، metadata، timing یا شناسه‌های entity بستگی داره از این استفاده کن. اختیاریه. |
+
+### `excludeSpanTypes`
+
+وقتی می‌خوای کل دسته‌های اسپن رو با کانفیگ کم سرکوب کنی، از `excludeSpanTypes` استفاده کن.
+
+برای لیست فعلی مقدار‌های پشتیبانی‌شده، [enum مربوط به `SpanType`](https://github.com/mastra-ai/mastra/blob/main/packages/core/src/observability/types/tracing.ts) رو ببین.
+
+```ts title="src/mastra/index.ts"
+import { SpanType } from '@mastra/core/observability'
+
+excludeSpanTypes: [SpanType.MODEL_CHUNK, SpanType.MODEL_STEP, SpanType.WORKFLOW_SLEEP]
+```
+
+### `spanFilter`
+
+وقتی فیلتر به محتوای اسپن exportشده بستگی داره، از `spanFilter` استفاده کن.
+
+```ts title="src/mastra/index.ts"
+import { SpanType } from '@mastra/core/observability'
+
+spanFilter: span => {
+  if (span.type === SpanType.MODEL_CHUNK) return false
+  if (span.type === SpanType.TOOL_CALL && span.attributes?.success) return false
+
+  return true
+}
+```
+
+چند مثال دیگه:
+
+```ts title="src/mastra/index.ts"
+// Only export spans from production
+spanFilter: span => span.metadata?.environment === 'production'
+
+// Exclude spans from a specific entity
+spanFilter: span => span.entityId !== 'noisy-agent'
+```
+
+## ترتیب پردازش
+
+فیلتر اسپن موقع export و به این ترتیب اتفاق می‌فته:
+
+1. اسپن‌های داخلی drop می‌شن، مگر اینکه `includeInternalSpans` برابر `true` باشه.
+2. `excludeSpanTypes` تایپ‌های اسپن مچ‌شده رو حذف می‌کنه.
+3. `spanOutputProcessors` اسپن‌های باقی‌مونده رو transform می‌کنن.
+4. `spanFilter` تصمیم می‌گیره اسپن ن‌هایی exportشده نگه داشته بشه یا نه.
+
+اگه `spanFilter` خطا بده، Mastra اسپن رو نگه می‌داره و خطا رو لاگ می‌کنه تا دیتا بی‌صدا گم نشه.
+
+## مرتبط‌ها
+
+- [overview تریسینگ](/mastra/observability/tracing) برای setup و مفاهیم
+- [API کانفیگ](/mastra/reference/observability/tracing/configuration) برای `ObservabilityInstanceConfig`
+- [فیلتر داده‌های حساس](/mastra/reference/observability/tracing/processors/sensitive-data-filter) برای رداکت‌کردن دیتای اسپن

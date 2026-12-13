@@ -1,0 +1,128 @@
+---
+title: اداپتور Koa — Koa adapter
+description: با پکیج `@mastra/koa` می‌تونی Mastra رو روی Koa اجرا کنی.
+---
+
+پکیج `@mastra/koa` یه اداپتور سرور برای اجرای Mastra با [Koa](https://koajs.com)ـه. مفاهیم کلی اداپتور‌ها (آپشن‌های سازنده، جریان مقداردهی و…) رو توی [اداپتور‌های سرور](/mastra/server/server-adapters) ببین.
+
+## نصب
+
+اداپتور Koa و فریم‌ورک Koa رو نصب کن:
+
+```bash npm2yarn
+npm install @mastra/koa@latest koa koa-bodyparser
+```
+
+## مثال استفاده
+
+```typescript title="server.ts"
+import Koa from 'koa'
+import bodyParser from 'koa-bodyparser'
+import { MastraServer } from '@mastra/koa'
+import { mastra } from './mastra'
+
+const app = new Koa()
+app.use(bodyParser())
+
+const server = new MastraServer({ app, mastra })
+
+await server.init()
+
+app.listen(3000, () => {
+  console.log('Server running on http://localhost:3000')
+})
+```
+
+`init()` ورکر‌های پس‌زمینهٔ Mastra رو استارت نمی‌کنه. برای اجرای [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows)، زمان‌بندی‌های ایجنت یا event listener‌ها، بعد از اینکه سرور شروع به گوش‌دادن کرد، `await mastra.startWorkers()` رو صدا بزن. [استارت ورکر‌های پس‌زمینه](/mastra/server/server-adapters#start-background-workers) رو ببین.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `app` | `Koa` | — | نمونهٔ اپ Koa؛ اجباری |
+| `mastra` | `Mastra` | — | نمونهٔ Mastra؛ اجباری |
+| `prefix` | `string` | `'/api'` | پیشوند مسیر روت‌ها، مثل `/api/v2` |
+| `openapiPath` | `string` | `''` | مسیری که specـِ OpenAPI اونجا سرو می‌شه، مثل `/openapi.json` |
+| `bodyLimitOptions` | `BodyLimitOptions` (`{ maxSize: number, onError: (error: unknown) => unknown }`) | — | محدودیت حجم بادی ریکوئست |
+| `streamOptions` | `StreamOptions` (`{ redact?: boolean }`) | `{ redact: true }` | وقتی `true`ـه (پیش‌فرض)، داده‌های حساس (system prompt‌ها، تعریف tool‌ها، API key‌ها) رو از chunk‌های استریم قبل از فرستادن به کلاینت پاک می‌کنه |
+| `customRouteAuthConfig` | `Map<string, boolean>` | — | override احراز هویت به‌ازای هر روت. کلید‌ها `METHOD:PATH` هستن، مثل `GET:/api/health`. مقدار `false` روت رو public می‌کنه، `true` احراز هویت می‌خواد |
+| `tools` | `ToolsInput` (`Record<string, ToolAction \| VercelTool>`) | — | tool‌های در دسترس سرور |
+| `taskStore` | `InMemoryTaskStore` | — | task store برای عملیات A2A (Agent-to-Agent) |
+| `mcpOptions` | `MCPOptions` (`{ setRequestAuth?: (req, requestContext) => void \| Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }`) | — | آپشن‌های ترنسپورت MCP، مثل `setRequestAuth` برای کنترل چیزی که tool‌ها به‌عنوان `context.mcp.extra.authInfo` می‌بینن. پیش‌فرضش `server.mcpOptions` توی کانفیگ `Mastra`ـته |
+
+## هندل‌کردن خطا
+
+اداپتور Koa خطا‌ها رو از هندلر‌های روت به سمت بالای زنجیرهٔ میدلور Koa propagate می‌کنه و از پترن استاندارد هندل‌کردن خطای Koa پیروی می‌کنه. می‌تونی از میدلور‌های معمول خطای Koa استفاده کنی:
+
+```typescript title="server.ts"
+const app = new Koa()
+app.use(bodyParser())
+
+// Your error middleware catches errors from Mastra route handlers
+app.use(async (ctx, next) => {
+  try {
+    await next()
+  } catch (err) {
+    ctx.status = err.status || 500
+    ctx.body = { error: err.message }
+    // Log, report to Sentry, etc.
+  }
+})
+
+const server = new MastraServer({ app, mastra })
+await server.init()
+```
+
+هوک [`server.onError`](/mastra/reference/configuration#serveronerror) هم پشتیبانی می‌شه. وقتی تنظیمش کنی، قبل از اینکه خطا به میدلور propagate بشه صدا زده می‌شه و ریسپانسش مستقیم استفاده می‌شه:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+const mastra = new Mastra({
+  server: {
+    onError: (err, c) => {
+      console.error('Unhandled error:', err)
+      return c.json({ error: err.message }, 500)
+    },
+  },
+})
+```
+
+وقتی از `init()` استفاده می‌کنی، یه میدلور سراسری هندل‌کردن خطا هم به‌عنوان تور ایمنی ثبت می‌شه. خطا‌هایی که به این میدلور می‌رسن طبق قرارداد استاندارد Koa با `ctx.app.emit('error', err, ctx)` emit می‌شن. خطا‌های کلاینت (4xx) و خطا‌های `501` که هندلر روت لاگشون کرده، فقط وقتی به‌عنوان ایونت `error` emit می‌شن که خودت یه listener برای `error` ثبت کرده باشی؛ وگرنه فقط به listener‌های `errorMonitor` می‌رن.
+
+## محافظت از روت‌های خام
+
+اگه احراز هویت و متادیتای روت مثل `requiresAuth` رو خود Mastra مدیریت کنه ترجیحش اینه که از [`registerApiRoute()`](/mastra/reference/server/register-api-route) استفاده کنی. برای روت‌های خام Koa که مستقیم روی اپ سوار می‌شن، `createAuthMiddleware()` رو به کار ببر:
+
+```typescript title="server.ts"
+import Koa from 'koa'
+import { createAuthMiddleware, MastraServer } from '@mastra/koa'
+import { mastra } from './mastra'
+
+const app = new Koa()
+const server = new MastraServer({ app, mastra })
+
+await server.init()
+
+app.use(createAuthMiddleware({ mastra }))
+app.use(async ctx => {
+  if (ctx.path !== '/custom/protected') return
+
+  const user = ctx.state.requestContext.get('user')
+  ctx.body = { user }
+})
+```
+
+## مقداردهی دستی
+
+برای ترتیب سفارشی میدلور، به‌جای `init()` هر متد رو جدا صدا بزن. [مقداردهی دستی](/mastra/server/server-adapters#manual-initialization) رو ببین.
+
+## مثال‌ها
+
+- [اداپتور Koa](https://github.com/mastra-ai/mastra/tree/main/examples/server-koa-adapter): راه‌اندازی پایهٔ سرور Koa
+
+## مرتبط
+
+- [اداپتور‌های سرور](/mastra/server/server-adapters): مفاهیم مشترک اداپتور‌ها
+- [مرجع MastraServer](/mastra/reference/server/mastra-server): مرجع کامل API
+- [مرجع createRoute()](/mastra/reference/server/create-route): ساخت روت سفارشی type-safe

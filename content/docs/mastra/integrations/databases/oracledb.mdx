@@ -1,0 +1,237 @@
+---
+title: اورکل دی‌بی — OracleDB
+description: مموری، ورک‌فلو‌ها، observability، اسکور‌ها، متادیتای MCP و دیتای رجیستری ایجنت‌های Mastra رو توی Oracle Database با OracleStore ذخیره کن.
+---
+
+پرووایدر استوریج OracleDB استیت اپلیکیشن Mastra رو توی Oracle Database ذخیره می‌کنه. اینترفیس استوریج کامپوزیت Mastra رو پیاده می‌کنه، پس یه اینستنس `OracleStore` می‌تونه مموری، اسنپ‌شات‌های ورک‌فلو، observability، اسکور‌ها، تعریف‌های اسکورر، متادیتای کلاینت MCP و دیتای رجیستری ایجنت رو بک کنه.
+
+## نصب
+
+```bash
+npm install @mastra/oracledb@latest
+```
+
+## استفاده
+
+یوزر دیتابیس، پسورد و کانکت استرینگ رو به `.env` اضافه کن. یوزر باید پرمیشن ساختن تیبل داشته باشه:
+
+```bash
+ORACLE_DATABASE_USER=mastra
+ORACLE_DATABASE_PASSWORD=your-password
+ORACLE_DATABASE_CONNECT_STRING=localhost:1521/FREEPDB1
+```
+
+`OracleStore` فقط آپشن‌هایی رو که می‌دی می‌خونه. به‌عنوان `storage` روی اینستنس Mastra رجیسترش کن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { OracleStore } from '@mastra/oracledb'
+
+export const mastra = new Mastra({
+  storage: new OracleStore({
+    id: 'oracle-storage',
+    user: process.env.ORACLE_DATABASE_USER!,
+    password: process.env.ORACLE_DATABASE_PASSWORD!,
+    connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
+  }),
+})
+```
+
+### مموری OracleDB رو به ایجنت اضافه کن
+
+```ts
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { OracleStore } from '@mastra/oracledb'
+
+const storage = new OracleStore({
+  id: 'oracle-storage',
+  user: process.env.ORACLE_DATABASE_USER,
+  password: process.env.ORACLE_DATABASE_PASSWORD,
+  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+})
+
+export const oracleAgent = new Agent({
+  id: 'oracle-agent',
+  name: 'Oracle Agent',
+  instructions: 'You are an assistant with persistent OracleDB-backed memory.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
+})
+```
+
+## تنظیمات رو وریفای کن
+
+```typescript
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+اسکریپت `Storage works` رو چاپ می‌کنه. اگه ارور داد، هر سه مقدار `ORACLE_DATABASE_*` رو چک کن و اینکه یوزر می‌تونه تیبل بسازه.
+
+## پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+|---|---|---|---|
+| `id` | `string` | آی‌دی یکتای این اینستنس استوریج | - |
+| `user` | `string` | یوزر Oracle Database؛ لازمه مگه اینکه از `pool` یا `externalAuth` استفاده کنی | - |
+| `password` | `string` | پسورد یوزر Oracle Database؛ لازمه مگه اینکه از `pool` یا `externalAuth` استفاده کنی | - |
+| `connectString` | `string` | کانکت استرینگ Oracle، اسم سرویس، ایلیاس TNS یا دیسکریپتور اتصال Autonomous Database؛ لازمه مگه اینکه از `pool` استفاده کنی | - |
+| `pool` | `oracledb.Pool` | پول کانکشن موجود Oracle؛ وقتی داده بشه، Mastra از پول استفاده می‌کنه ولی موقع `store.close()` نمی‌بندتش | - |
+| `poolManager` | `OraclePoolManager` | منیجر مشترک پول Oracle؛ برای شیرکردن یه پول بین `OracleStore` و `OracleVector` استفاده کن | - |
+| `schemaName` | `string` | اسم اسکیمای Oracle که تیبل‌های استوریج رو کوالیفای می‌کنه | - |
+| `poolMin` | `number` | حداقل تعداد کانکشن‌های پول Oracle | `0` |
+| `poolMax` | `number` | حداکثر تعداد کانکشن‌های پول Oracle | `4` |
+| `poolIncrement` | `number` | تعداد کانکشن‌هایی که موقع بزرگ‌شدن پول اضافه می‌شن | `1` |
+| `configDir` | `string` | دایرکتوری فایل‌های کانفیگ Oracle Network مثل `tnsnames.ora` | - |
+| `walletLocation` | `string` | دایرکتوری والت Oracle برای اتصال‌های mTLS مثل Autonomous Database | - |
+| `walletPassword` | `string` | پسورد والت Oracle، وقتی کانفیگ والت لازمش داره | - |
+| `externalAuth` | `boolean` | استفاده از احراز هویت خارجی Oracle به‌جای یوزرنیم/پسورد | - |
+| `disableInit` | `boolean` | وقتی `true`ـه، اینیشیالایزیشن خودکار اسکیما غیرفعاله؛ وقتی تغییرات اسکیما جدا قبل از استارت اپ اعمال می‌شن استفاده کن | `false` |
+| `messageBatchSize` | `number` | تعداد پیام‌ها به‌ازای هر کال `executeMany` در Oracle موقع ذخیره پیام‌ها؛ عملیات هنوز یه بار در مرز ترنزکشن کامیت می‌شه | `200` |
+| `skipDefaultIndexes` | `boolean` | وقتی `true`ـه، ایندکس‌های پیش‌فرض استوریج موقع اینیشیالایزیشن ساخته نمی‌شن | - |
+| `indexes` | `OracleCreateIndexOptions[]` | تعریف‌های ایندکس کاستوم Oracle برای ساختن موقع اینیشیالایزیشن؛ ایندکس‌ها به دامین استوریج مالک تیبل هدف روت می‌شن | - |
+| `migrationTableName` | `string` | تیبل Oracle برای ردیابی مایگریشن‌های اسکیمای استوریج | `'MASTRA_ORACLE_MIGRATIONS'` |
+| `vectorRegistryTableName` | `string` | تیبل رجیستری `OracleVector` برای پیدا‌کردن تیبل‌های وکتور ریکال معنایی موقع پاک‌شدن ترد‌ها یا پیام‌ها؛ اگه آپشن `registryTableName` توی `OracleVector` کاستوم شده، اینو هم مچ کن | - |
+
+## مثال‌های اتصال
+
+کانستراکتور پایه یوزرنیم/پسورد بالاتر نشون داده شده. برای Autonomous Database، آپشن‌های والت رو به همون کانستراکتور اضافه کن:
+
+```ts
+const storage = new OracleStore({
+  id: 'oracle-storage',
+  user: process.env.ORACLE_DATABASE_USER,
+  password: process.env.ORACLE_DATABASE_PASSWORD,
+  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+  walletLocation: process.env.ORACLE_DATABASE_WALLET_DIR,
+  walletPassword: process.env.ORACLE_DATABASE_WALLET_PASSWORD,
+  configDir: process.env.ORACLE_DATABASE_CONFIG_DIR,
+})
+```
+
+برای احراز هویت خارجی، `externalAuth: true` رو بذار و `password` رو حذف کن. برای استفاده مجدد از یه `oracledb.Pool` موجود، به‌عنوان `pool` بده؛ Mastra ازش استفاده می‌کنه ولی نمی‌بندتش.
+
+`OracleStore` مموری، اسنپ‌شات‌های ورک‌فلو، observability، اسکور‌ها، تعریف‌های اسکورر، متادیتای کلاینت MCP و دیتای رجیستری ایجنت رو بک می‌کنه. وقتی استور رو بیرون از اینستنس `Mastra` استفاده می‌کنی، `await storage.init()` رو صدا بزن و با `await storage.getStore('memory')` به یه دامین دسترسی پیدا کن.
+
+## اینیشیالایزیشن
+
+وقتی `OracleStore` رو به `Mastra` می‌دی، `init()` خودکار قبل از اجرای عملیات استوریج صدا زده می‌شه. اگه `OracleStore` رو مستقیم استفاده می‌کنی، قبل از خواندن یا نوشتن `init()` رو صدا بزن:
+
+```ts
+await storage.init()
+```
+
+> **هشدار:** اگه اینیشیالایزیشن غیرفعال باشه یا اسکیپ بشه، عملیات استوریج نیاز دارن تیبل‌ها و ایندکس‌های Oracle از قبل وجود داشته باشن.
+
+`OracleStore.init()` مایگریشن‌های تکرارپذیر رو اجرا می‌کنه و نتیجه رو توی تیبل لجر مایگریشن ثبت می‌کنه. تیبل لجر پیش‌فرض `MASTRA_ORACLE_MIGRATIONS`ـه.
+
+```ts
+await storage.migrate()
+const history = await storage.listMigrations()
+```
+
+مایگریشن‌های تکرارپذیر ایدم‌پوتنتن. تیبل‌ها و ایندکس‌های متعلق به هر دامین استوریج رو موقع استارتاپ ریکانسایل می‌کنن؛ این اجازه می‌ده ایندکس‌های جدید دامین یا اضافه‌شدن‌های سازگار اسکیما بدون تغییر کد اپلیکیشن اعمال بشن.
+
+اینیشیالایزیشن ایندکس‌های پیش‌فرض پرووایدر رو هم برای مسیر‌های رایج کوئری Mastra می‌سازه. وقتی ایندکس‌ها جدا مدیریت می‌شن از `skipDefaultIndexes` استفاده کن، یا برای ایندکس‌های کاستوم Oracle مقدار `indexes` رو بده. تعریف‌های کاستوم آپشن‌های Oracle مثل `bitmap`، `online`، `invisible`، `parallel`، `compress`، `noLogging` و `reverse` رو ساپورت می‌کنن، و همچنین اکسپرشن‌های فانکشن‌محور مثل `JSON_VALUE(...)`.
+
+ایندکس‌های کاستوم وقتی مفیدن که اپلیکیشنت توی بیشتر کوئری‌ها روی متادیتای JSON فیلتر می‌کنه یا DBAها می‌خوان قبل از اینکه اپتیمایزر از یه ایندکس استفاده کنه تستش کنن:
+
+```ts
+const storage = new OracleStore({
+  id: 'oracle-storage',
+  user,
+  password,
+  connectString,
+  indexes: [
+    {
+      name: 'idx_messages_status',
+      table: 'mastra_messages',
+      columns: [
+        "JSON_VALUE(metadata, '$.status' RETURNING VARCHAR2(32) NULL ON ERROR)",
+        'thread_id',
+      ],
+      online: true,
+      invisible: true,
+    },
+  ],
+})
+```
+
+برای رول‌آوت مرحله‌ای از `invisible` استفاده کن، بعد از وریفای کوئری پلن‌ها برش دار. از `skipDefaultIndexes: true` فقط وقتی استفاده کن که استراتژی ایندکسینگ مدیریت‌شده توسط DBA جایگزین پیش‌فرض‌ها شده باشه.
+
+وقتی تغییرات اسکیما با یه مرحله دیپلوی جدا یا توسط DBA اعمال می‌شن، از `disableInit: true` استفاده کن.
+
+## اکسپورت اسکیما
+
+با `exportSchemas()` می‌تونی DDL اورکل بسازی، بدون اینکه به دیتابیس وصل بشی. وقتی تغییرات اسکیما بیرون از استارتاپ اپلیکیشن ریویو یا اعمال می‌شن مفیده.
+
+```ts
+import { exportSchemas } from '@mastra/oracledb'
+
+const ddl = exportSchemas({
+  schemaName: 'MASTRA_APP',
+  domains: [
+    'memory',
+    'workflows',
+    'observability',
+    'scores',
+    'scorerDefinitions',
+    'mcpClients',
+    'agents',
+  ],
+})
+
+console.log(ddl)
+```
+
+`domains` وقتی حذف بشه، پیش‌فرضش همه دامین‌های پشتیبانی‌شده‌ست، از جمله `vector`.
+
+## نکته‌های عملیاتی
+
+وقتی `OracleStore` و `OracleVector` باید یه لایف‌سایکل کانکشن Oracle رو شیر کنن، از همون `OraclePoolManager` استفاده کن:
+
+```ts
+import { OracleStore, OracleVector } from '@mastra/oracledb'
+
+const storage = new OracleStore({ id: 'oracle-storage', user, password, connectString })
+const vector = new OracleVector({
+  id: 'oracle-vector',
+  poolManager: storage.getPoolManager(),
+})
+```
+
+`OracleStore` برای استفاده پیشرفته `storage.db` و `await storage.getPool()` رو expose می‌کنه. وقتی مستقیم از این APIها استفاده می‌کنی، مسئولیت مرز‌های ترنزکشن و لایف‌سایکل کانکشن با خودته.
+
+متادیتای JSON، پیلود‌ها و اسنپ‌شات‌ها توی ستون‌های JSON نیتیو Oracle ذخیره می‌شن و سمت سرور انکود می‌شن، پس سطر‌ها رو می‌تونی مستقیم با تول‌های استاندارد JDBC اورکل مثل DBeaver و SQL Developer بخونی.
+
+## مرتبط
+
+- [وکتور استور OracleDB](/mastra/integrations/vectors/oracledb)
+- [مرور کلی استوریج](/mastra/reference/storage)
+- [ورکینگ مموری](/mastra/memory/working-memory)
+- [اسنپ‌شات‌های ورک‌فلو](/mastra/workflows/snapshots)

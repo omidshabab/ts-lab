@@ -1,0 +1,296 @@
+---
+title: اسپن‌ها — Spans
+description: اینترفیس اسپن و متد‌های چرخه‌ی عمرش رو اینجا می‌بینی؛ همین‌ها زیربنای tracing داخلی‌ان.
+---
+
+## `BaseSpan`
+
+اینترفیس پایه برای همه‌ی تایپ‌های اسپنه.
+
+```typescript
+interface BaseSpan<TType extends SpanType> {
+  /** Unique span identifier */
+  id: string
+
+  /** OpenTelemetry-compatible trace ID (32 hex chars) */
+  traceId: string
+
+  /** Name of the span */
+  name: string
+
+  /** Type of the span */
+  type: TType
+
+  /** When span started */
+  startTime: Date
+
+  /** When span ended */
+  endTime?: Date
+
+  /** Type-specific attributes */
+  attributes?: SpanTypeMap[TType]
+
+  /** User-defined metadata */
+  metadata?: Record<string, any>
+
+  /** Input passed at the start of the span */
+  input?: SpanInput<TType>
+
+  /** Output generated at the end of the span */
+  output?: SpanOutput<TType>
+
+  /** Error information if span failed */
+  errorInfo?: {
+    message: string
+    id?: string
+    domain?: string
+    category?: string
+    details?: Record<string, any>
+  }
+
+  /** Snapshot of the RequestContext */
+  requestContext?: Record<string, any>
+  /** Is an event span? (point-in-time: endTime equals startTime) */
+  isEvent: boolean
+}
+```
+
+## اسپن
+
+اینترفیس `Span` داخلی برای tracing استفاده می‌شه. از `BaseSpan` ارث می‌بره و متد‌ها و پراپرتی‌های چرخه‌ی عمر رو اضافه می‌کنه.
+
+```typescript
+interface Span<TType extends SpanType> extends BaseSpan<TType> {
+  /** Is an internal span? (spans internal to the operation of mastra) */
+  isInternal: boolean
+
+  /** Parent span reference (undefined for root spans) */
+  parent?: AnySpan
+
+  /** Pointer to the ObservabilityInstance instance */
+  observabilityInstance: ObservabilityInstance
+}
+```
+
+### پراپرتی‌ها
+
+```typescript oxfmt:false
+/** Returns TRUE if the span is the root span of a trace */
+get isRootSpan(): boolean
+
+/** Returns TRUE if the span is a valid span (not a NO-OP Span) */
+get isValid(): boolean
+
+/** Get the closest parent spanId that isn't an internal span */
+getParentSpanId(includeInternalSpans?: boolean): string | undefined
+
+/** Returns a lightweight span ready for export */
+exportSpan(includeInternalSpans?: boolean): ExportedSpan<TType> | undefined
+```
+
+### متد‌ها
+
+#### end
+
+```typescript oxfmt:false
+end(options?: EndSpanOptions<TType>): void
+```
+
+اسپن رو تموم می‌کنه و export به exporterهای کانفیگ‌شده رو trigger می‌کنه. `endTime` رو ست می‌کنه و می‌تونه `output`، `metadata` و `attributes` رو آپدیت کنه.
+
+| پارامتر | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `output` | `SpanOutput<TType>` | نه | خروجی ن‌هایی عملیات. |
+| `metadata` | `Record<string, any>` | نه | metadata اضافه برای merge. |
+| `attributes` | `Partial<SpanTypeMap[TType]>` | نه | attributes مختص تایپ برای آپدیت. |
+
+#### error
+
+```typescript oxfmt:false
+error(options: ErrorSpanOptions<TType>): void
+```
+
+خطا رو روی اسپن ثبت می‌کنه. فیلد `errorInfo` رو ست می‌کنه و می‌تونه اسپن رو تموم کنه. وقتی خطا یه `APICallError` از AI SDK باشه (یا یه دونه رو به‌عنوان `cause` wrap کرده باشه)، `errorInfo.details` هم `statusCode` مربوط به HTTP، `url` درخواست، فلگ `isRetryable` و `responseBody` مربوط به provider رو داره.
+
+| پارامتر | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `error` | `Error` | بله | خطای رخ‌داده. |
+| `endSpan` | `boolean` | نه | اینکه بعد از ثبت خطا اسپن تموم بشه یا نه. |
+| `metadata` | `Record<string, any>` | نه | metadata اضافه برای کانتکست خطا. |
+| `attributes` | `Partial<SpanTypeMap[TType]>` | نه | attributes مختص تایپ برای آپدیت. |
+
+#### update
+
+```typescript oxfmt:false
+update(options: UpdateSpanOptions<TType>): void
+```
+
+دیتای اسپن رو وقتی هنوز فعاله آپدیت می‌کنه. می‌تونه `input`، `output`، `metadata` و `attributes` رو تغییر بده.
+
+| پارامتر | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `input` | `SpanInput<TType>` | نه | آپدیت یا ست‌کردن input. |
+| `output` | `SpanOutput<TType>` | نه | آپدیت یا ست‌کردن output. |
+| `metadata` | `Record<string, any>` | نه | metadata برای merge با موجودی. |
+| `attributes` | `Partial<SpanTypeMap[TType]>` | نه | attributes مختص تایپ برای آپدیت. |
+
+#### `createChildSpan`
+
+```typescript oxfmt:false
+createChildSpan<TChildType extends SpanType>(
+  options: ChildSpanOptions<TChildType>
+): Span<TChildType>
+```
+
+یه اسپن فرزند زیر این اسپن می‌سازه. اسپن‌های فرزند زیرعملیات‌ها رو track می‌کنن و کانتکست تریس رو به ارث می‌برن.
+
+| پارامتر | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `type` | `TChildType` | بله | تایپ اسپن فرزند. |
+| `name` | `string` | بله | اسم اسپن فرزند. |
+| `attributes` | `SpanTypeMap[TChildType]` | نه | attributes مختص تایپ. |
+| `metadata` | `Record<string, any>` | نه | metadata اولیه. |
+| `input` | `SpanInput<TChildType>` | نه | دیتای ورودی اولیه. |
+
+#### `createEventSpan`
+
+```typescript oxfmt:false
+createEventSpan<TChildType extends SpanType>(
+  options: ChildEventOptions<TChildType>
+): Span<TChildType>
+```
+
+یه اسپن رویداد زیر این اسپن می‌سازه. اسپن‌های رویداد رخداد‌های لحظه‌ای بدون duration رو نشون می‌دن. به‌محض ساخته‌شدن emit می‌شن، با `isEvent: true` و `endTime` برابر `startTime`، پس رکورد‌های ذخیره و exportشده `endedAt` برابر `startedAt` دارن. اسپن‌های رویداد فقط دیتای `output` رو قبول می‌کنن و آپشن `input` ندارن.
+
+| پارامتر | تایپ | لازم؟ | توضیح |
+| --- | --- | --- | --- |
+| `type` | `TChildType` | بله | تایپ اسپن رویداد. |
+| `name` | `string` | بله | اسم رویداد. |
+| `attributes` | `SpanTypeMap[TChildType]` | نه | attributes مختص تایپ. |
+| `metadata` | `Record<string, any>` | نه | metadata رویداد. |
+| `output` | `SpanOutput<TChildType>` | نه | دیتای خروجی رویداد. |
+
+## `ExportedSpan`
+
+اینترفیس اسپن exportشده برای exporterهای tracing استفاده می‌شه. نسخه‌ی سبک `Span` بدون متد و بدون رفرنس دایره‌ایـه.
+
+```typescript
+interface ExportedSpan<TType extends SpanType> extends BaseSpan<TType> {
+  /** Parent span id reference (undefined for root spans) */
+  parentSpanId?: string
+
+  /** Parent span owned by an external tracing system, such as an ambient OpenTelemetry span. A resumed run keeps the external parent of the run it continues, unless the resume passes its own `tracingOptions.parentSpanId` */
+  externalParentSpanId?: string
+
+  /** Span id of the first run that a resumed run continues. Not set on the first run. `metadata.resumedFromSpanId` can differ: it holds the span the resume attaches under, which is the previous run when a workflow suspends more than once */
+  resumedFromSpanId?: string
+
+  /** Requested model and its provider, from this span's own model and provider attributes. Set only when both are present */
+  model?: string
+  provider?: string
+
+  /** How this execution ended, and the machine-readable cause of stopping */
+  outcome?: string
+  stopReason?: string
+
+  /** Structured details behind stopReason, such as the limit that was hit */
+  stopReasonContext?: Record<string, unknown>
+
+  /** Milliseconds from the start of the model inference that streamed the first chunk to that chunk */
+  timeToFirstTokenMs?: number
+
+  /** Failures originating directly on this span; unset when the count is unknown */
+  errorCount?: number
+
+  /** TRUE if the span is the root span of a trace */
+  isRootSpan: boolean
+}
+```
+
+### شمارش خطا‌های محلی
+
+`errorCount` failهایی رو می‌شماره که مستقیم روی همین اسپن رخ دادن. شمارش فرزند‌ها و گزارش‌های تکراری همون fail روی اسپن‌های پدر رو شامل نمی‌شه. failی که recover شده هم توی شمارش میاد، پس یه اسپن موفق می‌تونه شمارش مثبت داشته باشه.
+
+`errorCount` ست‌نشده یعنی شمارش در دسترس نیست، نه اینکه حتماً صفر باشه.
+
+## رویداد‌های چرخه‌ی عمر اسپن
+
+رویداد‌هایی که موقع چرخه‌ی عمر اسپن emit می‌شن.
+
+### `TracingEventType`
+
+```typescript
+enum TracingEventType {
+  /** Emitted when a span is created and started */
+  SPAN_STARTED = 'span_started',
+
+  /** Emitted when a span is updated via update() */
+  SPAN_UPDATED = 'span_updated',
+
+  /** Emitted when a span is ended via end() or error() */
+  SPAN_ENDED = 'span_ended',
+}
+```
+
+### `TracingEvent`
+
+```typescript
+type TracingEvent =
+  | { type: 'span_started'; exportedSpan: AnyExportedSpan }
+  | { type: 'span_updated'; exportedSpan: AnyExportedSpan }
+  | { type: 'span_ended'; exportedSpan: AnyExportedSpan }
+```
+
+Exporterها این رویداد‌ها رو می‌گیرن تا دیتای تریس رو پردازش کنن و به پلتفرم‌های observability بفرستن.
+
+## تایپ‌های Union
+
+### `AnySpan`
+
+```typescript
+type AnySpan = Span<keyof SpanTypeMap>
+```
+
+تایپ union برای کیس‌هایی که باید هر تایپ اسپنی رو هندل کنی.
+
+### `AnyExportedSpan`
+
+```typescript
+type AnyExportedSpan = ExportedSpan<keyof SpanTypeMap>
+```
+
+تایپ union برای کیس‌هایی که باید هر تایپ اسپن exportشده‌ای رو هندل کنی.
+
+## اسپن‌های NO-OP
+
+وقتی tracing خاموشه (sampling مقدار `false` برمی‌گردونه)، اسپن‌های NO-OP برمی‌گردن:
+
+### `NoOpSpan`
+
+```typescript oxfmt:false
+class NoOpSpan<TType extends SpanType> extends BaseSpan<TType>
+```
+
+`NoOpSpan` از `@mastra/observability` export می‌شه. از کلاس abstract به اسم `BaseSpan` اون پکیج ارث می‌بره که اینترفیس `Span` رو پیاده می‌کنه. اون کلاس با اینترفیس `BaseSpan` که این صفحه توضیح می‌ده فرق داره.
+
+اسپنی که هیچ عملی انجام نمی‌ده. همه‌ی متد‌ها no-op‌ان:
+
+- `id` مقدار `'no-op'` برمی‌گردونه
+- `traceId` مقدار `'no-op-trace'` برمی‌گردونه
+- `isValid` مقدار `false` برمی‌گردونه
+- `end()`، `error()`، `update()` کاری نمی‌کنن
+- `createChildSpan()` یه اسپن NO-OP دیگه برمی‌گردونه
+
+## ببین هم
+
+### مستندات
+
+- [overview تریسینگ](/mastra/observability/tracing): مفاهیم و استفاده
+- [ساختن اسپن فرزند](/mastra/observability/tracing#creating-child-spans): مثال‌های عملی
+- [گرفتن شناسه‌های تریس](/mastra/observability/tracing#retrieving-trace-ids): استفاده از trace ID‌ها
+
+### رفرنس
+
+- [کلاس‌های تریسینگ](/mastra/reference/observability/tracing/instances): کلاس‌های اصلی tracing
+- [اینترفیس‌ها](/mastra/reference/observability/tracing/interfaces): رفرنس کامل تایپ‌ها
+- [کانفیگ](/mastra/reference/observability/tracing/configuration): آپشن‌های کانفیگ

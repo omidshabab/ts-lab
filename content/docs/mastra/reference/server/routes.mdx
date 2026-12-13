@@ -1,0 +1,886 @@
+---
+title: مسیر‌های سرور — Server routes
+description: اداپتور‌های سرور وقتی server.init() رو صدا می‌زنی این روت‌ها رو ثبت می‌کنن و اگه prefix ست شده باشه همه با همون پیشوند میان.
+---
+
+اداپتور‌های سرور وقتی `server.init()` رو صدا می‌زنی این روت‌ها رو ثبت می‌کنن. اگه گزینهٔ `prefix` تنظیم شده باشه، همهٔ روت‌ها با همون پیشوند میان.
+
+## ایجنت‌ها
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/agents` | لیست همهٔ ایجنت‌ها |
+| `GET` | `/api/agents/:agentId` | گرفتن ایجنت با آی‌دی (پارامتر‌های کوئری version رو پشتیبانی می‌کنه) |
+| `POST` | `/api/agents/:agentId/generate` | تولید پاسخ ایجنت |
+| `POST` | `/api/agents/:agentId/stream` | استریم پاسخ ایجنت |
+| `POST` | `/api/agents/:agentId/send-message` | فرستادن پیام کاربر به ترد فعال یا idle |
+| `POST` | `/api/agents/:agentId/queue-message` | صف کردن پیام کاربر برای نوبت بعدی ترد |
+| `POST` | `/api/agents/:agentId/queue-signal` | صف کردن یه سیگنال تایپ‌دار برای نوبت بعدی ترد |
+| `POST` | `/api/agents/:agentId/signals` | فرستادن سیگنال سطح‌پایین‌تر به ترد فعال یا idle |
+| `POST` | `/api/agents/:agentId/threads/subscribe` | اشتراک در استریم ترد |
+| `POST` | `/api/agents/:agentId/threads/abort` | متوقف کردن ترد، با امکان پاک کردن سیگنال‌های pending |
+| `POST` | `/api/agents/:agentId/threads/signals/cancel` | کنسل کردن سیگنال‌های pending انتخاب‌شدهٔ ترد |
+| `POST` | `/api/agents/:agentId/send-tool-approval` | تأیید یا رد فراخوانی tool و ازسرگیری از طریق اشتراک ترد |
+| `POST` | `/api/agents/:agentId/resume-stream` | ازسرگیری استریم متوقف‌شدهٔ ایجنت با دیتای سفارشی |
+| `GET` | `/api/agents/:agentId/tools` | لیست tool‌های ایجنت |
+| `POST` | `/api/agents/:agentId/tools/:toolId/execute` | اجرای tool ایجنت |
+
+### پارامتر‌های کوئری گرفتن ایجنت
+
+`GET /api/agents/:agentId` پارامتر‌های کوئری اختیاری می‌گیره تا کنترل کنی کدوم نسخهٔ کانفیگ ذخیره‌شده به‌عنوان override روی ایجنت‌های تعریف‌شده توی کد اعمال بشه:
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `status` | `'draft' \| 'published'` | `'published'` | کدوم نسخهٔ ذخیره‌شده resolve بشه. `draft` جدیدترین نسخه رو برمی‌گردونه و `published` نسخهٔ فعال رو |
+| `versionId` | `string` | ندارد | آی‌دی یه نسخهٔ خاص برای resolve؛ روی `status` اولویت داره |
+
+```bash
+# Get agent with active published overrides (default)
+GET /api/agents/my-agent
+
+# Get agent with latest draft overrides
+GET /api/agents/my-agent?status=draft
+
+# Get agent with a specific version's overrides
+GET /api/agents/my-agent?versionId=abc123
+```
+
+### بادی درخواست generate
+
+```typescript oxfmt:false
+{
+  messages: CoreMessage[] | string;       // Required
+  instructions?: string;                   // System instructions
+  system?: string;                         // System prompt
+  context?: CoreMessage[];                 // Additional context
+  memory?: { key: string } | boolean;      // Memory config
+  resourceId?: string;                     // Resource identifier
+  threadId?: string;                       // Thread identifier
+  runId?: string;                          // Run identifier
+  maxSteps?: number;                       // Max tool steps
+  activeTools?: string[];                  // Tools to enable
+  toolChoice?: ToolChoice;                 // Tool selection mode
+  requestContext?: Record<string, unknown>; // Request context
+  output?: ZodSchema;                      // Structured output schema
+}
+```
+
+### پاسخ generate
+
+```typescript oxfmt:false
+{
+  text: string;
+  toolCalls?: ToolCall[];
+  finishReason: string;
+  usage?: {
+    promptTokens: number;
+    completionTokens: number;
+  };
+}
+```
+
+### روت‌های پیام ایجنت
+
+از `POST /api/agents/:agentId/send-message` استفاده کن تا پیام کاربر رو به حلقهٔ فعال ایجنت بفرستی یا یه ترد idle رو بیدار کنی. از `POST /api/agents/:agentId/queue-message` وقتی استفاده کن که ران فعال باید تموم بشه تا Mastra یه ران follow-up شروع کنه.
+
+برای صف کردن یه سیگنال تایپ‌دار با همون ترتیب، از `POST /api/agents/:agentId/queue-signal` با فیلد `signal` به‌جای `message` استفاده کن. فیلد `signal` همون شکل `POST /api/agents/:agentId/signals` رو می‌گیره.
+
+هر دو روت این بادی رو قبول می‌کنن:
+
+```typescript oxfmt:false
+{
+  message: string | Array<TextPart | FilePart> | {
+    contents: string | Array<TextPart | FilePart>;
+    attributes?: Record<string, JSONValue>;
+    metadata?: Record<string, unknown>;
+    providerOptions?: ProviderMetadata;
+  };
+  runId?: string;
+  resourceId?: string;
+  threadId?: string;
+  ifActive?: {
+    behavior?: 'deliver' | 'persist' | 'discard';
+    attributes?: Record<string, string | number | boolean>;
+  };
+  ifIdle?: {
+    behavior?: 'wake' | 'persist' | 'discard';
+    streamOptions?: Omit<AgentExecutionOptions, 'messages'>;
+    attributes?: Record<string, string | number | boolean>;
+  };
+}
+```
+
+وقتی `runId` حذف بشه، `resourceId` و `threadId` اجباری‌ان. `ifIdle` فقط روی ریکوئست‌های ترد-مقصد اعمال می‌شه، نه ریکوئست‌های ران-مقصد.
+
+#### فرستادن پیام
+
+```bash
+curl -X POST http://localhost:4111/api/agents/supportAgent/send-message \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "message": {
+      "contents": "Show the shorter version.",
+      "attributes": { "sentFrom": "web" }
+    },
+    "resourceId": "user_123",
+    "threadId": "thread_456"
+  }'
+```
+
+#### صف کردن پیام
+
+```bash
+curl -X POST http://localhost:4111/api/agents/supportAgent/queue-message \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "message": "Also check whether the tests need updates.",
+    "resourceId": "user_123",
+    "threadId": "thread_456"
+  }'
+```
+
+هر دو روت این رو برمی‌گردونن:
+
+```typescript oxfmt:false
+{
+  accepted: true;
+  runId: string;
+  signal?: CreatedAgentSignal;
+}
+```
+
+### روت‌های کنسل کردن ترد
+
+`POST /api/agents/:agentId/threads/abort` مقدار `{ resourceId?: string, threadId: string, clearPendingSignals?: boolean }` رو قبول می‌کنه و `{ aborted: boolean }` برمی‌گردونه. ورودی pending می‌مونه، مگر اینکه `clearPendingSignals` برابر `true` باشه. پاک‌سازی مذکور محلی و قبل از abort اتفاق می‌فته و وقتی لازم باشه به صاحب فعال فوروارد می‌شه. برای صاحب remote، `aborted: true` یعنی ریکوئست فرستاده شده، نه اینکه تأیید شده باشه.
+
+`POST /api/agents/:agentId/threads/signals/cancel` ورودی pending انتخاب‌شده رو بدون abort کنسل می‌کنه. بادی JSONـش اینه:
+
+| فیلد | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `resourceId` | `string` | نه | آی‌دی منبعی که ترد حافظه مال اونه |
+| `threadId` | `string` | بله | تردی که سیگنال‌های pending توش هستن |
+| `signalIds` | `string[]` | بله | بین 1 تا 1,000 آی‌دی سیگنال غیر‌خالی برای کنسل |
+
+پاسخ `{ cancelledSignalIds: string[] }`ـه و آی‌دی‌هایی رو شامل می‌شه که پروسس سروری رسیدگی‌کننده به ریکوئست کنسل کرده. برای ایجنت رویدادی که سیگنال‌هاش رو توی [استوریجی که pending‌ها رو نگه می‌داره](/mastra/server/pubsub#signals-sent-to-a-running-evented-agent) نگه می‌داره، سیگنال‌هایی رو شامل می‌شه که پروسس توی استوریج کنسل کرده؛ توی همون حالت‌هایی که [`Agent.cancelQueuedMessages()`](/mastra/reference/agents/agent#cancelqueuedmessagesoptions) لیست می‌کنه، و پاسخ منتظر اون کنسل می‌مونه. وقتی کال استوریج فیل بشه، روت جواب خطا برمی‌گردونه؛ HTTP 500 مگر اینکه خطا status دیگه‌ای حمل کنه. تکراری‌ها یه بار میان. آی‌دی‌های ناشناخته و سیگنال‌هایی که قبلاً به اجرا یا صاحب دیگه‌ای داده شدن، شامل نمی‌شن. بادی نامعتبر HTTP 400 برمی‌گردونه.
+
+هر دو روت به permissionـِ `agents:execute` نیاز دارن و چک‌های مالکیت ترد رو با کانتکست ریکوئست احراز‌هویت‌شده اعمال می‌کنن. وقتی احراز هویت ریزدانه تنظیم شده باشه، هر دو به permissionـِ `memory:write` روی ترد هم نیاز دارن؛ شامل ترد‌هایی که هنوز ذخیره نشدن. کنسل، ایجنت‌هایی رو پوشش می‌ده که ترد حافظه رو share می‌کنن، نه فقط ایجنت نام‌برده توی URL. پیام‌های persist‌شده، آپدیت وضعیت، رکورد‌های نوتیفیکیشن یا acknowledgement‌های پذیرش رو برنمی‌گردونه و continuation‌های `continueWithMessages()` رو شامل نمی‌شه.
+
+سرور همهٔ آی‌دی‌های درخواستی رو از طریق بک‌اند PubSub اشتراکی منتشر می‌کنه، حتی وقتی محلی هیچ‌کدوم pending نباشن؛ تا پروسس‌های دیگهٔ subscribe‌شده به ترد بتونن ورودی pending منطبق رو حذف کنن. انتشار best-effort و asyncـه و پاسخ HTTP کنسل remote رو تأیید نمی‌کنه. پاک‌سازی هنگام abort، پروسس گیرنده و صاحب فعال رو تحت‌تأثیر می‌ذاره، نه صف‌های همهٔ پروسس‌ها. برای استفادهٔ SDK، [متد‌های کنسل کلاینت](/mastra/reference/client-js/agents#cancelqueuedmessages) رو ببین.
+
+برای استفاده از کنسل سراسر‌ترد و clear-on-abort، `@mastra/core` رو کنار `@mastra/server` آپگرید کن. توی دیپلوی چند‌پروسسه، هر ورکری که می‌تونه صاحب ترد باشه رو آپگرید کن. اگه نسخهٔ core ایجنت این معنا‌ها رو پشتیبانی نکنه، سرور بدون کنسل ورودی، HTTP 501 برمی‌گردونه. ریکوئست‌های abort معمولی بدون `clearPendingSignals: true`، روی core‌های قدیمی‌تری که thread abort ارائه می‌دن، همچنان پشتیبانی می‌شن.
+
+### روت‌های تأیید tool با اشتراک
+
+وقتی کلاینت از قبل اشتراک فعال ترد داره، از `POST /api/agents/:agentId/send-tool-approval` استفاده کن. روت ران رو ازسر می‌گیره و یه acknowledgement از نوع JSON برمی‌گردونه. چانک‌های استریم ازسرگرفته‌شده از طریق `POST /api/agents/:agentId/threads/subscribe` تحویل داده می‌شن.
+
+```typescript oxfmt:false
+{
+  resourceId: string;
+  threadId: string;
+  toolCallId: string;
+  approved: boolean;
+  requestContext?: Record<string, unknown>;
+}
+```
+
+برمی‌گردونه:
+
+```typescript oxfmt:false
+{
+  accepted: true;
+  runId: string;
+  toolCallId?: string;
+}
+```
+
+## ورک‌فلو‌ها
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/workflows` | لیست همهٔ ورک‌فلو‌ها |
+| `GET` | `/api/workflows/run-counts` | شمارش ران‌های running و suspended هر ورک‌فلو |
+| `GET` | `/api/workflows/:workflowId` | گرفتن ورک‌فلو با آی‌دی |
+| `POST` | `/api/workflows/:workflowId/create-run` | ساخت یه ران جدید ورک‌فلو |
+| `POST` | `/api/workflows/:workflowId/start-async` | استارت ورک‌فلو و انتظار نتیجه |
+| `POST` | `/api/workflows/:workflowId/stream` | استریم اجرای ورک‌فلو |
+| `POST` | `/api/workflows/:workflowId/resume` | ازسرگیری ورک‌فلو متوقف‌شده |
+| `POST` | `/api/workflows/:workflowId/resume-async` | ازسرگیری async |
+| `GET` | `/api/workflows/:workflowId/runs` | لیست ران‌های ورک‌فلو |
+| `GET` | `/api/workflows/:workflowId/runs/:runId` | گرفتن یه ران خاص |
+
+### پاسخ run-counts
+
+اندپوینت `/api/workflows/run-counts` شمارش ران‌های `running` و [`suspended`](/mastra/workflows/suspend-and-resume) رو برای هر ورک‌فلوی ثبت‌شده برمی‌گردونه. رکورد با کلید registry ورک‌فلو از کانفیگ Mastra کلید می‌خوره و سرور ممکنه پاسخ رو چند ثانیه کش کنه:
+
+```typescript oxfmt:false
+{
+  [workflowRegistryKey: string]: {
+    running: number;
+    suspended: number;
+  };
+}
+```
+
+### ورک‌فلو‌های داینامیک
+
+تعریف‌های ورک‌فلوی داینامیک (beta) ورک‌فلو‌هایی هستن که به‌صورت JSON بیان شدن، از طریق دامنهٔ استوریج `workflowDefinitions` persist می‌شن و روی نمونهٔ در حال اجرا live ثبت می‌شن. [ورک‌فلو‌های داینامیک](/mastra/workflows/dynamic-workflows) رو ببین.
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/stored/workflows` | لیست تعریف‌های داینامیک، قابل فیلتر با `status` و `authorId` |
+| `GET` | `/api/stored/workflows/:dynamicWorkflowId` | گرفتن تعریف داینامیک با آی‌دی |
+| `POST` | `/api/stored/workflows` | upsert کردن تعریف (به‌علاوهٔ helper اختیاری `dependencies`) و live-register کردنش |
+| `DELETE` | `/api/stored/workflows/:dynamicWorkflowId` | حذف تعریف داینامیک و unregister کردن ورک‌فلوی live |
+
+روی سرور‌های احراز‌هویت‌شده، روت‌های خواندن به permissionـِ `stored-workflows:read` و روت‌های نوشتن به `stored-workflows:write` نیاز دارن. ورک‌فلو‌های داینامیک ثبت‌شده از طریق روت‌های معمولی `/api/workflows/:workflowId` بالا اجرا می‌شن.
+
+### بادی درخواست create-run
+
+```typescript oxfmt:false
+{
+  resourceId?: string;     // Associate run with a resource (e.g., user ID)
+  disableScorers?: boolean; // Disable scorers for this run
+}
+```
+
+### بادی درخواست `/start-async`
+
+```typescript oxfmt:false
+{
+  resourceId?: string;     // Associate run with a resource (e.g., user ID)
+  inputData?: unknown;
+  initialState?: unknown;
+  requestContext?: Record<string, unknown>;
+  tracingOptions?: {
+    spanName?: string;
+    attributes?: Record<string, unknown>;
+  };
+}
+```
+
+### نتیجهٔ ران
+
+`POST /api/workflows/:workflowId/start-async` منتظر `run.start()` می‌مونه و نتیجهٔ اجراش رو برمی‌گردونه، به‌جای اینکه بلافاصله بعد از استارت ران برگرده. `status` موفقیت، شکست، tripwire، suspension و pause رو متمایز می‌کنه. رکورد `steps` با آی‌دی استپ کلید می‌خوره و هر استپ status خودش و `output`ـش رو وقتی هست داره. خروجی ورک‌فلو، `result` سطح بالا توی موفقیته.
+
+```typescript oxfmt:false
+{
+  status: 'success' | 'failed' | 'tripwire' | 'suspended' | 'paused';
+  input: unknown;                      // The inputData the run started with
+  state?: unknown;                     // Workflow state
+  result?: unknown;                    // Workflow output on success
+  error?: unknown;                     // Error on failure
+  tripwire?: unknown;                  // Tripwire details
+  suspendPayload?: unknown;           // Payload returned on suspension
+  suspended?: string[][];              // Suspended step paths
+  steps: {
+    [stepId: string]: {
+      status: string;
+      output?: unknown;
+      error?: unknown;
+      startedAt: number;               // Unix time in milliseconds
+      endedAt?: number;
+    };
+  };
+}
+```
+
+`GET /api/workflows/:workflowId/runs/:runId` متادیتای ران و وضعیت اجرا رو برمی‌گردونه؛ از snapshot persist‌شده وقتی هست استفاده می‌کنه وگرنه به ران in-memory برمی‌گرده. برخلاف نتیجهٔ بالا، ورودی ران رو به‌صورت `payload` و وضعیت رو به‌صورت `initialState` expose می‌کنه. `workflowName` همون `id` ورک‌فلوست که ممکنه با کلید registry استفاده‌شده توی مسیر فرق کنه:
+
+```typescript oxfmt:false
+{
+  runId: string;
+  workflowName: string;
+  resourceId?: string | null;
+  createdAt: string;                   // ISO date string
+  updatedAt: string;                   // ISO date string
+  status: string;                      // Includes active states such as 'running' and 'waiting'
+  initialState?: Record<string, unknown>;
+  result?: unknown;
+  error?: unknown;
+  payload?: unknown;                   // The inputData the run started with
+  steps?: {
+    [stepId: string]: {
+      payload?: unknown;               // This step's input
+      status: string;
+      output?: unknown;
+      error?: unknown;                 // Present when the step failed
+      startedAt: number;
+      endedAt?: number;
+    } | {
+      payload?: unknown;
+      status: string;
+      output?: unknown;
+      error?: unknown;
+      startedAt: number;
+      endedAt?: number;
+    }[];                              // forEach iteration results
+  };
+  activeStepsPath?: Record<string, number[]>;
+  serializedStepGraph?: unknown[];
+  suspendedPaths?: Record<string, number[]>;
+  resumeLabels?: Record<string, unknown>;
+  waitingPaths?: Record<string, number[]>;
+}
+```
+
+برای ران‌های persist‌شده، با پارامتر کوئری `fields` پاسخ رو باریک کن. زیر‌مجموعهٔ جداشده با کاما از `result`، `error`، `payload`، `steps`، `activeStepsPath` و `serializedStepGraph` رو قبول می‌کنه. هر اسم دیگه‌ای با 400 رد می‌شه. فیلد‌های متادیتا و `status` می‌مونن، به‌همراه `initialState` وقتی غیر‌خالیه:
+
+```bash
+curl 'http://localhost:4111/api/workflows/my-workflow/runs/1faf6f91-b9ac-4db0-9fb3-326687ba1972?fields=result'
+```
+
+ورودی `steps` می‌تونه نتیجهٔ یه استپ منفرد باشه یا آرایه‌ای از نتایج iteration برای استپ `forEach`. قبل از خوندن `status` یا `output`ـش چک کن آرایه‌ست یا نه.
+
+`withNestedWorkflows=false` رو بده تا گسترش اجرا‌های ورک‌فلوی تودرتوی داخل `steps` رو skip کنی. این ورودی‌های استپ خود ورک‌فلو رو حذف نمی‌کنه.
+
+fallbackـِ in-memory با `isFromInMemory: true` مشخص می‌شه. متادیتای ران، `status` و `steps` خالی برمی‌گردونه، ولی `result`، `payload` و `error` رو حذف می‌کنه. timestamp‌های `createdAt` و `updatedAt`ـش زمان فعلی‌ان، نه زمان واقعی ران. فیلتر فیلد و گسترش ورک‌فلوی تودرتو روش اعمال نمی‌شن.
+
+### بادی درخواست stream ورک‌فلو
+
+```typescript oxfmt:false
+{
+  resourceId?: string;     // Associate run with a resource (e.g., user ID)
+  inputData?: unknown;
+  initialState?: unknown;
+  requestContext?: Record<string, unknown>;
+  closeOnSuspend?: boolean;
+}
+```
+
+### بادی درخواست resume
+
+```typescript oxfmt:false
+{
+  step?: string | string[];
+  resumeData?: unknown;
+  requestContext?: Record<string, unknown>;
+}
+```
+
+## tool‌ها
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/tools` | لیست همهٔ tool‌ها |
+| `GET` | `/api/tools/:toolId` | گرفتن tool با آی‌دی |
+| `POST` | `/api/tools/:toolId/execute` | اجرای tool |
+
+### بادی درخواست اجرای tool
+
+```typescript oxfmt:false
+{
+  data: unknown;  // Tool input data
+  requestContext?: Record<string, unknown>;
+}
+```
+
+## حافظه
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/memory/threads` | لیست ترد‌ها |
+| `GET` | `/api/memory/threads/:threadId` | گرفتن ترد |
+| `POST` | `/api/memory/threads` | ساخت ترد |
+| `DELETE` | `/api/memory/threads/:threadId` | حذف ترد |
+| `POST` | `/api/memory/threads/:threadId/clone` | کلون ترد |
+| `GET` | `/api/memory/threads/:threadId/messages` | گرفتن پیام‌های ترد |
+| `POST` | `/api/memory/threads/:threadId/messages` | اضافه کردن پیام |
+
+### بادی درخواست ساخت ترد
+
+```typescript oxfmt:false
+{
+  resourceId: string;
+  title?: string;
+  metadata?: Record<string, unknown>;
+}
+```
+
+### بادی درخواست کلون ترد
+
+```typescript oxfmt:false
+{
+  newThreadId?: string;           // Custom ID for cloned thread
+  resourceId?: string;            // Override resource ID
+  title?: string;                 // Custom title for clone
+  metadata?: Record<string, unknown>;  // Additional metadata
+  options?: {
+    messageLimit?: number;        // Max messages to clone
+    messageFilter?: {
+      startDate?: Date;           // Clone messages after this date
+      endDate?: Date;             // Clone messages before this date
+      messageIds?: string[];      // Clone specific messages
+    };
+  };
+}
+```
+
+### پاسخ کلون ترد
+
+```typescript oxfmt:false
+{
+  thread: {
+    id: string;
+    resourceId: string;
+    title: string;
+    createdAt: Date;
+    updatedAt: Date;
+    metadata: {
+      clone: {
+        sourceThreadId: string;
+        clonedAt: Date;
+        lastMessageId?: string;
+      };
+      // ... other metadata
+    };
+  };
+  clonedMessages: MastraDBMessage[];
+}
+```
+
+## دانش
+
+این روت‌ها به‌صورت پیش‌فرض ثبت نمی‌شن. با `KNOWLEDGE_ROUTES` از `@mastra/server/server-adapter` توی `server.apiRoutes` اضافه‌شون کن و نمونه رو با کلید `knowledge` روی `Mastra` ثبت کن. به `@mastra/core` نسخهٔ 1.81.0 یا بالاتر نیاز دارن، و دو روت لینک به 1.82.0 یا بالاتر. با پرووایدر RBAC، هر روت به permissionـِ `knowledge:read` نیاز داره؛ بدون اون، این چک skip می‌شه. برای setup، [دانش استودیو](/mastra/studio/knowledge) رو ببین.
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/knowledge` | لیست نمونه‌های Knowledge ثبت‌شده، فیلترشده با FGA وقتی تنظیم شده |
+| `GET` | `/api/knowledge/:knowledgeKey/tree` | لیست scope‌های ریشه، یا فرزندان `parentId` |
+| `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId` | گرفتن صفحه با ancestor‌ها، note‌ها، pin و صفحه‌های رفرنس‌شده |
+| `GET` | `/api/knowledge/:knowledgeKey/link-counts` | شمارش لینک‌های ورودی و خروجی هر صفحه توی `pageId` |
+| `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId/links` | لیست لینک‌های ورودی و خروجی یه صفحه |
+| `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId/item-links` | لیست لینک‌های ورودی و خروجی آیتم‌های یه صفحهٔ تایم‌لاین، با صفحه‌ها و آیتم‌های طرف دیگه |
+| `GET` | `/api/knowledge/:knowledgeKey/graph` | گرفتن یه گراف محدود از صفحه‌ها با لبه‌های parent و mention و grant‌های scope |
+| `GET` | `/api/knowledge/:knowledgeKey/search` | جست‌وجو توی اسم، توضیح، بادی و note‌های صفحه‌ها |
+| `GET` | `/api/knowledge/:knowledgeKey/activity` | لیست تغییرات اخیر، به‌صورت اختیاری برای یه scope یا صفحه |
+| `GET` | `/api/knowledge/:knowledgeKey/events` | استریم write‌های خواندنی کالِر به‌صورت Server-Sent Events؛ [رویداد‌های دانش](#knowledge-events) رو ببین |
+
+`:knowledgeKey` همون کلیدیه که نمونه زیرش توی `knowledge: { ... }` ثبت شده.
+
+### پارامتر‌های کوئری دانش
+
+| روت | پارامتر‌ها |
+| --- | --- |
+| `tree` | `parentId` (برای scope‌های ریشه حذفش کن)، `cursor`، `limit` (1 تا 100) |
+| `pages/:pageId` | `noteCursor`، `noteLimit` (1 تا 100) |
+| `link-counts` | `pageId`، تکرارشده یه بار برای هر صفحه، 1 تا 200 |
+| `pages/:pageId/links` | `direction`: ‏`in`، ‏`out` یا `both` (پیش‌فرض) |
+| `pages/:pageId/sequence` | `itemId` یه آیتم live رو با آی‌دی می‌خونه، بدون پارامتر کوئری دیگه. آیتم‌های گمشده، حذف‌شده، sequence اشتباه یا خواندنی‌ناپذیر `404` برمی‌گردونن |
+| `pages/:pageId/item-links` | `itemId`، تکرارشده یه بار برای هر آیتم، 1 تا 20؛ `limit` (1 تا 100، پیش‌فرض 100) لینک برای هر جهت، تقسیم‌شده بین آیتم‌ها با حداقل 1 برای هرکدوم، پس 20 آیتم با `limit=1` می‌تونن 20 لینک برای هر جهت برگردونن |
+| `graph` | `rootId` (برای پیمایش همهٔ scope‌های ریشه حذفش کن)، `maxPages` (1 تا 500) |
+| `search` | `q` (1 تا 200 کاراکتر)، `scopeId` (تکرار برای حداکثر 20 scope)، `limit` (1 تا 100) |
+| `activity` | `scopeId`، `pageId`، `cursor`، `limit` (1 تا 100) |
+
+پاسخ `item-links` برای هر آیتم، `in` و `out` رو با `edges` و `more` لیست می‌کنه. `more: true` یعنی آیتم لینک‌هایی فراتر از سهمش از `limit` داره. این روت cursor نداره. ریکوئست تکراری همون پنجره رو برمی‌گردونه. `endItems` عنوان و تایپ حداکثر 40 آیتم طرف دیگه رو می‌ده و آیتم‌های صفحهٔ درخواستی که آی‌دی‌شون خواسته شده بود رو حذف می‌کنه. از پاسخ جداگانهٔ sequence-item برای عنوان و تایپ اون آیتم‌ها استفاده کن. اندی که توی هیچ‌کدوم از پاسخ‌ها نیست، عنوانی برای نشون دادن نداره.
+
+### دسترسی و خطا‌های دانش
+
+بدون `server.auth` یا `studio.auth`، روت‌ها به‌عنوان صاحب نمونه می‌خونن و همه‌چی رو برمی‌گردونن. با auth، فقط چیزی رو می‌خونن که scope‌های کلید `MASTRA_KNOWLEDGE_PRINCIPALS_KEY` توی کانتکست ریکوئست بتونن بخونن. اون رو آرایه‌ای از scope‌ها، یا `'all'`، ست کن.
+
+| وضعیت | کی |
+| --- | --- |
+| `403` | auth تنظیم شده و `MASTRA_KNOWLEDGE_PRINCIPALS_KEY` ست نیست. ‏`GET /api/knowledge` این کلید رو نمی‌خونه، پس `403` برنمی‌گردونه |
+| `404` | نمونه وجود نداره یا پرووایدر FGA روی اون `knowledge:read` رو deny می‌کنه، یا صفحه وجود نداره یا کالِر نمی‌تونه بخونتش. برای صفحهٔ خواندنی‌ناپذیر، روت‌های لینک به‌جاش شمارش صفر و بدون لینک گزارش می‌دن |
+| `500` | ‏`MASTRA_KNOWLEDGE_PRINCIPALS_KEY` آرایه یا `'all'` نیست، یا scopeای داره که با هیچ تایپ scope اعلام‌شده‌ای مچ نمی‌شه |
+| `501` | ‏`@mastra/core` از نسخهٔ مورد نیاز روت قدیمی‌تره، یا استور ایندکس لینک نداره (روت‌های لینک) |
+
+با پرووایدر FGA، هر نمونه به‌عنوان تایپ منبع `knowledge`، با کلید ثبت‌شده‌اش و با `knowledge:read` چک می‌شه. ‏`GET /api/knowledge` فقط نمونه‌هایی رو لیست می‌کنه که کالِر بتونه بخونه. با `requireForProtectedRoutes`، ‏`GET /api/knowledge` رد می‌شه، چون مثل بقیهٔ روت‌های لیست، متادیتای FGA نداره. بدون پرووایدر RBAC، چک `knowledge:read` skip می‌شه.
+
+اداپتور NestJS هنوز این روت‌ها رو سرو نمی‌کنه.
+
+### رویداد‌های دانش
+
+`GET /api/knowledge/:knowledgeKey/events` برای هر write کامیت‌شده‌ای که کالِر بتونه بخونه، یه رویداد می‌فرسته:
+
+```typescript oxfmt:false
+{
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
+  op: string;       // such as 'create', 'update', 'delete' or 'merge'
+  pageId?: string;  // left out when the caller can't read the page, including a deleted one
+  scopeId?: string; // left out when the caller can't read the scope
+  at: string;       // ISO timestamp
+}
+```
+
+رویداد `item` یه آیتم sequenceـه که ساخته، آپدیت یا حذف شده. `pageId`ـش صفحهٔ sequenceـه. write‌هایی که به چیزی دست نمی‌زنن که کالِر بتونه بخونه، فرستاده نمی‌شن. رویداد‌ها آی‌دی حمل می‌کنن، نه محتوا؛ چیزی که عوض شده رو با روت‌های دیگه fetch کن. وقتی `pageId` غایبه، scope توی `scopeId` رو refresh کن.
+
+سرور هر 25 ثانیه یه کامنت keepalive می‌فرسته و استریم رو بعد از پنج دقیقه می‌بنده. وقتی بسته شد reconnect کن. استریم جدید scope‌های کالِر رو دوباره می‌خونه، پس دسترسی لغوشده آپدیت‌ها رو متوقف می‌کنه. write‌هایی که موقع قطعی انجام شدن replay نمی‌شن، پس بعد از reconnect چیزی رو که نشون می‌دی refresh کن.
+
+## وکتور‌ها
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `POST` | `/api/vectors/:vectorName/upsert` | upsert وکتور‌ها |
+| `POST` | `/api/vectors/:vectorName/query` | کوئری وکتور‌ها |
+| `POST` | `/api/vectors/:vectorName/delete` | حذف وکتور‌ها |
+
+### بادی درخواست upsert
+
+```typescript
+{
+  vectors: Array<{
+    id: string
+    values: number[]
+    metadata?: Record<string, unknown>
+  }>
+}
+```
+
+### بادی درخواست query
+
+```typescript oxfmt:false
+{
+  vector: number[];
+  topK?: number;
+  filter?: Record<string, unknown>;
+  includeMetadata?: boolean;
+}
+```
+
+## دیتاست‌ها و آزمایش‌ها
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/datasets` | لیست دیتاست‌ها |
+| `POST` | `/api/datasets` | ساخت دیتاست |
+| `GET` | `/api/datasets/:datasetId` | گرفتن دیتاست با آی‌دی |
+| `PATCH` | `/api/datasets/:datasetId` | آپدیت دیتاست |
+| `DELETE` | `/api/datasets/:datasetId` | حذف دیتاست |
+| `GET` | `/api/datasets/:datasetId/items` | لیست آیتم‌های دیتاست |
+| `POST` | `/api/datasets/:datasetId/items` | اضافه کردن آیتم دیتاست |
+| `DELETE` | `/api/datasets/:datasetId/items/:itemId/purge` | پاک کردن دائمی محتوای آیتم از هر نسخه و نتیجهٔ آزمایش لینک‌شده |
+| `GET` | `/api/experiments` | لیست آزمایش‌ها توی همهٔ دیتاست‌ها |
+| `GET` | `/api/experiments/:experimentId` | گرفتن آزمایش با آی‌دی بدون دونستن دیتاستش |
+| `DELETE` | `/api/experiments/:experimentId` | حذف آزمایش، شامل یتیم‌شده با حذف دیتاست |
+| `GET` | `/api/datasets/:datasetId/experiments` | لیست آزمایش‌های یه دیتاست |
+| `POST` | `/api/datasets/:datasetId/experiments` | تریگر کردن آزمایش، یا ساختنش بدون استارت (`start: false`) |
+| `POST` | `/api/datasets/:datasetId/experiments/:experimentId/items/:itemId/run` | اجرای یه آیتم آزمایش سمت سرور |
+| `POST` | `/api/datasets/:datasetId/experiments/:experimentId/results` | ثبت نتیجهٔ آیتمی که بیرون محاسبه شده |
+| `POST` | `/api/datasets/:datasetId/experiments/:experimentId/finalize` | نهایی کردن آزمایش کالِر-محور |
+| `GET` | `/api/datasets/:datasetId/experiments/:experimentId` | گرفتن آزمایش با آی‌دی |
+| `PATCH` | `/api/datasets/:datasetId/experiments/:experimentId` | آپدیت اسم، توضیح یا متادیتای آزمایش |
+| `DELETE` | `/api/datasets/:datasetId/experiments/:experimentId` | حذف آزمایشی که مال دیتاسته |
+| `GET` | `/api/datasets/:datasetId/experiments/:experimentId/results` | لیست نتایج آزمایش |
+| `POST` | `/api/datasets/:datasetId/compare` | مقایسهٔ دو تا ده آزمایش |
+
+### حذف آزمایش
+
+هر دو روت حذف، آزمایش و رکورد‌های نتیجه‌اش رو حذف می‌کنن. وقتی استوریج از observability و حذف trace پشتیبانی کنه، Mastra trace‌های تولیدشدهٔ آزمایش رو با span‌ها و سیگنال‌های لینک‌شده به trace، قبل از حذف آزمایش حذف می‌کنه.
+
+وقتی دیتاست صاحب رو می‌دونی، از روت دیتاست-محور استفاده کن:
+
+```bash
+curl -X DELETE http://localhost:4111/api/datasets/dataset-id/experiments/experiment-id
+```
+
+روت پارامتر‌های کوئری اختیاری `organizationId` و `projectId` رو قبول می‌کنه. اگه دیتاست بیرون tenancy داده‌شده باشه، آزمایش وجود نداشته باشه، یا آزمایش مال دیتاست نباشه، `404` برمی‌گردونه.
+
+وقتی رفرنس دیتاست نداری، از روت سطح‌بالا استفاده کن؛ شامل وقتی حذف دیتاست آزمایش رو با پاک کردن `datasetId`ـش یتیم کرده:
+
+```bash
+curl -X DELETE http://localhost:4111/api/experiments/experiment-id
+```
+
+روت سطح‌بالا پارامتر‌های کوئری اختیاری `organizationId` و `projectId` رو قبول می‌کنه. وقتی هرکدوم باشه، حذف به همون tenancy محدود می‌شه. عدم تطابق tenancy، بدون حذف آزمایش، `{ "success": true }` برمی‌گردونه. بدون پارامتر‌های tenancy، آزمایش گمشده `404` برمی‌گردونه.
+
+حذف موفق، `{ "success": true }` برمی‌گردونه. روت سطح‌بالا برای عدم تطابق tenancy هم همین پاسخ رو برمی‌گردونه، ولی چیزی حذف نمی‌کنه. هر دو روت `501` برمی‌گردونن مگر اینکه `@mastra/core` نصب‌شده از طریق feature flagـِ `experiment-deletion` پشتیبانی اعلام کنه؛ شامل وقتی نسخهٔ قدیمی‌تر از قبل از این پشتیبانیه. وقتی استوریج پشتیبانی observability یا حذف trace نداره، Mastra warning لاگ می‌کنه، trace‌ها رو سر جاشون می‌ذاره و باز هم آزمایش رو با رکورد‌های نتیجه‌اش حذف می‌کنه. اگه حذف trace به هر دلیل دیگه‌ای فیل بشه، روت `500` برمی‌گردونه و آزمایش و رکورد‌های نتیجه رو حفظ می‌کنه. trace‌ها دسته‌های 1,000تایی حذف می‌شن، پس ممکنه بعضی trace‌ها قبلاً حذف شده باشن. ریکوئست رو تکرار کن تا حذف تموم بشه.
+
+### پاک کردن یه آیتم دیتاست
+
+`DELETE /api/datasets/:datasetId/items/:itemId/purge` محتوای ذخیره‌شدهٔ آیتم رو برای همیشه از هر نسخهٔ تاریخی، tombstone حذف، و نتیجهٔ آزمایش لینک‌شده پاک می‌کنه. نسخهٔ جدید دیتاست نمی‌سازه و قابل برگشت نیست. برای رفتار کامل purge، [`dataset.purgeItem()`](/mastra/reference/datasets/purgeItem) رو ببین.
+
+```bash
+curl -X DELETE http://localhost:4111/api/datasets/dataset-id/items/item-id/purge
+```
+
+روت پارامتر‌های کوئری اختیاری `organizationId` و `projectId` رو قبول می‌کنه. اگه دیتاست بیرون tenancy داده‌شده باشه یا آیتم توی دیتاست سابقه‌ای نداشته باشه، `404` برمی‌گردونه. مگر اینکه `@mastra/core` نصب‌شده از طریق feature flagـِ `dataset-item-purge` پشتیبانی اعلام کنه، `501` برمی‌گردونه. استوریج MongoDB بدون پشتیبانی تراکنش، قبل از تغییر هر دیتا `500` برمی‌گردونه. purge موفق، `{ "success": true }` برمی‌گردونه.
+
+### روت‌های آزمایش کالِر-محور
+
+وقتی orchestrator خودت (مثلاً ورک‌فلوی Temporal) مالک حلقهٔ آزمایشه و Mastra نقش system of record رو بازی می‌کنه، از این روت‌ها استفاده کن. ران آیتم، ثبت نتیجه و نهایی‌سازی برای retry امن‌ان. ساخت فقط وقتی برای retry امنه که ریکوئست آی‌دی کالِر-داده‌شدهٔ `id` داشته باشه؛ بدون اون، هر retry یه آزمایش جدید می‌سازه. ران آیتم و ثبت نتیجه روی `(experimentId, itemId, attempt)` آپسرت می‌کنن. Finalize اگه آزمایش از قبل completed باشه، رکورد ذخیره‌شده رو برمی‌گردونه.
+
+#### بادی درخواست ساخت آزمایش
+
+برای ساختن آزمایش بدون اجراش، به `/api/datasets/:datasetId/experiments` با `start: false` پست بزن. وقتی می‌خوای Mastra آیتم‌ها رو از طریق روت run-item اجرا کنه، `targetType` و `targetId` رو بذار. برای ingestion خالص از طریق روت results، هر دو رو حذف کن.
+
+```typescript oxfmt:false
+{
+  start?: boolean;              // false creates the experiment without running it. Defaults to true.
+  id?: string;                  // Caller-supplied experiment id (e.g. a workflow run id) for idempotent creates
+  targetType?: 'agent' | 'agent-controller' | 'workflow' | 'scorer'; // Provide with targetId, or omit both
+  targetId?: string;
+  scorerIds?: string[];         // Run-level scorer ids, resolved server-side. Requires a target when start is false.
+  name?: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+  version?: number;             // Pin to a specific dataset version (defaults to latest)
+  provenance?: {
+    source?: string;
+    sourceId?: string;
+    sourceVersion?: string;
+    metadata?: Record<string, unknown>;
+  };
+  grouping?: {                  // Stable grouping dimensions for comparisons and repeated trials
+    experimentSetId?: string;
+    comparisonId?: string;
+    variantId?: string;
+    trialIndex?: number;
+  };
+}
+```
+
+وقتی `start` برابر `false` باشه، `{ experimentId, status, totalItems, datasetVersion }` برمی‌گردونه.
+
+#### بادی درخواست ران آیتم آزمایش
+
+`POST /api/datasets/:datasetId/experiments/:experimentId/items/:itemId/run` تارگت آزمایش رو روی یه آیتم اجرا می‌کنه و scorer‌های resolve‌شده رو ران می‌کنه، بعد نتیجه رو آپسرت می‌کنه. به آزمایشی نیاز داره که با تارگت ساخته شده.
+
+```typescript oxfmt:false
+{
+  attempt?: number;             // Zero-based repetition index. Defaults to 0.
+  agentModel?: { provider: string; modelId: string }; // Model for an agent or agent-controller target, for this item only
+  requestContext?: Record<string, unknown>; // Merged with the item's own request context (item wins)
+}
+```
+
+`{ result, scores }` رو با ردیف نتیجهٔ persist‌شده و score‌های تولیدشده برای آیتم برمی‌گردونه.
+
+#### بادی درخواست ثبت نتیجهٔ آزمایش
+
+```typescript oxfmt:false
+{
+  itemId: string;               // Dataset item this result belongs to
+  attempt?: number;             // Zero-based repetition index. Defaults to 0.
+  input?: unknown;              // Defaults to the dataset item input
+  output?: unknown;             // Output produced by the external runner
+  groundTruth?: unknown;        // Defaults to the dataset item groundTruth
+  error?: {                     // Failure info when the item run failed
+    message: string;
+    stack?: string;
+    code?: string;
+  } | null;
+  startedAt?: string;           // ISO date
+  completedAt?: string;         // ISO date
+  traceId?: string;
+  scores?: Array<{              // Externally computed scores, persisted keyed by runId = experimentId
+    scorerId: string;
+    scorerName?: string;
+    score: number;
+    reason?: string;
+    metadata?: Record<string, unknown>;
+  }>;
+}
+```
+
+ردیف نتیجهٔ persist‌شدهٔ آزمایش رو برمی‌گردونه.
+
+#### نهایی کردن آزمایش
+
+`POST /api/datasets/:datasetId/experiments/:experimentId/finalize` بادی نمی‌گیره. سرور شمارش per-item رو از ردیف‌های نتیجهٔ persist‌شده حساب می‌کنه و آزمایش رو `completed` می‌کنه: ‏`succeededCount` (حداقل یه تلاش بدون خطا)، ‏`failedCount` (همهٔ تلاش‌ها خطا دادن) و `skippedCount` (هیچ‌وقت ثبت نشده). رکورد آپدیت‌شدهٔ آزمایش رو برمی‌گردونه.
+
+#### پاسخ‌های خطای آزمایش کالِر-محور
+
+| وضعیت | شرط |
+| --- | --- |
+| `400` | نتیجه روی آزمایشی با تارگت ثبت شده (`EXPERIMENT_HAS_TARGET`)، ران آیتم روی آزمایش بدون تارگت خواسته شده (`EXPERIMENT_HAS_NO_TARGET`)، ‏`targetType` و `targetId` با هم داده نشدن (`EXPERIMENT_INVALID_TARGET`)، یا دیتاست توی نسخهٔ پین‌شده آیتم نداره (`EXPERIMENT_NO_ITEMS`) |
+| `404` | دیتاست، آزمایش، آیتم دیتاست یا تارگت پیدا نشد (`EXPERIMENT_TARGET_NOT_FOUND`) |
+| `409` | آی‌دی آزمایش کالِر-داده‌شدهٔ `id` برای دیتاست یا تارگت متفاوت از قبل هست (`EXPERIMENT_ID_CONFLICT`)، یا کالی بعد از نهایی‌سازی رسید (`EXPERIMENT_ALREADY_FINALIZED`) |
+
+## score‌ها
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/scores/scorers` | لیست scorer‌ها با ایجنت‌ها و ورک‌فلو‌هایی که ازشون استفاده می‌کنن |
+| `GET` | `/api/scores/scorers/:scorerId` | گرفتن scorer با آی‌دی |
+| `GET` | `/api/scores/run/:runId` | لیست score‌های یه ران |
+| `GET` | `/api/scores/scorer/:scorerId` | لیست score‌های تولیدشدهٔ یه scorer |
+| `GET` | `/api/scores/entity/:entityType/:entityId` | لیست score‌های یه ایجنت یا ورک‌فلو |
+| `POST` | `/api/scores` | ذخیرهٔ یه رکورد score |
+
+### پاسخ لیست scorer‌ها
+
+پاسخ، رکوردیه که scorer‌های ثبت‌شده از طریق گزینهٔ `scorers` کلاس [`Mastra`](/mastra/reference/core/mastra-class) رو با scorer‌های چسبیده به ایجنت‌ها و ورک‌فلو‌ها ترکیب می‌کنه. ورودی‌های ایجنت و ثبت‌شده با آی‌دی scorer کلید می‌خورن. ورودی‌های ورک‌فلو فعلاً از اسم scorer استفاده می‌کنن. برای `/api/scores/scorers/:scorerId` از کلید رکورد برگشتی استفاده کن و برای کوئری score‌های ذخیره‌شده با آی‌دی scorer از `scorer.config.id` استفاده کن:
+
+```typescript oxfmt:false
+{
+  [scorerId: string]: {
+    scorer: {
+      config: {
+        id: string;
+        name?: string;
+        description: string;
+        type?: unknown;
+        judge?: unknown;
+      };
+    };
+    sampling?: object;
+    agentIds: string[];
+    agentNames: string[];
+    workflowIds: string[];
+    isRegistered: boolean;             // True when the scorer is in the Mastra `scorers` option
+    source: 'code' | 'stored' | 'fs';
+  };
+}
+```
+
+فقط `scorer.config` بخشی از قرارداد پشتیبانی‌شده‌ست. آبجکت `scorer` فیلد‌های پیاده‌سازی مثل `steps` هم داره که ممکنه بین release‌ها عوض بشن.
+
+`GET /api/scores/scorers/:scorerId` یه ورودی تنها از همون شکل برمی‌گردونه. آی‌دی ناشناخته به‌جای 404، ‏`null` با وضعیت 200 برمی‌گردونه.
+
+### پارامتر‌های کوئری لیست score
+
+```typescript oxfmt:false
+{
+  page?: number;        // Page number (0-indexed)
+  perPage?: number;     // Items per page (default: 10)
+  entityId?: string;    // `/api/scores/scorer/:scorerId` only
+  entityType?: string;  // `/api/scores/scorer/:scorerId` only
+}
+```
+
+برای `/api/scores/entity/:entityType/:entityId`، از `AGENT` یا `WORKFLOW` به‌عنوان `entityType` و کلید registry ایجنت یا ورک‌فلو به‌عنوان `entityId` استفاده کن. سرور کلید رو قبل از کوئری استوریج به `id` خود entity resolve می‌کنه. مقادیر دیگهٔ `entityType` همون‌طوری که هستن به استوریج پاس داده می‌شن.
+
+### پاسخ لیست score
+
+```typescript oxfmt:false
+{
+  pagination: {
+    total: number;
+    page: number;
+    perPage: number;
+    hasMore: boolean;
+  };
+  scores: ScoreRowData[];
+}
+```
+
+هر رکورد همون شکلی رو داره که [persist کردن score](/mastra/evals#score-persistence) می‌نویسه. فیلد‌هایی که بیشتر می‌خونی: ‏`id`، ‏`scorerId`، ‏`runId`، ‏`entityId`، ‏`score`، ‏`output`، ‏`scorer`، ‏`entity`، ‏`source` (‏`LIVE` یا `TEST`)، ‏`entityType` اختیاری، ‏`input`، ‏`reason`، ‏`traceId`، ‏`spanId`، ‏`resourceId` و `threadId`، و timestamp‌های `createdAt` و `updatedAt`. رکورد‌ها نتایج گام‌های میانی scorer و prompt‌هاش رو هم دارن. بدون استور `scores` تنظیم‌شده، روت‌های لیست به‌جای خطا یه صفحهٔ خالی برمی‌گردونن.
+
+### بادی درخواست ذخیرهٔ score
+
+```typescript oxfmt:false
+{
+  score: Omit<ScoreRowData, 'id' | 'createdAt' | 'updatedAt'> & { id?: string };
+}
+```
+
+اینکه آی‌دی داده‌شده چطور رفتار می‌شه به اداپتور استوریج بستگی داره. بعضی اداپتور‌ها باهاش upsert می‌کنن، بعضی دیگه همیشه آی‌دی جدید می‌سازن، پس ارسال‌های retry‌شده اونجا ردیف تکراری می‌تونن بسازن. پاسخ `{ score: ScoreRowData }`ـه با رکورد ذخیره‌شده. ذخیره به استوریج نیاز داره. بدون اون، روت با 500 جواب می‌ده.
+
+## MCP
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/mcp/v0/servers` | لیست سرور‌های MCP |
+| `GET` | `/api/mcp/v0/servers/:id` | جزئیات سرور |
+| `GET` | `/api/mcp/:serverId/tools` | لیست tool‌های سرور |
+| `GET` | `/api/mcp/:serverId/tools/:toolId` | جزئیات tool |
+| `POST` | `/api/mcp/:serverId/tools/:toolId/execute` | اجرای tool |
+| `GET` | `/api/mcp/:serverId/resources` | لیست منابع سرور |
+| `POST` | `/api/mcp/:serverId/resources/read` | خوندن یه منبع |
+| `GET` | `/api/mcp/:serverId/tasks` | لیست تسک‌های MCP اخیر سرور (آزمایشی) |
+| `POST` | `/api/mcp/:serverId/tasks/find` | پیدا کردن تسک MCP با آی‌دی تسکش (آزمایشی) |
+| `POST` | `/api/mcp/:serverId/tasks/:taskKey/cancel` | کنسل کردن تسک MCP (آزمایشی) |
+| `POST` | `/api/mcp/:serverId/tasks/:taskKey/input` | جواب دادن به ریکوئست‌های ورودی تسک MCP (آزمایشی) |
+| `ALL` | `/api/mcp/:serverId/mcp` | ترنسپورت HTTPـِ MCP |
+| `ALL` | `/api/mcp/:serverId/sse` | ترنسپورت قدیمی SSEـِ MCP |
+| `POST` | `/api/mcp/:serverId/messages` | پیام‌های قدیمی SSEـِ MCP |
+
+همهٔ روت‌های MCP، ‏`requiresAuth: true` اعلام می‌کنن. احراز هویت فقط وقتی `server.auth` تنظیم شده باشه اعمال می‌شه. با پرووایدر RBAC، لیست و پیدا کردن تسک‌ها به `mcp:read` نیاز دارن. کنسل و جواب دادن به تسک به `mcp:write` نیاز دارن، چون روی تسکی عمل می‌کنن که کلاینت دیگه‌ای شروعش کرده. مسیر‌ها از پیشوند پیش‌فرض `/api` استفاده می‌کنن. روت‌های قدیمی SSE برای سرور‌های MCP v2، ‏`404` برمی‌گردونن.
+
+## Responses API
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `POST` | `/api/v1/responses` | ساخت پاسخ از طریق روت Responses API سازگار با OpenAI |
+| `GET` | `/api/v1/responses/:responseId` | گرفتن پاسخ ذخیره‌شده |
+| `DELETE` | `/api/v1/responses/:responseId` | حذف پاسخ ذخیره‌شده |
+
+برای قرارداد کامل ریکوئست و پاسخ، [مرجع Responses API](/mastra/reference/client-js/responses) رو ببین.
+
+## Conversations API
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `POST` | `/api/v1/conversations` | ساخت مکالمه |
+| `GET` | `/api/v1/conversations/:conversationId` | گرفتن مکالمه |
+| `DELETE` | `/api/v1/conversations/:conversationId` | حذف مکالمه |
+| `GET` | `/api/v1/conversations/:conversationId/items` | لیست آیتم‌های ذخیره‌شدهٔ یه مکالمه |
+
+برای قرارداد کامل ریکوئست و پاسخ، [مرجع Conversations API](/mastra/reference/client-js/conversations) رو ببین.
+
+## لاگ‌ها
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/logs` | لیست لاگ‌ها |
+| `GET` | `/api/logs/:runId` | گرفتن لاگ‌ها با آی‌دی ران |
+
+### پارامتر‌های کوئری
+
+```typescript oxfmt:false
+{
+  page?: number;
+  perPage?: number;
+  transportId?: string;
+}
+```
+
+## تله‌متری
+
+| متد | مسیر | توضیح |
+| --- | --- | --- |
+| `GET` | `/api/telemetry/traces` | لیست trace‌ها |
+| `GET` | `/api/telemetry/traces/:traceId` | گرفتن trace |
+| `GET` | `/api/telemetry/traces/:traceId/spans` | گرفتن span‌های trace |
+
+## پارامتر‌های کوئری مشترک
+
+### صفحه‌بندی
+
+بیشتر اندپوینت‌های لیست از این‌ها پشتیبانی می‌کنن:
+
+```typescript oxfmt:false
+{
+  page?: number;   // Page number (0-indexed)
+  perPage?: number; // Items per page (default: 10)
+}
+```
+
+### فیلتر کردن
+
+ران‌های ورک‌فلو از این‌ها پشتیبانی می‌کنن:
+
+```typescript oxfmt:false
+{
+  fromDate?: string;  // ISO date string
+  toDate?: string;    // ISO date string
+  status?: string;    // Run status filter
+  resourceId?: string; // Filter by resource
+}
+```
+
+## پاسخ‌های خطا
+
+همهٔ روت‌ها خطا‌ها رو توی این فرمت برمی‌گردونن:
+
+```typescript oxfmt:false
+{
+  error: string;      // Error message
+  details?: unknown;  // Additional details
+}
+```
+
+وضعیت‌های رایج:
+
+| کد | معنی |
+| --- | --- |
+| 400 | Bad Request - Invalid parameters |
+| 401 | Unauthorized - Missing/invalid auth |
+| 403 | Forbidden - Insufficient permissions |
+| 404 | Not Found - Resource doesn't exist |
+| 500 | Internal Server Error |
+
+## مرتبط
+
+- [ساخت روت‌های سفارشی با createRoute()](/mastra/reference/server/create-route)
+- [اداپتور‌های سرور](/mastra/server/server-adapters): استفاده از اداپتور‌ها

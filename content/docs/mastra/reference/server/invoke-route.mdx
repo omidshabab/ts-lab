@@ -1,0 +1,94 @@
+---
+title: تابع invokeRoute — invokeRoute()
+description: با «invokeRoute()» یه روت سرور Mastra رو این‌پروسس به‌عنوان کاربر فراخواننده اجرا کن — با همون ولیدیشن، پرمیشن و چک‌های احراز هویت اندپوینت HTTP اون.
+packages:
+  - "@mastra/server"
+---
+
+تابع `invokeRoute()` یه روت سرور رو این‌پروسس به‌عنوان کاربر فراخواننده اجرا می‌کنه و برمی‌گردونه همونی رو که روت اگه روی HTTP بود جواب می‌داد. یه کانکست ریکوئستی انتظار داره که احراز هویت سرور Mastra از قبل احرازش کرده باشه، بعد روی هر اداپتر همون چک‌های اندپوینت HTTP روت رو اعمال می‌کنه: `authorize`، `authorizeUser` و `rules` پروایدر احراز هویت‌ت، ولیدیشن اسکیما، پرمیشن RBAC و احراز هویت دانه‌ریز (FGA).
+
+ازش استفاده کن تا یه روت رو از طریق یه کانال دیگه، مثل یه تول MCP، expose کنی — بدون پروکسی‌کردن از طریق سرور HTTP و بدون این‌که این دوتا از هم دور بشن.
+
+## مثال استفاده
+
+```typescript title="src/mastra/tools/metric-aggregate.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { RequestContext } from '@mastra/core/request-context'
+import { createTool } from '@mastra/core/tools'
+import { GET_METRIC_AGGREGATE } from '@mastra/server/handlers/observability'
+import { invokeRoute } from '@mastra/server/server-adapter'
+import { z } from 'zod'
+
+export const agentRunCount = createTool({
+  id: 'agentRunCount',
+  description: 'Counts agent runs',
+  inputSchema: z.object({}),
+  execute: async (_input, { mastra, requestContext = new RequestContext() }) => {
+    if (!(mastra instanceof Mastra)) throw new Error('agentRunCount must run inside Mastra')
+
+    const { status, body } = await invokeRoute(GET_METRIC_AGGREGATE, {
+      mastra,
+      requestContext,
+      body: { name: ['mastra_agent_duration_ms'], aggregation: 'count' },
+    })
+    if (status !== 200) throw new Error(`Metric aggregate failed with status ${status}`)
+    return body
+  },
+})
+```
+
+## ایمپورت
+
+```typescript
+import { invokeRoute } from '@mastra/server/server-adapter'
+```
+
+## امضا
+
+```typescript
+function invokeRoute(route: ServerRoute, options: InvokeRouteOptions): Promise<InvokeRouteResult>
+```
+
+## پارامتر‌ها
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `route` | `ServerRoute` | — | روتی که باید اجرا بشه؛ مثلاً یکی که با [`createRoute()`](/mastra/reference/server/create-route) ساخته شده یا از `@mastra/server/handlers/*` اکسپورت شده. باید `responseType: 'json'` داشته باشه. اجباری. |
+| `options.mastra` | `Mastra` | — | اینستنس Mastra که روت روش اجرا می‌شه. اجباری. |
+| `options.requestContext` | `RequestContext` | — | کانکست ریکوئست فراخواننده که احراز هویت سرور Mastra از قبل احرازش کرده. کاربر، پرمیشن‌ها و حالت احرازش تعیین می‌کنن فراخواننده چه کارهایی می‌تونه بکنه. اجباری. |
+| `options.pathParams` | `Record<string, string>` | — | پارامتر‌های مسیر که در برابر `pathParamSchema` روت ولیدیت می‌شن. اختیاری. |
+| `options.query` | `Record<string, string \| string[]>` | — | پارامتر‌های کوئری که در برابر `queryParamSchema` روت ولیدیت می‌شن. برای کلید تکرارشده آرایه بده. اختیاری. |
+| `options.body` | `unknown` | — | بادی ریکوئست که در برابر `bodySchema` روت ولیدیت می‌شه. اختیاری. |
+| `options.abortSignal` | `AbortSignal` | — | هندلر روت رو کنسل می‌کنه. اختیاری. |
+
+## خروجی
+
+| خروجی | تایپ | توضیح |
+| --- | --- | --- |
+| `status` | `number` | کد وضعیت HTTP که روت برگردونده بود؛ مثلاً `200`، `400`، `401` یا `403`. |
+| `body` | `unknown` | بادی پاسخ روت، یا بادی خطا وقتی یه چک فیل بشه یا هندلر خطا پرتاب کنه. |
+
+چک‌های ناموفق و خطاهایی که هندلر پرتاب می‌کنه به‌صورت status و body برمی‌گردن، پرتاب نمی‌شن. استثنا اسکیمای ریکوئستی‌ـه که با خطایی غیر از `ZodError` فیل بشه؛ اون خطا پرتاب می‌شه.
+
+## رفتار
+
+- **احراز هویت دوباره اجرا نمی‌شه.** وقتی احراز هویت سرور یا Studio کانفیگ شده، کانکست ریکوئست باید از قبل کاربری رو داشته باشه که احراز هویت سرور Mastra حلش کرده. وگرنه `invokeRoute()` بدون اجرای هندلر `401` برمی‌گردونه. ریکوئست‌هایی که از طریق یه اداپتر سرور Mastra به یه تول MCP می‌رسن این کانکست رو دارن.
+- **هوک‌های احراز هویت مسیر HTTP رو می‌بینن.** `authorize()` و `rules` مسیر روت رو زیر `apiPrefix` سرور (`/api` به‌صورت پیش‌فرض) با پارامتر‌های پرشده‌ی مسیر، و متد روت رو می‌گیرن. `authorize()` هیچ کانکست ریکوئست اختصاصی اداپتری نمی‌گیره.
+- **فقط روت‌های JSON ساپورت می‌شن.** `invokeRoute()` برای روت‌هایی با هر `responseType` دیگه‌ای، مثل روت‌های استریم یا ترانسپورت MCP، خطا پرتاب می‌کنه.
+- **پارامتر‌های اختصاصی HTTP هندلر تأمین نمی‌شن.** هندلر پارامتر‌های پارس‌شده، `mastra`، `requestContext` و `abortSignal` رو می‌گیره، ولی نه `request`، نه `registeredTools`، نه `taskStore` و نه `routePrefix` رو. روت‌هایی که اینا رو می‌خونن مناسب این کار نیستن.
+
+## تفاوت با `dispatchRoute()`
+
+[`dispatchRoute()`](/mastra/reference/server/dispatch-route) همون چک‌ها رو برای هر روتی، از جمله روت‌های استریم، اجرا می‌کنه و تو این موارد فرق داره:
+
+- `invokeRoute()` همیشه وقتی احراز هویت کانفیگ شده یه کاربر احرازشده لازم داره. `dispatchRoute()` می‌ذاره فراخواننده بدون کاربر به مسیرهایی برسه که کانفیگ احراز هویت‌ت public اعلامشون کرده.
+- `invokeRoute()` مسیر `authorize()` و `rules` رو از `apiPrefix` سرور می‌سازه. `dispatchRoute()` از پیشوند اداپتر سروری استفاده می‌کنه که روت رو سرو می‌ده.
+- `invokeRoute()` می‌ذاره یه فیلد بادی پارامتر مسیر هم‌نام‌ رو اورراید کنه، مثل اداپتر‌های HTTP. تو `dispatchRoute()` پارامتر مسیر برنده‌ست.
+- `invokeRoute()` برمی‌گردونه `{ status, body }`. `dispatchRoute()` نتیجه‌ی خام هندلر رو برمی‌گردونه، یا وقتی یه چک فیل بشه status و بادی خطا.
+
+## مرتبط
+
+- [`dispatchRoute()`](/mastra/reference/server/dispatch-route)
+- [`createRoute()`](/mastra/reference/server/create-route)
+- [روت‌های سرور](/mastra/reference/server/routes)
+- [ساختن اپ‌های MCP](/mastra/connections/mcp#build-mcp-apps)

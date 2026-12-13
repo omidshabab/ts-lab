@@ -1,0 +1,186 @@
+---
+title: اداپتور NestJS — NestJS adapter
+description: با پکیج `@mastra/nestjs` می‌تونی Mastra رو با ماژول NestJS روی پلتفرم Expressـه NestJS اجرا کنی.
+---
+
+پکیج `@mastra/nestjs` یه ماژول NestJS برای اجرای Mastra با پلتفرم مبتنی بر Expressـه NestJSـه.
+
+توی v1 عمداً فقط Express پشتیبانی می‌شه. اگه Nest رو با یه اداپتور HTTP دیگه‌ای bootstrap کنی، `MastraModule` موقع استارتاپ خطا می‌ده، به‌جای اینکه یه اتصال نصفه‌نیمه امتحان کنه. مفاهیم کلی اداپتور‌ها رو توی [اداپتور‌های سرور](/mastra/server/server-adapters) ببین.
+
+## نصب
+
+اداپتور NestJS رو نصب کن و مطمئن شو اپت از پلتفرم Express استفاده می‌کنه:
+
+```bash npm2yarn
+npm install @mastra/nestjs@latest
+```
+
+## مثال استفاده
+
+```typescript title="src/app.module.ts"
+import { Module } from '@nestjs/common'
+import { MastraModule } from '@mastra/nestjs'
+import { mastra } from './mastra'
+
+@Module({
+  imports: [
+    MastraModule.register({
+      mastra,
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+> **نکته:** `MastraModule` یه کنترلر catch-all ثبت می‌کنه (`@All('*')`). اگه قبل از ماژول‌های اپت ایمپورتش کنی، می‌تونه روت‌های نامرتبط رو بگیره و 404 برگردونه. برای جلوگیری از تداخل، `MastraModule` رو آخر ایمپورت کن یا زیر یه پیشوند اختصاصی سوارش کن (مثل `/api/v1/mastra`).
+
+```typescript title="src/main.ts"
+import { NestFactory } from '@nestjs/core'
+import { AppModule } from './app.module'
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule)
+  await app.listen(3000)
+}
+
+bootstrap()
+```
+
+به‌صورت پیش‌فرض روت‌های Mastra زیر `/api` سوار می‌شن. با `prefix` عوضش کن.
+
+## آپشن‌های ماژول
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `mastra` | `Mastra` | — | نمونهٔ Mastra؛ اجباری |
+| `prefix` | `string` | `/api` | پیشوند مسیر روت‌ها، مثل `/api/v2` |
+| `rateLimitOptions` | `{ enabled?: boolean; defaultLimit?: number; windowMs?: number; generateLimit?: number }` | — | کانفیگ محدودیت نرخ (به‌صورت پیش‌فرض فعاله) |
+| `shutdownOptions` | `{ timeoutMs?: number; notifyClients?: boolean }` | — | کانفیگ خاموش‌شدن graceful |
+| `bodyLimitOptions` | `{ maxSize?: number; maxFileSize?: number; tempDir?: string; allowedMimeTypes?: string[] }` | — | محدودیت حجم بادی ریکوئست |
+| `streamOptions` | `{ redact?: boolean; heartbeatMs?: number }` | — | کانفیگ استریمینگ |
+| `tracingOptions` | `{ enabled?: boolean; serviceName?: string }` | — | کانفیگ tracingـِ OpenTelemetry |
+| `contextOptions` | `{ strict?: boolean; logWarnings?: boolean }` | — | کانفیگ پارس‌کردن request context |
+| `customRouteAuthConfig` | `Map<string, boolean>` | — | override احراز هویت به‌ازای هر روت. کلید‌ها `METHOD:PATH` هستن. روت‌های سفارشی از `server.apiRoutes` (با `registerApiRoute()`) بر اساس مقدار `requiresAuth`ـشون خودکار اضافه می‌شن |
+| `tools` | `ToolsInput` | — | tool‌های اضافه برای ثبت. tool‌های Mastra، tool‌های Vercel AI SDK، tool‌های provider و tool‌های جست‌وجوی وب رو می‌پذیره |
+| `taskStore` | `InMemoryTaskStore` | — | task store برای عملیات A2A (Agent-to-Agent) |
+| `mcpOptions` | `MCPOptions` (`{ setRequestAuth?: (req, requestContext) => void \| Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }`) | — | آپشن‌های ترنسپورت MCP، مثل `setRequestAuth` برای کنترل چیزی که tool‌ها به‌عنوان `context.mcp.extra.authInfo` می‌بینن. پیش‌فرضش `server.mcpOptions` توی کانفیگ `Mastra`ـته |
+| `auth` | `{ enabled?: boolean; allowQueryApiKey?: boolean }` | — | احراز هویت Mastra روی روت‌های Mastra رو کنترل می‌کنه. وقتی روی نمونهٔ `Mastra`ـت `server.auth` تنظیم شده باشه، خودکار اجرا می‌شه (همون پایپ‌لاین اداپتور‌های دیگه: bearer token‌ها، سشن کوکی، refresh سشن و `mapUserToResourceId`). `enabled: false` بذار تا فقط به گارد‌های NestJSـت تکیه کنی. احراز هویت `apiKey` توی کوئری‌استرینگ برای سازگاری عقب‌گرد opt-in هست |
+
+## ثبت async
+
+```typescript title="src/app.module.ts"
+import { Module } from '@nestjs/common'
+import { ConfigModule, ConfigService } from '@nestjs/config'
+import { MastraModule } from '@mastra/nestjs'
+import { Mastra } from '@mastra/core/mastra'
+
+@Module({
+  imports: [
+    ConfigModule.forRoot(),
+    MastraModule.registerAsync({
+      imports: [ConfigModule],
+      useFactory: (config: ConfigService) => ({
+        mastra: new Mastra({
+          agents: {
+            greeter: {
+              name: 'greeter',
+              description: 'Greets the user',
+              model: config.get('MASTRA_MODEL', '__GATEWAY_OPENAI_MODEL_LUNA__'),
+            },
+          },
+        }),
+        prefix: config.get('MASTRA_PREFIX', '/api'),
+      }),
+      inject: [ConfigService],
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+## دسترسی به Mastra
+
+توی سرویس‌هات از توکن `MASTRA` یا `MastraService` استفاده کن:
+
+```typescript
+import { Injectable, Inject } from '@nestjs/common'
+import { MASTRA, MastraService } from '@mastra/nestjs'
+import type { Mastra } from '@mastra/core/mastra'
+
+@Injectable()
+export class AgentService {
+  constructor(@Inject(MASTRA) private readonly mastra: Mastra) {}
+}
+
+@Injectable()
+export class WorkflowService {
+  constructor(private readonly mastraService: MastraService) {}
+}
+```
+
+## استارت ورکر‌های پس‌زمینه
+
+`MastraModule` ورکر‌های پس‌زمینهٔ Mastra رو استارت نمی‌کنه. بدون اونا، [ورک‌فلو‌های زمان‌بندی‌شده](/mastra/workflows/scheduled-workflows)، زمان‌بندی‌های ایجنت و event listener‌ها هرگز اجرا نمی‌شن. بعد از اینکه اپ شروع به گوش‌دادن کرد، `mastra.startWorkers()` رو صدا بزن:
+
+```typescript title="src/main.ts"
+import { NestFactory } from '@nestjs/core'
+import { MASTRA } from '@mastra/nestjs'
+import type { Mastra } from '@mastra/core/mastra'
+import { AppModule } from './app.module'
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule)
+  app.enableShutdownHooks()
+  await app.listen(3000)
+
+  try {
+    await app.get<Mastra>(MASTRA).startWorkers()
+  } catch (error) {
+    console.error('Failed to start background workers', error)
+    await app.close()
+    process.exit(1)
+  }
+}
+
+bootstrap()
+```
+
+هندل‌کردن خاموش‌شدن ماژول، ریکوئست‌های در حال اجرا رو drain می‌کنه ولی Mastra رو نمی‌بنده. برای بستن ورکر‌ها و drain کردن اجرا‌های در حال اجرای ورک‌فلو، از یه هوک خاموش‌شدن `mastra.shutdown()` رو صدا بزن. این drain با `drainTimeout` محدود می‌شه (پیش‌فرض 5 ثانیه) و اجرا‌هایی که توی اون زمان تموم نشن با یه وارنینگ ر‌ها می‌شن:
+
+```typescript title="src/mastra-lifecycle.service.ts"
+import { Inject, Injectable, type OnApplicationShutdown } from '@nestjs/common'
+import { MASTRA } from '@mastra/nestjs'
+import type { Mastra } from '@mastra/core/mastra'
+
+@Injectable()
+export class MastraLifecycleService implements OnApplicationShutdown {
+  constructor(@Inject(MASTRA) private readonly mastra: Mastra) {}
+
+  async onApplicationShutdown() {
+    await this.mastra.shutdown()
+  }
+}
+```
+
+`MastraLifecycleService` رو به `providers` یه ماژولی اضافه کن که `MastraModule` رو ایمپورت می‌کنه. هوک‌های خاموش‌شدن فقط وقتی اجرا می‌شن که `app.enableShutdownHooks()` رو صدا زده باشی.
+
+جزئیات بیشتر رو توی [استارت ورکر‌های پس‌زمینه](/mastra/server/server-adapters#start-background-workers) ببین.
+
+## روت‌های MCP
+
+اندپوینت‌های MCP زیر پیشوند API expose می‌شن:
+
+- `POST /api/mcp/:serverId/mcp`
+
+## روت‌های سلامت
+
+اندپوینت‌های عملیاتی عمداً بدون پیشوند می‌مونن تا با زیرساخت سازگار باشن:
+
+- `GET /health`
+- `GET /ready`
+- `GET /info`
+
+## مرتبط
+
+- [اداپتور‌های سرور](/mastra/server/server-adapters)
+- [مرجع MastraServer](/mastra/reference/server/mastra-server)

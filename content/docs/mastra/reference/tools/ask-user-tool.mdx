@@ -1,0 +1,89 @@
+---
+title: ابزار پرسیدن از کاربر — askUserTool
+description: یه tool داخلی که از کاربر سؤال می‌پرسه و منتظر جوابش می‌مونه؛ با سؤال آزاد، تک‌انتخابی و چند‌انتخابی.
+packages:
+  - "@mastra/core"
+---
+
+`askUserTool` یه tool توکار و مستقل از ایجنتته که از کاربر سؤال می‌پرسه و منتظر جوابش می‌مونه. سؤال آزاد، تک‌انتخابی و چند‌انتخابی رو پشتیبانی می‌کنه.
+
+tool با مکانیزم بومی [suspend ابزار‌ها](/mastra/agents/human-in-the-loop#runtime-suspension-with-suspend) وایمیسه: با `suspend()` و payload سؤال صدا زده می‌شه، ایجنت رویداد `tool-call-suspended` می‌ده و state اجرا ذخیره می‌شه. اجرا رو با `agent.resumeStream(answer, { runId })` از سر بگیر.
+
+اگه بیرون از اجرای ایجنت صدا زده بشه (suspend در دسترس نباشه)، یه رشته‌ی fallback خوندنی برمی‌گردونه که سؤال و گزینه‌ها توش هست.
+
+## مثال استفاده
+
+`askUserTool` رو به tool‌های ایجنتت اضافه کن:
+
+```typescript title="src/mastra/agents/index.ts"
+import { Agent } from '@mastra/core/agent'
+import { askUserTool } from '@mastra/core/tools'
+
+const agent = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'Ask the user for clarification when the request is ambiguous.',
+  model,
+  tools: { askUserTool },
+})
+```
+
+suspend رو مدیریت کن و برگردون:
+
+```typescript title="src/run.ts"
+const stream = await agent.stream('Summarize my project')
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'tool-call-suspended') {
+    const { question, options, selectionMode } = chunk.payload.suspendPayload
+    // Present the question to the user, collect their answer, then resume:
+    const resumed = await agent.resumeStream('The main repo', { runId: stream.runId })
+    for await (const c of resumed.textStream) process.stdout.write(c)
+  }
+}
+```
+
+برای چند‌انتخابی با آرایه‌ی رشته برگردون:
+
+```typescript
+await agent.resumeStream(['Add tests', 'Update docs'], { runId: stream.runId })
+```
+
+## اسکیمای ورودی
+
+مدل این پارامتر‌ها رو به tool می‌ده:
+
+| پارامتر | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `question` | `string` | سؤالی که از کاربر پرسیده می‌شه. نباید خالی باشه. | نه |
+| `options` | `AskUserOption[]` | گزینه‌های ساخت‌یافته. اگه نباشه، پرامپت آزاد (free-text) می‌شه. | آره |
+| `selectionMode` | `'single_select' \| 'multi_select'` | مشخص می‌کنه کاربر چندتا گزینه می‌تونه انتخاب کنه. پیش‌فرض وقتی options هست: `'single_select'`. نیازمند optionsـه. | آره |
+
+ساختار `AskUserOption`:
+
+| فیلد | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `label` | `string` | متن کوتاه نمایشی گزینه. همین مقدار وقتی انتخاب بشه به مدل برمی‌گرده. | نه |
+| `description` | `string` | توضیح معنای گزینه. | آره |
+| `recommended` | `boolean` | گزینه‌ی پیشنهادی ایجنت رو مشخص می‌کنه تا host برجسته‌اش کنه. فقط یه راهنمای نمایشیـه؛ گزینه رو انتخاب نمی‌کنه و به‌جای کاربر جواب نمی‌ده. | آره |
+
+## Payload suspend
+
+رویداد `tool-call-suspended` یه `suspendPayload` می‌ده که هم‌شکل ورودیه:
+
+| فیلد | تایپ | توضیح | اختیاری |
+|---|---|---|---|
+| `question` | `string` | سؤالی که پرسیده می‌شه. | نه |
+| `options` | `AskUserOption[]` | گزینه‌های ساخت‌یافته، اگه باشن. | آره |
+| `selectionMode` | `'single_select' \| 'multi_select'` | حالت انتخاب نهایی. برای پرامپت آزاد حذف می‌شه. | آره |
+
+## دیتای resume
+
+جواب کاربر رو به `agent.resumeStream()` بده:
+
+- **آزاد و تک‌انتخابی:** یه `string`
+- **چند‌انتخابی:** آرایه‌ی `string[]` از لیبل گزینه‌های انتخاب‌شده و هر جواب سفارشی
+
+Factory و Studio کنار گزینه‌های پیشنهادی، **Other…** هم می‌دن. انتخابش اون گزینه رو به فیلد متن تبدیل می‌کنه تا جواب سفارشی بنویسی، بعد **Submit answer** رو بزن یا Enter کن. تک‌انتخابی با متن trim‌شده به‌صورت رشته برمی‌گرده؛ چند‌انتخابی با لیبل‌های انتخاب‌شده + متن سفارشی trim‌شده برمی‌گرده. حتی بدون انتخاب گزینه‌ی پیشنهادی هم می‌تونی متن سفارشی بفرستی.
+
+اگه **Other…** انتخاب بشه، فیلد متن باید جواب غیرخالی داشته باشه. فیلد خالی یا فقط فاصله، **Other…** رو از انتخاب درمیاره و متن سفارشی از جواب حذف می‌شه. برچسب **Other…** هیچ‌وقت توی دیتای resume نمیاد.

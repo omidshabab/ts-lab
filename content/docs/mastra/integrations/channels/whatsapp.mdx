@@ -1,0 +1,112 @@
+---
+title: واتس‌اپ — WhatsApp
+description: ایجنت Mastra رو به واتس‌اپ وصل کن؛ آداپتور رو نصب کن و هندلر وبهوک رو براش تنظیم کن.
+---
+
+با کانال واتس‌اپ، ایجنت Mastra پیام‌های مشتری رو از WhatsApp Business Cloud می‌گیره. Mastra کار وصل‌کردن ایجنت رو انجام می‌ده؛ تو فقط باید روت وبهوکی رو بذاری که Meta لازم داره. تنظیمات اپ Meta، کریدنشال‌ها و کانفیگ وبهوک توی داکس آداپتور Chat SDK هست.
+
+## آداپتور رو نصب کن
+
+```bash
+npm install @chat-adapter/whatsapp
+```
+
+## ایجنت رو تنظیم کن
+
+`createWhatsAppAdapter()` رو به `channels.adapters` ایجنت اضافه کن:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { createWhatsAppAdapter } from '@chat-adapter/whatsapp'
+
+export const whatsappAgent = new Agent({
+  id: 'whatsapp-agent',
+  name: 'WhatsApp Agent',
+  instructions: 'Answer customer questions and help with tasks in WhatsApp.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  channels: {
+    adapters: {
+      whatsapp: createWhatsAppAdapter(),
+    },
+  },
+})
+```
+
+ایجنت رو روی اینستنس Mastra رجیستر کن:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { whatsappAgent } from './agents/whatsapp-agent'
+
+export const mastra = new Mastra({
+  agents: { whatsappAgent },
+})
+```
+
+## راه‌اندازی آداپتور
+
+برای تنظیمات مخصوص واتس‌اپ، [داکس آداپتور واتس‌اپ در Chat SDK](https://chat-sdk.dev/adapters/official/whatsapp) رو دنبال کن؛ از جمله کانفیگ اپ Meta، اکسس توکن‌ها، آی‌دی شماره تلفن، وریفای وبهوک و محدودیت‌های پیام.
+
+آداپتور کریدنشال‌ها رو از متغیر‌های محیطی می‌خونه، مثل:
+
+```bash
+WHATSAPP_ACCESS_TOKEN=your-meta-access-token
+WHATSAPP_APP_SECRET=your-meta-app-secret
+WHATSAPP_PHONE_NUMBER_ID=your-whatsapp-phone-number-id
+WHATSAPP_VERIFY_TOKEN=your-webhook-verify-token
+```
+
+## آدرس وبهوک
+
+Meta قبل از فرستادن هر پیام، یه کال‌بک URL رو با ریکوئست `GET` وریفای می‌کنه که `hub.mode`، `hub.verify_token` و `hub.challenge` رو داره. آداپتور واتس‌اپ با `WHATSAPP_VERIFY_TOKEN` به اون ریکوئست جواب می‌ده. Mastra هم یه روت وبهوک برای ایجنت می‌سازه: `/api/agents/whatsapp-agent/channels/whatsapp/webhook`. ولی اون روت فقط `POST` قبول می‌کنه، پس Meta نمی‌تونه وریفایش کنه.
+
+این اسنیپت جای `src/mastra/index.ts` قبلی می‌شینه. یه روت کاستوم رجیستر کن که هم `GET` و هم `POST` رو به هندلر کانال ایجنت فوروارد کنه:
+
+```typescript
+import { Mastra } from '@mastra/core'
+import { resolveWaitUntil } from '@mastra/core/channels'
+import { registerApiRoute, type ContextWithMastra } from '@mastra/core/server'
+import { whatsappAgent } from './agents/whatsapp-agent'
+
+const forwardToWhatsApp = async (c: ContextWithMastra) => {
+  const channels = c.get('mastra').getAgent('whatsappAgent').getChannels()
+  if (!channels) return c.json({ error: 'WhatsApp channel not configured' }, 500)
+  const { channelConfig } = channels
+  const waitUntil =
+    channelConfig.waitUntil ?? channelConfig.resolveWaitUntil?.(c) ?? resolveWaitUntil(c)
+  return channels.handleWebhookEvent('whatsapp', c.req.raw, waitUntil ? { waitUntil } : undefined)
+}
+
+export const mastra = new Mastra({
+  agents: { whatsappAgent },
+  server: {
+    apiRoutes: [
+      registerApiRoute('/whatsapp/webhook', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: forwardToWhatsApp,
+      }),
+      registerApiRoute('/whatsapp/webhook', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: forwardToWhatsApp,
+      }),
+    ],
+  },
+})
+```
+
+هندلر `waitUntil` رو مثل روت ساخته‌شده حل می‌کنه: اول آپشن `waitUntil` یا `resolveWaitUntil` از کانفیگ `channels` ایجنت، بعد کانکست اجرای ریکوئست. Cloudflare Workers از ریکوئست حلش می‌کنه. روی Vercel، AWS Lambda و Netlify Functions، `waitUntil` رو توی کانفیگ `channels` بذار تا ایجنت بتونه بعد از ریسپانس وبهوک جوابش رو تموم کنه.
+
+توی داشبورد اپ Meta، کال‌بک URL رو بذار آدرس عمومی سرورت به علاوه روت کاستوم؛ مثلاً `https://your-app.example.com/whatsapp/webhook`. وریفای توکن رو هم دقیقاً برابر مقدار `WHATSAPP_VERIFY_TOKEN` بذار.
+
+## تنظیمات رو تست کن
+
+1. سرور Mastra رو استارت کن و وبهوک URL رو از واتس‌اپ قابل‌دسترسی کن. برای توسعه لوکال، `npm run dev` رو نگه دار و `http://localhost:4111` رو با تونل expose کن، همون‌طور که توی [مرور کلی کانال‌ها](/mastra/channels#webhook-routes) توضیح داده شده؛ بعد از آدرس تونل به‌عنوان بیس URL استفاده کن.
+2. بعد از اینکه Meta کال‌بک URL رو وریفای کرد، از گوشی‌ت به شماره واتس‌اپ بیزینس پیام بفرست.
+3. چک کن ایجنت توی همون مکالمه جواب بده.
+
+## مرتبط
+
+- [مرور کلی کانال‌ها](/mastra/channels)
+- [آداپتور‌های دیگه](/mastra/channels#other-adapters)

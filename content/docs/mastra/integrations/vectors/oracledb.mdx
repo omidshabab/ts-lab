@@ -1,0 +1,417 @@
+---
+title: ذخیره‌بردار اوراکل — OracleDB
+description: embedding‌ها را در ستون‌های VECTOR دیتابیس اوراکل ذخیره کن و با متادیتای JSON فیلتر بزن.
+---
+
+`OracleVector` embedding‌ها را در ستون‌های `VECTOR` دیتابیس اوراکل ذخیره می‌کنه. می‌تونی با Mastra ثبتش کنی و سند‌های خودت رو سرچ کنی، یا به `Memory` بدیش تا ایجنتت یادآوری معنایی داشته باشه. جزئی از پکیج `@mastra/oracledb`ـه. هر ایندکس برداری Mastra از طریق یه جدول رجیستری به یه جدول برداری اوراکل وصل می‌شه و متادیتا هم به‌صورت JSON اوراکل ذخیره می‌شه تا بتونی فیلتر‌های ساخت‌یافته بزنی.
+
+## نصب
+
+```bash
+npm install @mastra/oracledb@latest
+```
+
+## استفاده
+
+### کانکشن رو تنظیم کن
+
+یه نسخه‌ی اوراکل می‌خوای که تایپ `VECTOR` رو داشته باشه — Oracle Database 23ai یا جدیدتر — و یه کاربر که بتونه جدول بسازه. `OracleVector` تنظیمات کانکشن رو به‌عنوان آپشن کانستراکتور می‌گیره و خودش از متغیر‌های محیطی نمی‌خونه. این راهنما اون‌ها رو از `.env` می‌خونه:
+
+```bash title=".env"
+ORACLE_DATABASE_USER=mastra
+ORACLE_DATABASE_PASSWORD=your-password
+ORACLE_DATABASE_CONNECT_STRING=localhost:1521/FREEPDB1
+```
+
+برای Autonomous Database و کانکشن‌های mTLS، `walletLocation` و `walletPassword` و `configDir` رو هم بده.
+
+### ذخیره‌بردار رو ثبت کن
+
+استور رو بساز و زیر `vectors` روی نمونه‌ی `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { OracleVector } from '@mastra/oracledb'
+
+export const mastra = new Mastra({
+  vectors: {
+    oracleVector: new OracleVector({
+      id: 'oracle-vector',
+      user: process.env.ORACLE_DATABASE_USER!,
+      password: process.env.ORACLE_DATABASE_PASSWORD!,
+      connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
+    }),
+  },
+})
+```
+
+هرجا نمونه‌ی `Mastra` رو داری، با `mastra.getVector('oracleVector')` استور رو بگیر.
+
+### بردار ذخیره و کوئری کن
+
+یه ایندکس بساز که بُعدش با مدل embedding تو یکی باشه، بردار‌ها رو با متادیتا upsert کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('oracleVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+به‌صورت پیش‌فرض، `OracleVector` سرچ دقیق می‌کنه و ایندکس برداری تقریبی نداره. وقتی حجم داده و نیاز تاخیرت سرچ تقریبی خواست، IVF یا HNSW رو تنظیم کن.
+
+### برای یادآوری معنایی استفاده‌ش کن
+
+اگه می‌خوای ایجنت پیام‌های قبلی رو بر اساس معنا یادآوری کنه، استور رو همراه یه embedder به `Memory` بده. `Memory` یه storage adapter هم می‌خواد. اگه آپشن `storage` رو ندی، وقتی ایجنت رو زیر `agents` روی همون نمونه‌ی `Mastra` ثبت کنی، از storage همون نمونه استفاده می‌کنه. اگه اون نمونه `storage` نداره، اونجا چیزی مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن یا `storage` رو مستقیم به `Memory` بده. برای اشتراک یه connection pool بین storage و بردار‌ها، ببین [استفاده از OracleDB برای storage و بردار‌ها](#use-oracledb-for-storage-and-vectors).
+
+```bash
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { OracleVector } from '@mastra/oracledb'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new OracleVector({
+      id: 'oracle-vector',
+      user: process.env.ORACLE_DATABASE_USER!,
+      password: process.env.ORACLE_DATABASE_PASSWORD!,
+      connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### از OracleDB هم برای storage و هم بردار‌ها استفاده کن
+
+```ts title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { fastembed } from '@mastra/fastembed'
+import { OracleStore, OracleVector } from '@mastra/oracledb'
+
+const storage = new OracleStore({
+  id: 'oracle-storage',
+  user: process.env.ORACLE_DATABASE_USER,
+  password: process.env.ORACLE_DATABASE_PASSWORD,
+  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+})
+
+const vector = new OracleVector({
+  id: 'oracle-vector',
+  poolManager: storage.getPoolManager(),
+})
+
+export const oracleAgent = new Agent({
+  id: 'oracle-agent',
+  name: 'Oracle Agent',
+  instructions: 'You are an assistant with OracleDB-backed memory and semantic recall.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage,
+    vector,
+    embedder: fastembed,
+    options: {
+      semanticRecall: { topK: 3, messageRange: 2 },
+    },
+  }),
+})
+```
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه بردار upsert می‌کنه، کوئریش می‌کنه و ایندکس رو حذف می‌کنه. از بردار سه‌بعدی استفاده می‌کنه، پس به مدل embedding نیاز نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('oracleVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجه‌ی مطابق چاپ می‌کنه. اگه خطا داد، سه متغیر `ORACLE_DATABASE_*` رو چک کن و مطمئن شو نسخه‌ی دیتابیس تایپ `VECTOR` رو پشتیبانی می‌کنه.
+
+## پارامتر‌های کانستراکتور
+
+آپشن‌های کانکشن اوراکل (`user`، `password`، `connectString`، `pool`، آپشن‌های wallet یا `externalAuth`) رو مستقیم بده، یا `poolManager` رو بده تا pool استفاده‌شده توسط `OracleStore` رو اشتراک بذاری. آپشن‌های مخصوص بردار:
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `id` | `string` | شناسه‌ی یکتای این نمونه‌ی ذخیره‌بردار. | — |
+| `poolManager` | `OraclePoolManager` | **اختیاری.** مدیر pool اشتراکی اوراکل. باهاش یه pool رو با `OracleStore` اشتراک بذار. | — |
+| `schemaName` | `string` | **اختیاری.** نام schema اوراکل برای واجد شرایط کردن جدول رجیستری بردار و جدول‌های برداری. | — |
+| `tablePrefix` | `string` | **اختیاری.** پیشوند جدول‌های فیزیکی بردار اوراکل. | `'MASTRA_VEC'` |
+| `registryTableName` | `string` | **اختیاری.** جدول اوراکل برای نگاشت نام‌های ایندکس منطقی Mastra به جدول‌های فیزیکی بردار. | `'MASTRA_VECTOR_INDEXES'` |
+| `defaultIndexConfig` | `OracleVectorIndexConfig` | **اختیاری.** پیکربندی پیش‌فرض ایندکس بردار اوراکل. | `{ type: 'none', accuracy: 95 }` |
+| `defaultMetadataIndexes` | `string[]` | **اختیاری.** فیلد‌های متادیتایی که وقتی جدول‌های بردار ساخته می‌شن خودکار ایندکس می‌شن. | `['thread_id', 'resource_id', 'message_id', 'source_id']` |
+| `defaultVectorFormat` | `'vector' \| 'bit' \| 'int8'` | **اختیاری.** فرمت پیش‌فرض بردار اوراکل برای embedding‌های dense، باینری و int8. | `'vector'` |
+| `upsertBatchSize` | `number` | **اختیاری.** تعداد بردار در هر فراخوانی `executeMany` اوراکل. کل upsert بعد از موفقیت همه‌ی بچ‌ها یه بار commit می‌شه. | `200` |
+
+## مثال‌های کانستراکتور
+
+### اشتراک pool با OracleStore
+
+```ts
+import { OracleStore, OracleVector } from '@mastra/oracledb'
+
+const storage = new OracleStore({ id: 'oracle-storage', user, password, connectString })
+
+const vector = new OracleVector({
+  id: 'oracle-vector',
+  poolManager: storage.getPoolManager(),
+})
+```
+
+برای Autonomous Database و کانکشن‌های mTLS، `walletLocation` و `walletPassword` و `configDir` رو تو همون کانستراکتور بده.
+
+## متد‌ها
+
+### `createIndex()`
+
+ردیف رجیستری، جدول فیزیکی بردار اوراکل، ایندکس‌های متادیتا و — اگه بخوای — ایندکس بردار اوراکل رو می‌سازه.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکس منطقی Mastra. پرووایدر این رو داخلی به یه نام جدول معتبر اوراکل نگاشت می‌کنه. | — |
+| `dimension` | `number` | بُعد بردار. باید با اندازه‌ی خروجی مدل embedding یکی باشه. | — |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct' \| 'hamming' \| 'jaccard'` | **اختیاری.** متریک فاصله برای سرچ شباهت. بردار‌های باینری `hamming` و `jaccard` رو پشتیبانی می‌کنن. | `'cosine'` (`'hamming'` وقتی `vectorFormat` برابر `'bit'`ـه) |
+| `vectorFormat` | `'vector' \| 'bit' \| 'int8'` | **اختیاری.** فرمت ذخیره‌سازی بردار اوراکل. | `vector` |
+| `indexConfig` | `OracleVectorIndexConfig` | **اختیاری.** پیکربندی ایندکس بردار اوراکل. `none` یعنی سرچ دقیق بدون ایندکس بردار تقریبی. | `{ type: 'none', accuracy: 95 }` |
+| `buildIndex` | `boolean` | **اختیاری.** وقتی `indexConfig.type` برابر `ivf` یا `hnsw`ـه، ایندکس بردار اوراکل ساخته بشه یا نه. | `true` |
+| `metadataIndexes` | `string[]` | **اختیاری.** نام فیلد‌های متادیتا برای ایندکس کردن جهت فیلتر سریع‌تر JSON. | — |
+
+#### `OracleVectorIndexConfig`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `type` | `'none' \| 'ivf' \| 'hnsw'` | تایپ ایندکس بردار اوراکل. | `'none'` |
+| `accuracy` | `number` | دقت هدف برای سرچ بردار تقریبی. | `95` |
+| `ivf.neighborPartitions` | `number` | **اختیاری.** تنظیم neighbor partitions برای IVF اوراکل. | — |
+| `hnsw.neighbors` | `number` | **اختیاری.** تنظیم neighbor برای HNSW اوراکل. | — |
+| `hnsw.efConstruction` | `number` | **اختیاری.** تنظیم ساخت HNSW اوراکل. | — |
+
+#### پیکربندی ایندکس
+
+```ts
+await vector.createIndex({
+  indexName: 'support_articles',
+  dimension: 1536,
+  metric: 'cosine',
+  indexConfig: {
+    type: 'ivf',
+    accuracy: 95,
+    ivf: {
+      neighborPartitions: 32,
+    },
+  },
+})
+```
+
+پیش‌فرض `indexConfig: { type: 'none' }`ـه که سرچ دقیق می‌کنه و نیازی به تنظیم ایندکس تقریبی نداره. فقط وقتی حجم داده و نیاز تاخیرت سرچ تقریبی رو توجیه می‌کنه از IVF یا HNSW استفاده کن. HNSW با `indexConfig: { type: 'hnsw', hnsw: { neighbors, efConstruction } }` تنظیم می‌شه و به حافظه‌ی Oracle Vector Pool نیاز داره؛ `configureVectorMemory()` می‌تونه اون رو برای دیتابیس‌های لوکال یا self-managed تخصیص بده.
+
+### `upsert()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که بردار‌ها داخلش upsert می‌شن. | — |
+| `vectors` | `number[][]` | آرایه‌ی بردار‌های embedding. | — |
+| `metadata` | `Record<string, any>[]` | **اختیاری.** متادیتا به‌صورت JSON اوراکل ذخیره می‌شه. باید از نظر موقعیتی با `vectors` هم‌تراز باشه. | — |
+| `ids` | `string[]` | **اختیاری.** شناسه‌های بردار دلخواه. اگه ندی، تولید می‌شن. | — |
+
+### `query()`
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `indexName` | `string` | نام ایندکسی که کوئری می‌گیری. | — |
+| `queryVector` | `number[]` | بردار کوئری. | — |
+| `topK` | `number` | **اختیاری.** تعداد نتیجه‌هایی که برگردونده می‌شن. | `10` |
+| `filter` | `Record<string, any>` | **اختیاری.** فیلتر متادیتای Mastra که به predicateهای JSON اوراکل ترجمه می‌شه. | — |
+| `includeVector` | `boolean` | **اختیاری.** بردار تو هر نتیجه بیاد یا نه. | `false` |
+| `minScore` | `number` | **اختیاری.** حداقل آستانه‌ی امتیاز شباهت. | `-1` |
+| `queryMode` | `'exact' \| 'approx'` | **اختیاری.** حالت کوئری اوراکل. اگه ایندکس بردار تقریبی تنظیم نشده باشه، پیش‌فرض سرچ دقیقـه. | — |
+| `targetAccuracy` | `number` | **اختیاری.** دقت هدف برای کوئری‌های بردار تقریبی اوراکل. | — |
+
+### `listIndexes()`
+
+نام‌های ایندکس منطقی Mastra ثبت‌شده تو جدول رجیستری بردار اوراکل رو برمی‌گردونه.
+
+### `describeIndex()`
+
+متادیتای ایندکس اوراکل رو برمی‌گردونه: نام جدول فیزیکی، بُعد، تعداد بردار، متریک، تایپ ایندکس، فرمت بردار و دقت پیکربندی‌شده.
+
+### `deleteIndex()`
+
+جدول بردار اوراکل رو حذف می‌کنه و ورودی رجیستری ایندکس منطقی رو برمی‌داره.
+
+### `updateVector()`
+
+بردار‌ها رو با ID یا فیلتر متادیتا به‌روز می‌کنه. یا `id` یا `filter` باید داده بشه، ولی نه هر دو. آبجکت `update` می‌تونه `vector`، `metadata` یا هر دو رو داشته باشه.
+
+```ts
+await vector.updateVector({
+  indexName: 'support_articles',
+  id: 'doc-1',
+  update: { metadata: { status: 'reviewed' } },
+})
+```
+
+### `deleteVector()`
+
+یه بردار تنها رو با ID حذف می‌کنه.
+
+### `deleteVectors()`
+
+چند بردار رو با ID‌ها یا با فیلتر متادیتا حذف می‌کنه. یا `ids` یا `filter` باید داده بشه، ولی نه هر دو.
+
+### `buildIndex()`
+
+برای یه ایندکس منطقی موجود، ایندکس بردار اوراکل می‌سازه. اگه تایپ ایندکس حل‌شده `none` باشه، این متد کاری نمی‌کنه.
+
+### `rebuildIndex()`
+
+ایندکس بردار اوراکل برای یه ایندکس منطقی موجود رو می‌ندازه و از نو می‌سازه؛ معمولاً بعد از تغییر تنظیمات ایندکس تقریبی.
+
+### دیاگنوستیک ایندکس
+
+با `getIndexStatus({ indexName })` وضعیت کاتالوگ اوراکل رو ببین و با `indexAccuracyQuery({ indexName, queryVector, topK, targetAccuracy })` برای ایندکس‌های تقریبی، `DBMS_VECTOR.INDEX_ACCURACY_QUERY` رو اجرا کن.
+
+### `configureVectorMemory()`
+
+حافظه‌ی Oracle Vector Pool رو تخصیص می‌ده؛ ایندکس‌های HNSW بهش نیاز دارن. این `ALTER SYSTEM SET VECTOR_MEMORY_SIZE` رو صدا می‌زنه، پس به یه کانکشن privileged مثل `SYSDBA` یا `SYSTEM` نیاز داره.
+
+| پارامتر | تایپ | توضیح | پیش‌فرض |
+| --- | --- | --- | --- |
+| `size` | `string` | اندازه‌ی vector pool، به‌صورت عدد صحیح و در صورت نیاز با پسوند `K`، `M` یا `G` (مثلاً `"512M"`). | — |
+| `scope` | `'MEMORY' \| 'SPFILE' \| 'BOTH'` | **اختیاری.** اسکوپ `ALTER SYSTEM` اوراکل. از `'SPFILE'` یا `'BOTH'` استفاده کن تا تنظیم بعد از ری‌استارت دیتابیس بمونه. | `'MEMORY'` |
+
+### `disconnect()`
+
+اگه `OracleVector` مدیر pool رو ساخته باشه، pool اوراکل رو می‌بنده. اگه `pool` یا `poolManager` رو تو بدی، چرخه‌ی حیاتش با توئه.
+
+## فیلتر‌های متادیتا
+
+`OracleVector` سینتکس استاندارد فیلتر متادیتای Mastra رو قبول می‌کنه. فیلتر‌ها به predicateهای JSON اوراکل با مقادیر bound ترجمه می‌شن:
+
+- مقایسه‌های scalar با `JSON_VALUE`
+- چک‌های آرایه، وجود و تطابق المان با `JSON_EXISTS`
+- فیلتر‌های regex با `REGEXP_LIKE`
+- فیلتر‌های «شاملِ» رشته‌ای با `LIKE` بدون حساسیت به بزرگی و کوچکی حروف
+
+```ts
+const results = await vector.query({
+  indexName: 'memory_messages',
+  queryVector,
+  topK: 5,
+  filter: {
+    resource_id: 'user-1',
+    tags: { $contains: 'support' },
+    score: { $gte: 0.8 },
+    $or: [{ source: 'docs' }, { source: 'tickets' }],
+  },
+})
+```
+
+متادیتا به‌صورت JSON نیتیو اوراکل ذخیره می‌شه، پس ردیف‌ها رو می‌تونی مستقیم با ابزار‌های استاندارد اوراکل مثل DBeaver و SQL Developer هم بخونی.
+
+وقتی یه ایجنت باید برای `createVectorQueryTool()` فیلتر‌های متادیتای سازگار با اوراکل تولید کنه، از `ORACLEDB_PROMPT` استفاده کن:
+
+```ts
+import { Agent } from '@mastra/core/agent'
+import { createVectorQueryTool } from '@mastra/rag'
+import { fastembed } from '@mastra/fastembed'
+import { ORACLEDB_PROMPT } from '@mastra/oracledb'
+
+const vectorQueryTool = createVectorQueryTool({
+  vectorStoreName: 'oracle',
+  indexName: 'support_articles',
+  model: fastembed,
+  enableFilter: true,
+})
+
+export const ragAgent = new Agent({
+  id: 'oracle-rag-agent',
+  name: 'Oracle RAG Agent',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: `
+Use the retrieval tool when you need source context.
+Available metadata fields: resource_id, thread_id, source, category, tags.
+${ORACLEDB_PROMPT}
+`,
+  tools: { vectorQueryTool },
+})
+```
+
+## تایپ‌های پاسخ
+
+نتایج کوئری در این فرمت برمی‌گردن:
+
+```ts
+interface QueryResult {
+  id: string
+  score: number
+  metadata: Record<string, any>
+  vector?: number[]
+}
+```
+
+## مطالب مرتبط
+
+- [ذخیره‌سازی OracleDB](/mastra/integrations/databases/oracledb)
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)
+- [دیتابیس‌های برداری](/mastra/reference/rag/vector-databases)

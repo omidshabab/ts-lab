@@ -1,0 +1,302 @@
+---
+title: ای‌دبلیو‌اس نوا سونیک — AWS Nova Sonic
+description: گفتاربه‌گفتار ریل‌تایم رو با AWS Bedrock Nova 2 Sonic به Mastra اضافه کن؛ صوت دوطرفه، رونویسی، کال ابزار، وقفه و کنترل نشست.
+---
+
+کلاس `NovaSonicVoice` قابلیت گفتاربه‌گفتار ریل‌تایم رو با پشتیبانی [AWS Bedrock Nova 2 Sonic](https://docs.aws.amazon.com/nova/latest/userguide/speech.html) می‌ده. یه استریم دوطرفه به مدل باز می‌کنه و برای صوت دستیار، متن رونویسی‌شده، کال‌های ابزار، مرز‌های نوبت و وقفه‌ها رویداد منتشر می‌کنه.
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/voice-aws-nova-sonic@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` توی Node.js صوت پخش می‌کنه و میکروفون رو می‌خونه. مثال‌های این صفحه ازش استفاده می‌کنن.
+
+## استفاده
+
+### اعتبارنامه‌های AWS رو تنظیم کن
+
+از یه اکانت AWS استفاده کن که به Nova 2 Sonic توی Amazon Bedrock دسترسی داشته باشه. `NovaSonicVoice` اعتبارنامه‌ها رو از زنجیره‌ی پرووایدر اعتبارنامه‌ی SDK آمازون حل می‌کنه، پس متغیر‌های محیطی، پروفایل اعتبارنامه‌ی مشترک یا نقش IAM همشون کار می‌کنن. برای دادن صریح اعتبارنامه‌ها، [احراز هویت](#authentication) رو ببین. برای توسعه‌ی لوکال، کلید‌های دسترسی رو به `.env` اضافه کن:
+
+```bash title=".env"
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+### صدا رو به ایجنت اضافه کن
+
+وقتی ایجنت رو می‌سازی، پرووایدر رو به‌عنوان `voice` بده:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { NovaSonicVoice } from '@mastra/voice-aws-nova-sonic'
+
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new NovaSonicVoice({
+    region: 'us-east-1',
+    speaker: 'matthew',
+  }),
+})
+```
+
+`region` پیش‌فرضش `us-east-1`ـه. Nova 2 Sonic توی `us-east-1`، `us-west-2` و `ap-northeast-1` در دسترسه و سازنده برای ریجن‌های دیگه خطا می‌ده.
+
+ایجنت رو روی نمونه‌ی `Mastra` ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
+})
+```
+
+### مکالمه کن
+
+صدای ایجنت رو با `getVoice()` بگیر که دستور‌ها و ابزار‌های ایجنت رو هم به نشست می‌ده. قبل از هر کار دیگه‌ای `connect()` رو صدا بزن، به رویداد‌ها گوش بده و صوت میکروفون رو با `send()` استریم کن:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
+await voice.connect()
+
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
+})
+
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
+  console.log(`${role}: ${text}`)
+})
+
+await voice.speak('Hello, how can I help you today?')
+
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
+await voice.send(microphoneStream)
+
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
+```
+
+## راه‌اندازی رو تست کن
+
+اسکریپت کوتاهی اجرا کن که وصل بشه، از ایجنت بخواد حرف بزنه و چانک‌های صوتی‌ای که توی ۱۰ ثانیه‌ی بعدی می‌رسن رو بشماره:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+اسکریپت `Realtime voice works: received <n> audio chunks` رو چاپ می‌کنه. اگه خطا داد یا `No audio received` چاپ شد، اعتبارنامه‌های AWS، ریجن و این‌که اکانتت به Nova 2 Sonic توی Bedrock دسترسی داره یا نه رو چک کن.
+
+## احراز هویت
+
+`NovaSonicVoice` وقتی آپشن `credentials` رو ندی، از زنجیره‌ی حل اعتبارنامه‌ی SDK آمازون استفاده می‌کنه. Mastra تابع `defaultProvider()` رو از `@aws-sdk/credential-provider-node` صدا می‌زنه که به‌ترتیب این‌ها رو چک می‌کنه: متغیر‌های محیطی، فایل‌های اعتبارنامه‌ی مشترک، نقش IAM برای EC2، ECS، EKS و منابع استاندارد دیگه.
+
+برای استفاده از اعتبارنامه‌های ثابت، توی سازنده بده:
+
+```typescript
+new NovaSonicVoice({
+  region: 'us-east-1',
+  credentials: {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
+    sessionToken: process.env.AWS_SESSION_TOKEN,
+  },
+})
+```
+
+پرووایدر صدا هیچ‌وقت کلید دسترسی مخفی یا توکن نشستت رو لاگ نمی‌کنه. وقتی `debug` فعاله، شش کاراکتر اول آی‌دی کلید دسترسی رو لاگ می‌کنه.
+
+## کانفیگ
+
+### پارامتر‌های سازنده
+
+- `region` (`'us-east-1' | 'us-west-2' | 'ap-northeast-1'`، اختیاری، پیش‌فرض `'us-east-1'`): ریجن AWS که مدل Nova Sonic رو میزبانی می‌کنه.
+- `model` (`string`، اختیاری، پیش‌فرض `'amazon.nova-2-sonic-v1:0'`): آی‌دی مدل Bedrock برای استریم دوطرفه.
+- `credentials` (`AwsCredentialIdentity`، اختیاری): اعتبارنامه‌های ثابت AWS. اگه ندی، زنجیره‌ی پیش‌فرض پرووایدر اعتبارنامه‌ی AWS استفاده می‌شه.
+- `speaker` (`string | NovaSonicVoiceConfigDetails`، اختیاری، پیش‌فرض `'matthew'`): صدای پیش‌فرض دستیار. یه رشته‌ی آی‌دی صدا مثل `'matthew'` بده یا آبجکتی که کد زبان و جنسیت داشته باشه.
+- `languageCode` (`NovaSonicLanguageCode`، اختیاری): کد زبانی که برای نشست استفاده می‌شه. صدا‌های چندزبانه همه‌ی زبان‌های لیست‌شده رو پشتیبانی می‌کنن.
+- `instructions` (`string`، اختیاری): پرامپت سیستمی که اول نشست فرستاده می‌شه. معادل صدازدن `addInstructions()` قبل از `connect()`ـه.
+- `tools` (`NovaSonicToolConfig[]`، اختیاری): ابزار‌هایی که به مدل داده می‌شن. وقتی نمونه‌ی صدا به یه Agent وصل باشه، ابزار‌های Agent خودکار اضافه می‌شن.
+- `sessionConfig` (`NovaSonicSessionConfig`، اختیاری): کانفیگ استنتاج، تشخیص نوبت و انتخاب ابزار؛ کانفیگ نشست پایین رو ببین.
+- `debug` (`boolean`، اختیاری، پیش‌فرض `false`): لاگ‌گیری پرجزئیات برای رویداد‌های استریم رو فعال می‌کنه. فیلد‌های حساس ماسک می‌شن.
+
+### کانفیگ نشست
+
+`sessionConfig` پارامتر‌های استنتاج و رفتار نوبت‌گیری رو کنترل می‌کنه. همه‌ی فیلد‌ها اختیاری‌ان.
+
+- `inferenceConfiguration` (`object`، اختیاری): پارامتر‌های نمونه‌گیری و دیکودینگ.
+  - `maxTokens` (`number`، اختیاری): حداکثر توکن تولیدشده به‌ازای هر نوبت.
+  - `temperature` (`number`، اختیاری): دمای نمونه‌گیری.
+  - `topP` (`number`، اختیاری): احتمال نمونه‌گیری هسته‌ای (nucleus).
+  - `topK` (`number`، اختیاری): نمونه‌گیری top-k.
+  - `stopSequences` (`string[]`، اختیاری): سکانس‌هایی که تولید رو تموم می‌کنن.
+- `turnDetectionConfiguration` (`object`، اختیاری): حساسیت endpointing برای تشخیص نوبت.
+  - `endpointingSensitivity` (`'HIGH' | 'MEDIUM' | 'LOW'`، اختیاری): مدت مکث قبل از این‌که مدل نوبت رو کامل در نظر بگیره. `HIGH` سریع‌ترین (حدود ۱٫۵ ثانیه)، `MEDIUM` متعادل (حدود ۱٫۷۵ ثانیه) و `LOW` طولانی‌ترین (حدود ۲ ثانیه) رو می‌بنده.
+- `toolChoice` (`'auto' | 'any' | { tool: { name: string } }`، اختیاری): مدل چطوری تصمیم می‌گیره ابزار صدا بزنه یا نه.
+- `enableKnowledgeGrounding` (`boolean`، اختیاری): گرندینگ مبتنی‌بر بازیابی روی یه نالج‌بیس Bedrock رو فعال می‌کنه.
+- `knowledgeBaseConfig` (`{ knowledgeBaseId?: string; dataSourceId?: string }`، اختیاری): نالج‌بیس مورد استفاده وقتی گرندینگ دانش فعاله.
+
+## متد‌ها
+
+### `connect()`
+
+استریم دوطرفه به AWS Bedrock رو باز می‌کنه و رویداد‌های اولیه‌ی نشست، پرامپت و سیستم رو می‌فرسته. قبل از `speak`، `listen` یا `send` صداش بزن.
+
+- `options` (`{ requestContext?: RequestContext }`، اختیاری): کانتکست درخواست اختیاری که به کال‌های ابزار توی نشست پاس داده می‌شه.
+
+برمی‌گردونه: `Promise<void>`
+
+### `speak()`
+
+برای یه پرامپت متنی گفتار می‌سازه و هم‌زمان با تولید صوت، رویداد‌های `speaking` منتشر می‌کنه.
+
+- `input` (`string | NodeJS.ReadableStream`، اجباری): متن یا استریم متنی برای ساخت گفتار.
+- `options` (`NovaSonicVoiceOptions`، اختیاری): اورراید‌های هر درخواست، مثل گوینده یا کد زبان.
+
+برمی‌گردونه: `Promise<void>`
+
+### `send()`
+
+صوت میکروفون (یا هر منبع PCM) رو به مدل استریم می‌کنه. برای مکالمه‌ی زنده و پیوسته ازش استفاده کن.
+
+- `audioData` (`NodeJS.ReadableStream | Int16Array`، اجباری): صوت PCM شانزده‌بیتی برای فرستادن به مدل.
+
+برمی‌گردونه: `Promise<void>`
+
+### `listen()`
+
+یه رپر راحتیه که به `send()` واگذار می‌کنه. وقتی می‌خوای روی یه استریم صوتی محدود یه پاس رونویسی داشته باشی، ازش استفاده کن.
+
+- `audioData` (`NodeJS.ReadableStream`، اجباری): استریم صوتی برای رونویسی.
+
+برمی‌گردونه: `Promise<void>`
+
+### `endAudioInput()`
+
+پایان نوبت صوتی فعلی رو سیگنال می‌ده تا مدل بتونه جوابش رو نهایی کنه. وقتی کاربر حرف‌زدن رو تموم کرد صداش بزن و پرووایدر برای تشخیص نوبت سمت سرور کانفیگ نشده.
+
+برمی‌گردونه: `Promise<void>`
+
+### `addInstructions()`
+
+پرامپت سیستمی نشست فعال رو آپدیت می‌کنه.
+
+- `instructions` (`string`، اختیاری): پرامپت سیستمی برای اعمال روی نشست.
+
+برمی‌گردونه: `void`
+
+### `addTools()`
+
+ابزار‌ها رو روی نمونه‌ی صدا ثبت می‌کنه. وقتی `NovaSonicVoice` به یه Agent وصل باشه، ابزار‌های Agent خودکار اضافه می‌شن.
+
+- `tools` (`ToolsInput`، اختیاری): ابزار‌هایی که به مدل داده می‌شن.
+
+برمی‌گردونه: `void`
+
+### `getSpeakers()`
+
+لیست صدا‌های پشتیبانی‌شده توسط Nova 2 Sonic رو برمی‌گردونه.
+
+برمی‌گردونه: `Promise<Array<{ voiceId: string; name: string; language: string; locale: string; gender: 'masculine' | 'feminine'; polyglot: boolean }>>`
+
+### `getListener()`
+
+برمی‌گردونه که نمونه‌ی صدا الان یه استریم باز داره یا نه.
+
+برمی‌گردونه: `Promise<{ enabled: boolean }>`
+
+### `close()`
+
+استریم دوطرفه رو می‌بنده و کلاینت Bedrock زیرین رو نابود می‌کنه. وقتی مکالمه تموم شد صداش بزن.
+
+برمی‌گردونه: `void`
+
+### `on()` / `off()`
+
+لیسنر‌های رویداد رو ثبت و حذف می‌کنن. برای API مشترک رویداد‌ها [رویداد‌های صدا](/mastra/reference/voice/voice.events) رو ببین.
+
+## رویداد‌ها
+
+`NovaSonicVoice` این رویداد‌ها رو منتشر می‌کنه:
+
+- `speaking` (`event`): چانک صوتی دستیار. کال‌بک `{ audioData: Int16Array, sampleRate?: number }` رو می‌گیره.
+- `writing` (`event`): متن رونویسی‌شده‌ی کاربر یا دستیار. کال‌بک `{ text: string, role: 'assistant' | 'user', generationStage?: 'SPECULATIVE' | 'FINAL' }` رو می‌گیره.
+- `toolCall` (`event`): مدل درخواست کال ابزار کرد. کال‌بک `{ name: string, args: Record<string, any>, id: string }` رو می‌گیره.
+- `interrupt` (`event`): کاربر یا مدل نوبت فعلی رو قطع کرد. کال‌بک `{ type: 'user' | 'model', timestamp: number }` رو می‌گیره.
+- `turnComplete` (`event`): مدل نوبتش رو تموم کرد. کال‌بک `{ timestamp: number }` رو می‌گیره.
+- `session` (`event`): گذار وضعیت نشست. کال‌بک `{ state: 'connecting' | 'connected' | 'disconnected' | 'disconnecting' | 'error' }` رو می‌گیره.
+- `usage` (`event`): مصرف توکن نوبت. کال‌بک `{ inputTokens: number, outputTokens: number, totalTokens: number }` رو می‌گیره.
+- `error` (`event`): خطای استریم یا پرووایدر. کال‌بک `{ message: string, code?: string, details?: unknown }` رو می‌گیره.
+
+`generationStage` رونویسی‌های موقت (`'SPECULATIVE'`) رو از نهایی‌شده‌ها (`'FINAL'`) جدا می‌کنه. برای ذخیره‌سازی دائمی از متن `'FINAL'` و برای کپشن‌های زنده از متن `'SPECULATIVE'` استفاده کن.
+
+## صدا‌های موجود
+
+Nova 2 Sonic توی ده لوکیل صدا می‌ده. Tiffany و Matthew چندزبانه‌ان و می‌تونن به هر زبان پشتیبانی‌شده‌ای حرف بزنن.
+
+| آی‌دی صدا | اسم | زبان | لوکیل | جنسیت | چندزبانه |
+| - | - | - | - | - | - |
+| `tiffany` | Tiffany | English | en-US | feminine | بله |
+| `matthew` | Matthew | English | en-US | masculine | بله |
+| `amy` | Amy | English | en-GB | feminine | نه |
+| `olivia` | Olivia | English | en-AU | feminine | نه |
+| `kiara` | Kiara | English | en-IN | feminine | نه |
+| `arjun` | Arjun | English | en-IN | masculine | نه |
+| `ambre` | Ambre | French | fr-FR | feminine | نه |
+| `florian` | Florian | French | fr-FR | masculine | نه |
+| `beatrice` | Beatrice | Italian | it-IT | feminine | نه |
+| `lorenzo` | Lorenzo | Italian | it-IT | masculine | نه |
+| `tina` | Tina | German | de-DE | feminine | نه |
+| `lennart` | Lennart | German | de-DE | masculine | نه |
+| `lupe` | Lupe | Spanish | es-US | feminine | نه |
+| `carlos` | Carlos | Spanish | es-US | masculine | نه |
+| `carolina` | Carolina | Portuguese | pt-BR | feminine | نه |
+| `leo` | Leo | Portuguese | pt-BR | masculine | نه |
+| `kiara` | Kiara | Hindi | hi-IN | feminine | نه |
+| `arjun` | Arjun | Hindi | hi-IN | masculine | نه |
+
+## نکته‌ها
+
+- صوت به‌صورت PCM شانزده‌بیتی استریم می‌شه. صوت دستیار به‌صورت `Int16Array` روی رویداد `speaking` منتشر می‌شه.
+- نمونه‌ی صدا باید قبل از هر متد استریمینگ دیگه‌ای `connect()` رو صدا زده باشه.
+- `close()`، `BedrockRuntimeClient` زیرین رو نابود می‌کنه تا نشست HTTP/2 آزاد بشه.
+- Nova 2 Sonic توی `us-east-1`، `us-west-2` و `ap-northeast-1` در دسترسه. ریجن‌های دیگه موقع ساخت خطای کانفیگ می‌دن.

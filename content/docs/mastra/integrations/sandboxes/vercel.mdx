@@ -1,0 +1,456 @@
+---
+title: سندباکس Vercel — Vercel Sandbox
+description: فرمان‌های ورک‌اسپیس Mastra رو توی میکروVMهای Vercel Sandbox یا فانکشن‌های استیت‌لس اجرا می‌کنی؛ با احراز هویت، فایل‌ها، پورت‌ها و پروسس‌ها.
+---
+
+فرمان‌ها رو توی محیط‌های ایزوله‌ی Vercel اجرا کن؛ یا با میکروVMهای پایدار Sandbox، یا با Serverless Functionهای استیت‌لس.
+
+## سندباکس Vercel
+
+فرمان‌ها رو داخل [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox) اجرا می‌کنه که یه MicroVM موقتی [Firecracker](https://firecracker-microvm.github.io/) هست. سندباکس‌هایی که از یه ران‌تایم ساخته می‌شن روی Amazon Linux 2023 اجرا می‌شن. سندباکس‌هایی که از ایمیج سفارشی یا اسنپ‌شات ساخته می‌شن روی فایل‌سیستمی اجرا می‌شن که اون ایمیج یا اسنپ‌شات داره. یه فایل‌سیستم پایدار داخل سشن، دسترسی `sudo`، پورت‌های در معرض و پروسس‌های پس‌زمینه می‌ده. برای جزئیات اینترفیس، [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) رو ببین.
+
+> **نکته:** این با [`VercelServerlessSandbox`](#vercel-serverless-sandbox) فرق داره که فرمان‌ها رو به‌صورت **فانکشن** استیت‌لس سرورلس Vercel اجرا می‌کنه. `VercelSandbox` یه MicroVM کامل لینوکسی با فایل‌سیستم پایدار و پروسس‌های بلندمدت اجرا می‌کنه.
+
+### نصب
+
+```bash npm2yarn
+npm install @mastra/vercel
+```
+
+### احراز هویت
+
+SDK‌ی `@vercel/sandbox` وقتی اطلاعات ورود صریح ندی، به‌صورت خودکار از توکن OIDC‌ی Vercel استفاده می‌کنه. اگه `token`، `teamId` یا `projectId` بدی، هر سه مقدار رو با هم بده.
+
+### OIDC (پیشنهادی)
+
+برای توسعه‌ی لوکال، پروژه رو لینک کن و یه توکن توسعه بکش:
+
+```bash
+vercel link
+vercel env pull
+```
+
+روی Vercel احراز هویت خودکار انجام می‌شه. نیازی به کانفیگ نیست.
+
+### Access token (.env)
+
+برای محیط‌های بدون OIDC، هر سه مقدار رو با هم بده:
+
+```bash
+VERCEL_TOKEN=your-token
+VERCEL_TEAM_ID=your-team-id
+VERCEL_PROJECT_ID=your-project-id
+```
+
+### کانستراکتور
+
+```typescript
+new VercelSandbox({
+  token: 'your-token',
+  teamId: 'your-team-id',
+  projectId: 'your-project-id',
+})
+```
+
+### استفاده
+
+یه `VercelSandbox` به ورک‌اسپیس اضافه کن و به یه ایجنت وصلش کن:
+
+```typescript title="src/mastra/agents/code-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { VercelSandbox } from '@mastra/vercel'
+
+const workspace = new Workspace({
+  sandbox: new VercelSandbox({
+    runtime: 'node24',
+    timeout: 600_000,
+  }),
+})
+
+export const codeAgent = new Agent({
+  id: 'code-agent',
+  name: 'Code Agent',
+  instructions: 'You are a coding assistant working in this workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+```
+
+ایجنت رو روی نمونه‌ی Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+ایجنت رو صدا بزن:
+
+```typescript
+const response = await codeAgent.generate('Print "Hello, world!" and show the Node.js version.')
+
+console.log(response.text)
+```
+
+#### منابع و پورت‌های در معرض
+
+vCPU تخصیص بده (به‌ازای هر vCPU، ۲۰۴۸ مگابایت حافظه) و پورت‌ها رو در معرض بذار تا به سرویس‌های شبکه‌ای داخل سندباکس برسی:
+
+```typescript
+const sandbox = new VercelSandbox({
+  runtime: 'node24',
+  resources: { vcpus: 4 },
+  ports: [3000],
+})
+
+const workspace = new Workspace({ sandbox })
+await sandbox.start()
+
+// The public HTTPS domain for an exposed port is available via getInfo()
+const { metadata } = sandbox.getInfo()
+console.log(metadata?.domains) // { 3000: 'https://....vercel.run' }
+```
+
+#### استریم کردن خروجی
+
+خروجی فرمان رو بلادرنگ با کال‌بک‌های `onStdout` و `onStderr` استریم کن:
+
+```typescript
+await sandbox.executeCommand('sh', ['-c', 'for i in 1 2 3; do echo "line $i"; sleep 1; done'], {
+  onStdout: chunk => process.stdout.write(chunk),
+  onStderr: chunk => process.stderr.write(chunk),
+})
+```
+
+هر دو کال‌بک اختیاری‌ان و مستقل از هم می‌تونی ازشون استفاده کنی.
+
+#### ایمیج‌های سفارشی، اسنپ‌شات‌ها و پالیسی شبکه
+
+از ایمیج Vercel Container Registry یا اسنپ‌شات فایل‌سیستم استارت بزن، و موقع ساخت ترافیک خروجی رو محدود کن. انتخاب محیط mutually exclusive هست: حداکثر یکی از `runtime`، `image` یا `source` رو بده.
+
+سندباکس‌هایی که از `image` سفارشی یا اسنپ‌شات استارت می‌زنن، فرض نمی‌شه روی Amazon Linux 2023 اجرا بشن. دستورالعمل پیش‌فرض ایجنتشون هیچ ادعایی درباره‌ی سیستم‌عامل یا package manager نمی‌کنه.
+
+```typescript
+// From a container image (no runtime is sent with the request)
+const fromImage = new VercelSandbox({ image: 'my-repo:v1' })
+
+// From a filesystem snapshot
+const fromSnapshot = new VercelSandbox({
+  source: { type: 'snapshot', snapshotId: 'snap_123' },
+})
+
+// From a runtime with all outbound traffic blocked
+const offline = new VercelSandbox({ runtime: 'node24', networkPolicy: 'deny-all' })
+
+// Allow only specific hosts and subnets
+const restricted = new VercelSandbox({
+  networkPolicy: {
+    allow: ['registry.npmjs.org', '*.githubusercontent.com'],
+    subnets: { allow: ['10.0.0.0/8'] },
+  },
+})
+```
+
+آپشن‌های ساخت وقتی اعمال می‌شن که یه سندباکس جدید ساخته بشه. یه `networkPolicy` از همون اولین فرمان، اون سندباکس جدید رو محافظت می‌کنه.
+
+وقتی `sandboxName` با یه سندباکس موجود مچ بشه، استارت کردنش همون رو بدون تغییر رزوم می‌کنه: کانفیگ و پالیسی شبکه‌ای که باهاش ساخته شده رو نگه می‌داره، پس یه پالیسی سخت‌گیرتر که اینجا بدی محدودش نمی‌کنه. برای عوض کردن پالیسی یه سندباکس در حال اجرا، از طریق SDK زیرین آپدیتش کن (`await sandbox.sandbox.update({ networkPolicy: 'deny-all' })`). Mastra این رو مدیریت نمی‌کنه.
+
+#### ریجن و ریجن‌های فال‌اوور
+
+Vercel سندباکس‌ها رو توی ریجن‌های زیادی اجرا می‌کنه. `region` رو ست کن تا ساخت روی یه ریجن پین بشه، و `failoverRegions` رو بده تا ریجن‌هایی که Vercel می‌تونه به‌عنوان فال‌بک استفاده کنه به‌ترتیب لیست بشن. یه ریجن فال‌اوور نباید `region` رو تکرار کنه:
+
+```typescript
+const sandbox = new VercelSandbox({
+  region: 'fra1',
+  failoverRegions: ['iad1', 'sfo1'],
+})
+```
+
+هر دو آپشن به `Sandbox.create()` و `Sandbox.getOrCreate()` پاس داده می‌شن، پس یه سندباکسی که برای یه اسم ساخته می‌شه ازشون استفاده می‌کنه. وقتی سندباکسی با اون اسم از قبل هست، `getOrCreate` همون رو بدون تغییر رزوم می‌کنه: `region` و `failoverRegions` داده‌شده ری‌کانفیگش نمی‌کنن. یه آرایه‌ی خالی `failoverRegions` سندباکس رو بدون فال‌اوور می‌سازه. ریجنی که یه سندباکس براش کانفیگ شده رو از نمونه‌ی SDK بخون؛ وقتی Vercel فال‌اوور می‌کنه، آبجکت سشن SDK ریجنی رو ریپورت می‌ده که VM در حال اجرا روشه:
+
+```typescript
+await sandbox.start()
+console.log(sandbox.sandbox.region)
+```
+
+#### ماونت کردن Vercel Driveها
+
+[Drive](https://vercel.com/docs/vercel-sandbox/concepts/drives)های Vercel ولوم‌های پایداری‌ان که سندباکس‌ها می‌تونن سر یه مسیر بهشون وصل بشن. `mounts` بده تا وصلشون کنی:
+
+```typescript
+import { Drive } from '@vercel/sandbox'
+import { VercelSandbox } from '@mastra/vercel'
+
+const drive = await Drive.getOrCreate({ name: 'agent-data' })
+
+const sandbox = new VercelSandbox({
+  // A sandbox's main region must match the Drive's region.
+  region: drive.region,
+  mounts: { '/data': drive },
+})
+
+await sandbox.start()
+await sandbox.executeCommand('sh', ['-c', 'echo hello > /data/marker.txt'])
+```
+
+مسیر‌های ماونت باید مطلق باشن و نمی‌تونن روی هم بیفتن. یه سندباکس می‌تونه تا چهار Drive ماونت کنه و ریجن اصلیش باید با ریجن هر Drive مچ بشه. فقط یه سندباکس در هر لحظه می‌تونه یه Drive رو read-write ماونت کنه، پس بقیه‌ی سندباکس‌ها `drive.snapshot()` رو برای کپی‌های read-only ماونت می‌کنن. یه مقدار یا نمونه‌ی `Drive` برای دسترسی read-write هست، یا `drive.snapshot()` برای کپی read-only، یا جفت صریح `{ drive: string, mode }` که `drive` اسم Drive و `mode` برابر `'read-write'` یا `'snapshot'` هست:
+
+```typescript
+const archive = await Drive.getOrCreate({ name: 'agent-archive', region: drive.region })
+
+const sandbox = new VercelSandbox({
+  region: drive.region,
+  mounts: {
+    // A Drive instance mounts read-write.
+    '/data': drive,
+    // The SDK's snapshot helper mounts a read-only copy.
+    '/snapshot': drive.snapshot(),
+    // The explicit form takes a Drive's name and a mode.
+    '/archive': { drive: archive.name, mode: 'read-write' },
+  },
+})
+```
+
+فایل‌هایی که روی یه ماونت read-write نوشته می‌شن توی Drive persist می‌شن. وقتی سندباکسی که ماونت read-write رو داره متوقف بشه، یه سندباکس دیگه می‌تونه همون Drive رو ماونت کنه و بخونه‌شون برگردونه:
+
+```typescript
+await sandbox.stop()
+
+const reader = new VercelSandbox({
+  region: drive.region,
+  mounts: { '/data': drive },
+})
+await reader.start()
+
+const result = await reader.executeCommand('cat', ['/data/marker.txt'])
+console.log(result.stdout) // hello
+```
+
+ماونت‌ها موقع ساخته شدن سندباکس اعمال می‌شن. یه سندباکس در حال اجرا ماونت‌هایی که باهاشون استارت زده رو نگه می‌داره، و یه سندباکس نام‌دار موجود بدون تغییر و با ماونت‌هایی که باهاشون ساخته شده رزوم می‌شه.
+
+### چک کردن راه‌اندازی
+
+یه فرمان توی سندباکس و از طریق ورک‌اسپیس ایجنت ثبت‌شده اجرا کن.
+
+یه اسکریپت کنار پوشه‌ی `src/mastra` بساز:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+بعد اجراش کن:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+اسکریپت `Sandbox works` رو چاپ می‌کنه. `workspace.init()` سندباکس رو استارت می‌کنه و `workspace.destroy()` بعدش حذفش می‌کنه.
+
+### پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `id` | `string` | Auto-generated | شناسه‌ی یکتای این نمونه‌ی سندباکس. |
+| `sandboxName` | `string` | — | اسم اختیاری که به API‌ی Vercel پاس داده می‌شه. اگه حذف بشه خودکار تولید می‌شه. یه اسم هویته: استارت کردن یه سندباکس موجود با اون اسم رو بدون اعمال آپشن‌های ساخت رزوم می‌کنه، پس یه سندباکس موجود کانفیگ و پالیسی شبکه‌ای که باهاش ساخته شده رو نگه می‌داره. |
+| `token` | `string` | — | توکن API‌ی Vercel. اگه ندی، از متغیر محیطی `VERCEL_TOKEN` می‌خونه. حذفش کن تا از توکن OIDC استفاده بشه. |
+| `teamId` | `string` | — | آیدی تیم Vercel. اگه ندی، از `VERCEL_TEAM_ID` می‌خونه. |
+| `projectId` | `string` | — | آیدی پروژه‌ی Vercel. اگه ندی، از `VERCEL_PROJECT_ID` می‌خونه. |
+| `runtime` | `'node24' \| 'node22' \| 'node26' \| 'python3.13'` | `'node24'` | ران‌تایم سندباکس. وقتی `image` یا `source` ست شده باشه نادیده گرفته و رد می‌شه. پیش‌فرض `node24` فقط وقتی اعمال می‌شه که سندباکس از یه ران‌تایم استارت بزنه. |
+| `image` | `string` | — | استارت از یه ایمیج Vercel Container Registry (`my-repo`، `my-repo:v1`، یا یه رفرنس کامل `vcr.vercel.com/...`). با `runtime` و `source` mutually exclusive. هیچ ران‌تایمی با ریکوئست فرستاده نمی‌شه. |
+| `source` | `{ type: 'snapshot'; snapshotId: string }` | — | استارت از یه اسنپ‌شات فایل‌سیستم موجود. فقط سورس snapshot پشتیبانی می‌شه؛ سورس‌های git و tarball در معرض نیستن. با `runtime` و `image` mutually exclusive. هیچ ران‌تایمی با ریکوئست فرستاده نمی‌شه. |
+| `region` | `SandboxRegion` | `'iad1' (Vercel API default)` | ریجن Vercel که سندباکس توش ساخته می‌شه، مثل `fra1`. هر ریجن Vercel رو قبول می‌کنه. |
+| `failoverRegions` | `SandboxRegion[]` | — | ریجن‌هایی که سندباکس می‌تونه به‌ترتیب بهشون فال‌اوور کنه. نباید شامل `region` باشه. یه آرایه‌ی خالی سندباکس رو بدون ریجن فال‌اوور می‌سازه. |
+| `networkPolicy` | `'allow-all' \| 'deny-all' \| NetworkPolicy` | `'allow-all'` | پالیسی شبکه‌ی خروجی که موقع ساخت اعمال می‌شه. `'deny-all'` بده تا همه‌ی خروجی‌ها بلاک بشن، `'allow-all'` (پیش‌فرض پلتفرم) برای دسترسی کامل به اینترنت، یا یه آبجکت با رول‌های دامنه‌ی `allow` و لیست‌های CIDR در `subnets`. یه سندباکس تازه‌ساخته از همون اولین فرمانش محافظت می‌شه؛ یه سندباکس موجود که با `sandboxName` رزوم می‌شه پالیسی جاریش رو نگه می‌داره. |
+| `timeout` | `number` | `300000 (5 minutes)` | تایم‌اوت بر حسب میلی‌ثانیه قبل از اینکه سندباکس خودکار تموم بشه. |
+| `resources` | `{ vcpus?: number }` | — | تخصیص منابع. هر vCPU با ۲۰۴۸ مگابایت حافظه میاد. |
+| `ports` | `number[]` | — | پورت‌هایی که از سندباکس در معرضن (تا ۱۵ تا). دامنه‌های عمومی HTTPS از طریق `getInfo().metadata.domains` در دسترس‌ان. |
+| `mounts` | `SandboxMounts` | — | Driveهای Vercel که موقع ساخت داخل سندباکس ماونت می‌شن. کلید‌ها مسیر‌های مطلق داخل سندباکسن؛ مقادیر، نمونه‌ی `Drive`، یا `drive.snapshot()`، یا جفت صریح `{ drive: string, mode }` هست که `drive` اسم Drive هست. |
+| `env` | `Record<string, string>` | `{}` | متغیر‌های محیطی پیش‌فرض که همه‌ی فرمان‌ها به ارث می‌برن. |
+| `workingDirectory` | `string` | — | دایرکتوری پیش‌فرض اجرای فرمان، وقتی موقع هر فرمان `cwd` ندی. `cwd` هر فرمان همیشه برنده‌ست. از مسیر مطلق استفاده کن. |
+| `metadata` | `Record<string, unknown>` | `{}` | متادیتای سفارشی که از طریق `getInfo()` نشون داده می‌شه. |
+| `instructions` | `string \| ((opts) => string)` | — | بازنویسی دستورالعمل پیش‌فرض برگشتی از `getInstructions()`. رشته بده تا عوضش کنی، یا فانکشن بده تا پیش‌فرض‌ها رو گسترش بدی. |
+| `onStart` | `SandboxStartHook` | — | هوک لایف‌سایکل که بعد از رسیدن سندباکس به وضعیت `running` صدا زده می‌شه. |
+| `onStop` | `SandboxLifecycleHook` | — | هوک لایف‌سایکل که قبل از توقف سندباکس صدا زده می‌شه. |
+| `onDestroy` | `SandboxLifecycleHook` | — | هوک لایف‌سایکل که قبل از نابودی سندباکس صدا زده می‌شه. |
+
+### پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی نمونه‌ی سندباکس. |
+| `name` | `'VercelSandbox'` | اسم خوانا برای انسان. |
+| `provider` | `'vercel-sandbox'` | شناسه‌ی تایپ provider. |
+| `status` | `ProviderStatus` | `'pending' \| 'starting' \| 'running' \| 'stopping' \| 'stopped' \| 'destroying' \| 'destroyed' \| 'error'` |
+| `sandbox` | `Sandbox` | نمونه‌ی زیربنایی `@vercel/sandbox`. اگه سندباکس استارت نشده باشه `SandboxNotReadyError` پرت می‌کنه. |
+| `processes` | `VercelSandboxProcessManager` | منیجر پروسس پس‌زمینه. [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager) رو ببین. |
+
+### پروسس‌های پس‌زمینه
+
+`VercelSandbox` یه منیجر پروسس برای اسپاون کردن و مدیریت پروسس‌های پس‌زمینه داره. هر پروسس اسپاون‌شده به‌صورت یه فرمان detached داخل MicroVM اجرا می‌شه، با خروجی‌ای که از طریق لاگ‌های فرمان استریم می‌شه.
+
+```typescript
+const sandbox = new VercelSandbox({ runtime: 'node24', ports: [3000] })
+await sandbox.start()
+
+const handle = await sandbox.processes.spawn('node server.js', {
+  env: { PORT: '3000' },
+  onStdout: data => console.log(data),
+})
+
+console.log(handle.stdout)
+await handle.kill()
+```
+
+برای API کامل، [رفرنس SandboxProcessManager](/mastra/reference/workspace/process-manager) رو ببین.
+
+### متد‌ها
+
+#### `extendTimeout(ms)`
+
+از Vercel می‌خواد سشن در حال اجرا رو `ms` میلی‌ثانیه‌ی دیگه زنده نگه داره، تا یه ران بتونه از تایم‌اوتی که سندباکس باهاش ساخته شده رد بشه:
+
+```typescript
+const sandbox = new VercelSandbox({ timeout: 300_000 })
+await sandbox.start()
+
+// Keeps the same session alive for another 10 minutes.
+await sandbox.extendTimeout(600_000)
+```
+
+**پارامتر‌ها:**
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `ms` | `number` | میلی‌ثانیه‌هایی که به ددلاین سشن در حال اجرا اضافه می‌شه. |
+
+**برگشتی:** ‏`Promise<void>`. وقتی resolve می‌شه که ددلاین سشن در حال اجرا به اندازه‌ی `ms` جابه‌جا شده باشه.
+
+این کال فقط ددلاین سشن زنده رو گسترش می‌ده، پس `60_000` همون MicroVM رو ۶۰ ثانیه‌ی دیگه بدون تغییر `timeout`ی که سندباکس باهاش ساخته شده در حال اجرا نگه می‌داره (که `getInfo().metadata.timeout` همچنان ریپورتش می‌کنه). اگه سندباکس هنوز در حال اجرا نباشه، `extendTimeout()` اول استارتش می‌کنه. کال‌های تکراری همون سشن رو ری‌یوز می‌کنن به‌جای ساختن یه سشن جدید. Vercel مدت کل سشن رو بر اساس پلن سقف می‌ذاره، پس رد شدن از اون محدودیت با خطای provider بدون تغییر رد می‌شه.
+
+> **نکته:** SDK‌ی Vercel Sandbox برای اجرای فرمان‌ها چنل stdin در معرض نمی‌ذاره، پس `handle.sendStdin()` استثنا پرت می‌کنه.
+>
+> اداپتر Mastra API ماونت فایل‌سیستم ورک‌اسپیس رو پیاده‌سازی نمی‌کنه، پس ماونت‌هایی که روی یه `Workspace` کانفیگ می‌شن به سندباکس وصل نمی‌شن. به‌جاش Driveهای Vercel رو با آپشن کانستراکتور `mounts` وصل کن (بخش [ماونت کردن Vercel Driveها](#mounting-vercel-drives) رو ببین). محصول زیربنایی Vercel Sandbox از [ماونت‌های FUSE](https://vercel.com/docs/sandbox/mount-remote-storage) هم پشتیبانی می‌کنه که می‌تونی از طریق نمونه‌ی SDK در معرض `sandbox.sandbox` کانفیگشون کنی، ولی Mastra لایف‌سایکلشون رو مدیریت نمی‌کنه.
+
+### محدودیت‌ها
+
+- تا ۳۲ vCPU، با ۲۰۴۸ مگابایت حافظه به‌ازای هر vCPU.
+- تا ۱۵ پورت در معرض.
+- فایل‌سیستم موقتیه. فقط داخل سشن persist می‌شه و وقتی سندباکس متوقف بشه گم می‌شه.
+- حداکثر ران‌تایم وابسته به پلنه (۴۵ دقیقه روی Hobby، تا ۲۴ ساعت روی Pro و Enterprise)، با پیش‌فرض ۵ دقیقه.
+
+برای محدودیت‌های جاری و قیمت‌گذاری، [مستندات Vercel Sandbox](https://vercel.com/docs/vercel-sandbox) رو ببین.
+
+## سندباکس سرورلس Vercel
+
+`VercelServerlessSandbox` فرمان‌ها رو به‌صورت فانکشن‌های سرورلس [Vercel](https://vercel.com) اجرا می‌کنه. اجرای globally distributed و بدون زیرساخت می‌ده، با اسکیل خودکار. برای جزئیات اینترفیس، [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox) رو ببین.
+
+> **هشدار:** `VercelServerlessSandbox` استیت‌لسه. فایل‌سیستم پایدار، شل تعاملی یا پروسس پس‌زمینه‌ی بلندمدت نداره. فقط `/tmp` قابل‌نوشتنه و بین فراخوانی‌ها موقتیه.
+
+> **نکته:** برای یه MicroVM کامل لینوکسی با فایل‌سیستم پایدار، دسترسی `sudo`، پورت‌های در معرض و پروسس پس‌زمینه، از [`VercelSandbox`](#vercel-sandbox) استفاده کن که پشتش محصول [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox) هست.
+
+### نصب
+
+```bash npm2yarn
+npm install @mastra/vercel
+```
+
+### استفاده
+
+یه `VercelServerlessSandbox` به ورک‌اسپیس اضافه کن و به یه ایجنت وصلش کن:
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { VercelServerlessSandbox } from '@mastra/vercel'
+
+const workspace = new Workspace({
+  sandbox: new VercelServerlessSandbox({
+    token: process.env.VERCEL_TOKEN,
+  }),
+})
+
+const agent = new Agent({
+  id: 'dev-agent',
+  name: 'dev-agent',
+  instructions: 'You are a coding assistant working in this workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  workspace,
+})
+```
+
+#### دیپلوی تیم‌محور با منابع سفارشی
+
+```typescript
+const workspace = new Workspace({
+  sandbox: new VercelServerlessSandbox({
+    token: process.env.VERCEL_TOKEN,
+    teamId: 'team_abc123',
+    regions: ['iad1', 'sfo1'],
+    maxDuration: 120,
+    memory: 3008,
+    env: {
+      NODE_ENV: 'production',
+    },
+  }),
+})
+```
+
+### پارامتر‌های کانستراکتور
+
+| پارامتر | تایپ | پیش‌فرض | توضیح |
+| --- | --- | --- | --- |
+| `token` | `string` | — | توکن API‌ی Vercel. اگه ندی، از متغیر محیطی `VERCEL_TOKEN` می‌خونه. |
+| `teamId` | `string` | — | آیدی تیم Vercel برای دیپلوی‌های تیم‌محور. |
+| `projectName` | `string` | — | اسم پروژه‌ی موجود Vercel. اگه حذف بشه خودکار تولید می‌شه. |
+| `regions` | `string[]` | `['iad1']` | ریجن‌های دیپلوی. |
+| `maxDuration` | `number` | `60` | حداکثر مدت فانکشن بر حسب ثانیه. |
+| `memory` | `number` | `1024` | حافظه‌ی فانکشن بر حسب MB. |
+| `env` | `Record<string, string>` | — | متغیر‌های محیطی که توی سورس فانکشن دیپلوی‌شده پخته می‌شن. موقع دیپلوی embed می‌شن، نه اینکه داینامیک ست بشن. |
+| `workingDirectory` | `string` | — | دایرکتوری پیش‌فرض اجرای فرمان، وقتی موقع هر فرمان `cwd` ندی. `cwd` هر فرمان همیشه برنده‌ست. وقتی حذف بشه، فرمان‌ها به `/tmp` برمی‌گردن و `sandbox.workingDirectory` همون `undefined` می‌مونه. |
+| `commandTimeout` | `number` | `55000` | تایم‌اوت فرمان به‌ازای هر فراخوانی، بر حسب میلی‌ثانیه. |
+| `instructions` | `string \| ((opts) => string)` | — | دستورالعمل سفارشی که رو پیش‌فرض برگشتی از `getInstructions()` بازنویسی می‌کنه. رشته بده تا کامل عوض بشه، یا فانکشن بده تا پیش‌فرض‌ها رو گسترش بدی. |
+| `onStart` | `SandboxStartHook` | — | هوک لایف‌سایکل که بعد از رسیدن سندباکس به وضعیت `running` صدا زده می‌شه. |
+| `onStop` | `SandboxLifecycleHook` | — | هوک لایف‌سایکل که قبل از توقف سندباکس صدا زده می‌شه. |
+| `onDestroy` | `SandboxLifecycleHook` | — | هوک لایف‌سایکل که قبل از نابودی سندباکس صدا زده می‌شه. |
+
+### پراپرتی‌ها
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسه‌ی یکتای این نمونه‌ی سندباکس. |
+| `name` | `'VercelServerlessSandbox'` | اسم خوانا برای انسان. |
+| `provider` | `'vercel-serverless'` | شناسه‌ی تایپ provider. |
+| `status` | `ProviderStatus` | وضعیت جاری لایف‌سایکل: `'pending'`، `'starting'`، `'running'`، `'stopping'`، `'stopped'`، `'destroying'`، `'destroyed'` یا `'error'`. |
+
+### محدودیت‌ها
+
+`VercelServerlessSandbox` زیر کاپوتش از فانکشن‌های سرورلس استفاده می‌کنه، یعنی:
+
+- **بدون فایل‌سیستم پایدار**: فایل‌هایی که روی `/tmp` نوشته می‌شن موقتی‌ان و بین فراخوانی‌ها پاک می‌شن.
+- **بدون شل تعاملی**: فرمان‌ها از طریق `/bin/sh -c` و بدون استریم stdin اجرا می‌شن.
+- **بدون پروسس پس‌زمینه**: بدون منیجر پروسس، PID یا تسک بلندمدت.
+- **بدون ماونت**: ماونت استوریج ابری (S3 و GCS) پشتیبانی نمی‌شه.
+- **محدودیت تایم‌اوت**: حداکثر زمان اجرا با `maxDuration` محدود می‌شه (پیش‌فرض ۶۰ ثانیه).
+
+### مرتبط
+
+- [اینترفیس WorkspaceSandbox](/mastra/reference/workspace/sandbox)
+- [کلاس Workspace](/mastra/reference/workspace/workspace-class)
+- [سندباکس E2B](/mastra/integrations/sandboxes/e2b): سندباکس ابری کامل با فایل‌سیستم پایدار و مدیریت پروسس

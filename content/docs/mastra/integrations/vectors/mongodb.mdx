@@ -1,0 +1,890 @@
+---
+title: استور برداری MongoDB — MongoDB
+description: MongoDB Vector Search رو از Mastra اجرا می‌کنی، با امبدینگ خودکار یا دستی، فیلتر متادیتا، جست‌وجوی ترکیبی و ایندکس‌کردن کالکشن‌های موجود.
+---
+
+`MongoDBVector` امبدینگ‌ها رو توی کالکشن‌های MongoDB ذخیره می‌کنه و با [MongoDB Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/) سرچ‌شون می‌کنه. با Mastra ثبتش کن تا روی سند‌های خودت سرچ کنی، یا به `Memory` بده تا ایجنتت معنایی به‌یاد بیاره. جزو پکیج `@mastra/mongodb`ـه و فیلتر متادیتا رو پشتیبانی می‌کنه.
+
+## نصب
+
+```bash
+npm install @mastra/mongodb@latest
+```
+
+## استفاده
+
+### اتصال رو تنظیم کن
+
+به یه استقرار MongoDB با Vector Search نیاز داری: یه کلاستر MongoDB Atlas، یا یه [استقرار لوکال Atlas](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/) که با Atlas CLI ساخته شده. رشتهٔ اتصالش رو کپی کن و یه اسم دیتابیس انتخاب کن. `MongoDBVector` اون‌ها رو به‌صورت آپشن سازنده می‌گیره و خودش متغیر محیطی نمی‌خونه. این راهنما از `.env` می‌خونه‌شون:
+
+```bash title=".env"
+MONGODB_URI=mongodb+srv://user:password@your-cluster.mongodb.net
+MONGODB_DB_NAME=mastra
+```
+
+### استور برداری رو ثبت کن
+
+استور رو بساز و زیر `vectors` روی اینستنس `Mastra` ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MongoDBVector } from '@mastra/mongodb'
+
+export const mastra = new Mastra({
+  vectors: {
+    mongodbVector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+  },
+})
+```
+
+هرجا اینستنس `Mastra` رو داری، با `mastra.getVector('mongodbVector')` استور رو بگیر.
+
+### بردار ذخیره و کوئری کن
+
+یه ایندکس بساز که بعدش با مدل امبدینگت یکی باشه، بردار‌ها رو با متادیتا upsert کن و با شباهت کوئری بزن:
+
+```typescript
+const store = mastra.getVector('mongodbVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+`createIndex()` کالکشن و یه Atlas Vector Search index روش می‌سازه. Atlas ایندکس سرچ رو پس‌زمینه می‌سازه، پس ممکنه یه کم طول بکشه تا کوئری‌ها نتیجه بدن.
+
+### مسیر فیلد امبدینگ سفارشی
+
+اگه می‌خوای امبدینگ‌ها رو توی یه ساختار فیلد توکار ذخیره کنی (مثلاً برای یکپارچه‌شدن با کالکشن‌های موجود MongoDB)، از آپشن `embeddingFieldPath` استفاده کن:
+
+```typescript
+import { MongoDBVector } from '@mastra/mongodb'
+
+const store = new MongoDBVector({
+  id: 'mongodb-vector',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+  embeddingFieldPath: 'text.contentEmbedding', // Store embeddings at text.contentEmbedding
+})
+```
+
+### یادآوری معنایی
+
+برای اینکه ایجنت پیام‌های قبلی رو معنی‌ای به‌یاد بیاره، استور رو همراه با یه embedder به `Memory` بده. Memory یه storage adapter هم لازم داره. اگه آپشن `storage` رو ندی، وقتی ایجنت رو زیر `agents` روی همون اینستنس ثبت کنی، از storage اینستنس `Mastra` استفاده می‌کنه. اگه اینستنس `storage` نداره، اونجا یکی مثل [libSQL](/mastra/integrations/databases/libsql) ثبت کن، یا `storage` رو مستقیم به `Memory` بده. برای ایجنت کامل با MongoDB برای storage و بردار هر دو، [امبدینگ برداری با MongoDB](#vector-embeddings-with-mongodb) و [امبدینگ برداری با VoyageAI](#vector-embeddings-with-voyageai) رو ببین.
+
+```bash
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/mongodb-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { MongoDBVector } from '@mastra/mongodb'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### امبدینگ برداری با `MongoDB`
+
+امبدینگ‌ها بردار‌های عددی‌ان که `semanticRecall` حافظه ازشون برای برگردوندن پیام‌های مرتبط بر اساس معنا (نه کلیدواژه) استفاده می‌کنه.
+
+> **نکته:** MongoDB Vector Search برای پروداکشن توصیه می‌شه. برای استقرار‌های self-hosted، Vector Search با [استقرار لوکال Atlas از طریق Atlas CLI](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/) در دسترسه.
+
+این ست‌آپ از FastEmbed، یه مدل امبدینگ لوکال، برای ساختن امبدینگ برداری استفاده می‌کنه. برای استفاده، `@mastra/fastembed` رو نصب کن:
+
+```bash
+npm install @mastra/fastembed@latest
+```
+
+این‌ها رو به ایجنتت اضافه کن:
+
+```typescript title="src/mastra/agents/example-mongodb-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
+import { fastembed } from '@mastra/fastembed'
+
+export const mongodbAgent = new Agent({
+  id: 'mongodb-agent',
+  name: 'mongodb-agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new MongoDBStore({
+      id: 'mongodb-storage',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    vector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    embedder: fastembed,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 3,
+        messageRange: 2,
+      },
+      generateTitle: true, // generates descriptive thread titles automatically
+    },
+  }),
+})
+```
+
+### امبدینگ برداری با VoyageAI
+
+VoyageAI مدل‌های امبدینگ تخصصی بهینه برای کار‌های retrieval می‌ده. VoyageAI با MongoDB Atlas هم برای امبدینگ چندرسانه‌ای یکپارچه‌ست.
+
+```bash
+npm install @mastra/voyageai@latest
+```
+
+مثال استفادهٔ پایه:
+
+```typescript title="src/mastra/agents/example-mongodb-voyageai-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
+import { voyage } from '@mastra/voyageai'
+
+export const mongodbVoyageAgent = new Agent({
+  id: 'mongodb-voyage-agent',
+  name: 'MongoDB VoyageAI Agent',
+  instructions: 'You are an AI agent with semantic recall powered by VoyageAI and MongoDB.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new MongoDBStore({
+      id: 'mongodb-storage',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    vector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    embedder: voyage, // VoyageAI's default model (voyage-3.5, 1024 dimensions)
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 5,
+        messageRange: 2,
+      },
+    },
+  }),
+})
+```
+
+برای مثال‌های مفصل امبدینگ VoyageAI شامل مدل‌های تخصصی، امبدینگ چندرسانه‌ای و بهینه‌سازی retrieval، [مستندات امبدینگ VoyageAI](https://mastra.ai/models/embeddings#voyageai) رو ببین.
+
+## راه‌اندازی رو تست کن
+
+یه اسکریپت کوتاه اجرا کن که یه ایندکس کوچیک می‌سازه، یه بردار upsert می‌کنه، برمی‌گردونه و ایندکس رو حذف می‌کنه. از بردار سه‌بعدی استفاده می‌کنه، پس مدل امبدینگ لازم نداره:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('mongodbVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  // Atlas builds search indexes in the background; wait up to 60 seconds for it to be queryable
+  await store.waitForIndexReady({ indexName })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // New vectors become searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  let lastError: unknown
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (results.length === 0 && lastError) throw lastError
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+اسکریپت `Vector store works` رو همراه نتیجهٔ مطابق چاپ می‌کنه. اگه خطا داد، `MONGODB_URI` و `MONGODB_DB_NAME` رو چک کن و اینکه کلاستر Vector Search رو پشتیبانی کنه.
+
+## امبدینگ خودکار
+
+MongoDB می‌تونه خودش امبدینگ‌ها رو بسازه. ایندکس رو با `autoEmbed` و یه مدل Voyage AI بساز، متن ساده رو با `documents` بنویس و با `queryText` سرچ کن. هیچ embedderی توی اپلیکیشن‌ات اجرا نمی‌شه و برداری از اپ‌ت رد نمی‌شه.
+
+```typescript
+import { MongoDBVector } from '@mastra/mongodb'
+
+const store = new MongoDBVector({
+  id: 'mongodb-vector',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+})
+
+// No `dimension`: the embedding model determines it.
+await store.createIndex({
+  indexName: 'movies',
+  autoEmbed: { model: 'voyage-4' },
+  filterFields: ['year'],
+})
+
+// Automated Embedding indexes build slower than client-embedded ones.
+await store.waitForIndexReady({ indexName: 'movies', timeoutMs: 300000 })
+
+// No `vectors`: MongoDB embeds the text as documents are written.
+await store.upsert({
+  indexName: 'movies',
+  documents: [
+    'A lonely astronaut adrift near a strange ocean planet.',
+    'A heist crew robs a bank vault in Paris.',
+  ],
+  metadata: [{ year: 1972 }, { year: 2001 }],
+})
+
+// No `queryVector`: MongoDB embeds the query string with the same model.
+const results = await store.query({
+  indexName: 'movies',
+  queryText: 'space opera about isolation',
+  topK: 5,
+  filter: { year: { $gt: 1970 } },
+})
+```
+
+### آپشن‌های `autoEmbed`
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `model` | `string` | مدل Voyage AI برای امبدینگ، مثلاً `voyage-4`. MongoDB اسمی که پشتیبانی نمی‌کنه رو رد می‌کنه و اون‌هایی که پشتیبانی می‌کنه رو لیست می‌کنه |
+| `path` | `string` (اختیاری، پیش‌فرض: `document`) | فیلد متنی برای امبدینگ. پیش‌فرض فیلد مدیریت‌شدهٔ `document`ـه که `upsert({ documents })` می‌نویسه. ببرش روی فیلد خودت تا کالکشن موجود رو سرجاش ایندکس کنی |
+| `similarity` | `'cosine' \| 'dotProduct' \| 'euclidean'` (اختیاری) | تابع شباهت برداری. اگه جا بندازیش، پیش‌فرض خود MongoDB اعمال می‌شه |
+| `numDimensions` | `number` (اختیاری، پیش‌فرض: `1024`) | طول امبدینگ‌های ساخته‌شده. مقادیر رایج 256، 512، 1024 و 2048ـه |
+| `quantization` | `'float' \| 'scalar' \| 'binary' \| 'binaryNoRescore'` (اختیاری، پیش‌فرض: `scalar`) | فرمت ذخیره‌سازی بردار‌های ساخته‌شده |
+| `indexingMethod` | `'hnsw' \| 'flat'` (اختیاری، پیش‌فرض: `hnsw`) | ساختار ایندکس برای فیلد برداری |
+| `hnswOptions` | `{ maxEdges?: number; numEdgeCandidates?: number }` (اختیاری) | تنظیم گراف HNSW. پیش‌فرض‌های MongoDB برای بیشتر ورک‌لود‌ها مناسبه |
+
+هر فیلد دیگه‌ای که تعریف ایندکس `autoEmbed` قبول می‌کنه، همون‌طور که هست به MongoDB فوروارد می‌شه، پس آپشن‌های اضافه‌شده بعد از این ریلیز بدون آپدیت پکیج کار می‌کنن. هرچی جا بندازی، پیش‌فرض MongoDB رو نگه می‌داره.
+
+**نکته‌های مهم:**
+
+- روی MongoDB Atlas، Automated Embedding فیچر Preview نیست و کلاستر به storage auto-scaling فعال نیاز داره. روی استقرار‌های self-managed، فیچر Previewـه و به `mongot` پیکربندی‌شده با یه Voyage AI API key نیاز داره. برای توسعهٔ لوکال از ایمیج `mongodb/mongodb-atlas-local:preview` استفاده کن.
+- Voyage AI API key باید از طریق رابط Atlas ساخته بشه. کلیدی که مستقیم از Voyage AI صادر شده، توسط endpoint پیش‌فرض امبدینگ رد می‌شه.
+- **MongoDB بردار‌های ساخته‌شده رو بیرون کالکشن‌ات ذخیره می‌کنه**، پس سند‌ها فقط متن دارن. `includeVector: true` روی ایندکس `autoEmbed` پشتیبانی نمی‌شه و خطا پرت می‌کنه.
+- امبدینگ‌ها async ساخته می‌شن. یه کوئری می‌تونه مدت کوتاهی بعد از نوشتن، حتی بعد از ready گزارش‌شدن ایندکس، به‌درستی هیچ نتیجه‌ای برنگردونه.
+- یه ایندکس یا فیلد برداری تعریف می‌کنه یا فیلد `autoEmbed`، هرگز هر دو. `autoEmbed` رو جا بنداز تا بردار‌های خودت رو بدی. مسیر سمت کلاینت بدون تغییره.
+- پاس دادن `vectors` به ایندکسی با `autoEmbed` خطاست، چون توی فیلدی نوشته می‌شن که هیچ ایندکسی نمی‌خونه‌ش.
+- وقتی `document` فیلد امبدشده‌ست دیگه فیلد فیلتر تعریف‌شده نیست، پس `documentFilter` به‌صورت خودکار از pre-filter با `$match` استفاده می‌کنه. فیلتر‌های متادیتایی که با `filterFields` تعریف شدن هنوز داخل `$vectorSearch` push می‌شن.
+- `updateVector()` آپدیت بردار روی ایندکس `autoEmbed` رو رد می‌کنه. سند رو با متن جدید upsert کن تا MongoDB دوباره امبدش کنه.
+- `queryVector` هنوز روی ایندکس `autoEmbed` کار می‌کنه، ولی بردار باید از یه مدل سازگار بیاد و با `quantization` ایندکس یکی باشه. MongoDB mismatch رو رد می‌کنه.
+- ساخت امبدینگ به‌ازای توکن صورت‌حساب می‌شه، هم برای سند‌ها هم کوئری‌ها.
+
+## ایندکس‌کردن کالکشن موجود
+
+می‌تونی روی یه کالکشن عملیاتی موجود ایندکس برداری بسازی به‌جای استفاده از کالکشن مدیریت‌شده. این وقتی خوبه که می‌خوای قابلیت جست‌وجوی برداری رو به سند‌هایی که از قبل توی دیتابیس MongoDB‌ات هستن اضافه کنی.
+
+```typescript
+import { MongoDBVector } from '@mastra/mongodb'
+
+const store = new MongoDBVector({
+  id: 'mongodb-vector',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+})
+
+// Create a vector index on an existing 'transactions' collection
+await store.createIndex({
+  indexName: 'precedents',
+  dimension: 1024,
+  collectionName: 'transactions', // Use existing collection
+  searchIndexName: 'txn_vec_idx', // Custom search index name
+})
+
+// Wait for the index to be ready
+await store.waitForIndexReady({ indexName: 'precedents' })
+
+// Query using document mode to get full source documents
+const hits = await store.query({
+  indexName: 'precedents',
+  queryVector: embeddings,
+  topK: 5,
+  metadataMode: 'document', // Returns full document as metadata
+})
+
+// hits[0].metadata now contains all fields from the source document
+console.log(hits[0].metadata.amount, hits[0].metadata.customField)
+
+// Full-text / hybrid search on a BYO collection is opt-in: provision the text index first.
+await store.createSearchIndex({ indexName: 'precedents', fields: ['note'] })
+```
+
+دیاگرام نشون می‌ده `MongoDBVector` توی یه ست‌آپ BYO چی رو می‌خونه، می‌نویسه و drop می‌کنه.
+
+![MongoDBVector هر ایندکس رو توی registry mastra_vector_indexes ثبت می‌کنه، سند‌های کالکشن‌ات رو کوئری می‌زنه، فقط search index‌هایی که خودش ساخته رو می‌سازه و drop می‌کنه و search index‌های از قبل موجود رو بدون تغییر reuse می‌کنه. با Automated Embedding، متن سند به Voyage AI فرستاده می‌شه.](/img/integrations/mongodb/byoc-architecture.png)
+
+<details>
+  <summary>نسخهٔ متنی دیاگرام</summary>
+
+  ```mermaid
+  flowchart LR
+    accTitle: Bring-your-own collection with MongoDBVector
+    accDescr: MongoDBVector records each index in a registry, queries your documents, creates and drops only the search indexes it created, and reuses search indexes that already existed. Document text can go to Voyage AI.
+    app(["mastra app<br/>agents, rag, memory"]) --> store(["MongoDBVector<br/>@mastra/mongodb"])
+    store -- createIndex --> registry@{ shape: cyl, label: "__mastra_vector<br/>_indexes__" }
+    store -- query --> docs@{ shape: cyl, label: "operational<br/>documents" }
+    store -- createSearchIndex --> owned(["search indexes<br/>mastra created"])
+    store -. reuses .-> existing(["search indexes<br/>that existed"])
+    owned -- deleteIndex --> gone(("dropped"))
+    docs -. autoEmbed .-> voyage(["voyage ai"])
+  ```
+</details>
+
+**نکته‌های مهم:**
+
+- کالکشن باید از قبل وجود داشته باشه و سند‌هایی با فیلد `embedding` داشته باشه (یا `embeddingFieldPath` سفارشی‌ای که پیکربندی کردی).
+- کالکشن وقتی `collectionName` استفاده می‌کنی هرگز ساخته یا drop نمی‌شه.
+- **یه ایندکس BYO فقط‌خواندنیه.** `upsert()`، `updateVector()`، `deleteVector()` و `deleteVectors()` یه خطای واضح پرت می‌کنن به‌جای تغییر سند‌های عملیاتی مال تو. امبدینگ‌ها رو از اپلیکیشن‌ات داخل همون سند‌ها بنویس، یا از `autoEmbed` استفاده کن و بذار MongoDB بسازتشون. آپشن منسوخ‌شدهٔ `allowWrites: true` هنوز اجازهٔ نوشتن استور رو می‌ده. ورودی‌هایی که نسخه‌های قدیمی‌تر بدون این پرچم نوشتن، فقط‌خواندنی در نظر گرفته می‌شن (fail closed).
+- وقتی کوئری می‌زنی از `metadataMode: 'document'` استفاده کن تا سند مبدأ کامل رو به‌عنوان `metadata` بگیری.
+- توی حالت `'document'` امبدینگ به‌صورت پیش‌فرض از `metadata` حذف می‌شه؛ `includeVector: true` رو بده تا بمونه (و به‌عنوان `vector` سطح بالا هم expose بشه).
+- **فیلتر توی حالت `'document'` روی فیلد‌های روت سند کار می‌کنه**، نه یه ساب‌داکیومنت توکار `metadata.`. مثلاً `filter: { lane: 'fraud' }` با فیلد سطح بالای `lane` سند‌های عملیاتی‌ات match می‌شه (توی حالت پیش‌فرض `'field'`، فیلد‌های bare برای کالکشن‌های مدیریت‌شده به `metadata.<field>` بازنویسی می‌شن). هم مسیر pushdown هم fallback با `$match` این رو رعایت می‌کنن.
+- **`ObjectId`‌های نیتیو `_id` پشتیبانی می‌شن.** کالکشن‌های عملیاتی معمولاً با `ObjectId` کلید می‌خورن؛ نتایج کوئری `_id` رو به رشته تبدیل می‌کنن (قرارداد `QueryResult.id`)، و `deleteVector()`/`updateVector()`/`deleteVectors()` اون رشته رو قبول می‌کنن و با سند زیرین `ObjectId` match می‌شن. کالکشن‌های مدیریت‌شده (با `_id`‌های رشته‌ای) دست‌نخورده می‌مونن.
+- جست‌وجوی full-text و ترکیبی روی کالکشن BYO **opt-in**ـه: هیچ ایندکس full-textی خودکار ساخته نمی‌شه، پس قبل از `textQuery()`/`hybridQuery()`، کال `createSearchIndex()` کن. ایندکس full-text به‌صورت async ساخته می‌شه. قبل از کوئری فوری متنی/ترکیبی، `waitForSearchIndexReady()` رو صدا بزن (یا `waitUntilReady: true` بده).
+- `deleteIndex()` روی ایندکس BYO ایندکس‌های برداری و متنی‌ای که Mastra ساخته رو drop می‌کنه ولی کالکشن، سند‌ها و هر search indexی که از قبل بوده رو **حفظ می‌کنه**.
+- برای فیلتر توی حالت `'document'` بدون لودکردن `_id`‌های کاندید، فیلد‌های روتی که روشون فیلتر می‌کنی رو تعریف کن: `createIndex({ ..., filterFields: ['lane'] })`.
+
+> **هشدار:** `allowWrites` منسوخ شده و توی نسخهٔ major بعدی حذف می‌شه. با `allowWrites: true`، متد‌های `deleteVector()` و `deleteVectors()` سند‌های اصلی‌ات رو حذف می‌کنن، نه فقط امبدینگ‌هاشون رو، و `upsert()` فیلد `metadata` هر سند رو جایگزین می‌کنه. این تنظیم با ایندکس ذخیره می‌شه، پس روی هر پروسسی که از اون اسم ایندکس استفاده می‌کنه اعمال می‌شه.
+>
+> `allowWrites` یه گارد توی Mastraـه، نه کنترل دسترسی دیتابیس. کاربر MongoDB رو محدود نمی‌کنه و جلوی `createIndex()`، `createSearchIndex()` یا `deleteIndex()` رو نمی‌گیره که search index‌ها و registry `__mastra_vector_indexes__` رو مدیریت کنن. برای اجبار دسترسی فقط‌خواندنی، با یه نقش MongoDB وصل شو که فقط بتونه کالکشن رو بخونه، و برای ساخت ایندکس از یه کاربر جدا استفاده کن.
+
+## پارامتر‌های سازنده
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتای این اینستنس استور برداری |
+| `uri` | `string` | رشتهٔ اتصال MongoDB |
+| `dbName` | `string` | اسم دیتابیس MongoDB مورداستفاده |
+| `options` | `MongoClientOptions` (اختیاری) | آپشن‌های اختیاری کلاینت MongoDB |
+| `embeddingFieldPath` | `string` (اختیاری، پیش‌فرض: `embedding`) | مسیر فیلدی که امبدینگ‌های برداری رو ذخیره می‌کنه. مسیر‌های توکار با dot notation پشتیبانی می‌شن (مثلاً `'text.contentEmbedding'`) |
+| `autoEmbed` | `MongoDBAutoEmbedConfig` (اختیاری) | پیش‌فرض‌های Automated Embedding برای ایندکس‌هایی که این استور می‌سازه، مثل `{ model: 'voyage-4' }`. ایندکسی که بدون `autoEmbed` یا `dimension` خودش ساخته بشه، از این تنظیمات استفاده می‌کنه که استور رو یه متن رو سمت سرور امبد کنه به‌جای دریافت بردار |
+
+## متد‌ها
+
+### `connect()`
+
+به سرور MongoDB وصل می‌شه. توی اولین استفاده خودکار صدا زده می‌شه، ولی اگه لازم داشتی می‌تونی صریحاً صداش کنی.
+
+```typescript
+await store.connect()
+```
+
+### `createIndex()`
+
+یه ایندکس برداری جدید (کالکشن) توی MongoDB می‌سازه. وقتی کال‌هایی برای یه اسم جدید هم‌زمان اجرا می‌شن و همون کالکشن و امبدینگ رو می‌خوان، همه موفق می‌شن. اگه چیز‌های مختلفی بخوان، کال بعدی `CONFLICT` پرت می‌کنه و می‌گه چی فرق داره.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم کالکشنی که می‌سازی |
+| `dimension` | `number` (اختیاری) | بعد بردار (باید با مدل امبدینگت یکی باشه). الزامیه مگر `autoEmbed` ست شده باشه که مدل امبدینگ بعد رو تعیین می‌کنه. دادن هر دو خطاست |
+| `autoEmbed` | `MongoDBAutoEmbedConfig` (اختیاری) | به‌جای دادن بردار، امبدینگ‌ها رو توی MongoDB بساز. برای فیلد‌های پشتیبانی‌شده [امبدینگ خودکار](#automated-embedding) رو ببین |
+| `metric` | `'cosine' \| 'euclidean' \| 'dotproduct'` (اختیاری، پیش‌فرض: `cosine`) | متریک فاصله برای جست‌وجوی شباهت |
+| `filterFields` | `string[]` (اختیاری) | اسم فیلد‌های متادیتا برای تعریف به‌عنوان فیلد فیلتر توی ایندکس vectorSearch در MongoDB (ثبت‌شده به‌صورت `metadata.<field>`). کوئری‌هایی که فقط روی فیلد‌های تعریف‌شده فیلتر می‌کنن مستقیم داخل `$vectorSearch` push می‌شن به‌جای pre-filter کردن `_id`‌های کاندید، که از سقف 16 MB BSON روی نتایج بزرگ جلوگیری می‌کنه. فیلتر‌هایی که به فیلد تعریف‌نشده ارجاع می‌دن، یا از اپراتوری استفاده می‌کنن که `$vectorSearch` پشتیبانی نمی‌کنه، خودکار به pre-filter برمی‌گردن. روی ایندکس BYO، اسم‌ها همون‌طور که نوشته شدن تعریف می‌شن (مثلاً `lane` یا `specs.gpu`)، تا فیلتر‌های `metadataMode: 'document'` بتونن ازشون استفاده کنن |
+| `collectionName` | `string` (اختیاری) | بردار‌ها رو روی یه کالکشن موجود (عملیاتی) ذخیره کن به‌جای کالکشن مدیریت‌شده‌ای به اسم ایندکس. وقتی ست شده باشه این استور کالکشن رو هرگز نمی‌سازه یا drop نمی‌کنه. پیش‌فرض: `indexName`. کالکشن مدیریت‌شده با `validationLevel: 'off'` ساخته می‌شه که بدون validator اثری نداره. اجازه می‌ده Mastra کالکشنی که خودش ساخته رو از کالکشنی که کلاینت دیگه‌ای همون لحظه با آپشن‌های دیگه ساخته تشخیص بده؛ اون رو adopt می‌کنه و هرگز drop نمی‌کنه |
+| `searchIndexName` | `string` (اختیاری) | اسم ایندکس vectorSearch در MongoDB که روی کالکشن ساخته می‌شه. پیش‌فرض: `` `${indexName}_vector_index` `` |
+| `allowWrites` | `boolean` (اختیاری، پیش‌فرض: `false`) | منسوخ، و توی major بعدی حذف می‌شه. برای `upsert`، `updateVector`، `deleteVector` و `deleteVectors` روی کالکشن BYO opt-in می‌کنه که پیش‌فرض فقط‌خواندنیه. برای کالکشن‌های مدیریت‌شده که همیشه قابل‌نوشتنن نادیده گرفته می‌شه. این سیاست با ثبت ایندکس ماندگار می‌شه و بعد از ری‌استارت هم می‌مونه. هشدار زیر [ایندکس‌کردن کالکشن موجود](#indexing-an-existing-collection) رو ببین |
+
+### `waitForIndexReady()`
+
+بعد از ساخت، صبر می‌کنه ایندکس ready بشه. وقتی نیاز داری قبل از انجام عملیات مطمئن بشی ایندکس readyـه مفیده.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکسی که منتظرشی |
+| `timeoutMs` | `number` (اختیاری، پیش‌فرض: `60000`) | حداکثر زمان انتظار به میلی‌ثانیه |
+| `checkIntervalMs` | `number` (اختیاری، پیش‌فرض: `2000`) | فاصلهٔ بین چک‌های وضعیت به میلی‌ثانیه |
+
+### `upsert()`
+
+بردار‌ها و متادیتاشون رو توی کالکشن اضافه یا آپدیت می‌کنه. روی ایندکس BYO، این نیازمند آپشن منسوخ‌شدهٔ `allowWrites: true` در زمان `createIndex()`ـه چون کالکشن‌های BYO پیش‌فرضاً فقط‌خواندنی‌ان.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم کالکشنی که داخلش insert می‌کنی |
+| `vectors` | `number[][]` (اختیاری) | آرایهٔ بردار‌های امبدینگ. الزامیه مگر ایندکس با `autoEmbed` ساخته شده باشه که MongoDB اون‌ها رو از `documents` می‌سازه و دادن بردار خطاست |
+| `metadata` | `Record<string, any>[]` (اختیاری) | متادیتای هر بردار |
+| `ids` | `string[]` (اختیاری) | ID‌های اختیاری بردار‌ها (اگه ندی خودکار ساخته می‌شن) |
+| `documents` | `string[]` (اختیاری) | محتوای متنی سند برای ذخیره کنار بردار‌ها. روی ایندکس `autoEmbed` این متنیه که MongoDB امبد می‌کنه و الزامیه |
+
+### `query()`
+
+بردار‌های مشابه رو با فیلتر اختیاری متادیتا سرچ می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم کالکشنی که سرچ می‌کنی |
+| `queryVector` | `number[]` (اختیاری) | بردار کوئری برای پیدا کردن بردار‌های مشابه. یکی از این یا `queryText` رو بده، نه هر دو |
+| `queryText` | `string` (اختیاری) | متن برای امبد MongoDB در زمان کوئری. فقط ایندکس‌های `autoEmbed`، و متقابلاً انحصاری با `queryVector`. برای match کامل‌متنی به‌جاش از `textQuery()` استفاده کن |
+| `model` | `string` (اختیاری) | مدل امبدینگ برای این کوئری، override مدل ایندکس. نیازمند `queryText`ـه و باید با مدل ایندکس سازگار باشه |
+| `topK` | `number` (اختیاری، پیش‌فرض: `10`) | تعداد نتایج |
+| `filter` | `Record<string, any>` (اختیاری) | فیلتر‌های متادیتا (اعمال می‌شه روی فیلد `metadata`) |
+| `documentFilter` | `Record<string, any>` (اختیاری) | فیلتر روی فیلد‌های سند اصلی (نه فقط متادیتا) |
+| `includeVector` | `boolean` (اختیاری، پیش‌فرض: `false`) | آیا دادهٔ بردار توی نتایج باشه |
+| `numCandidates` | `number` (اختیاری، پیش‌فرض: `20 * topK (capped at 10000)`) | تعداد کاندید‌هایی که گراف HNSW قبل از انتخاب top-K در نظر می‌گیره. مقادیر بالاتر recall رو بهتر می‌کنه به‌قیمت latency. ببین: https://www.mongodb.com/docs/atlas/atlas-vector-search/vector-search-stage/ |
+| `metadataMode` | `'field' \| 'document'` (اختیاری، پیش‌فرض: `field`) | حالت `'field'` (پیش‌فرض) فیلد‌های مدیریت‌شدهٔ `metadata`/`document` رو project می‌کنه و فیلد‌های `filter` با ساب‌داکیومنت `metadata` match می‌شن. حالت `'document'` سند مبدأ کامل رو به‌عنوان `metadata` برمی‌گردونه — برای کالکشن‌های عملیاتی BYO که سند‌ها شکل خودشون رو دارن استفاده کن — و فیلد‌های `filter` با سند **روت** match می‌شن (بدون پیشوند `metadata.`). فیلد امبدینگ به‌صورت پیش‌فرض از `metadata` حذف می‌شه (برای جلوگیری از پف payload)؛ `includeVector: true` رو بذار تا توی `metadata` بمونه و به‌عنوان `vector` سطح بالا هم expose بشه |
+
+#### تعریف‌های فیلتر BYO بعد از ارتقا
+
+`filterFields`‌های BYO حالا دقیقاً همون‌طور که نوشته شدن تعریف می‌شن. نسخه‌های قبلی به تعریف‌های bare پیشوند `metadata.` می‌زدن. اگه سند‌های BYO‌ات مقدار‌ها رو زیر `metadata` ذخیره می‌کنن و از `metadataMode: 'field'` پیش‌فرض استفاده می‌کنی، مسیر‌های کامل رو تعریف کن، مثل `filterFields: ['metadata.category']`. فیلتر کوئری رو `{ category: 'billing' }` نگه دار.
+
+برای فیلد‌های BYO سطح روت، از `filterFields: ['category']` با `metadataMode: 'document'` استفاده کن. اگه ایندکس رو با تعریف‌های سطح روت بازسازی کنی ولی هنوز متادیتای توکار کوئری بزنی، فیلتر به‌جای اجرا داخل `$vectorSearch` به pre-filter محدود برمی‌گرده. برای تغییر تعریف فیلد‌های یه search index موجود، تعریفش رو توی MongoDB آپدیت کن به‌جای ثبت دوباره. بعد از اینکه ایندکس آپدیت‌شده به `READY` رسید، یه اینستنس جدید `MongoDBVector` بساز و برای کوئری‌های بعدی ازش استفاده کن تا تعریف‌های آپدیت‌شده رو لود کنه به‌جای مسیر‌های کش‌شده. وگرنه کوئری‌های بزرگ متادیتای توکار ممکنه حتی بعد از اضافه‌کردن مسیر‌های فیلتر لازم، همچنان به `TOO_MANY_CANDIDATES` بخورن.
+
+#### فیلتر‌هایی که نمی‌تونن داخل `$vectorSearch` اجرا بشن
+
+یه فیلتر فقط وقتی داخل `$vectorSearch` اجرا می‌شه که هر فیلدی که استفاده می‌کنه توی `filterFields` تعریف شده باشه و هر اپراتوری یکی از اپراتور‌های پشتیبانی‌شدهٔ `$vectorSearch` باشه. وگرنه `query()` و `hybridQuery()` اول فیلتر رو به‌صورت `$match` اجرا می‌کنن، `_id`‌های منطبق رو توی حافظه لود می‌کنن و به `$vectorSearch` می‌دن. بدون یه ایندکس معمولی روی فیلد‌های فیلترشده، اون مرحله کالکشن رو اسکن می‌کنه. اگه بیش از ۱۰۰٬۰۰۰ سند match بشن یا آرایهٔ `_id`‌های کاندید از 12 MiB BSON رد بشه، کوئری `TOO_MANY_CANDIDATES` پرت می‌کنه. بودجهٔ بایتی جا برای بقیهٔ کامند MongoDB می‌ذاره. ID‌های رشته‌ای بلند می‌تونن قبل از سقف تعداد سند بهش برسن.
+
+نتایج به‌صورت یه آرایهٔ کامل حداکثر ۱۰٬۰۰۰ hit برمی‌گردن. مصرف حافظه با `topK`، `includeVector` و سایز سند رشد می‌کنه، و `metadataMode: 'document'` سند‌های مبدأ کامل رو برمی‌گردونه.
+
+### `createSearchIndex()`
+
+یه MongoDB Search (BM25/full-text) index روی کالکشن پشتیبان ایندکس پروویژن می‌کنه و اون رو به‌عنوان ایندکس جست‌وجوی متنی ثبت می‌کنه که `textQuery()` و `hybridQuery()` هدفش می‌کنن.
+
+**کالکشن‌های مدیریت‌شده در برابر BYO:**
+
+- برای ایندکس **مدیریت‌شده** (بدون `collectionName` ساخته شده)، `createIndex()` از قبل یه ایندکس full-text **داینامیک** به اسم `${collectionName}_search_index` پروویژن می‌کنه (پوشش‌دهندهٔ همهٔ فیلد‌های رشته‌ای). پس `createSearchIndex()` فقط وقتی لازمه که **محدودبه‌فیلد**ی mapping می‌خوای یا **اسم ایندکس سفارشی**.
+- برای ایندکس **BYO** (با `collectionName` ساخته شده)، `createIndex()` هیچ ایندکس full-textی خودکار نمی‌سازه. فعال‌کردن `textQuery()`/`hybridQuery()` روی کالکشن عملیاتی مال تو opt-inـه. صریحاً `createSearchIndex()` رو صدا بزن تا ایندکس متنی (قابل‌صورت‌حساب) پروویژن بشه. تا انجام ندادی، `textQuery()`/`hybridQuery()` یه خطای واضح پرت می‌کنن به‌جای کوئری‌زدن یه ایندکس ناموجود.
+
+نام‌گذاری:
+
+- وقتی `fields` **بدون** `searchIndexName` صریح داده بشه، ایندکس با mapping فیلدی زیر یه اسم پیش‌فرض **متمایز** (`${collectionName}_${indexName}_search_fields_index`، یکتا به‌ازای هر ایندکس منطقی) ساخته می‌شه تا با ایندکس داینامیک خودکار کالکشن مدیریت‌شده برخورد نکنه و بی‌صدا نادیده گرفته نشه. این ایندکس متمایز به‌عنوان ایندکس جست‌وجوی متنی ذخیره می‌شه، پس `textQuery()`/`hybridQuery()` خودکار از mapping محدود استفاده می‌کنن.
+- وقتی `searchIndexName` داده بشه، همون اسم دقیق استفاده و ذخیره می‌شه. `textQuery()`/`hybridQuery()` اسم ذخیره‌شده رو خودکار resolve می‌کنن. می‌تونی اسم رو به‌ازای هر کال هم با پارامتر‌های `searchIndexName` / `textSearchIndexName`شون override کنی.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکس Mastra که کالکشنش search index می‌گیره |
+| `fields` | `string[]` (اختیاری) | اسم فیلد‌هایی برای ایندکس full-text. برای فیلد‌های توکار از dot notation استفاده کن، مثلاً `metadata.name`. جا بنداز برای mapping داینامیک (همهٔ فیلد‌های رشته‌ای) |
+| `searchIndexName` | `string` (اختیاری، پیش‌فرض: `${collectionName}_search_index` یا `${collectionName}_${indexName}_search_fields_index` وقتی `fields` داده شده) | اسم ایندکس MongoDB Search. وقتی `fields` داده شده و این جا افتاده، یه اسم پیش‌فرض متمایز یکتا به‌ازای هر ایندکس منطقی استفاده می‌شه، تا mapping فیلدی توسط ایندکس داینامیک خودکار سایه نشه و دو ایندکس منطقی روی یه کالکشن برخورد نکنن |
+| `waitUntilReady` | `boolean` (اختیاری، پیش‌فرض: `false`) | وقتی trueـه، بلاک می‌کنه تا ایندکس full-text پروویژن‌شده قبل از resolve شدن `READY` گزارش بده. پیش‌فرض falseـه تا latency غافلگیرکننده نده؛ اگه ترجیح می‌دی جدا await کنی، صریحاً `waitForSearchIndexReady()` رو صدا بزن |
+
+```typescript
+await store.createSearchIndex({
+  indexName: 'precedents',
+  fields: ['note', 'description'],
+})
+```
+
+اسم ایندکس با mapping فیلدی شامل `indexName` منطقیـه، پس دو ایندکس منطقی روی یه کالکشن ایندکس‌های متنی متمایز می‌گیرن. صدا زدن دوبارهٔ `createSearchIndex()` برای همون ایندکس منطقی با `fields` متفاوت، تعریف ایندکس متنی موجود رو سرجاش آپدیت می‌کنه اگه Mastra ساخته باشتش. لازم نیست اول drop کنی. Mastra هرگز یه ایندکس full-text که خودش نساخته رو تغییر نمی‌ده: یه ایندکس موجود با اسم درخواستی فقط وقتی reuse می‌شه که کل تعریفش با درخواستی معادل باشه: تایپ فیلد‌ها، analyzer‌ها (ازجمله `analyzer` روت و `searchAnalyzer`)، فیلد‌های توکار، `storedSource` و synonym‌ها. پیش‌فرض‌هایی که Atlas echo برمی‌گردونه، مثل `indexOptions: 'offsets'`، `store: true`، `norms: 'include'` و یه `fields` خالی، معادل حساب می‌شن. وگرنه `createSearchIndex()` خطای `CONFLICT` پرت می‌کنه. وقتی ثبت به ownership record‌ها برمی‌گرده، پیام [`claimLegacyIndex()`](#claimlegacyindex) رو پیشنهاد می‌ده.
+
+### `waitForSearchIndexReady()`
+
+صبر می‌کنه ایندکس جست‌وجوی full-text (BM25) یه ایندکس `READY` بشه. `waitForIndexReady()` فقط ایندکس vectorSearch رو poll می‌کنه؛ `createSearchIndex()` وقتی برمی‌گرده که ایندکس full-text در MongoDB Search هنوز در حال ساخته، پس یه `textQuery()`/`hybridQuery()` فوری می‌تونه متناوباً fail بشه. این رو صدا بزن (یا `waitUntilReady: true` به `createSearchIndex()` بده) تا بلاک کنه تا ایندکس متنی resolve‌شده `READY` گزارش بده.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم منطقی ایندکسی که منتظر ایندکس متنی‌شی |
+| `searchIndexName` | `string` (اختیاری) | override اسم ایندکس جست‌وجوی متنی resolve‌شده |
+| `timeoutMs` | `number` (اختیاری، پیش‌فرض: `60000`) | حداکثر زمان انتظار به میلی‌ثانیه |
+| `checkIntervalMs` | `number` (اختیاری، پیش‌فرض: `2000`) | فاصلهٔ بین چک‌های وضعیت به میلی‌ثانیه |
+
+```typescript
+await store.createSearchIndex({ indexName: 'precedents', fields: ['note'] })
+await store.waitForSearchIndexReady({ indexName: 'precedents' })
+```
+
+### `textQuery()`
+
+یه جست‌وجوی full-text (BM25) روی یه MongoDB Search index اجرا می‌کنه. پیش‌فرضاً ایندکس جست‌وجوی متنی ثبت‌شده برای این ایندکس رو هدف می‌گیره (ست‌شده با `createSearchIndex()`، یا داینامیک `${collectionName}_search_index` که با `createIndex()` خودکار ساخته شده). `searchIndexName` رو بده تا برای این کال یه ایندکس خاص رو هدف بگیری.
+
+فیلتر‌های متادیتا اینجا (مثل `hybridQuery()`) با یه مرحلهٔ `$match` اعمال می‌شن. برای شاخهٔ برداری `hybridQuery()`، فیلتر‌های روی فیلد‌هایی که موقع ساخت ایندکس با `filterFields` تعریف نشدن، به‌صورت شفاف به‌عنوان `_id`‌های کاندید materialize می‌شن (همون fallbackـی که `query()` استفاده می‌کنه)، پس فیلتر‌های فیلد تعریف‌نشده خطا نمی‌دن.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکس Mastra برای سرچ |
+| `query` | `string` | رشتهٔ کوئری جست‌وجوی full-text |
+| `paths` | `string[]` | مسیر‌های فیلدی برای سرچ (مثلاً `["note", "description"]`) |
+| `topK` | `number` (اختیاری، پیش‌فرض: `10`) | تعداد نتایج |
+| `filter` | `Record<string, any>` (اختیاری) | فیلتر‌های متادیتا (اعمال می‌شه روی فیلد `metadata`) |
+| `metadataMode` | `'field' \| 'document'` (اختیاری، پیش‌فرض: `field`) | حالت `'field'` (پیش‌فرض) فیلد‌های مدیریت‌شدهٔ `metadata`/`document` رو project می‌کنه. حالت `'document'` سند مبدأ کامل رو به‌عنوان `metadata` برمی‌گردونه |
+| `searchIndexName` | `string` (اختیاری) | override اسم ایندکس جست‌وجوی full-text resolve‌شده برای این کال. پیش‌فرض ایندکس ذخیره‌شده با `createSearchIndex()` / `createIndex()`ـه |
+
+```typescript
+const results = await store.textQuery({
+  indexName: 'precedents',
+  query: 'shell company offshore',
+  paths: ['note'],
+  topK: 10,
+})
+```
+
+### `hybridQuery()`
+
+یه جست‌وجوی ترکیبی اجرا می‌کنه که شباهت برداری رو با نتایج full-text از طریق `$rankFusion` سمت‌سرور MongoDB ترکیب می‌کنه. این فیچر نیازمند MongoDB 8.0 یا بالاترـه. یه ایندکس جست‌وجوی full-text باید وجود داشته باشه. ایندکس‌های مدیریت‌شده خودکار می‌سازن، در‌حالی‌که کالکشن‌های BYO نیازمند کال صریح `createSearchIndex()`ـن.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم ایندکس Mastra برای سرچ |
+| `queryVector` | `number[]` (اختیاری) | بردار کوئری برای شاخهٔ برداری. یکی از این یا `queryText` رو بده، نه هر دو |
+| `queryText` | `string` (اختیاری) | متن برای امبد MongoDB برای شاخهٔ برداری. فقط ایندکس‌های `autoEmbed`. مستقل از `query`، پس هر شاخه می‌تونه دنبال چیز متفاوتی سرچ کنه |
+| `model` | `string` (اختیاری) | مدل امبدینگ برای شاخهٔ برداری، override مدل ایندکس. نیازمند `queryText`ـه |
+| `query` | `string` | رشتهٔ کوئری جست‌وجوی full-text |
+| `paths` | `string[]` | مسیر‌های فیلدی برای سرچ full-text (مثلاً `["note", "description"]`) |
+| `topK` | `number` (اختیاری، پیش‌فرض: `10`) | تعداد نتایج |
+| `filter` | `Record<string, any>` (اختیاری) | فیلتر‌های متادیتا (اعمال می‌شه روی هر دو شاخهٔ برداری و متنی) |
+| `weights` | `{ vector?: number; text?: number }` (اختیاری) | وزن‌های نسبی نتایج برداری در برابر متنی در fusion (پیش‌فرض: 1:1) |
+| `numCandidates` | `number` (اختیاری، پیش‌فرض: `20 * topK (capped at 10000)`) | تعداد کاندید‌ها برای شاخهٔ جست‌وجوی برداری |
+| `metadataMode` | `'field' \| 'document'` (اختیاری، پیش‌فرض: `field`) | حالت `'field'` (پیش‌فرض) فیلد‌های مدیریت‌شدهٔ `metadata`/`document` رو project می‌کنه. حالت `'document'` سند مبدأ کامل رو به‌عنوان `metadata` برمی‌گردونه |
+| `textSearchIndexName` | `string` (اختیاری) | override اسم ایندکس جست‌وجوی full-text resolve‌شده برای این کال. پیش‌فرض ایندکس ذخیره‌شده با `createSearchIndex()` / `createIndex()`ـه |
+
+```typescript
+const results = await store.hybridQuery({
+  indexName: 'precedents',
+  queryVector: embedding,
+  query: 'shell company offshore',
+  paths: ['note'],
+  topK: 10,
+  weights: { vector: 1, text: 1.5 }, // Favor text matches
+})
+```
+
+`hybridQuery()` برای مرحلهٔ `$rankFusion` نیازمند MongoDB 8.0 یا بالاترـه. اگه استقرارت قدیمی‌تره یا `$rankFusion` نداره، قبل از ادغام نتایج سمت کلاینت، `query()` و `textQuery()` رو جدا اجرا کن.
+
+#### آپشن‌های هر شاخه و reranking نیتیو
+
+`hybridQuery()` آپشن‌های جدا برای `vector` و `text` هم قبول می‌کنه. از این فرم استفاده کن تا برای هر شاخه سقف retrieval متفاوتی بذاری، و اختیاری نتایج ادغام‌شده رو قبل از سقف نهایی `topK` rerank کنی. کال‌های موجودی که از پارامتر‌های بالا استفاده می‌کنن تغییر نمی‌کنن.
+
+این فرم همون نیازمندی‌های `$rankFusion` و ایندکس‌های ثبت‌شده رو داره. برای کالکشن‌های BYO، یه ایندکس full-text با `createSearchIndex()` ثبت کن یا `text.searchIndexName` بده.
+
+[`$rerank` نیتیو](https://www.mongodb.com/docs/vector-search/query/aggregation-stages/rerank/) نیازمند Atlas با MongoDB 9.0 یا بالاتر با **Native Reranking** فعال در تنظیمات پروژه‌ست. مدل پیش‌فرض `rerank-2.5` در Preview نیست. توی `$rerank` نیتیو، مدل‌های `rerank-3` و `rerank-3-lite` در Previewـن و به یه کلاستر اختصاصی M10 یا بالاتر نیاز دارن. همون مدل‌ها توی Voyage AI API خارج از Previewـن. استقرار‌های self-managed و Atlas Local از reranking نیتیو پشتیبانی نمی‌کنن. کلاینت جدا Voyage AI یا API key سمت اپلیکیشن لازم نیست.
+
+با یه `store` مقداردهی‌شده، ایندکس‌های ثبت‌شده، یه `embedding` که ساختی، و متن ذخیره‌شده توی `metadata.text`، کاندید‌ها رو بگیر و توی یه کال rerank کن:
+
+```typescript
+const results = await store.hybridQuery({
+  indexName: 'articles',
+  vector: { queryVector: embedding, limit: 50, numCandidates: 1000 },
+  text: { query: question, paths: ['metadata.text'], limit: 50 },
+  rerank: { query: question, paths: ['metadata.text'], numDocsToRerank: 50 },
+  topK: 5,
+})
+```
+
+هر شاخهٔ retrieval حداکثر سند‌های مربوط به `limit` خودش رو می‌ده. `$rerank` حداکثر `numDocsToRerank` سند ادغام‌شده رو ارزیابی می‌کنه، بعد `topK` پاسخ رو محدود می‌کنه. reranker سند‌های مبدأ رو قبل از projection می‌گیره، پس `text.paths` و `rerank.paths` نسبت به روت سندن، هم برای کالکشن‌های مدیریت‌شده هم BYO.
+
+این فرم آپشن `metadataMode` نداره. ایندکس‌های مدیریت‌شده فیلد‌های مدیریت‌شدهٔ `metadata` و `document` رو برمی‌گردونن. ایندکس‌های BYO سند مبدأ رو به‌عنوان `metadata` برمی‌گردونن، بدون فیلد امبدینگ. با `includeVector: true`، متادیتا فیلد امبدینگ رو نگه می‌داره و نتیجه اون رو به‌عنوان `vector` هم برمی‌گردونه.
+
+روی ایندکس `autoEmbed`، به‌جای `vector.queryVector` از `vector.query` استفاده کن. `rerank` رو جا بنداز تا نتایج ادغام‌شده رو بدون reranking برگردونی:
+
+```typescript
+const results = await store.hybridQuery({
+  indexName: 'articles_auto',
+  vector: { query: question, limit: 50 },
+  text: { query: question, paths: ['document'], limit: 50 },
+  topK: 5,
+})
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | ایندکس منطقی Mastra که کالکشن و search index‌های ثبت‌شده رو مشخص می‌کنه |
+| `topK` | `number` (اختیاری، پیش‌فرض: `10`) | سقف نهایی نتایج بعد از fusion و reranking اختیاری. عدد صحیح ۱ تا ۱۰۰۰۰ |
+| `filter` | `MongoDBVectorFilter` (اختیاری) | فیلتر اعمال‌شده روی هر دو شاخه قبل از fusion. روی ایندکس‌های مدیریت‌شده، کلید‌ها فیلد‌های متادیتای مدیریت‌شده رو هدف می‌گیرن. روی ایندکس‌های BYO، کلید‌ها فیلد‌های سند مبدأ رو هدف می‌گیرن. فیلتر‌های روی فیلد‌های تعریف‌شده در `filterFields` داخل `$vectorSearch` اجرا می‌شن. بقیه از [`_id` pre-filter](#filters-that-cant-run-inside-vectorsearch) استفاده می‌کنن، مثل فرم تخت |
+| `weights` | `{ vector?: number; text?: number }` (اختیاری) | وزن‌های fusion متناهی و نامنفی. هر وزن جاافتاده پیش‌فرض ۱ می‌گیره. حداقل یکی باید مثبت باشه |
+| `includeVector` | `boolean` (اختیاری، پیش‌فرض: `false`) | امبدینگ ذخیره‌شدهٔ هر نتیجه رو به‌عنوان `vector` برگردون. روی ایندکس‌های `autoEmbed` پشتیبانی نمی‌شه که خطا پرت می‌کنن |
+| `vector` | `object` | پیکربندی retrieval برداری. دقیقاً یکی از queryVector یا query رو بده |
+| `vector.queryVector` | `number[]` (اختیاری) | امبدینگ غیرخالی و متناهی که خودت می‌سازی. متقابلاً انحصاری با vector.query و vector.model. روی ایندکس‌های `autoEmbed` پشتیبانی نمی‌شه که خطا پرت می‌کنن؛ به‌جاش از vector.query استفاده کن |
+| `vector.query` | `string` (اختیاری) | متن غیرخالی برای امبد MongoDB. نیازمند ایندکس autoEmbedـه و مستقل از text.queryـه |
+| `vector.model` | `string` (اختیاری) | override مدل امبدینگ کوئری. نیازمند vector.queryـه و باید با مدل ایندکس سازگار باشه. مستقل از rerank.modelـه |
+| `vector.limit` | `number` (اختیاری، پیش‌فرض: `min(10000, max(4 * topK, 20))`) | حداکثر نتایج برداری مشارکت‌کننده در fusion. عدد صحیح ۱ تا ۱۰۰۰۰ |
+| `vector.numCandidates` | `number` (اختیاری، پیش‌فرض: `min(10000, 20 * vector.limit)`) | کاندید‌های جست‌وجوی برداری. عدد صحیح ۱ تا ۱۰۰۰۰. مقدار صریح بدون تغییر به MongoDB فرستاده می‌شه که مقداری کمتر از `vector.limit` resolve‌شده رو رد می‌کنه |
+| `vector.searchIndexName` | `string` (اختیاری) | فقط کالکشن‌های BYO. این ایندکس برداری موجود رو به‌جای ثبت‌شده سرچ کن. با این آپشن، فیلتر‌ها همیشه از [`_id` pre-filter](#filters-that-cant-run-inside-vectorsearch) استفاده می‌کنن، پس ایندکس باید `_id` رو به‌عنوان فیلد فیلتر تعریف کرده باشه. همچنین باید فیلد امبدینگ ثبت‌شده رو با همون حالت امبدینگ ایندکس کنه (بردار‌ها یا `autoEmbed`)؛ وگرنه MongoDB کوئری رو رد می‌کنه. ایندکس‌های مدیریت‌شده خطا پرت می‌کنن |
+| `text` | `object` | پیکربندی retrieval full-text، مستقل از retrieval برداری |
+| `text.query` | `string` | کوئری full-text غیرخالی |
+| `text.paths` | `string[]` | آرایهٔ غیرخالی مسیر‌های فیلد مبدأ ایندکس‌شده برای match full-text |
+| `text.searchIndexName` | `string` (اختیاری) | فقط کالکشن‌های BYO. این ایندکس full-text موجود رو به‌جای ثبت‌شده سرچ کن. ایندکس‌های مدیریت‌شده خطا پرت می‌کنن |
+| `text.limit` | `number` (اختیاری، پیش‌فرض: `min(10000, max(4 * topK, 20))`) | حداکثر نتایج متنی مشارکت‌کننده در fusion. عدد صحیح ۱ تا ۱۰۰۰۰ |
+| `rerank` | `object` (اختیاری) | بعد از fusion، reranking نیتیو رو فعال کن. برای فقط retrieval ترکیبی جا بنداز. آبجکت خالی نامعتبره |
+| `rerank.query` | `string` | وقتی rerank داده می‌شه الزامیه. کوئری relevancy غیرخالی، مستقل از هر دو کوئری retrieval |
+| `rerank.paths` | `string[]` | وقتی rerank داده می‌شه الزامیه. آرایهٔ غیرخالی فیلد‌های مبدأ برای قضاوت relevancy. MongoDB اگه هر سند کاندید فیلدی نداشته باشه که مشخص شده، خطا برمی‌گردونه |
+| `rerank.model` | `string` (اختیاری، پیش‌فرض: `rerank-2.5`) | مدل نیتیو reranking، مستقل از مدل امبدینگ. MongoDB دسترسی مدل رو تعیین می‌کنه |
+| `rerank.numDocsToRerank` | `number` | وقتی rerank داده می‌شه الزامیه. حداکثر سند ادغام‌شده برای rerank و برگردوندن قبل از topK. عدد صحیح ۱ تا ۱۰۰۰ |
+
+`QueryResult[]` رو به ترتیب نهایی relevancy برمی‌گردونه. `score` وقتی reranking فعاله امتیاز نیتیو rerankingـه، یا وگرنه امتیاز fusion. این امتیاز‌ها مقیاس‌های متفاوتی دارن.
+
+درخواست‌های نامعتبر `MastraError` پرت می‌کنن. خطا‌های سرور علت‌هاشون رو حفظ می‌کنن، ازجمله reranking در دسترس‌نبوده، مدل‌های پشتیبانی‌نشده، و فیلد‌های مبدأ ناموجود. این متد هرگز بی‌صدا مدل رو جایگزین نمی‌کنه یا reranking رو دور نمی‌زنه.
+
+### `describeIndex()`
+
+اطلاعات ایندکس (کالکشن) رو برمی‌گردونه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم کالکشنی که توصیف می‌کنی |
+
+برمی‌گردونه:
+
+```typescript
+interface IndexStats {
+  dimension: number
+  count: number
+  metric?: 'cosine' | 'euclidean' | 'dotproduct'
+}
+```
+
+روی ایندکس `autoEmbed`، `dimension` از تعریف ایندکس خونده می‌شه و وقتی ایندکس یکی رو pin نکرده باشه، پیش‌فرض MongoDB یعنی `1024` رو گزارش می‌ده. `metric` وقتی ایندکس `autoEmbed` شباهتی مشخص نکرده، جا می‌افته. `count` سند‌هایی رو می‌شماره که فیلد متن امبدشده رو دارن، چون بردار‌های ساخته‌شده روی سند‌ها ذخیره نمی‌شن.
+
+`count` شمارش دقیق سند‌های حامل فیلد امبدینگـه. روی کالکشن بزرگی بدون ایندکس معمولی MongoDB روی اون فیلد، شمارش کالکشن رو اسکن می‌کنه، پس از صدا زدن `describeIndex()` توی request path‌ها یا health check‌ها پرهیز کن. `upsert()` و `updateVector()` بعد رو از تعریف ایندکس می‌خونن و سند نمی‌شمرن.
+
+### `deleteIndex()`
+
+یه ایندکس برداری رو حذف می‌کنه. Mastra ثبت می‌کنه کدوم search index‌ها و کالکشن‌ها رو ساخته و فقط همون‌ها رو drop می‌کنه:
+
+- **ایندکس مدیریت‌شده** (بدون `collectionName` ساخته شده): کالکشن و همهٔ داده‌ش رو drop می‌کنه. اگه کالکشنی با اون اسم از قبل وقتی `createIndex()` اجرا شد وجود داشت، Mastra نگهش می‌داره و فقط search index‌هایی که خودش ساخته رو drop می‌کنه. ایندکس‌های مدیریت‌شده‌ای که قبل از `@mastra/mongodb@1.15.0` ساخته شدن، یا بین 1.15 تا 1.27 بدون ownership record ثبت شدن، تا وقتی [`claimLegacyIndex()`](#claimlegacyindex) رو براشون صدا نزنی drop نمی‌شن.
+- **ایندکس BYO** (با `collectionName` ساخته شده): ایندکس‌های برداری و full-textی که Mastra ساخته رو drop می‌کنه. کالکشن و سند‌هاش نگه داشته می‌شن.
+
+Mastra هر search indexی که قبل از اجرای `createIndex()` یا `createSearchIndex()` وجود داشت، یا ایندکس منطقی دیگه‌ای هنوز ازش استفاده می‌کنه، یا نسخهٔ قبلی ثبتش کرده بود رو نگه می‌داره. اگه دیگه لازمشون نداری خودت drop کن. اشاره‌کردن ایندکس به یه `searchIndexName` متفاوت، یه ایندکس جدید حساب می‌شه که Mastra مالکش نیست مگر اون کال بسازتش. اگه Mastra ایندکس برداری قدیمی رو ساخته باشه، مسئولیت cleanupش رو نگه می‌داره و وقتی ایندکس منطقی حذف شد dropش می‌کنه. وقتی یه ایندکس منطقی حذف می‌شه و ثبت دیگه‌ای هنوز از یه search index استفاده می‌کنه، Mastra اون ایندکس رو نگه می‌داره و مسئولیت cleanup رو به اون ثبت دیگه می‌ده. آخرین ثبتی که حذف می‌شه dropش می‌کنه. rename کردن ایندکس متنی با `createSearchIndex()` مسئولیت ایندکس قدیمی‌ای که Mastra ساخته رو نگه می‌داره و Mastra وقتی ایندکس منطقی حذف شد dropش می‌کنه، نه در زمان rename.
+
+`deleteIndex()` این خطا‌ها رو پرت می‌کنه:
+
+- `NOT_REGISTERED`: اسم هیچ ثبتی نداره و هیچ‌چیزی drop نمی‌شه. اگه کالکشن قبل از `@mastra/mongodb@1.15.0`ـه، اول `claimLegacyIndex()` رو صدا بزن.
+- `OWNERSHIP_UNKNOWN`: یه ایندکس مدیریت‌شدهٔ ثبت‌شده بین 1.15 تا 1.27 ownership record نداره. اول `claimLegacyIndex()` رو صدا بزن.
+- `IN_USE`: ثبت دیگه‌ای هنوز از کالکشن مدیریت‌شده استفاده می‌کنه. Mastra وقتی یه حذف متوقف‌شده رو retry می‌کنی دوباره چک می‌کنه.
+- `CAPABILITY_CHECK_FAILED`: چک پشتیبانی ترنزکشن fail شد. هیچ‌چیزی تغییر نکرد، پس retry کن.
+- `OUTCOME_UNKNOWN`: MongoDB نتونست تأیید کنه حذف commit شده یا نه. Retry کن. اگه retry `NOT_REGISTERED` پرت کرد، حذف کامل شده. یه retry هرچی اون موقع زیر اسم ثبت شده رو حذف می‌کنه و هیچ readی نمی‌تونه ثبت اصلی رو از ثبت بازساخته تشخیص بده. اگه پروسس دیگه‌ای ممکنه ایندکس رو بازسازه، قبل از retry با اون پروسس هماهنگ کن. اگه نمی‌تونی بازسازی رو رد کنی، با اسم retry نکن.
+
+`createIndex()`، `createSearchIndex()` و `claimLegacyIndex()` وقتی حذفی نیمه‌کاره‌ست، و وقتی Mastra هنوز در حال حذف یه search indexیـه که زیر همون اسم ساخته، `INDEX_DELETING` پرت می‌کنن (به [خطا‌ها و لاگ‌های cleanup](#cleanup-errors-and-logs) نگاه کن). retry کردن `deleteIndex()` یه حذف نیمه‌کاره رو از سر می‌گیره و تمومش می‌کنه.
+
+حذف‌های هم‌زمان ایندکس‌هایی که کالکشن مشترک دارن با ترنزکشن روی Atlas، Atlas Local و replica set‌ها هماهنگ می‌شن. روی سرور standalone این‌طور نیست، و نه یه create که موقع حذف اجرا بشه، پس اونجا هم‌زمان اجراشون نکن. یه کال `createIndex()` یا `createSearchIndex()` که استفاده از search indexی رو شروع کنه که یه `deleteIndex()` در حال اجرا قراره dropش کنه، `INDEX_DELETING` پرت می‌کنه. بعد از تموم‌شدن حذف retry کن. retry کردن امنه: اگه حذف از قبل search index رو به ثبت جدید داده، اون ثبت نگه داشته می‌شه و وقتی حذف شد ایندکس رو drop می‌کنه. یه کال وقتی `CONFLICT` پرت می‌کنه و هیچ‌چیزی پروویژن نمی‌کنه که قبل از آخرین چکش قبل از provisioning، `deleteIndex()` ثبتش رو برداره یا کال دیگه‌ای کالکشن ثبت یا اسم search index‌هایی که کال قراره بسازه رو تغییر بده. یه کال `createSearchIndex()` همچنین وقتی `CONFLICT` پرت می‌کنه که کال دیگه‌ای بعد از خونده‌شدن ثبت، اون رو تغییر داده باشه. یه کال `createIndex()` روی ثبت موجود وقتی `CONFLICT` پرت می‌کنه و هیچ‌چیزی تغییر نمی‌ده که ثبت بعد از خونده‌شدن حذف یا بازساخته شده باشه. ثبت ساخته‌شده توسط نسخهٔ قبلی استثناست: کال یه بار دوباره می‌خونه‌ش و علیه ثبت فعلی ادامه می‌ده. یه `deleteIndex()` که با حذف دیگه و بازسازی هم‌پوشانی داره، ثبت جدید رو دست‌نخورده می‌ذاره. کالکشن مدیریت‌شدهٔ بازساخته یه استثنا داره که زیر [محدودیت‌های cleanup](#cleanup-limits) لیست شده.
+
+Mastra شناسهٔ Atlas هر search indexی که می‌سازه رو ثبت می‌کنه و search index‌ها رو فقط با شناسهٔ ثبت‌شده drop یا آپدیت می‌کنه، پس یه ایندکس ثبت‌شده هرگز با ایندکسی که زیر همون اسم بازساخته شده اشتباه نمی‌شه. [محدودیت‌های cleanup](#cleanup-limits) استثنا‌ها رو لیست می‌کنه. کال‌های هم‌زمان یکسان هر دو موفق می‌شن و ایندکس یه بار ثبت می‌شه. وقتی ثبت بعد از اون آخرین چک تغییر می‌کنه، یا `deleteIndex()` و بازسازی با اسم‌های یکسان هم‌پوشانی دارن، کال `CONFLICT` پرت می‌کنه. ایندکسی که ساخته هنوز ثبت می‌شه: به‌عنوان یه ایندکس بازنشسته نگه داشته می‌شه که `deleteIndex()` dropش می‌کنه، به ثبتی که حالا اسم رو استفاده می‌کنه داده می‌شه، یا drop می‌شه. اگه پروسس موقع create یا cleanup کرش یا متوقف بشه، `createIndex()`، `createSearchIndex()`، `deleteIndex()` یا `claimLegacyIndex()` بعدی روی اون کالکشن، بعد از گذشتن ۵ دقیقه کار رو تموم می‌کنه.
+
+اگه `createIndex()` یا `createSearchIndex()` قبل از ساخته‌شدن search indexش fail بشه، Mastra ثبتی که اون کال درج کرده رو برمی‌داره، یا فقط فیلد‌هایی رو بازیابی می‌کنه که اون کال نوشته. Mastra هرگز search indexی که ساخته رو undo نمی‌کنه. اگه `createIndex()` ایندکس برداری رو بسازه و بعد در ساختن ایندکس full-text همراه fail بشه، خطا پرت می‌کنه و ایندکس برداری رو ثبت‌شده نگه می‌داره، پس یه retry یا `deleteIndex()` مدیریت‌ش می‌کنه.
+
+Mastra registryـش (`__mastra_vector_indexes__`) و ژورنال پروویژنینگ داخلی‌ش (`__mastra_vector_ops__`) رو روی primary با majority read و write concern می‌خونه و می‌نویسه و ترنزکشن‌هاش رو همون‌طور commit می‌کنه، هرچی read preference و concern‌های کلاینت باشن. این به این متد‌ها latency اضافه می‌کنه. این نوشتن‌ها صبر می‌کنن تا تعداد لازم از اعضای رأی‌دهندهٔ data-bearing در replica set تأییدشون کنن. توی replica set از نوع primary-secondary-arbiter (PSA) با secondary پایین، arbiter داده ذخیره نمی‌کنه و نمی‌تونه تأیید کنه. نوشتن‌ها تا برگشتن secondary صبر می‌کنن. `__mastra_vector_ops__` رو تغییر نده.
+
+طبقه‌بندی BYO وقتی ایندکس ساخته می‌شه به‌صورت بادوام ثبت می‌شه، پس حتی توسط پروسس متفاوت هم درست اعمال می‌شه (مثلاً ایندکسی که یه setup job ساخته و بعداً یه سرویس بلندمدت حذفش می‌کنه). همیشه **اسم ایندکس منطقی** رو بده (همون `indexName`ای که توی `createIndex` استفاده شده)، نه اسم کالکشن فیزیکی.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم منطقی ایندکسی که حذف می‌کنی |
+
+#### خطا‌های cleanup و لاگ‌ها
+
+`createIndex()` و `createSearchIndex()` می‌تونن وقتی search index‌ها در حال ساخته یا حذف‌شدن‌ان این خطا‌ها رو پرت کنن. هر پیام عیناً نشون داده می‌شه، با placeholder‌ها توی براکت زاویه‌ای:
+
+- `CONFLICT`: `search index "<name>" on "<collection>" is in status <status> (id <id>); the previous index under this name is still being removed. Retry. If it persists, drop it manually.` Atlas هنوز ایندکس قبلی زیر این اسم رو با وضعیت `DELETING` یا `DOES_NOT_EXIST` لیست می‌کنه و Mastra روش نمی‌سازه. یه ردیف `DELETING` معمولاً توی چند ثانیه پاک می‌شه. اگه خطا موندگار شد، ردیف رو با ID drop کن به‌طوری که پایین نشون داده شده. این خطا فقط create رو به‌تأخیر می‌ندازه. تا وقتی هست هیچ‌چیزی drop یا گم نمی‌شه.
+- `CONFLICT`: `Index "<indexName>" was removed or recreated by another call while this one ran, so nothing was provisioned. Retry.`
+- `CONFLICT`: `the target changed concurrently; the index this call created is kept as a retired index of the registration and removed by deleteIndex`
+- `CONFLICT`: `the registration was removed or recreated while this call ran; what it created was handed over or removed`
+- `INDEX_DELETING`: `search index "<name>" on "<collection>" is pending removal of an index Mastra created (cleanup record <_id>). Retry: retrying runs the cleanup. If the drop keeps failing, the block remains and the failure is logged at error level.`
+- `FAILED`: `The create of search index "<name>" on "<collection>" may or may not have reached Atlas. Retry.`
+
+Mastra این پیام‌ها رو هم لاگ می‌کنه:
+
+- `warn`: `search index "<name>" on "<collection>" (id <id>) may have been created by Mastra; kept; drop it manually if unused`. Mastra نتونست تأیید کنه createش به Atlas رسیده یا نه، مثلاً بعد از گم‌شدن پاسخ یا کرش، و حالا ایندکسی با اون اسم وجود داره. Mastra ثبت نمی‌کنه مال خودش باشه، پس `deleteIndex()` نگهش می‌داره. این پیام می‌تونه وقتی Mastra رکورد داخلی‌ش رو برمی‌داره تکرار بشه. اگه هیچ ایندکس منطقی‌ای از search index استفاده نمی‌کنه، با ID dropش کن.
+- `warn`: `search index "<name>" on "<collection>" (id <id>) is not recorded as created by Mastra: its id time <time> is more than 30 s before the pre-list at <time>`. ایندکسی که Atlas برگردوند از create Mastra قدیمی‌تره، پس Mastra در نظرش می‌گیره یکی دیگه ساخته و نگهش می‌داره.
+- `error`: `could not drop search index "<name>" (id <id>) on "<collection>"; cleanup record <_id> keeps blocking the name: <error>`. Mastra drop رو retry می‌کنه و اگه fail بشه این رو دوباره لاگ می‌کنه، روی هر `createIndex()`، `createSearchIndex()`، `deleteIndex()` یا `claimLegacyIndex()` بعدی روی اون کالکشن. تا وقتی drop موفق بشه، کال‌هایی که از اون اسم استفاده می‌کنن `INDEX_DELETING` پرت می‌کنن.
+
+برای drop کردن یه search index با ID توی `mongosh`، search index‌های کالکشن رو لیست کن و `id` اونی که قراره drop بشه رو بده:
+
+```javascript
+db.getCollection('movies').getSearchIndexes()
+db.runCommand({ dropSearchIndex: 'movies', id: '<id>' })
+```
+
+> **نکته:** روی Atlas Local، drop کردن کالکشنی که هنوز search index داره می‌تونه ردیف‌هایی با وضعیت `DOES_NOT_EXIST` جا بذاره که وقتی کالکشنی با همون اسم دوباره ساخته بشه برمی‌گردن. بعد Mastra `CONFLICT` برای ردیفی که هنوز در حال حذفه پرت می‌کنه و retry کردن کمکی نمی‌کنه. ردیف گیرکرده رو با ID و `dropSearchIndex` drop کن. برای پرهیز ازش، قبل از drop کالکشن، search index‌هاش رو drop کن.
+
+#### محدودیت‌های cleanup
+
+- **Create‌های تأییدنشده:** اگه پاسخ یه create گم بشه، یا پروسس قبل از ثبت ایندکس جدید توسط Mastra کرش کنه، Mastra ایندکس رو نگه می‌داره و هشدار `may have been created by Mastra` رو لاگ می‌کنه. توی کیس‌های نادرتر، مثل پروسس متوقف‌شده بیش از ۵ دقیقه وسط یه create، ایندکس بدون لاگ نگه داشته می‌شه. اگه استفاده‌نشده‌ست با ID dropش کن.
+- **ایندکس‌های ثبت‌شده توسط نسخه‌های قبلی:** این‌ها ID ثبت‌شده ندارن، پس Mastra وقتی حذف شروع می‌شه اسم رو لیست می‌کنه، ID لیست‌شده رو ثبت می‌کنه و با اون ID drop می‌کنه. اگه کسی ایندکس رو زیر همون اسم قبل از اون لیست drop و بازسازی کنه، Mastra بازساخته‌شده رو drop می‌کنه. وقتی ایندکس منطقی دیگه‌ای هنوز از اسم استفاده می‌کنه، Mastra ایندکس رو با ID ثبت‌شده از اون لیست بهش منتقل می‌کنه. Search index‌هایی که نسخه‌های قبلی ساختن و ثبت‌نشده جا گذاشتن، ثبت‌نشده می‌مونن. خودت dropشون کن.
+- **نسخه‌های مخلوط:** قبل از اتکا به این تضمین‌های cleanup، هر اینستنس رو ارتقا بده. اینستنس‌های قدیمی‌تر search index‌ها رو با اسم drop می‌کنن و ژورنال پروویژنینگ رو نادیده می‌گیرن.
+- **حذف هم‌پوشان با بازسازی ایندکس مدیریت‌شده:** درست قبل از drop کالکشن مدیریت‌شده، `deleteIndex()` چک می‌کنه حذفش هنوز حذف فعلیه، ولی MongoDB نمی‌تونه کالکشن رو به‌صورت شرطی drop کنه. اگه حذف بین اون چک و drop متوقف بشه درحالی‌که کال دیگه‌ای همون حذف رو تموم کنه و `createIndex()` کالکشن رو دوباره بسازه، حذف متوقف‌شده کالکشن جدید رو drop می‌کنه. وقتی حذف ایندکس مدیریت‌شده ممکنه هنوز در حال اجرا باشه، بازسازیش نکن.
+- **کالکشن مدیریت‌شده‌ای که هم‌زمان با همون آپشن ساخته شده:** `createIndex()` کالکشن مدیریت‌شده رو با `validationLevel: 'off'` می‌سازه، پس کالکشنی که کلاینت دیگه‌ای بین چک وجود Mastra و createش با آپشن‌های دیگه، پیش‌فرض‌ها هم شامل، می‌سازه adopt و نگه داشته می‌شه. اگه کلاینت دیگه هم از `validationLevel: 'off'` و بدون آپشن دیگه استفاده کنه، MongoDB به هر دو موفقیت گزارش می‌ده، Mastra کالکشن رو مال خودش ثبت می‌کنه و `deleteIndex()` dropش می‌کنه. نذار کلاینت‌های دیگه کالکشن‌هایی با اسم ایندکس‌های مدیریت‌شده بسازن.
+- **یه retarget ساخته‌شده توسط پروسس دیگه:** هر اینستنس `MongoDBVector` کالکشن و search indexی که ایندکس بهش resolve می‌شه رو کش می‌کنه. وقتی پروسس دیگه‌ای ایندکس رو با `createIndex()` به search index متفاوتی اشاره می‌کنه، این اینستنس تا وقتی ثبت رو دوباره نخونه به قبلی کوئری می‌زنه، مثلاً بعد از `createIndex()`، `createSearchIndex()` یا `deleteIndex()` روی اون ایندکس، یا توی یه اینستنس جدید.
+- **ایندکس‌های drop‌شده بیرون Mastra موقع حذف:** اگه کسی search indexی ثبت‌شده توسط Mastra رو drop کنه و Mastra یه جدید زیر اون اسم بسازه درحالی‌که حذف در حال تصمیم‌گیریه، ثبتی که اسم رو تحویل می‌گیره می‌تونه ID قدیمی رو نگه داره. حذف بعدی‌ش بعد ایندکس جدید رو سرجاش می‌ذاره. اگه استفاده‌نشده‌ست با ID dropش کن.
+- **Create‌های خارجی یکسان روی کلاستر Atlas:** اگه کلاینت دیگه‌ای search indexی با همون اسم و تعریف یکسان توی حدود یه round trip قبل از create خود Mastra بسازه، Atlas ID اون ایندکس رو به Mastra برمی‌گردونه، Mastra ایندکس رو مال خودش ثبت می‌کنه و `deleteIndex()` dropش می‌کنه. فقط تعریفی که با تعریف ساخته‌شده توسط Mastra match بشه این رو trigger می‌کنه، پس عملاً کلاینت دیگه یه پروسس دیگهٔ Mastraـه. ایندکسی که IDش بیش از ۳۰ ثانیه از create Mastra قدیمی‌تر باشه، مال کس دیگه‌ای در نظر گرفته می‌شه و با `warn` لاگ می‌شه. Mastra هرگز search indexی که ایندکس منطقی دیگه‌ای استفاده می‌کنه رو drop نمی‌کنه، پس فقط کلاینتی بیرون Mastra می‌تونه این‌طوری ایندکسی از دست بده. Atlas Local تحت‌تأثیر نیست.
+
+### `claimLegacyIndex()`
+
+ثبت می‌کنه Mastra کالکشن ایندکس مدیریت‌شده و search index‌های ثبت‌شده‌ش رو ساخته، تا کال‌های بعدی `deleteIndex()` و `createSearchIndex()` بتونن مدیریت‌شون کنن. برای ایندکس‌های مدیریت‌شده‌ای که قبل از `@mastra/mongodb@1.15.0` ساخته شدن و ثبت ندارن، و برای ایندکس‌های مدیریت‌شده‌ای که بین 1.15 تا 1.27 ثبت شدن و ownership record ندارن استفاده‌ش کن.
+
+> **هشدار:** بعد از یه claim، `deleteIndex()` کالکشن و همهٔ داده‌ش رو drop می‌کنه. یه claim همچنین رکورد صریح «مال نیست» رو override می‌کنه، مثل کالکشنی که نسخهٔ قبلی adopt کرده بود، پس ایندکس رو فقط وقتی claim کن که Mastra کالکشن رو ساخته. خود claim هیچ‌چیزی رو drop نمی‌کنه.
+
+```typescript
+await store.claimLegacyIndex({ indexName: 'movies' })
+```
+
+claim قبل از verify کردن search index‌ها مالکیت رو ثبت می‌کنه، پس یه `deleteIndex()` هم‌زمان می‌تونه قبل از کامل‌شدن claim روش عمل کنه. وقتی داری claim می‌کنی ایندکس رو حذف نکن. اگه verify fail بشه، Mastra تلاش می‌کنه claim رو undo کنه. نوشتن هم‌زمان روی ثبت اون undo رو miss می‌کنه و Mastra بعد یه `warn` لاگ می‌کنه که claim ممکنه هنوز سرجاش باشه. بعد از claim failشده، قبل از صدا زدن `deleteIndex()`، `claimLegacyIndex()` رو retry کن.
+
+صدا زدنش دوباره برای ایندکس claim‌شده هیچ کاری نمی‌کنه. هرگز ثبت دیگه‌ای رو overwrite نمی‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم منطقی ایندکس مدیریت‌شده‌ای که claim می‌کنی |
+
+`claimLegacyIndex()` این خطا‌ها رو پرت می‌کنه:
+
+- `BYO`: ایندکس BYOـه. Mastra اون کالکشن‌ها رو نگه می‌داره، پس چیزی برای claim نیست.
+- `CONFLICT`: ثبت دیگه‌ای از قبل اسم رو برای چیز دیگه‌ای استفاده می‌کنه، یا search index موقع claim عوض شد (`index changed while it was being claimed; nothing was claimed; retry`).
+- `IN_USE`: ثبت دیگه‌ای از همون کالکشن استفاده می‌کنه.
+- `NOT_FOUND`: اسم هیچ ثبتی نداره و کالکشن یا `<name>_vector_index`ش وجود نداره.
+- `INDEX_DELETING`: حذف این ایندکس نیمه‌کاره‌ست. `deleteIndex()` رو retry کن.
+- `FAILED`: هر fail دیگه.
+
+### ارتقا از نسخه‌های قبل از این ریلیز
+
+برای هر کدوم از این ایندکس‌ها یه بار `claimLegacyIndex()` رو صدا بزن:
+
+- کالکشن‌های مدیریت‌شده‌ای که قبل از `@mastra/mongodb@1.15.0` ساخته شدن، اگه می‌خوای با `deleteIndex()` حذف‌شون کنی.
+- ایندکس‌های مدیریت‌شده‌ای که بین 1.15 تا 1.27 ثبت شدن و می‌خوای حذف‌شون کنی، یا mapping‌های متنی‌شون رو با `createSearchIndex()` تغییر بدی.
+
+ایندکس‌هایی که فقط کوئری می‌زنی، داخلشون upsert می‌کنی یا لیست‌شون می‌کنی، claim نمی‌خوان. Mastra از حذف یا بازنویسی چیزی که نمی‌تونه ثابت کنه خودش ساخته امتناع می‌کنه، پس به‌جای حدس‌زدن ازت می‌خواد تأیید کنی.
+
+قبل از اتکا به تضمین‌های cleanup توی [`deleteIndex()`](#deleteindex)، هر اینستنسی که دیتابیس رو به اشتراک می‌ذاره رو ارتقا بده. اینستنس‌های قدیمی‌تر search index‌ها رو با اسم drop می‌کنن و ژورنال پروویژنینگ رو نادیده می‌گیرن. برای ایندکس‌هایی که نسخه‌های قبلی ساختن [محدودیت‌های cleanup](#cleanup-limits) رو ببین.
+
+### `listIndexes()`
+
+اسم‌های ایندکس **منطقی** Mastra رو لیست می‌کنه (مقادیر `indexName`ای که به `createIndex` داده شدن)، نه اسم‌های کالکشن فیزیکی. برای ایندکس BYO که داده‌ش توی کالکشن عملیاتی زندگی می‌کنه، اسم ایندکس منطقی به‌جای اسم کالکشن فیزیکی برمی‌گرده. این مقدار رو می‌تونی مستقیم برگردونی داخل `describeIndex()`، و داخل `deleteIndex()` برای ایندکس‌هایی که Mastra براشون ownership record داره. ایندکس مدیریت‌شدهٔ legacy اول [`claimLegacyIndex()`](#claimlegacyindex) می‌خواد. ایندکس‌های مدیریت‌شدهٔ ساخته‌شده قبل از معرفی متادیتای بادوام هنوز از طریق search index `${name}_vector_index`شون کشف می‌شن. کالکشن‌های registry داخلی و ژورنال پروویژنینگ هرگز لیست نمی‌شن.
+
+برمی‌گردونه: `Promise<string[]>`
+
+### `updateVector()`
+
+یه بردار رو با ID یا فیلتر متادیتا آپدیت می‌کنه. باید یکی از `id` یا `filter` رو بدی، ولی نه هر دو رو.
+
+> **کالکشن‌های BYO پیش‌فرضاً فقط‌خواندنی‌ان.** `upsert()`، `updateVector()`، `deleteVector()` و `deleteVectors()` روی ایندکس BYO یه خطای دستهٔ USER پرت می‌کنن مگر با آپشن منسوخ‌شدهٔ `allowWrites: true` ساخته شده باشه. [ایندکس‌کردن کالکشن موجود](#indexing-an-existing-collection) رو ببین.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم کالکشن حاوی بردار |
+| `id` | `string` (اختیاری) | ID ورودی برداری که آپدیت می‌کنی (متقابلاً انحصاری با filter) |
+| `filter` | `Record<string, any>` (اختیاری) | فیلتر متادیتا برای شناسایی بردار (متقابلاً انحصاری با id) |
+| `update` | `object` | دادهٔ آپدیت حاوی بردار و/یا متادیتا |
+| `update.vector` | `number[]` (اختیاری) | دادهٔ برداری جدید برای آپدیت |
+| `update.metadata` | `Record<string, any>` (اختیاری) | متادیتای جدید برای آپدیت |
+
+### `deleteVector()`
+
+یه ورودی برداری خاص رو با IDش از ایندکس حذف می‌کنه.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم کالکشن حاوی بردار |
+| `id` | `string` | ID ورودی برداری که حذف می‌کنی |
+
+### `deleteVectors()`
+
+چند بردار رو با ID یا فیلتر متادیتا حذف می‌کنه. باید یکی از `ids` یا `filter` رو بدی، ولی نه هر دو رو.
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `indexName` | `string` | اسم کالکشن حاوی بردار‌ها |
+| `ids` | `string[]` (اختیاری) | آرایهٔ ID بردار‌هایی که حذف می‌شن (متقابلاً انحصاری با filter) |
+| `filter` | `Record<string, any>` (اختیاری) | فیلتر متادیتا برای شناسایی بردار‌ها (متقابلاً انحصاری با ids) |
+
+### `disconnect()`
+
+اتصال کلاینت MongoDB رو می‌بنده. وقتی کارت با استور تموم شد بزنش.
+
+## تایپ‌های پاسخ
+
+نتایج کوئری با این فرمت برمی‌گردن:
+
+```typescript
+interface QueryResult {
+  id: string
+  score: number
+  metadata?: Record<string, any>
+  vector?: number[] // Only included if includeVector is true
+  document?: string // Source text stored with the vector, when available
+}
+```
+
+## هندل‌کردن خطا
+
+استور خطا‌های تایپ‌دار پرت می‌کنه که می‌تونی بگیری‌شون:
+
+```typescript
+try {
+  await store.query({
+    indexName: 'my_collection',
+    queryVector: queryVector,
+  })
+} catch (error) {
+  // Handle specific error cases
+  if (error.message.includes('Invalid collection name')) {
+    console.error(
+      'Collection name must start with a letter or underscore and contain only valid characters.',
+    )
+  } else if (error.message.includes('Collection not found')) {
+    console.error('The specified collection does not exist')
+  } else {
+    console.error('Vector store error:', error.message)
+  }
+}
+```
+
+## بهترین تمرین‌ها
+
+- فیلد‌های متادیتایی که توی فیلتر‌ها استفاده می‌شن رو ایندکس کن تا عملکرد کوئری بهینه بشه.
+- توی متادیتا نام‌گذاری فیلد‌ها رو ثابت نگه دار تا از نتایج کوئری غیرمنتظره پرهیز کنی.
+- آمار ایندکس و کالکشن رو مانیتور کن تا سرچ کارآمد بمونه.
+- وقتی کالکشن‌های موجود رو ایندکس می‌کنی، مطمئن شو همهٔ سند‌ها فیلد `embedding` لازم رو دارن.
+
+## مرتبط
+
+- [فیلتر‌های متادیتا](/mastra/reference/rag/metadata-filters)
+- [مستندات امبدینگ VoyageAI](https://mastra.ai/models/embeddings#voyageai)

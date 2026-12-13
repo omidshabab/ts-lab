@@ -1,0 +1,209 @@
+---
+title: ذخیره‌سازی آبجکت Neon — Neon Object Storage
+description: فایل‌های ورک‌اسپیس Mastra رو تو Neon Object Storage ذخیره کن؛ یه باکت سازگار با S3 که همراه دیتابیس Neon Postgres تو برنچ می‌کنه.
+---
+
+[Neon Object Storage](https://neon.com/docs/storage/overview) ذخیره‌سازی سازگار با S3 هست که تو یه پروژه‌ی Neon داخلی‌ه. باکت‌ها به یه برنچ تعلق دارن و یه برنچ فرعی با یه کپی copy-on-write از فایل‌های والدش شروع می‌شه. Mastra از طریق [`S3Filesystem`](/mastra/integrations/file-storage/amazon-s3) بهش وصل می‌شه تا ایجنت‌ها فایل‌های ورک‌اسپیس بگیرن که همراه ردیف‌های دیتابیس [Neon Postgres](/mastra/integrations/databases/neon) تو برنچ می‌کنن. برای جزئیات اینترفیس، [اینترفیس WorkspaceFilesystem](/mastra/reference/workspace/filesystem) رو ببین.
+
+## قبل از شروع
+
+این‌ها رو لازم داری:
+
+- یه پروژه‌ی [Neon](https://neon.com) تو ریجن‌ی که Object Storage رو پشتیبانی می‌کنه: `aws-us-east-1`، `aws-us-east-2`، `aws-eu-central-1` یا `aws-ap-southeast-1`
+- [Neon CLI](https://neon.com/docs/cli/install)
+
+## نصب
+
+```bash npm2yarn
+npm install @mastra/s3@latest @neon/config
+```
+
+## ساخت باکت
+
+باکت رو تو `neon.ts` روت پروژت اعلان کن:
+
+```typescript title="neon.ts"
+import { defineConfig } from '@neon/config/v1'
+
+export default defineConfig({
+  buckets: {
+    'agent-files': {},
+  },
+})
+```
+
+باکت‌ها به‌صورت پیش‌فرض پرایوت‌ان. برای اجازه‌دادن به خواندن ناشناس، `access: 'public_read'` ست کن.
+
+دایرکتوری رو به پروژه‌ی Neon‌ت لینک کن، بعد باکت رو رو برنچ لینک‌شده بساز:
+
+```bash
+neon link
+neon deploy
+```
+
+`neon deploy` باکت رو می‌سازه و کردنشال‌های ذخیره‌سازی برنچ رو تو `.env` می‌نویسه، یا وقتی `.env` وجود نداره تو `.env.local`. `mastra dev` هر دو فایل رو لود می‌کنه.
+
+برای ساختن باکت بدون `neon.ts`، `neon bucket create agent-files` رو اجرا کن، بعد کردنشال‌ها رو خودت بگیر:
+
+```bash
+neon env pull --service object-storage
+```
+
+## متغیر‌های محیطی
+
+Neon برای آبجکت استوریج چهار متغیر ست می‌کنه:
+
+| متغیر | مقدار |
+| - | - |
+| `AWS_ACCESS_KEY_ID` | کلید دسترسی برای یه کردنشال برنچ |
+| `AWS_SECRET_ACCESS_KEY` | کلید سکریت اون کردنشال |
+| `AWS_ENDPOINT_URL_S3` | اندپوینت S3 برنچ |
+| `AWS_REGION` | ریجن پروژه، مثل `us-east-2` |
+
+یه کردنشال رو همون برنچ‌ی که براش صادر شده و رو بچه‌های اون برنچ کار می‌کنه. تو یه [Neon Function](/mastra/integrations/deploy/neon)، Neon این متغیر‌ها رو اینجکت می‌کنه، پس به فایل `.env` لازم نداری.
+
+## استفاده
+
+متغیر‌ها رو به `S3Filesystem` پاس بده. ورک‌اسپیس رو تو فایل خودش بساز تا ایجنت‌ها و اسکریپت‌ها بتونن شریک بشن:
+
+```typescript title="src/mastra/workspace.ts"
+import { Workspace } from '@mastra/core/workspace'
+import { S3Filesystem } from '@mastra/s3'
+
+export const workspace = new Workspace({
+  filesystem: new S3Filesystem({
+    bucket: 'agent-files',
+    region: process.env.AWS_REGION!,
+    endpoint: process.env.AWS_ENDPOINT_URL_S3,
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+  }),
+})
+```
+
+ورک‌اسپیس رو به یه ایجنت اختصاص بده:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
+  id: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  workspace,
+})
+```
+
+ایجنت رو رو اینستنس Mastra ثبت کن:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
+})
+```
+
+همیشه `endpoint` رو ست کن. Neon فقط ریکوئست‌های path-style قبول می‌کنه و `S3Filesystem` فقط وقتی `endpoint` ست باشه به اون‌ها سوییچ می‌کنه. بدون اون، AWS SDK هنوز `AWS_ENDPOINT_URL_S3` رو می‌خونه ولی ریکوئست‌های virtual-hosted می‌فرسته (`agent-files.<endpoint-host>`) که تو تایید TLS فیل می‌شن.
+
+`S3Filesystem` اندپوینت‌های Neon رو می‌شناسه. `icon` رو `'neon'` و `displayName` رو `Neon Object Storage` ست می‌کنه تا Studio یه ماونت Neon تو درخت فایل‌ها نشون بده.
+
+با `prefix` به هر ایجنت، کاربر یا thread فولدر خودش رو تو یه باکت بده:
+
+```typescript
+const filesystem = new S3Filesystem({
+  bucket: 'agent-files',
+  prefix: `users/${userId}`,
+  region: process.env.AWS_REGION,
+  endpoint: process.env.AWS_ENDPOINT_URL_S3,
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+})
+```
+
+prefix محدود می‌کنه فایل‌سیستم به چه کلیدهایی آدرس بده. مرز authorize نیست.
+
+## چک‌کردن ستاپ
+
+یه اسکریپت کوتاه اجرا کن که از طریق ورک‌اسپیس فایل بنویسه، برگردونه بخونه و حذفش کنه:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+اسکریپت `Filesystem works` پرینت می‌کنه. اگه کردنشال‌ها تو `.env.local` باشن، به‌جاش `--env-file=.env.local` پاس بده. اگه ارور داد، چک کن `endpoint` ست باشه و کردنشال مال همین برنچ یا والدش باشه.
+
+## برنچ‌ها
+
+هر برنچ اندپوینت استوریج خودش رو داره. وقتی برنچ می‌سازی، با همه‌ی باکت‌ها و فایل‌های والدش تو همون لحظه شروع می‌شه. نوشته‌ها و حذف‌ها رو بچه، والد رو عوض نمی‌کنن و نوشته‌های بعدی رو والد تو بچه ظاهر نمی‌شن.
+
+از این استفاده کن تا به یه دیپلوی پیش‌نمایش، یه اجرای تست یا یه ایجنت تجربی یه کپی کامل از فایل‌های پروداکشن بدی، بدون اینکه دیتایی کپی کنی:
+
+```bash
+neon checkout preview/new-tools --create
+```
+
+`neon checkout --create` برنچ رو می‌سازه، تو `.neon` پینش می‌کنه و متغیر‌های برنچ فرعی رو تو `.env` می‌کشه، شامل اندپوینتش. کردنشال والد هم رو بچه کار می‌کنه، ولی اندپوینت باید مال بچه باشه. برنچ رو حذف کن تا فایل‌هاش دور ریخته بشن.
+
+## ذخیره‌سازی بلاب اسکیل
+
+`S3BlobStore` بلاب‌های اسکیل content-addressable رو نگه می‌داره که [`MastraEditor`](/mastra/reference/editor/mastra-editor) می‌سازه. همون آپشن‌های اتصال رو می‌گیره:
+
+```typescript
+import { S3BlobStore } from '@mastra/s3'
+
+const blobStore = new S3BlobStore({
+  bucket: 'agent-files',
+  region: process.env.AWS_REGION!,
+  endpoint: process.env.AWS_ENDPOINT_URL_S3,
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+})
+```
+
+## آداپتر FilesSDK
+
+اگه از [`FilesSDKFilesystem`](/mastra/integrations/file-storage/vercel-files) استفاده می‌کنی، آداپتر `neon` همون متغیر‌های `AWS_*` رو می‌خونه. با پکیج‌های AWS SDK که لود می‌کنه نصبش کن:
+
+```bash npm2yarn
+npm install @mastra/files-sdk@latest files-sdk @aws-sdk/client-s3 @aws-sdk/s3-presigned-post @aws-sdk/s3-request-presigner
+```
+
+```typescript
+import { Workspace } from '@mastra/core/workspace'
+import { FilesSDKFilesystem } from '@mastra/files-sdk'
+import { Files } from 'files-sdk'
+import { neon } from 'files-sdk/neon'
+
+const workspace = new Workspace({
+  filesystem: new FilesSDKFilesystem({
+    files: new Files({ adapter: neon({ bucket: 'agent-files' }) }),
+    icon: 'neon',
+    displayName: 'Neon Object Storage',
+  }),
+})
+```
+
+## لینک‌های مرتبط
+
+- [رفرنس S3Filesystem](/mastra/integrations/file-storage/amazon-s3)
+- [Neon Postgres](/mastra/integrations/databases/neon)
+- [دیپلوی روی Neon](/mastra/integrations/deploy/neon)
+- [مستندات Neon Object Storage](https://neon.com/docs/storage/overview)
+- [سازگاری با S3 روی Neon](https://neon.com/docs/storage/s3-compatibility)

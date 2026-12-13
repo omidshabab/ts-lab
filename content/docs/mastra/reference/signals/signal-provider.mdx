@@ -1,0 +1,445 @@
+---
+title: پرووایدر سیگنال — SignalProvider
+description: SignalProvider رو گسترش بده تا API‌ها، webhook‌ها یا استریم‌های رویداد رو مانیتور کنی و نوتیفیکیشن‌های خارجی رو توی ترد‌های ایجنتت push کنی.
+---
+
+**اضافه‌شده در:** `@mastra/core@1.42.0`
+
+کلاس abstract پایه برای ساختن signal provider‌هاست. یه signal provider سورس‌های خارجی (API‌ها، webhook‌ها، استریم‌های رویداد) رو مانیتور می‌کنه و سیگنال‌های نوتیفیکیشن رو از طریق یه subscription registry داخلی توی ترد‌های ایجنت push می‌کنه.
+
+signal provider‌ها به‌صورت پیش‌فرض processor نیستن. پرووایدر‌هایی که باید اجرای ایجنت رو intercept کنن، از `getInputProcessors()` یا `getOutputProcessors()` پروسسور برمی‌گردونن. پرووایدر‌هایی که tool‌های قابل‌فراخوانی توسط ایجنت expose می‌کنن، اون‌ها رو از `getTools()` برمی‌گردونن.
+
+برای یه پرووایدر webhook آماده، [`WebhookSignalProvider`](/mastra/reference/signals/webhook-signal-provider) رو ببین.
+
+## مثال استفاده
+
+یه پرووایدر polling که هر 30 ثانیه یه API رو چک می‌کنه:
+
+```typescript title="src/signals/slack-signals.ts"
+import { SignalProvider } from '@mastra/core/signals'
+import type { SignalSubscription } from '@mastra/core/signals'
+
+class SlackSignals extends SignalProvider<'slack-signals'> {
+  readonly id = 'slack-signals'
+  readonly pollInterval = 30_000
+
+  async poll(subscriptions: SignalSubscription[]) {
+    for (const sub of subscriptions) {
+      const messages = await fetchSlackMessages(sub.externalResourceId)
+      if (messages.length > 0) {
+        await this.notify(
+          {
+            source: 'slack',
+            kind: 'new-messages',
+            summary: `${messages.length} new messages in ${sub.externalResourceId}`,
+          },
+          { threadId: sub.threadId, resourceId: sub.resourceId },
+        )
+      }
+    }
+  }
+}
+```
+
+با یه ایجنت ثبتش کن:
+
+```typescript title="src/mastra/index.ts"
+import { Agent } from '@mastra/core/agent'
+
+const agent = new Agent({
+  id: 'agent',
+  signals: [new SlackSignals()],
+})
+```
+
+ایجنت `connect(this)` رو صدا می‌زنه و هر پروسسور یا toolی که پرووایدر برگردونده رو ثبت می‌کنه. بعد polling رو شروع می‌کنه.
+
+## پارامتر‌های کانستراکتور
+
+`SignalProvider` abstractـه. subclass‌ها بدون آرگومان `super()` رو صدا می‌زنن.
+
+## پراپرتی‌ها
+
+| پراپرتی | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `id` | `TId extends string` | بله | شناسهٔ یکتای این پرووایدر؛ subclass‌ها باید به‌عنوان پراپرتی readonly پیاده‌سازیش کنن |
+| `name` | `string` | نه | اسم نمایشی خوانا برای پرووایدر |
+| `pollInterval` | `number` | نه | فاصلهٔ polling به میلی‌ثانیه؛ وقتی ست بشه، فریم‌ورک روی همون فاصله `poll()` رو صدا می‌زنه. برای پرووایدر‌های webhook-only، `undefined` یا `0` بذار |
+| `isConnected` | `boolean` | بله | اینکه پرووایدر به ایجنت وصله یا نه؛ بعد از صدا زدن `connect()`، `true` می‌شه. داخلی استفاده می‌شه تا هنگام `Agent.__fork()` دوباره wiring نشه |
+
+## متد‌ها
+
+### اتصال
+
+#### `connect(agent)`
+
+توسط کانستراکتور Agent صدا زده می‌شه. لینک دوطرفه می‌سازه تا پرووایدر بتونه سیگنال‌ها رو برگردونه به ایجنت. برای ران کردن setup اضافه بعد از برقراری لینک overrideش کن. همیشه `super.connect(agent)` رو صدا بزن.
+
+```typescript
+class MySignals extends SignalProvider<'my-signals'> {
+  readonly id = 'my-signals'
+
+  override connect(agent) {
+    super.connect(agent)
+    // additional setup after agent link is established
+  }
+}
+```
+
+#### `__registerMastra(mastra)`
+
+وقتی ایجنت پرووایدر با یه نمونهٔ Mastra ثبت می‌شه صدا زده می‌شه. برای دسترسی به استوریج یا سرویس‌های دیگهٔ Mastra overrideش کن. همیشه `super.__registerMastra(mastra)` رو صدا بزن.
+
+```typescript oxfmt:false
+override __registerMastra(mastra) {
+  super.__registerMastra(mastra)
+  // this.mastra is now available
+}
+```
+
+### یکپارچه‌سازی پروسسور و tool
+
+#### `getInputProcessors()`
+
+پروسسور‌های ورودی‌ای رو برمی‌گردونه که این پرووایدر باید با ایجنت ثبتشون کنه. وقتی پرووایدرت گام‌های ورودی ایجنت رو intercept می‌کنه (مثلاً تزریق hint کانتکست یا تشخیص فراخوانی tool)، overrideش کن.
+
+```typescript oxfmt:false
+getInputProcessors() {
+  return [this]
+}
+```
+
+برمی‌گردونه: `InputProcessorOrWorkflow[]`
+
+#### `getOutputProcessors()`
+
+پروسسور‌های خروجی‌ای رو برمی‌گردونه که این پرووایدر باید با ایجنت ثبتشون کنه. وقتی پرووایدرت گام‌های خروجی ایجنت رو intercept می‌کنه، overrideش کن.
+
+```typescript oxfmt:false
+getOutputProcessors() {
+  return [this]
+}
+```
+
+برمی‌گردونه: `OutputProcessorOrWorkflow[]`
+
+#### `getTools()`
+
+tool‌هایی رو برمی‌گردونه که این پرووایدر به ایجنت expose می‌کنه. وقتی پرووایدرت tool‌های قابل‌فراخوانی توسط ایجنت، مثل دستور‌های subscribe یا unsubscribe، اضافه می‌کنه، overrideش کن.
+
+```typescript oxfmt:false
+getTools() {
+  return {
+    subscribe_pr: createTool({ /* ... */ }),
+    unsubscribe_pr: createTool({ /* ... */ }),
+  }
+}
+```
+
+برمی‌گردونه: `Record<string, unknown>`
+
+### ردیابی اشتراک‌ها
+
+#### `subscribe(target, externalResourceId, metadata?)`
+
+یه ترد رو به یه منبع خارجی subscribe می‌کنه. این متد protectedـه؛ از داخل پیاده‌سازی پرووایدرت صداش بزن.
+
+```typescript
+const sub = this.subscribe(
+  { threadId: 'thread-1', resourceId: 'user-1' },
+  'github:mastra-ai/mastra#123',
+  { pr: 123 },
+)
+```
+
+برمی‌گردونه: `SignalSubscription`؛ اشتراک ساخته‌شده یا اشتراک موجود با متادیتای ادغام‌شده.
+
+| پارامتر | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `target` | `SignalProviderTarget` | بله | تردی که subscribe می‌شه؛ باید `threadId` و `resourceId` داشته باشه |
+| `externalResourceId` | `string` | بله | شناسهٔ خاص پرووایدر برای منبع خارجی (مثلاً `"github:owner/repo#123"`) |
+| `metadata` | `Record<string, unknown>` | نه | دیتای اضافه‌ای که با اشتراک ذخیره می‌شه؛ روی subscribe تکراری با متادیتای موجود ادغام می‌شه |
+
+#### `unsubscribe(target, externalResourceId)`
+
+یه اشتراک رو حذف می‌کنه.
+
+```typescript
+const removed = this.unsubscribe(
+  { threadId: 'thread-1', resourceId: 'user-1' },
+  'github:mastra-ai/mastra#123',
+)
+```
+
+برمی‌گردونه: `boolean`؛ `true` اگه حذف شد، `false` اگه اشتراک منطبقی وجود نداشت.
+
+#### `getSubscriptions()`
+
+همهٔ اشتراک‌های فعال این پرووایدر رو برمی‌گردونه.
+
+```typescript
+const allSubs = this.getSubscriptions()
+```
+
+برمی‌گردونه: `SignalSubscription[]`
+
+#### `getSubscriptionsForResource(externalResourceId)`
+
+همهٔ اشتراک‌های یه منبع خارجی خاص رو برمی‌گردونه.
+
+```typescript
+const subs = this.getSubscriptionsForResource('github:mastra-ai/mastra#123')
+for (const sub of subs) {
+  await this.notify(
+    { source: 'my-provider', kind: 'update', summary: 'Resource updated' },
+    { threadId: sub.threadId, resourceId: sub.resourceId },
+  )
+}
+```
+
+برمی‌گردونه: `SignalSubscription[]`
+
+#### `getSubscriptionsForThread(target)`
+
+همهٔ اشتراک‌های یه ترد خاص رو برمی‌گردونه.
+
+```typescript
+const subs = this.getSubscriptionsForThread({
+  threadId: 'thread-1',
+  resourceId: 'user-1',
+})
+```
+
+برمی‌گردونه: `SignalSubscription[]`
+
+#### `hasSubscription(target, externalResourceId)`
+
+چک می‌کنه اشتراکی هست یا نه.
+
+```typescript
+if (this.hasSubscription(target, 'github:mastra-ai/mastra#123')) {
+  // already subscribed
+}
+```
+
+برمی‌گردونه: `boolean`
+
+#### `unsubscribeAll(target)`
+
+همهٔ اشتراک‌های یه ترد رو حذف می‌کنه.
+
+```typescript
+const removed = this.unsubscribeAll({
+  threadId: 'thread-1',
+  resourceId: 'user-1',
+})
+```
+
+برمی‌گردونه: `number`؛ تعداد اشتراک‌های حذف‌شده.
+
+#### `subscriptionCount`
+
+تعداد کل اشتراک‌های فعال این پرووایدر.
+
+```typescript
+if (this.subscriptionCount === 0) {
+  // nothing to poll
+}
+```
+
+برمی‌گردونه: `number`
+
+### Polling
+
+#### `poll(subscriptions)`
+
+توی هر چرخهٔ polling با همهٔ اشتراک‌های فعال صدا زده می‌شه. overrideش کن تا سورس‌های خارجی رو چک کنی و نوتیفیکیشن منتشر کنی. فریم‌ورک جلوی چرخه‌های polling هم‌پوشان رو می‌گیره: اگه یه کال `poll()` طولش بیشتر از `pollInterval` بشه، چرخهٔ بعدی skip می‌شه.
+
+```typescript oxfmt:false
+async poll(subscriptions: SignalSubscription[]) {
+  for (const sub of subscriptions) {
+    const events = await checkExternalSource(sub.externalResourceId)
+    for (const event of events) {
+      await this.notify(
+        { source: 'my-provider', kind: event.type, summary: event.message },
+        { threadId: sub.threadId, resourceId: sub.resourceId },
+      )
+    }
+  }
+}
+```
+
+#### `startPolling()`
+
+تایمر polling رو start می‌کنه. بعد از `connect()` توسط Agent صدا زده می‌شه. idempotentـه: چند بار صدا زدنش اثری نداره.
+
+```typescript
+provider.startPolling()
+```
+
+#### `stopPolling()`
+
+تایمر polling رو متوقف می‌کنه.
+
+```typescript
+provider.stopPolling()
+```
+
+### Webhook‌ها
+
+#### `handleWebhook(request)`
+
+یه ریکوئست webhook ورودی رو هندل می‌کنه. overrideش کن تا payload رو پارس کنی و با اشتراک‌ها تطبیق بدی، بعد سیگنال نوتیفیکیشن منتشر کنی. برای یه پیاده‌سازی آماده، [`WebhookSignalProvider`](/mastra/reference/signals/webhook-signal-provider) رو ببین.
+
+این متد رو از یه روتی که [`getRoutes()`](#getroutes) برمی‌گردونه یا از اندپوینت HTTP خودت، بعد از verify کردن ریکوئست webhook، صدا بزن.
+
+```typescript oxfmt:false
+async handleWebhook(request) {
+  const payload = request.body as { repo: string, event: string }
+  const subs = this.getSubscriptionsForResource(payload.repo)
+
+  for (const sub of subs) {
+    await this.notify(
+      { source: 'github', kind: payload.event, summary: `Event on ${payload.repo}` },
+      { threadId: sub.threadId, resourceId: sub.resourceId },
+    )
+  }
+
+  return { status: 200, body: { matched: subs.length } }
+}
+```
+
+برمی‌گردونه: `Promise<{ status?: number; body?: unknown }>`
+
+#### `getRoutes()`
+
+روت‌های API‌ای رو برمی‌گردونه که این پرووایدر روی سرور Mastra لازم داره، مثل webhook receiver‌ها یا OAuth callback‌ها. اختیاریه. وقتی ایجنت پرووایدر ثبت می‌شه، Mastra این روت‌ها رو به `server.apiRoutes` اضافه می‌کنه، پس لازم نیست دستی اضافه‌شون کنی.
+
+روت‌ها هنگام ثبت ایجنت جمع می‌شن. اگه بعد از start شدن سرور با `addAgent()` ایجنت اضافه کنی، روت‌های پرووایدرش تا restart سرور سرو نمی‌شن. `removeAgent()` روت‌های پرووایدر ایجنت رو حذف می‌کنه، مگر اینکه ایجنت ثبت‌شدهٔ دیگه‌ای از همون نمونهٔ پرووایدر استفاده کنه.
+
+اگه روتی با همون متد و مسیر قبلاً ثبت شده باشه، روت موجود برنده‌ست:
+
+- پرووایدر shared بین چند ایجنت، روت‌هاش رو فقط یه بار mount می‌کنه.
+- روت توی `server.apiRoutes` یا روت file-system، جای روت پرووایدر رو می‌گیره و Mastra یه warning لاگ می‌کنه.
+- اگه دو پرووایدر متفاوت یه روت رو اعلام کنن، اولی که ثبت شده mount می‌شه و Mastra یه warning لاگ می‌کنه.
+
+```typescript oxfmt:false
+getRoutes() {
+  return [
+    registerApiRoute('/acme/webhook', {
+      method: 'POST',
+      requiresAuth: false,
+      handler: async c => {
+        // Public route: verify the sender before handling the payload
+        const rawBody = await c.req.text()
+        if (!verifyAcmeSignature(rawBody, c.req.header('x-acme-signature'))) {
+          return c.json({ error: 'invalid signature' }, 401)
+        }
+        const result = await this.handleWebhook({ body: JSON.parse(rawBody), headers: c.req.header() })
+        return c.json(result.body ?? {}, result.status ?? 200)
+      },
+    }),
+  ]
+}
+```
+
+برمی‌گردونه: `ApiRoute[]`
+
+روت‌های پرووایدر از همون قانون‌های [روت‌های API سفارشی](/mastra/server/custom-api-routes#authentication) پیروی می‌کنن. اضافه کردن یه پرووایدر به ایجنت، روت‌هاش رو بدون قدم اضافه از طرف کاربر mount می‌کنه، پس دسترسی هر روت رو آگاهانه ست کن:
+
+- روت‌ها به‌صورت پیش‌فرض، وقتی سرور auth تنظیم‌شده داره، نیاز به احراز هویت دارن.
+- روت با `requiresAuth: false`ـه publicـه. قبل از صدا زدن `handleWebhook()`، فرستنده رو verify کن، مثلاً با امضای webhook.
+- روت احراز‌هویت‌شده باید `requiresPermission` یا `fga` ست کنه. وقتی پرووایدر FGA روت‌های محافظت‌شده رو audit می‌کنه، روت‌های بدون هیچ‌کدوم موقع startup گزارش می‌شن.
+- مسیر‌ها نمی‌تونن با `apiPrefix` سرور (`/api` به‌صورت پیش‌فرض) شروع بشن. سرور هنگام startup خطا پرت می‌کنه. از یه پیشوند خاص پرووایدر، مثل `/acme/...`، استفاده کن.
+
+### چرخهٔ حیات
+
+#### `start()`
+
+بعد از `connect()` صدا زده می‌شه تا مقداردهی async رو ران کنه. وقتی setup به در دسترس بودن ایجنت یا نمونهٔ Mastra نیاز داره، overrideش کن.
+
+```typescript oxfmt:false
+async start() {
+  await this.loadInitialState()
+}
+```
+
+#### `stop()`
+
+هنگام shutdown صدا زده می‌شه. پیاده‌سازی پیش‌فرض polling رو متوقف می‌کنه و همهٔ اشتراک‌ها رو پاک می‌کنه.
+
+```typescript
+provider.stop()
+```
+
+### نوتیفیکیشن‌ها
+
+#### `notify(notification, target)`
+
+یه سیگنال نوتیفیکیشن به ایجنت وصل‌شده می‌فرسته. این یه wrapper راحت protected دور `agent.sendNotificationSignal()`ـه.
+
+```typescript
+await this.notify(
+  {
+    source: 'my-provider',
+    kind: 'pr-updated',
+    summary: 'PR #123 was updated',
+    priority: 'high',
+    payload: { prNumber: 123 },
+  },
+  { threadId: 'thread-1', resourceId: 'user-1' },
+)
+```
+
+| پارامتر | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `notification` | `object` | بله | payload نوتیفیکیشن |
+| `notification.source` | `string` | بله | شناسهٔ سورس نوتیفیکیشن |
+| `notification.kind` | `string` | بله | نوع رویداد (مثلاً `"pr-updated"`، `"new-message"`) |
+| `notification.summary` | `string` | بله | خلاصهٔ خوانای رویداد برای انسان |
+| `notification.priority` | `"high" \| "medium" \| "low" \| "urgent"` | نه | اولویت نوتیفیکیشن |
+| `notification.payload` | `unknown` | نه | دیتای دلخواه پیوست‌شده به نوتیفیکیشن |
+| `target` | `SignalProviderTarget` | بله | ترد مقصد نوتیفیکیشن؛ باید `threadId` و `resourceId` داشته باشه |
+
+## تایپ‌ها
+
+### `SignalSubscription`
+
+آبجکت اشتراکی که `subscribe()` برمی‌گردونه:
+
+| فیلد | تایپ | توضیح |
+| --- | --- | --- |
+| `id` | `string` | شناسهٔ یکتای اشتراک |
+| `providerId` | `string` | پرووایدر صاحب این اشتراک |
+| `threadId` | `string` | تردی که سیگنال‌ها رو می‌گیره |
+| `resourceId` | `string` | منبعی که صاحب ترده |
+| `externalResourceId` | `string` | شناسهٔ خاص پرووایدر برای منبع خارجی (مثلاً `"github:owner/repo#123"`) |
+| `subscribedAt` | `Date` | زمان ساخت اشتراک |
+| `metadata` | `Record<string, unknown>` | متادیتای خاص پرووایدر که با اشتراک ذخیره می‌شه |
+
+### `SignalProviderTarget`
+
+یه ترد خاص ایجنت رو مشخص می‌کنه:
+
+| فیلد | تایپ | اجباری؟ | توضیح |
+| --- | --- | --- | --- |
+| `threadId` | `string` | بله | ترد مقصد |
+| `resourceId` | `string` | بله | منبعی که صاحب ترده |
+| `agentId` | `string` | نه | شناسهٔ ایجنت |
+| `ifIdle` | `AgentSignalIfIdleOptions` | نه | گزینه‌های تحویل سیگنال وقتی ترد مقصد idleـه؛ به `sendNotificationSignal` فوروارد می‌شه. [سیگنال‌های ترد](/mastra/reference/agents/agent#thread-signals) رو ببین |
+
+## type guard
+
+### `isSignalProvider(obj)`
+
+چک ران‌تایم برای نمونه‌های `SignalProvider`.
+
+```typescript
+import { isSignalProvider } from '@mastra/core/signals'
+
+if (isSignalProvider(obj)) {
+  obj.connect(agent)
+}
+```
+
+برمی‌گردونه: `boolean`

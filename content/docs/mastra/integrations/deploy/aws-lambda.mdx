@@ -1,0 +1,167 @@
+---
+title: استقرار روی AWS Lambda — AWS Lambda
+description: سرور کانتینربندی‌شدهٔ Mastra رو روی AWS Lambda با Lambda Web Adapter دیپلو کن؛ تنظیمات ران‌تایم رو انجام بده و اندپوینت سرورلس رو چک کن.
+---
+
+اپلیکیشن Mastra رو روی AWS Lambda با کانتینر‌های Docker و [AWS Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) دیپلو کن. این روش سرور Mastra رو به‌صورت یه فانکشن Lambda کانتینری با اسکیل خودکار اجرا می‌کنه.
+
+> **نکته:** این راهنما، دیپلو [سرور Mastra](/mastra/server) رو پوشش می‌ده. اگه از [آداپتر سرور](/mastra/server/server-adapters) یا [فریم‌ورک وب](/mastra/deployment/web-framework) استفاده می‌کنی، همون‌طوری دیپلو کن که معمولاً برای اون فریم‌ورک انجام می‌دی.
+
+## قبل از شروع
+
+این‌ها رو لازم داری:
+
+- یه [اپلیکیشن Mastra](/mastra)
+- یه [اکانت AWS](https://aws.amazon.com/) با دسترسی‌های Lambda، ECR و IAM
+- **[AWS CLI](https://aws.amazon.com/cli/)** نصب‌شده: `aws configure` رو اجرا کن تا احراز بشی
+- **[Docker](https://www.docker.com/)** نصب‌شده و در حال اجرا
+
+> **هشدار:** روی AWS Lambda فایل‌سیستم ephemeralـه، پس هر فایل دیتابیس لوکالی بین invocation‌ها گم می‌شه. اگه با فایل لوکال از [LibSQLStore](/mastra/integrations/databases/libsql) استفاده می‌کنی، تنظیمش کن تا به‌جاش از یه دیتابیس ریموت سازگار با LibSQL (مثلاً [Turso](https://turso.tech/)) استفاده کنه.
+
+## ساخت Dockerfile
+
+یه `Dockerfile` توی ریشهٔ پروژه‌ت بساز:
+
+```dockerfile title="Dockerfile"
+FROM node:22-alpine
+
+WORKDIR /app
+
+# Install dependencies
+COPY package*.json ./
+RUN npm ci
+
+# Copy source and build Mastra
+COPY src ./src
+RUN npx mastra build
+
+# Alpine compatibility for some native deps
+RUN apk add --no-cache gcompat
+
+# Add the Lambda Web Adapter
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.9.1 /lambda-adapter /opt/extensions/lambda-adapter
+
+# Run as non-root
+RUN addgroup -g 1001 -S nodejs && \
+  adduser -S mastra -u 1001 && \
+  chown -R mastra:nodejs /app
+
+USER mastra
+
+# Adapter / app configuration
+ENV PORT=8080
+ENV NODE_ENV=production
+ENV AWS_LWA_READINESS_CHECK_PATH="/health"
+
+# Start the Mastra server
+CMD ["node", ".mastra/output/index.mjs"]
+```
+
+> **نکته:** این Dockerfile با npm کار می‌کنه. اگه از pnpm، yarn یا یه پکیج منیجر دیگه استفاده می‌کنی، دستور‌ها رو بر اساسش تنظیم کن (مثلاً `npm ci` با لاک‌فایل‌های pnpm کار نمی‌کنه).
+
+## بیلد و پوش ایمیج Docker
+
+1. متغیر‌های محیطی دیپلو رو ست کن. برای همهٔ سرویس‌های AWS (ECR و Lambda) از یه ریجن استفاده کن تا منابعی که فقط توی یه ریجن هستن نداشته باشی:
+
+   ```bash
+   export PROJECT_NAME="your-mastra-app"
+   export AWS_REGION="us-east-1"
+   export AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+   ```
+
+2. ایمیج Docker رو بیلد کن. BuildKit رو غیرفعال کن تا ایمیج با ران‌تایم کانتینری Lambda سازگار باشه:
+
+   ```bash
+   export DOCKER_BUILDKIT=0
+   docker build --platform linux/arm64 -t "$PROJECT_NAME" .
+   ```
+
+   > **نکته:** فرمت پیش‌فرض ایمیج BuildKit می‌تونه با Lambda ناسازگار باشه. ست کردن `DOCKER_BUILDKIT=0` از بیلدر کلاسیک استفاده می‌کنه که ایمیج‌هایی تولید می‌کنه که Lambda به‌طور مطمئن قبول می‌کنه.
+
+3. یه ریپوی Amazon ECR بساز تا ایمیج Dockerت رو ذخیره کنه:
+
+   ```bash
+   aws ecr create-repository --repository-name "$PROJECT_NAME" --region "$AWS_REGION"
+   ```
+
+4. به Amazon ECR لاگین کن:
+
+   ```bash
+   aws ecr get-login-password --region "$AWS_REGION" | \
+     docker login --username AWS --password-stdin \
+     "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+   ```
+
+5. ایمیجت رو تگ بزن و توی ECR پوش کن:
+
+   ```bash
+   docker tag "$PROJECT_NAME":latest \
+     "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$PROJECT_NAME":latest
+
+   docker push \
+     "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$PROJECT_NAME":latest
+   ```
+
+## ساخت فانکشن Lambda
+
+1. برو به [کنسول AWS Lambda](https://console.aws.amazon.com/lambda/) و **Create function** رو انتخاب کن. مطمئن شو همون ریجنی انتخاب شده که ریپوی ECR رو توش ساختی.
+
+2. **Container image** رو انتخاب کن و فانکشن رو تنظیم کن:
+
+   - **Function name**: یه اسم بذار (مثلاً `mastra-app`)
+   - **Container image URI**: **Browse images** رو انتخاب کن، ریپوی ECRت رو بردار و تگ `latest` رو انتخاب کن
+   - **Architecture**: **arm64** رو انتخاب کن
+
+   **Create function** رو بزن تا فانکشن Lambda ساخته بشه.
+
+3. مموری و تایم‌اوت رو تنظیم کن. برو به **Configuration** > **General configuration** و **Edit** رو انتخاب کن:
+
+   - **Memory**: 512 MB (بر اساس نیاز اپت تنظیم کن)
+   - **Timeout**: ۱ دقیقه یا بیشتر (پیش‌فرض ۳ ثانیه برای بیشتر اپلیکیشن‌های Mastra خیلی کمه)
+
+   **Save** رو بزن.
+
+4. متغیر‌های محیطی رو اضافه کن. برو به **Configuration** > **Environment variables** و **Edit** رو انتخاب کن. متغیرهایی که اپلیکیشن Mastraت نیاز داره رو اضافه کن:
+
+   - `OPENAI_API_KEY`: کلید API اوپن‌ای‌آی تو (اگه از OpenAI استفاده می‌کنی)
+   - `ANTHROPIC_API_KEY`: کلید API انتروپیک تو (اگه از Anthropic استفاده می‌کنی)
+   - کلید‌های API مخصوص پروایدر‌های دیگه، هر جا لازمه (مثلاً `TURSO_DATABASE_URL` و `TURSO_AUTH_TOKEN` اگه از LibSQL با Turso استفاده می‌کنی)
+
+   **Save** رو بزن.
+
+5. برای دسترسی خارجی، Function URL رو فعال کن. برو به **Configuration** > **Function URL** و **Create function URL** رو انتخاب کن:
+
+   - **Auth type**: برای دسترسی پابلیک **NONE** رو انتخاب کن
+   - زیر **Additional settings**، تیک **Configure cross-origin resource sharing (CORS)** رو بزن، بعد این‌ها رو تنظیم کن:
+     - **Allow origin**: `*`
+     - **Allow headers**: `content-type` (وقتی با سرویس‌هایی مثل CloudFront/API Gateway استفاده می‌شه، `x-amzn-request-context` هم لازمه)
+     - **Allow methods**: `*`
+
+   **Save** رو بزن.
+
+## چک کردن استقرار
+
+**Function URL** رو از کنسول Lambda کپی کن و health check و اندپوینت ایجنت‌ها رو صدا بزن:
+
+```bash
+curl <your-function-url>/health
+curl <your-function-url>/api/agents
+```
+
+health check مقدار `{"success":true}` برمی‌گردونه. اندپوینت ایجنت‌ها یه آبجکت JSON برمی‌گردونه که کلیدش ID هر ایجنته و برای هر ایجنتی که روی اینستنس `Mastra` رجیستر کردی یه ورودی داره. اگه احراز هویت رو تنظیم کردی، کردنشال‌ت رو به درخواست دوم اضافه کن، مثلاً هدر `Authorization: Bearer <token>`. اگه درخواستی fail شد یا تایم‌اوت خورد، لاگ‌های فانکشن رو توی CloudWatch چک کن.
+
+الان می‌تونی اندپوینت‌های Mastra رو با HTTP صدا بزنی.
+
+> **هشدار:** برای دیپلو‌های پروداکشن، قبل از پابلیک کردن اندپوینت‌ها [احراز هویت](/mastra/auth) رو راه بنداز، اوریجین‌های CORS رو به دامنه‌های مورداعتمادت محدود کن، برای دسترسی امن به بقیهٔ سرویس‌های AWS از رول‌های IAM استفاده کن و متغیر‌های محیطی حساس رو توی AWS Secrets Manager یا Parameter Store نگه دار.
+
+## قدم‌های بعدی
+
+قدم‌های زیر Mastra رو روی AWS Lambda می‌برن. برای ورک‌لود‌های پروداکشن، فعال کردن [مانیتورینگ CloudWatch](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-cloudwatchlogs.html) برای فانکشن Lambda، راه‌اندازی [AWS X-Ray](https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html) برای تریسینگ توزیع‌شده و تنظیم [provisioned concurrency](https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html) برای پرفورمنس ثابت رو در نظر بگیر.
+
+## مرتبط
+
+- [نمای کلی استقرار](/mastra/deployment)
+- [سرور Mastra](/mastra/server)
+- [آداپتر‌های سرور](/mastra/server/server-adapters)
+- [مستندات AWS Lambda](https://docs.aws.amazon.com/lambda/)
+- [AWS Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter)
