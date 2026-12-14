@@ -1,0 +1,702 @@
+---
+title: چطور برای اپ Next.jsت یه Content Security Policy (CSP) بذاری — How to set a Content Security Policy (CSP) for your Next.js application
+description: یاد بگیر چطور برای اپ Next.jsت یه Content Security Policy (CSP) بذاری.
+---
+
+## CSP چیه
+
+[Content Security Policy (CSP)](https://developer.mozilla.org/docs/Web/HTTP/CSP) مهمه تا از اپ Next.jsت در برابر تهدید‌های امنیتی مختلفی مثل cross-site scripting (XSS) و clickjacking و بقیه‌ی حمله‌های code injection محافظت کنی.
+
+با CSP می‌تونی مشخص کنی کدوم origin‌ها برای سورس‌های محتوا، اسکریپت‌ها، استایل‌شیت‌ها، تصویر‌ها، فونت‌ها، آبجکت‌ها، مدیا (صوت، ویدیو)، iframe‌ها و غیره مجازن.
+
+مثال‌ها:
+
+- [Strict CSP](https://github.com/vercel/next.js/tree/canary/examples/with-strict-csp)
+
+## nonce‌ها [#nonces]
+
+یه [nonce](https://developer.mozilla.org/docs/Web/HTML/Global_attributes/nonce) یه استرینگ کاراکتری یکتا و رندومه که برای یه بار استفاده ساخته می‌شه. با CSP استفاده می‌شه تا به‌صورت انتخابی اجازه بدی بعضی اسکریپت‌ها یا استایل‌های این‌لاین اجرا بشن و از دایرکتیو‌های سخت CSP رد بشن.
+
+### چرا از nonce استفاده کنی؟
+
+CSP می‌تونه هم اسکریپت‌های این‌لاین و هم خارجی رو block کنه تا از حمله‌ها جلوگیری کنه. یه nonce اجازه می‌ده به‌صورت امن به اسکریپت‌های مشخص اجازه‌ی اجرا بدی، فقط اگه مقدار nonce منطبق رو داشته باشن.
+
+اگه یه مهاجم بخواد یه اسکریپت رو توی صفحه‌ت لود کنه، باید مقدار nonce رو حدس بزنه. برای همینه که nonce باید برای هر ریکوئست غیرقابل پیش‌بینی و یکتا باشه.
+
+### اضافه کردن nonce با Proxy
+
+[Proxy](/nextjs/app/api-reference/file-conventions/proxy) اجازه می‌ده قبل از رندر صفحه هدر اضافه کنی و nonce تولید کنی.
+
+هر بار که یه صفحه دیده می‌شه، باید یه nonce تازه تولید بشه. یعنی **باید از [dynamic rendering](/nextjs/app/glossary#dynamic-rendering) استفاده کنی** تا nonce اضافه کنی.
+
+مثلاً:
+
+> **نکته:** توی دولوپمنت، `'unsafe-eval'` لازمه چون React از `eval` استفاده می‌کنه تا اطلاعات دیباگینگ بهتری بده، مثل بازسازی استک ارور‌های سمت سرور توی مرورگر. ‏`unsafe-eval` برای پروداکشن لازم نیست. نه React و نه Next.js به‌صورت پیش‌فرض توی پروداکشن از `eval` استفاده نمی‌کنن.
+
+```ts
+import { NextRequest, NextResponse } from 'next/server'
+
+export function proxy(request: NextRequest) {
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64')
+  const isDev = process.env.NODE_ENV === 'development'
+  const cspHeader = `
+    default-src 'self';
+    script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ''};
+    style-src 'self' 'nonce-${nonce}';
+    img-src 'self' blob: data:;
+    font-src 'self';
+    object-src 'none';
+    base-uri 'self';
+    form-action 'self';
+    frame-ancestors 'none';
+    upgrade-insecure-requests;
+`
+  // کاراکتر‌های newline و فاصله‌ها رو جایگزین کن
+  const contentSecurityPolicyHeaderValue = cspHeader
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set('x-nonce', nonce)
+
+  requestHeaders.set(
+    'Content-Security-Policy',
+    contentSecurityPolicyHeaderValue
+  )
+
+  const response = NextResponse.next({
+    request: {
+      headers: requestHeaders,
+    },
+  })
+  response.headers.set(
+    'Content-Security-Policy',
+    contentSecurityPolicyHeaderValue
+  )
+
+  return response
+}
+```
+
+```js
+import { NextResponse } from 'next/server'
+
+export function proxy(request) {
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64')
+  const isDev = process.env.NODE_ENV === 'development'
+  const cspHeader = `
+    default-src 'self';
+    script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ''};
+    style-src 'self' 'nonce-${nonce}';
+    img-src 'self' blob: data:;
+    font-src 'self';
+    object-src 'none';
+    base-uri 'self';
+    form-action 'self';
+    frame-ancestors 'none';
+    upgrade-insecure-requests;
+`
+  // کاراکتر‌های newline و فاصله‌ها رو جایگزین کن
+  const contentSecurityPolicyHeaderValue = cspHeader
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set('x-nonce', nonce)
+  requestHeaders.set(
+    'Content-Security-Policy',
+    contentSecurityPolicyHeaderValue
+  )
+
+  const response = NextResponse.next({
+    request: {
+      headers: requestHeaders,
+    },
+  })
+  response.headers.set(
+    'Content-Security-Policy',
+    contentSecurityPolicyHeaderValue
+  )
+
+  return response
+}
+```
+
+به‌صورت پیش‌فرض، Proxy روی همه‌ی ریکوئست‌ها اجرا می‌شه. می‌تونی Proxy رو فیلتر کنی تا فقط روی مسیر‌های مشخص اجرا بشه، با یه [`matcher`](/nextjs/app/api-reference/file-conventions/proxy#matcher).
+
+پیشنهاد می‌کنیم prefetch‌های منطبق (از `next/link`) و استاتیک اسست‌هایی که به هدر CSP نیاز ندارن رو نادیده بگیری.
+
+```ts
+export const config = {
+  matcher: [
+    /*
+     * با همه‌ی مسیر‌های ریکوئست مچ شو، به‌جز اون‌هایی که با این‌ها شروع می‌شن:
+     * - api (API route‌ها)
+     * - _next/static (فایل‌های استاتیک)
+     * - _next/image (فایل‌های image optimization)
+     * - favicon.ico (فایل favicon)
+     */
+    {
+      source: '/((?!api|_next/static|_next/image|favicon.ico).*)',
+      missing: [
+        { type: 'header', key: 'next-router-prefetch' },
+        { type: 'header', key: 'purpose', value: 'prefetch' },
+      ],
+    },
+  ],
+}
+```
+
+```js
+export const config = {
+  matcher: [
+    /*
+     * با همه‌ی مسیر‌های ریکوئست مچ شو، به‌جز اون‌هایی که با این‌ها شروع می‌شن:
+     * - api (API route‌ها)
+     * - _next/static (فایل‌های استاتیک)
+     * - _next/image (فایل‌های image optimization)
+     * - favicon.ico (فایل favicon)
+     */
+    {
+      source: '/((?!api|_next/static|_next/image|favicon.ico).*)',
+      missing: [
+        { type: 'header', key: 'next-router-prefetch' },
+        { type: 'header', key: 'purpose', value: 'prefetch' },
+      ],
+    },
+  ],
+}
+```
+
+### nonce‌ها توی Next.js چطور کار می‌کنن
+
+برای استفاده از nonce، صفحه‌ت باید **داینامیک رندر بشه**. چون Next.js nonce‌ها رو موقع **رندر سمت سرور**، بر اساس هدر CSP موجود توی ریکوئست، اعمال می‌کنه. صفحه‌های استاتیک موقع build ساخته می‌شن، وقتی هیچ هدر ریکوئست یا ریسپانسی وجود نداره، پس هیچ nonce‌ای نمی‌تونه تزریق بشه.
+
+اینجا نحوه‌ی کار ساپورت nonce توی یه صفحه‌ی داینامیک-رندر‌شده رو می‌بینی:
+
+1. **Proxy یه nonce تولید می‌کنه:** پروکسیت برای ریکوئست یه nonce یکتا می‌سازه، به هدر `Content-Security-Policy`ت اضافه‌ش می‌کنه و توی یه هدر سفارشی `x-nonce` هم ست‌ش می‌کنه.
+2. **Next.js nonce رو اکسترکت می‌کنه:** موقع رندر، Next.js هدر `Content-Security-Policy` رو پارس می‌کنه و nonce رو با پترن `'nonce-{value}'` اکسترکت می‌کنه.
+3. **nonce خودکار اعمال می‌شه:** Next.js nonce رو به این‌ها می‌چسبونه:
+   - اسکریپت‌های فریم‌ورک (React، ران‌تایم Next.js)
+   - باندل‌های JavaScript مخصوص صفحه
+   - استایل‌ها و اسکریپت‌های این‌لاین تولید‌شده توسط Next.js
+   - هر کامپوننت `<Script>` که از پراپ `nonce` استفاده می‌کنه
+
+به‌خاطر این رفتار خودکار، لازم نیست nonce رو دستی به هر تگ اضافه کنی.
+
+### اجبار به رندر داینامیک
+
+اگه داری از nonce استفاده می‌کنی، ممکنه لازم بشه صفحه‌ها رو صریحاً توی dynamic rendering آپت این کنی:
+
+```tsx
+import { connection } from 'next/server'
+
+export default async function Page() {
+  // منتظر یه ریکوئست ورودی بمون تا این صفحه رندر بشه
+  await connection()
+  // محتوای صفحه‌ت
+}
+```
+
+```jsx
+import { connection } from 'next/server'
+
+export default async function Page() {
+  // منتظر یه ریکوئست ورودی بمون تا این صفحه رندر بشه
+  await connection()
+  // محتوای صفحه‌ت
+}
+```
+
+### خوندن nonce
+
+تو می‌تونی nonce رو به صفحه‌ت با [`getServerSideProps`](/nextjs/pages/building-your-application/data-fetching/get-server-side-props) بدی:
+
+```tsx
+import Script from 'next/script'
+
+import type { GetServerSideProps } from 'next'
+
+export default function Page({ nonce }) {
+  return (
+    <Script
+      src="https://www.googletagmanager.com/gtag/js"
+      strategy="afterInteractive"
+      nonce={nonce}
+    />
+  )
+}
+
+export const getServerSideProps: GetServerSideProps = async ({ req }) => {
+  const nonce = req.headers['x-nonce']
+  return { props: { nonce } }
+}
+```
+
+```jsx
+import Script from 'next/script'
+export default function Page({ nonce }) {
+  return (
+    <Script
+      src="https://www.googletagmanager.com/gtag/js"
+      strategy="afterInteractive"
+      nonce={nonce}
+    />
+  )
+}
+
+export async function getServerSideProps({ req }) {
+  const nonce = req.headers['x-nonce']
+  return { props: { nonce } }
+}
+```
+
+می‌تونی nonce رو توی `_document.tsx` هم برای اپ‌های Pages Router در دسترس بذاری:
+
+```tsx
+import Document, {
+  Html,
+  Head,
+  Main,
+  NextScript,
+  DocumentContext,
+  DocumentInitialProps,
+} from 'next/document'
+
+interface ExtendedDocumentProps extends DocumentInitialProps {
+  nonce?: string
+}
+
+class MyDocument extends Document<ExtendedDocumentProps> {
+  static async getInitialProps(
+    ctx: DocumentContext
+  ): Promise<ExtendedDocumentProps> {
+    const initialProps = await Document.getInitialProps(ctx)
+    const nonce = ctx.req?.headers?.['x-nonce'] as string | undefined
+
+    return {
+      ...initialProps,
+      nonce,
+    }
+  }
+
+  render() {
+    const { nonce } = this.props
+
+    return (
+      <Html lang="en">
+        <Head nonce={nonce} />
+        <body>
+          <Main />
+          <NextScript nonce={nonce} />
+        </body>
+      </Html>
+    )
+  }
+}
+
+export default MyDocument
+```
+
+```jsx
+import Document, { Html, Head, Main, NextScript } from 'next/document'
+
+class MyDocument extends Document {
+  static async getInitialProps(ctx) {
+    const initialProps = await Document.getInitialProps(ctx)
+    const nonce = ctx.req?.headers?.['x-nonce']
+
+    return {
+      ...initialProps,
+      nonce,
+    }
+  }
+
+  render() {
+    const { nonce } = this.props
+
+    return (
+      <Html lang="en">
+        <Head nonce={nonce} />
+        <body>
+          <Main />
+          <NextScript nonce={nonce} />
+        </body>
+      </Html>
+    )
+  }
+}
+
+export default MyDocument
+```
+
+می‌تونی nonce رو از یه [Server Component](/nextjs/app/getting-started/server-and-client-components) با [`headers`](/nextjs/app/api-reference/functions/headers) بخونی:
+
+```tsx
+import { headers } from 'next/headers'
+import Script from 'next/script'
+
+export default async function Page() {
+  const nonce = (await headers()).get('x-nonce')
+
+  return (
+    <Script
+      src="https://www.googletagmanager.com/gtag/js"
+      strategy="afterInteractive"
+      nonce={nonce}
+    />
+  )
+}
+```
+
+```jsx
+import { headers } from 'next/headers'
+import Script from 'next/script'
+
+export default async function Page() {
+  const nonce = (await headers()).get('x-nonce')
+
+  return (
+    <Script
+      src="https://www.googletagmanager.com/gtag/js"
+      strategy="afterInteractive"
+      nonce={nonce}
+    />
+  )
+}
+```
+
+## رندر استاتیک در برابر داینامیک با CSP
+
+استفاده از nonce‌ها پیامد‌های مهمی برای نحوه‌ی رندر اپ Next.jsت داره:
+
+### نیاز به رندر داینامیک
+
+وقتی توی CSPت از nonce استفاده می‌کنی، **همه‌ی صفحه‌ها باید داینامیک رندر بشن**. یعنی:
+
+- صفحه‌ها با موفقیت build می‌شن ولی اگه درست برای dynamic rendering کانفیگ نشده باشن ممکنه موقع runtime ارور بدن
+- هر ریکوئست یه صفحه‌ی تازه با nonce جدید تولید می‌کنه
+- بهینه‌سازی استاتیک و Incremental Static Regeneration (ISR) غیرفعال می‌شن
+- صفحه‌ها بدون کانفیگ اضافی نمی‌تونن توسط CDN‌ها کش بشن
+- **Partial Prerendering (PPR) ناسازگاره** با CSP مبتنی بر nonce چون اسکریپت‌های shell استاتیک به nonce دسترسی ندارن
+
+### پیامد‌های پرفورمنس
+
+تغییر از رندر استاتیک به داینامیک روی پرفورمنس اثر می‌ذاره:
+
+- **لود اولیه‌ی کندتر صفحه:** صفحه‌ها باید توی هر ریکوئست ساخته بشن
+- **لود بیشتر سرور:** هر ریکوئست نیاز به رندر سمت سرور داره
+- **بدون کش CDN:** صفحه‌های داینامیک به‌صورت پیش‌فرض توی edge کش نمی‌شن
+- **هزینه‌ی هاستینگ بیشتر:** منابع بیشتری از سرور برای رندر داینامیک لازمه
+
+### کی از nonce استفاده کنی
+
+nonce‌ها رو در نظر بگیر وقتی:
+
+- نیازمندی‌های امنیتی سختی داری که `'unsafe-inline'` رو ممنوع می‌کنه
+- اپت دیتای حساس رو هندل می‌کنه
+- لازم داری به اسکریپت‌های این‌لاین مشخص اجازه بدی درحالی‌که بقیه رو block می‌کنی
+- نیازمندی‌های compliance یه CSP سخت می‌خواد
+
+## بدون nonce‌ها
+
+برای اپ‌هایی که به nonce نیاز ندارن، می‌تونی هدر CSP رو مستقیم توی فایل [`next.config.js`](/nextjs/app/api-reference/config/next-config-js)ت ست کنی:
+
+```js
+const isDev = process.env.NODE_ENV === 'development'
+
+const cspHeader = `
+    default-src 'self';
+    script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''};
+    style-src 'self' 'unsafe-inline';
+    img-src 'self' blob: data:;
+    font-src 'self';
+    object-src 'none';
+    base-uri 'self';
+    form-action 'self';
+    frame-ancestors 'none';
+    upgrade-insecure-requests;
+`
+
+module.exports = {
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: cspHeader.replace(/\n/g, ''),
+          },
+        ],
+      },
+    ]
+  },
+}
+```
+
+## Subresource Integrity (آزمایشی)
+
+به‌عنوان یه جایگزین برای nonce‌ها، Next.js ساپورت آزمایشی برای CSP مبتنی بر هش با Subresource Integrity (SRI) می‌ده. این روش اجازه می‌ده درحالی‌که CSP سخت داری، generation استاتیک رو نگه داری.
+
+> **نکته:** این فیچر آزمایشیه و توی اپ‌های App Router در دسترسه.
+
+### SRI چطور کار می‌کنه
+
+به‌جای استفاده از nonce‌ها، SRI موقع build هش‌های کریپتوگرافی فایل‌های JavaScriptت رو تولید می‌کنه. این هش‌ها به‌عنوان اتریبیوت `integrity` به تگ‌های اسکریپت اضافه می‌شن، تا مرورگر‌ها بتونن چک کنن فایل‌ها موقع transit دستکاری نشدن.
+
+### فعال کردن SRI
+
+کانفیگ آزمایشی SRI رو به `next.config.js`ت اضافه کن:
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    sri: {
+      algorithm: 'sha256', // یا 'sha384' یا 'sha512'
+    },
+  },
+}
+
+module.exports = nextConfig
+```
+
+### کانفیگ CSP با SRI
+
+وقتی SRI فعاله، می‌تونی از پالیسی‌های CSP موجودت استفاده کنی. SRI مستقل کار می‌کنه و اتریبیوت‌های `integrity` رو به اسست‌هات اضافه می‌کنه:
+
+> **نکته:** برای سناریو‌های رندر داینامیک، باز هم می‌تونی اگه لازم شد با پروکسی nonce تولید کنی و هر دو روش اتریبیوت‌های integrity توی SRI و CSP مبتنی بر nonce رو ترکیب کنی.
+
+```js
+const isDev = process.env.NODE_ENV === 'development'
+
+const cspHeader = `
+    default-src 'self';
+    script-src 'self'${isDev ? " 'unsafe-eval'" : ''};
+    style-src 'self';
+    img-src 'self' blob: data:;
+    font-src 'self';
+    object-src 'none';
+    base-uri 'self';
+    form-action 'self';
+    frame-ancestors 'none';
+    upgrade-insecure-requests;
+`
+
+module.exports = {
+  experimental: {
+    sri: {
+      algorithm: 'sha256',
+    },
+  },
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: cspHeader.replace(/\n/g, ''),
+          },
+        ],
+      },
+    ]
+  },
+}
+```
+
+### مزیت‌های SRI نسبت به nonce‌ها
+
+- **generation استاتیک:** صفحه‌ها می‌تونن استاتیک ساخته و کش بشن
+- **سازگاری با CDN:** صفحه‌های استاتیک با کش CDN کار می‌کنن
+- **پرفورمنس بهتر:** نیازی به رندر سمت سرور برای هر ریکوئست نیست
+- **امنیت توی build-time:** هش‌ها موقع build ساخته می‌شن و integrity رو تضمین می‌کنن
+
+### محدودیت‌های SRI
+
+- **آزمایشی:** فیچر ممکنه عوض بشه یا حذف بشه
+- **فقط App Router:** توی Pages Router پشتیبانی نمی‌شه
+- **فقط توی build-time:** نمی‌تونه اسکریپت‌های داینامیک تولید‌شده رو هندل کنه
+
+## ملاحظات دولوپمنت در برابر پروداکشن
+
+پیاده‌سازی CSP بین محیط‌های دولوپمنت و پروداکشن فرق داره:
+
+### محیط دولوپمنت
+
+توی دولوپمنت، باید `'unsafe-eval'` رو فعال کنی چون React از `eval` استفاده می‌کنه تا اطلاعات دیباگینگ بهتری بده، مثل بازسازی استک ارور‌های سمت سرور توی مرورگر تا نشونت بده ارور‌ها از کجای سرور اومدن:
+
+```ts
+export function proxy(request: NextRequest) {
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64')
+  const isDev = process.env.NODE_ENV === 'development'
+
+  const cspHeader = `
+    default-src 'self';
+    script-src 'self' 'nonce-${nonce}' 'strict-dynamic' ${isDev ? "'unsafe-eval'" : ''};
+    style-src 'self' ${isDev ? "'unsafe-inline'" : `'nonce-${nonce}'`};
+    img-src 'self' blob: data:;
+    font-src 'self';
+    object-src 'none';
+    base-uri 'self';
+    form-action 'self';
+    frame-ancestors 'none';
+    upgrade-insecure-requests;
+`
+
+  // بقیه‌ی پیاده‌سازی proxy
+}
+```
+
+```js
+export function proxy(request) {
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64')
+  const isDev = process.env.NODE_ENV === 'development'
+
+  const cspHeader = `
+    default-src 'self';
+    script-src 'self' 'nonce-${nonce}' 'strict-dynamic' ${isDev ? "'unsafe-eval'" : ''};
+    style-src 'self' ${isDev ? "'unsafe-inline'" : `'nonce-${nonce}'`};
+    img-src 'self' blob: data:;
+    font-src 'self';
+    object-src 'none';
+    base-uri 'self';
+    form-action 'self';
+    frame-ancestors 'none';
+    upgrade-insecure-requests;
+`
+
+  // بقیه‌ی پیاده‌سازی proxy
+}
+```
+
+### دیپلوی پروداکشن
+
+مشکل‌های رایج توی پروداکشن:
+
+- **nonce اعمال نمی‌شه:** مطمئن شو پروکسیت روی همه‌ی route‌های لازم اجرا می‌شه
+- **اسست‌های استاتیک block می‌شن:** چک کن CSPت اجازه‌ی اسست‌های استاتیک Next.js رو می‌ده
+- **اسکریپت‌های شخص ثالث:** دامین‌های لازم رو به پالیسی CSPت اضافه کن
+
+## تروبل‌شوتینگ
+
+### اسکریپت‌های شخص ثالث
+
+وقتی داری با CSP از اسکریپت‌های شخص ثالث استفاده می‌کنی:
+
+```tsx
+import { GoogleTagManager } from '@next/third-parties/google'
+import { headers } from 'next/headers'
+
+export default async function RootLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  const nonce = (await headers()).get('x-nonce')
+
+  return (
+    <html lang="en">
+      <body>
+        {children}
+        <GoogleTagManager gtmId="GTM-XYZ" nonce={nonce} />
+      </body>
+    </html>
+  )
+}
+```
+
+```jsx
+import { GoogleTagManager } from '@next/third-parties/google'
+import { headers } from 'next/headers'
+
+export default async function RootLayout({ children }) {
+  const nonce = (await headers()).get('x-nonce')
+
+  return (
+    <html lang="en">
+      <body>
+        {children}
+        <GoogleTagManager gtmId="GTM-XYZ" nonce={nonce} />
+      </body>
+    </html>
+  )
+}
+```
+
+وقتی داری با CSP از اسکریپت‌های شخص ثالث استفاده می‌کنی، مطمئن شو دامین‌های لازم رو اضافه می‌کنی و nonce رو پاس می‌دی:
+
+```tsx
+import type { AppProps } from 'next/app'
+import Script from 'next/script'
+
+export default function App({ Component, pageProps }: AppProps) {
+  const nonce = pageProps.nonce
+
+  return (
+    <>
+      <Component {...pageProps} />
+      <Script
+        src="https://www.googletagmanager.com/gtag/js"
+        strategy="afterInteractive"
+        nonce={nonce}
+      />
+    </>
+  )
+}
+```
+
+```jsx
+import Script from 'next/script'
+
+export default function App({ Component, pageProps }) {
+  const nonce = pageProps.nonce
+
+  return (
+    <>
+      <Component {...pageProps} />
+      <Script
+        src="https://www.googletagmanager.com/gtag/js"
+        strategy="afterInteractive"
+        nonce={nonce}
+      />
+    </>
+  )
+}
+```
+
+CSPت رو آپدیت کن تا دامین‌های شخص ثالث رو اجازه بده:
+
+```ts
+const cspHeader = `
+  default-src 'self';
+  script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://www.googletagmanager.com;
+  connect-src 'self' https://www.google-analytics.com;
+  img-src 'self' data: https://www.google-analytics.com;
+`
+```
+
+```js
+const cspHeader = `
+  default-src 'self';
+  script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://www.googletagmanager.com;
+  connect-src 'self' https://www.google-analytics.com;
+  img-src 'self' data: https://www.google-analytics.com;
+`
+```
+
+### نقض‌های رایج CSP
+
+1. **استایل‌های این‌لاین:** از لایبرری‌های CSS-in-JS استفاده کن که nonce رو ساپورت می‌کنن یا استایل‌ها رو ببر توی فایل‌های خارجی
+2. **ایمپورت‌های داینامیک:** مطمئن شو ایمپورت‌های داینامیک توی پالیسی script-srcت مجازن
+3. **WebAssembly:** اگه داری از WebAssembly استفاده می‌کنی `'wasm-unsafe-eval'` رو اضافه کن
+4. **سرویس ورکر‌ها:** پالیسی‌های مناسب برای اسکریپت‌های سرویس ورکر اضافه کن
+
+## تاریخچه‌ی نسخه‌ها
+
+| نسخه | تغییرات |
+| --- | --- |
+| `v16.2.0` | ساپورت آزمایشی SRI برای Turbopack اضافه شد |
+| `v14.0.0` | ساپورت آزمایشی SRI برای CSP مبتنی بر هش اضافه شد |
+| `v13.4.20` | برای هندلینگ درست nonce و پارس کردن هدر CSP پیشنهاد می‌شه. |

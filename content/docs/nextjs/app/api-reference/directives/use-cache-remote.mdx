@@ -1,0 +1,628 @@
+---
+title: "استفاده از 'use cache: remote' — 'use cache: remote'"
+description: "یاد بگیر چطور با دایرکتیو 'use cache: remote' کش پایدار و اشتراکی با cache handlerهای ریموت بسازی."
+---
+
+درحالی‌که دایرکتیو `use cache` برای بیشتر نیاز‌های اپ کافیه، ممکنه ببینی عملیات کش‌شده بیشتر از حد انتظار دوباره اجرا می‌شن، یا سرویس‌های آپ‌استریمت (CMS، دیتابیس‌ها، APIهای خارجی) بیشتر از حد انتظار هیت می‌گیرن. این می‌تونه اتفاق بیفته چون `use cache` entryها رو توی حافظه ذخیره می‌کنه که محدودیت‌های ذاتی داره:
+
+- evict شدن entryهای کش برای جا دادن entryهای جدید
+- محدودیت‌های حافظه توی محیط دیپلویمت
+- پایدار نموندن کش بین درخواست‌ها یا ری‌استارت‌های سرور
+
+دقت کن `use cache` باز هم فراتر از کش سمت سرور ارزش می‌ده: به Next.js می‌گه چی رو می‌شه پری‌فچ کرد و زمان‌های stale برای نویگیشن سمت کلاینت رو تعریف می‌کنه.
+
+دایرکتیو `'use cache: remote'` می‌ذاره به‌صورت اعلانی مشخص کنی یه خروجی کش‌شده باید به‌جای حافظه توی یه کش ریموت ذخیره بشه و کش بادوامی بده که بین همه‌ی instanceهای سرور share شده. این trade-off داره: هزینه‌ی زیرساخت و تأخیر شبکه موقع lookup کش.
+
+## استفاده
+
+برای استفاده از `'use cache: remote'`، فلگ [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو توی فایل `next.config.ts`‌ت روشن کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  cacheComponents: true,
+}
+
+module.exports = nextConfig
+```
+
+بعد `'use cache: remote'` رو به تابع‌ها یا کامپوننت‌هایی اضافه کن که تشخیص دادی کش ریموت براش توجیه داره. پیاده‌سازی هندلر از طریق [`cacheHandlers`](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) کانفیگ می‌شه، هرچند پروایدر‌های هاستینگ معمولاً باید خودشون خودکار بدن. اگه self-host می‌کنی، برای ستاپ استورج کش‌ت مرجع کانفیگ `cacheHandlers` رو ببین.
+
+### کی از کش ریموت دوری کنی
+
+- اگه از قبل یه استور key-value کش سمت سرور داری که لایه‌ی داده‌ت رو می‌پیچه، `use cache` ممکنه کفایت کنه تا داده رو توی شل استاتیک بذاره بدون اضافه‌کردن یه لایه‌ی کش دیگه
+- اگه عملیات‌ها از قبل به‌خاطر نزدیکی یا دسترسی لوکال سریعن (< 50ms)، lookup کش ریموت ممکنه پرفورمنس رو بهتر نکنه
+- اگه کلید‌های کش روی هر درخواست بیشتر مقدار یکتا دارن (فیلتر‌های جستجو، بازه‌های قیمت، پارامتر‌های خاص کاربر)، استفاده از کش نزدیک صفر می‌شه
+- اگه داده زیاد عوض می‌شه (ثانیه تا دقیقه)، هیت‌های کش سریع کهنه می‌شن و leading به missهای مکرر و انتظار برای بازاعتبارسنجی آپ‌استریم می‌شه
+
+### کی کش ریموت معنا داره
+
+کش ریموت بیشترین ارزش رو می‌ده وقتی محتوا به زمان درخواست موکول شده (بیرون شل استاتیک). این معمولاً وقتی اتفاق می‌فته که یه کامپوننت به مقدار‌های درخواست مثل [`cookies()`](/nextjs/app/api-reference/functions/cookies)، [`headers()`](/nextjs/app/api-reference/functions/headers) یا [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional) دسترسی داره و داخل یه boundary به اسم Suspense قرار می‌گیره. توی این کانتکست:
+
+- هر درخواست کامپوننت رو اجرا می‌کنه و کش رو lookup می‌کنه
+- توی محیط‌های سرورلس، هر instance حافظه‌ی زودگذر خودش رو داره با نرخ هیت کش پایین
+- کش ریموت یه کش اشتراکی بین همه‌ی instanceها می‌ده، نرخ هیت رو بهتر می‌کنه و لود بک‌اند رو کم می‌کنه
+
+سناریو‌های قانع‌کننده برای `'use cache: remote'`:
+
+- **APIهای محدود به نرخ**: سرویس آپ‌استریمت محدودیت نرخ یا سهمیه‌ی درخواست داره که ریسک زدن بهشون رو داری
+- **محافظت از بک‌اند‌های کند**: دیتابیس یا API‌ت زیر ترافیک بالا گلوگاه می‌شه
+- **عملیات‌های گرون**: کوئری‌های دیتابیس یا محاسبه‌هایی که اجرای تکراری‌شون گرونه
+- **سرویس‌های لرزان یا غیرقابل‌اعتماد**: سرویس‌های خارجی که گاهی fail می‌شن یا ایراد دسترس‌پذیری دارن
+
+توی این کیس‌ها، هزینه و تأخیر کش ریموت با دوری از نتایج بدتر توجیه داره (خطا‌های محدود نرخ، اورلود بک‌اند، قبض‌های کامپیوت بالا یا تجربه‌ی کاربری بدتر).
+
+برای محتوای شل استاتیک، `use cache` معمولاً کافیه. اگه منبع آپ‌استریمت نمی‌تونه درخواست‌های بازاعتبارسنجی هم‌زمان رو هندل کنه (مثل یه CMS محدود به نرخ)، `use cache: remote` به‌عنوان یه لایه‌ی کش اشتراکی عمل می‌کنه. این همون الگوی گذاشتن یه استور key-value جلوی یه دیتابیسـه، ولی اعلانی توی کد.
+
+### فرق `use cache: remote` با `use cache` و `use cache: private` [#how-use-cache-remote-differs-from-use-cache-and-use-cache-private]
+
+Next.js سه دایرکتیو کش می‌ده که هرکدوم برای کیس‌استفاده‌های متفاوت طراحی شدن:
+
+| فیچر                                 | `use cache`                     | `'use cache: remote'`             | `'use cache: private'` |
+| --------------------------------------- | ------------------------------- | --------------------------------- | ---------------------- |
+| **کش سمت سرور**                 | درون‌حافظه‌ای یا cache handler      | cache handler ریموت              | هیچی                   |
+| **اسکوپ کش**                         | اشتراکی بین همه‌ی کاربر‌ها         | اشتراکی بین همه‌ی کاربر‌ها           | به‌ازای هر کلاینت (مرورگر)   |
+| **می‌تونه مستقیم cookies/headers رو بخونه** | نه (باید به‌عنوان آرگومان پاس بدی)     | نه (باید به‌عنوان آرگومان پاس بدی)       | بله                    |
+| **استفاده از کش سرور**            | ممکنه بیرون شل استاتیک پایین باشه | بالا (اشتراکی بین instanceها)    | نامربوط               |
+| **هزینه‌های اضافه**                    | هیچی                            | زیرساخت (استورج، شبکه) | هیچی                   |
+| **اثر تأخیر**                      | هیچی                            | lookup توی cache handler              | هیچی                   |
+| **پایداری بین دیپلویمنت‌ها**             | با یه cache handler بادوام    | با یه cache handler بادوام      | نامربوط               |
+
+### ماندگاری بین دیپلویمنت‌ها [#persistence-across-deploys]
+
+entryهای کش وقتی می‌تونن بین دیپلویمنت‌ها پایدار بمونن که [cache handler](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) که ذخیره‌شون می‌کنه بادوام باشه. توی بیلد‌های پروداکشن با Turbopack، کلید کش از کد تابع کش‌شده، نسخه‌ی Next.js و متغیر‌های محیطی runtime که اون کد می‌خونه برگرفته می‌شه، پس یه دیپلوی جدید entry رو reuse می‌کنه درحالی‌که اون ورودی‌ها عوض نشدن و entry منقضی یا باطل نشده. برای ترکیب کامل کلید [کلید‌های کش](/nextjs/app/api-reference/directives/use-cache#cache-keys) رو ببین.
+
+یه هندلر بادوام کیس معمول برای `use cache: remote`ـه، جایی که پروایدر هاستینگ هندلر رو می‌ده یا خودت کانفیگ می‌کنی. کلید کش برای هر تابع `use cache` به یه شکل ساخته می‌شه، پس اگه برای `use cache` هم یه هندلر بادوام کانفیگ کنی همین اعمال می‌شه. با هندلر درون‌حافظه‌ای، entryها از دیپلویمنت عمر نمی‌کنن.
+
+یه دیپلوی که یکی از اون ورودی‌ها رو عوض می‌کنه کلید‌های جدید می‌سازه و entryهای قبلی دیگه در دسترس نیستن. ریفکتور یه تابع کش‌شده، آپگرید یه کلاینت CMS یا عوض‌کردن یه وابستگی می‌تونه مقداری بسازه که با انتظارات کد جدید match نمی‌شه، پس اون entryها دوباره محاسبه می‌شن.
+
+#### وقتی entryها reuse نمی‌شن [#when-entries-are-not-reused]
+
+Next.js یه entry رو بین دیپلویمنت‌ها فقط وقتی reuse می‌کنه که بدونه هر متغیر محیطی‌ای که کد کش‌شده می‌خونه چیه. وگرنه کلید کش build ID رو شامل می‌شه و entryهای تابع بعد از هر دیپلوی دوباره محاسبه می‌شن. این توی دو کیس اتفاق می‌فته:
+
+- **دسترسی داینامیک به `process.env`**: ماژول تابع کش‌شده، یا یه ماژول که ایمپورت می‌کنه، `process.env` رو به‌شکلی می‌خونه که نمی‌شه استاتیک تحلیلش کرد. هر متغیری می‌تونه روی نتیجه اثر بذاره، پس Next.js نمی‌تونه بگه آیا یه entry از دیپلوی قبلی هنوز معتبره یا نه.
+- **بیلد‌های webpack**: کلید کش همیشه build ID رو شامل می‌شه.
+
+برای نگه‌داشتن قابل‌استفاده‌مجدد ماندن entryها بین دیپلویمنت‌ها، متغیر‌های محیطی رو با اسم توی کد کش‌شده بخون:
+
+```ts
+// بین دیپلویمنت‌ها قابل‌استفاده‌مجدد؛ اسم متغیر موقع بیلد معلومه
+const apiUrl = process.env.API_URL
+
+// بین دیپلویمنت‌ها قابل‌استفاده‌مجدد نیست؛ هر متغیری ممکنه خونده بشه
+const region = process.env[regionKey]
+const settings = loadSettings(process.env)
+```
+
+برای داده‌ای که باید توی اون کیس‌ها بین دیپلویمنت‌ها پایدار بمونه، برای تابع‌های غیر `fetch` از [`unstable_cache`](/nextjs/app/api-reference/functions/unstable_cache) استفاده کن، یا به کش [`fetch`](/nextjs/app/api-reference/functions/fetch) تکیه کن.
+
+### کش‌کردن با داده‌ی runtime
+
+هم `use cache` و هم `'use cache: remote'` نمی‌تونن مستقیم به مقدار‌های runtime مثل کوکی‌ها یا search paramها دسترسی داشته باشن. می‌تونی این مقدار‌ها رو استخراج کنی و به‌عنوان آرگومان به تابع‌های کش‌شده پاس بدی. برای این الگو [با داده‌ی runtime](/nextjs/app/getting-started/caching#working-with-runtime-apis) رو ببین.
+
+> **نکته**: `use cache` entryها رو توی حافظه ذخیره می‌کنه. توی محیط‌های سرورلس، حافظه بین instanceها share نمی‌شه و معمولاً بعد از سرو یه درخواست نابود می‌شه که leading به missهای مکرر کش برای کش runtime می‌شه.
+
+### ملاحظات کلید کش [#cache-key-considerations]
+
+در انتخاب مقدارهایی که توی کلید‌های کش می‌ذاری دقت کن. هر مقدار یکتا یه entry کش جدا می‌سازه و استفاده از کش رو کم می‌کنه. این مثال با فیلتر‌های جستجو رو در نظر بگیر:
+
+```tsx
+import { Suspense } from 'react'
+
+export default async function ProductsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ category: string }>
+  searchParams: Promise<{ minPrice?: string }>
+}) {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <ProductList params={params} searchParams={searchParams} />
+    </Suspense>
+  )
+}
+
+async function ProductList({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ category: string }>
+  searchParams: Promise<{ minPrice?: string }>
+}) {
+  const { category } = await params
+
+  const { minPrice } = await searchParams
+
+  // فقط روی category کش کن (مقدارهای یکتای کم)
+  // فیلتر قیمت رو نذار (مقدارهای یکتای زیاد)
+  const products = await getProductsByCategory(category)
+
+  // قیمت رو توی حافظه فیلتر کن به‌جای ساختن entry کش
+  // برای هر مقدار قیمت
+  const filtered = minPrice
+    ? products.filter((p) => p.price >= parseFloat(minPrice))
+    : products
+
+  return <div>{/* محصولات فیلترشده رو رندر کن */}</div>
+}
+
+async function getProductsByCategory(category: string) {
+  'use cache: remote'
+  // فقط category بخشی از کلید کشه
+  // استفاده از کش خیلی بهتر از کش‌کردن هر مقدار فیلتر قیمت
+  return db.products.findByCategory(category)
+}
+```
+
+توی این مثال، هندلر ریموت داده‌ی بیشتری به‌ازای هر entry کش ذخیره می‌کنه (همه‌ی محصولات یه category) تا نرخ هیت کش بهتر بشه. این وقتی می‌ارزه که هزینه‌ی missهای کش (زدن به بک‌اندت) از هزینه‌ی استورج entryهای بزرگ‌تر بیشتر باشه.
+
+همین اصل روی داده‌ی خاص کاربر هم اعمال می‌شه. به‌جای کش‌کردن مستقیم داده‌ی به‌ازای هر کاربر، از ترجیحات کاربر استفاده کن تا تعیین کنی چه داده‌ی اشتراکی‌ای رو کش کنی.
+
+مثلاً اگه کاربر‌ها توی سشن‌شون یه ترجیح زبان دارن، اون ترجیح رو استخراج کن و ازش برای کش‌کردن محتوای اشتراکی استفاده کن:
+
+- به‌جای کش ریموت‌کردن `getUserProfile(sessionID)` که به‌ازای هر کاربر یه entry می‌سازه
+- ‏`getCMSContent(language)` رو ریموت کش کن تا به‌ازای هر زبان یه entry بسازی
+
+```tsx
+import { cookies } from 'next/headers'
+import { cacheLife } from 'next/cache'
+
+export async function WelcomeMessage() {
+  // ترجیح زبان رو استخراج کن (برای هر کاربر یکتا نیست)
+  const language = (await cookies()).get('language')?.value || 'en'
+
+  // بر اساس زبان کش کن (مقدارهای یکتای کم: en، es، fr، de و غیره)
+  // همه‌ی کاربرهایی که «en» رو ترجیح می‌دن یه entry کش رو share می‌کنن
+  const content = await getCMSContent(language)
+
+  return <div>{content.welcomeMessage}</div>
+}
+
+async function getCMSContent(language: string) {
+  'use cache: remote'
+  cacheLife({ expire: 3600 })
+  // حدود 10-50 تا entry کش می‌سازه (یکی به‌ازای هر زبان)
+  // به‌جای هزارتا (یکی به‌ازای هر کاربر)
+  return cms.getHomeContent(language)
+}
+```
+
+این‌طوری همه‌ی کاربرهایی که یه زبان رو ترجیح می‌دن یه entry کش رو share می‌کنن، استفاده از کش رو بهتر می‌کنه و لود CMSت رو کم می‌کنه.
+
+الگو توی هر دو مثال یکیه: بُعدی رو پیدا کن که مقدار یکتای کمتری داره (category در برابر قیمت، زبان در برابر ID کاربر)، روی اون بُعد کش کن، و بقیه رو توی حافظه فیلتر یا انتخاب کن.
+
+اگه سرویسی که `getUserProfile` استفاده می‌کنه نمی‌تونه با لود فرانت‌اندت اسکیل بشه، ممکنه باز هم بتونی از دایرکتیو `use cache` با یه `cacheLife` کوتاه برای کش درون‌حافظه‌ای استفاده کنی. ولی برای بیشتر داده‌های کاربر، احتمالاً می‌خوای مستقیم از منبع فچ کنی (که ممکنه از قبل توی یه استور key/value پیچیده شده باشه، همون‌طور که توی راهنما‌های بالا اومد).
+
+فقط اگه نیازمندی compliance داری یا نمی‌تونی ریفکتور کنی تا داده‌ی runtime رو به‌عنوان آرگومان پاس بدی، از [`'use cache: private'`](/nextjs/app/api-reference/directives/use-cache-private) استفاده کن.
+
+### قانون‌های تو در تو
+
+کش‌های ریموت قانون‌های تو در توی خاص دارن:
+
+- کش‌های ریموت **می‌تونن** داخل کش‌های ریموت دیگه (`'use cache: remote'`) تو در تو بشن
+- کش‌های ریموت **می‌تونن** داخل کش‌های معمولی (`'use cache'`) تو در تو بشن
+- کش‌های ریموت **نمی‌تونن** داخل کش‌های private (`'use cache: private'`) تو در تو بشن
+- کش‌های private **نمی‌تونن** داخل کش‌های ریموت تو در تو بشن
+
+```tsx
+// معتبر: ریموت داخل ریموت
+async function outerRemote() {
+  'use cache: remote'
+  const result = await innerRemote()
+  return result
+}
+
+async function innerRemote() {
+  'use cache: remote'
+  return getData()
+}
+
+// معتبر: ریموت داخل کش معمولی
+async function outerCache() {
+  'use cache'
+  // کش ریموت داخلی وقتی به زمان درخواست موکول بشه کار می‌کنه
+  const result = await innerRemote()
+  return result
+}
+
+async function innerRemote() {
+  'use cache: remote'
+  return getData()
+}
+
+// نامعتبر: ریموت داخل private
+async function outerPrivate() {
+  'use cache: private'
+  const result = await innerRemote() // خطا!
+  return result
+}
+
+async function innerRemote() {
+  'use cache: remote'
+  return getData()
+}
+
+// نامعتبر: private داخل ریموت
+async function outerRemote() {
+  'use cache: remote'
+  const result = await innerPrivate() // خطا!
+  return result
+}
+
+async function innerPrivate() {
+  'use cache: private'
+  return getData()
+}
+```
+
+## مثال‌ها
+
+مثال‌های زیر الگو‌های رایج استفاده از `'use cache: remote'` رو نشون می‌دن. برای جزئیات پارامتر‌های `cacheLife` (`stale`، `revalidate`، `expire`)، [مرجع API به اسم `cacheLife`](/nextjs/app/api-reference/functions/cacheLife) رو ببین.
+
+### با ترجیحات کاربر
+
+قیمت محصول رو بر اساس ترجیح ارز کاربر کش کن. چون ارز توی یه کوکی ذخیره شده، این کامپوننت موقع درخواست رندر می‌شه. کش ریموت این‌جا ارزش داره چون همه‌ی کاربر‌ها با یه ارز یه قیمت کش‌شده رو share می‌کنن و توی محیط‌های سرورلس، همه‌ی instanceها یه کش ریموت یکسان رو share می‌کنن.
+
+```tsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { cacheTag, cacheLife } from 'next/cache'
+
+export async function generateStaticParams() {
+  return [{ id: '1' }, { id: '2' }, { id: '3' }]
+}
+
+export default async function ProductPage({
+  params,
+}: {
+  params: Promise<{ id: string }>
+}) {
+  const { id } = await params
+
+  return (
+    <div>
+      <ProductDetails id={id} />
+      <Suspense fallback={<div>Loading price...</div>}>
+        <ProductPrice productId={id} />
+      </Suspense>
+    </div>
+  )
+}
+
+function ProductDetails({ id }: { id: string }) {
+  return <div>Product: {id}</div>
+}
+
+async function ProductPrice({ productId }: { productId: string }) {
+  // خوندن کوکی‌ها این کامپوننت رو به زمان درخواست موکول می‌کنه
+  const currency = (await cookies()).get('currency')?.value ?? 'USD'
+
+  // قیمت رو به‌ازای ترکیب محصول و ارز کش کن
+  // همه‌ی کاربرها با یه ارز یه entry کش رو share می‌کنن
+  const price = await getProductPrice(productId, currency)
+
+  return (
+    <div>
+      Price: {price} {currency}
+    </div>
+  )
+}
+
+async function getProductPrice(productId: string, currency: string) {
+  'use cache: remote'
+  cacheTag(`product-price-${productId}`)
+  cacheLife({ expire: 3600 }) // 1 ساعت
+
+  // به‌ازای (productId, currency) کش می‌شه؛ ارزهای کم یعنی استفاده‌ی کش بالا
+  return db.products.getPrice(productId, currency)
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { cacheTag, cacheLife } from 'next/cache'
+
+export async function generateStaticParams() {
+  return [{ id: '1' }, { id: '2' }, { id: '3' }]
+}
+
+export default async function ProductPage({ params }) {
+  const { id } = await params
+
+  return (
+    <div>
+      <ProductDetails id={id} />
+      <Suspense fallback={<div>Loading price...</div>}>
+        <ProductPrice productId={id} />
+      </Suspense>
+    </div>
+  )
+}
+
+function ProductDetails({ id }) {
+  return <div>Product: {id}</div>
+}
+
+async function ProductPrice({ productId }) {
+  // خوندن کوکی‌ها این کامپوننت رو به زمان درخواست موکول می‌کنه
+  const currency = (await cookies()).get('currency')?.value ?? 'USD'
+
+  // قیمت رو به‌ازای ترکیب محصول و ارز کش کن
+  // همه‌ی کاربرها با یه ارز یه entry کش رو share می‌کنن
+  const price = await getProductPrice(productId, currency)
+
+  return (
+    <div>
+      Price: {price} {currency}
+    </div>
+  )
+}
+
+async function getProductPrice(productId, currency) {
+  'use cache: remote'
+  cacheTag(`product-price-${productId}`)
+  cacheLife({ expire: 3600 }) // 1 ساعت
+
+  // به‌ازای (productId, currency) کش می‌شه؛ ارزهای کم یعنی استفاده‌ی کش بالا
+  return db.products.getPrice(productId, currency)
+}
+```
+
+### کم‌کردن لود دیتابیس
+
+کوئری‌های گرون دیتابیس رو کش کن و لود دیتابیس‌ت رو کم کن. توی این مثال به `cookies()`، `headers()` یا `searchParams` دسترسی نداریم. اگه نیاز داشتیم این آمار توی شل استاتیک نباشه، می‌تونیم از [`connection()`](/nextjs/app/api-reference/functions/connection) استفاده کنیم تا صریحاً به زمان درخواست موکول بشه:
+
+```tsx
+import { Suspense } from 'react'
+import { connection } from 'next/server'
+import { cacheLife, cacheTag } from 'next/cache'
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={<div>Loading stats...</div>}>
+      <DashboardStats />
+    </Suspense>
+  )
+}
+
+async function DashboardStats() {
+  // موکول کن به زمان درخواست
+  await connection()
+
+  const stats = await getGlobalStats()
+
+  return <StatsDisplay stats={stats} />
+}
+
+async function getGlobalStats() {
+  'use cache: remote'
+  cacheTag('global-stats')
+  cacheLife({ expire: 60 }) // 1 دقیقه
+
+  // این کوئری گرون دیتابیس کش و بین همه‌ی کاربرها share می‌شه،
+  // لود دیتابیس‌ت رو کم می‌کنه
+  const stats = await db.analytics.aggregate({
+    total_users: 'count',
+    active_sessions: 'count',
+    revenue: 'sum',
+  })
+
+  return stats
+}
+```
+
+با این ستاپ، دیتابیس آپ‌استریمت حداکثر یه درخواست در دقیقه می‌بینه، فارغ از اینکه چند کاربر از داشبورد بازدید می‌کنن.
+
+### پاسخ‌های API توی کانتکست‌های استریمینگ
+
+پاسخ‌های API‌ای که موقع استریمینگ یا بعد از عملیات داینامیک فچ می‌شن رو کش کن:
+
+```tsx
+import { Suspense } from 'react'
+import { connection } from 'next/server'
+import { cacheLife, cacheTag } from 'next/cache'
+
+export default async function FeedPage() {
+  return (
+    <div>
+      <Suspense fallback={<Skeleton />}>
+        <FeedItems />
+      </Suspense>
+    </div>
+  )
+}
+
+async function FeedItems() {
+  // موکول کن به زمان درخواست
+  await connection()
+
+  const items = await getFeedItems()
+
+  return items.map((item) => <FeedItem key={item.id} item={item} />)
+}
+
+async function getFeedItems() {
+  'use cache: remote'
+  cacheTag('feed-items')
+  cacheLife({ expire: 120 }) // 2 دقیقه
+
+  // این کال API کش می‌شه و درخواست‌ها به سرویس خارجی‌ت رو کم می‌کنه
+  const response = await fetch('https://api.example.com/feed')
+  return response.json()
+}
+```
+
+### داده‌ی محاسبه‌شده بعد از چک‌های داینامیک
+
+محاسبه‌های گرونی که بعد از چک‌های امنیتی یا فیچر داینامیک اتفاق می‌افتن رو کش کن:
+
+```tsx
+import { connection } from 'next/server'
+import { cacheLife } from 'next/cache'
+
+export default async function ReportsPage() {
+  // موکول کن به زمان درخواست (برای چک امنیتی)
+  await connection()
+
+  const report = await generateReport()
+
+  return <ReportViewer report={report} />
+}
+
+async function generateReport() {
+  'use cache: remote'
+  cacheLife({ expire: 3600 }) // 1 ساعت
+
+  // این محاسبه‌ی گرون کش و بین همه‌ی کاربرهای مجاز share می‌شه،
+  // از محاسبه‌های تکراری جلوگیری می‌کنه
+  const data = await db.transactions.findMany()
+
+  return {
+    totalRevenue: calculateRevenue(data),
+    topProducts: analyzeProducts(data),
+    trends: calculateTrends(data),
+  }
+}
+```
+
+### استراتژی‌های کش ترکیبی
+
+کش استاتیک، ریموت و private رو برای پرفورمنس بهینه ترکیب کن:
+
+```tsx
+import { Suspense } from 'react'
+import { connection } from 'next/server'
+import { cookies } from 'next/headers'
+import { cacheLife, cacheTag } from 'next/cache'
+
+// داده‌ی استاتیک محصول؛ موقع بیلد پری‌رندر می‌شه
+async function getProduct(id: string) {
+  'use cache'
+  cacheTag(`product-${id}`)
+
+  // این موقع بیلد کش و بین همه‌ی کاربرها share می‌شه
+  return db.products.find({ where: { id } })
+}
+
+// داده‌ی قیمت‌گذاری اشتراکی؛ موقع اجرا توی هندلر ریموت کش می‌شه
+async function getProductPrice(id: string) {
+  'use cache: remote'
+  cacheTag(`product-price-${id}`)
+  cacheLife({ expire: 300 }) // 5 دقیقه
+
+  // این موقع اجرا کش و بین همه‌ی کاربرها share می‌شه
+  return db.products.getPrice({ where: { id } })
+}
+
+// پیشنهادهای خاص کاربر؛ کش private به‌ازای هر کاربر
+async function getRecommendations(productId: string) {
+  'use cache: private'
+  cacheLife({ expire: 60 }) // 1 دقیقه
+
+  const sessionId = (await cookies()).get('session-id')?.value
+
+  // این به‌ازای هر کاربر کش می‌شه و هیچ‌وقت share نمی‌شه
+  return db.recommendations.findMany({
+    where: { productId, sessionId },
+  })
+}
+
+export default async function ProductPage({ params }) {
+  const { id } = await params
+
+  // داده‌ی استاتیک محصول
+  const product = await getProduct(id)
+
+  return (
+    <div>
+      <ProductDetails product={product} />
+
+      {/* قیمت داینامیک اشتراکی */}
+      <Suspense fallback={<PriceSkeleton />}>
+        <ProductPriceComponent productId={id} />
+      </Suspense>
+
+      {/* پیشنهادهای داینامیک شخصی‌سازی‌شده */}
+      <Suspense fallback={<RecommendationsSkeleton />}>
+        <ProductRecommendations productId={id} />
+      </Suspense>
+    </div>
+  )
+}
+
+function ProductDetails({ product }) {
+  return (
+    <div>
+      <h1>{product.name}</h1>
+      <p>{product.description}</p>
+    </div>
+  )
+}
+
+async function ProductPriceComponent({ productId }) {
+  // موکول کن به زمان درخواست
+  await connection()
+
+  const price = await getProductPrice(productId)
+  return <div>Price: ${price}</div>
+}
+
+async function ProductRecommendations({ productId }) {
+  const recommendations = await getRecommendations(productId)
+  return <RecommendationsList items={recommendations} />
+}
+
+function PriceSkeleton() {
+  return <div>Loading price...</div>
+}
+
+function RecommendationsSkeleton() {
+  return <div>Loading recommendations...</div>
+}
+
+function RecommendationsList({ items }) {
+  return (
+    <ul>
+      {items.map((item) => (
+        <li key={item.id}>{item.name}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+> **نکته:**
+>
+> - کش‌های ریموت توی cache handlerهای سمت سرور ذخیره می‌شن و بین همه‌ی کاربر‌ها share می‌شن
+> - `'use cache: remote'` بیرون شل استاتیک کار می‌کنه جایی که [`use cache`](/nextjs/app/api-reference/directives/use-cache) ممکنه هیت کش سمت سرور نده
+> - برای باطل‌کردن on-demand کش‌های ریموت از [`cacheTag()`](/nextjs/app/api-reference/functions/cacheTag) و [`revalidateTag()`](/nextjs/app/api-reference/functions/revalidateTag) استفاده کن
+> - برای کانفیگ انقضای کش از [`cacheLife()`](/nextjs/app/api-reference/functions/cacheLife) استفاده کن
+> - برای داده‌ی خاص کاربر، به‌جای `'use cache: remote'` از [`'use cache: private'`](/nextjs/app/api-reference/directives/use-cache-private) استفاده کن
+> - کش‌های ریموت با ذخیره‌ی داده‌ی محاسبه‌شده یا فچ‌شده سمت سرور لود origin رو کم می‌کنن
+
+## پشتیبانی پلتفرم
+
+| آپشن دیپلوی                                                   | پشتیبانی‌شده         |
+| ------------------------------------------------------------------- | ----------------- |
+| [سرور Node.js](/nextjs/app/getting-started/deploying#nodejs-server) | بله               |
+| [کانتینر Docker](/nextjs/app/getting-started/deploying#docker)      | بله               |
+| [خروجی استاتیک](/nextjs/app/getting-started/deploying#static-export)  | نه                |
+| [آداپتور‌ها](/nextjs/app/getting-started/deploying#adapters)            | بله               |
+
+## تاریخچه نسخه‌ها
+
+| نسخه   | تغییرات                                                                    |
+| --------- | -------------------------------------------------------------------------- |
+| `v16.0.0` | `"use cache: remote"` با فیچر Cache Components روشن می‌شه. |

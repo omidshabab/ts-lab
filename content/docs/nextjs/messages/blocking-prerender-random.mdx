@@ -1,0 +1,219 @@
+---
+title: Next.js موقع پری‌رندر به مقدار ناپایدار Math.random() خورد — Next.js encountered the unstable value Math.random() while prerendering
+description: وقتی موقع پری‌رندر یه Server Component مقدار تصادفی تولید می‌کنه این خطا میاد و این‌جا راه رفعش رو پیدا می‌کنی.
+---
+
+این خطا بخشی از قابلیت [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) در Next.js 16.3ـه. اگه تازه واردی، اول راهنمای [تضمین ناوبری فوری](/nextjs/app/guides/instant-navigation) رو ببین، بعد برگرد این‌جا برای رفع مشخص.
+
+موقع [پری‌رندرینگ](/nextjs/app/glossary#prerendering)، یه Server Component [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) رو صدا زده. با فعال‌بودن [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، مقدار تصادفی‌ای که توی HTML پری‌رندرشده گیر بیفته بین درخواست‌ها به اشتراک گذاشته می‌شه.
+
+API‌های غیرقابل‌پیش‌بینی دیگه ([`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now)، [`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID)) صفحه‌های خطای موازی دارن: ببین [`Date.now()`](/nextjs/messages/blocking-prerender-current-time) و [API‌های کریپتو](/nextjs/messages/blocking-prerender-crypto). مورد Client Component هست توی [`Math.random()` توی یه Client Component](/nextjs/messages/blocking-prerender-random-client).
+
+## راه‌های رفع این خطا
+
+- [توی هر درخواست تولید کن](#generate-on-every-request)
+- [مقدار تصادفی رو کش کن](#cache-the-random-value)
+- [روی کلاینت رندر کن](#render-on-the-client)
+
+## توی هر درخواست تولید کن [#generate-on-every-request]
+
+این راه رو وقتی انتخاب کن که هر درخواست یه مقدار تصادفی تازه لازم داره، مثل آی‌دی تریس برای لاگینگ.
+
+### الگو‌ها
+
+#### قبل از صدای تصادفی `await io()` کن
+
+قبل از [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random)، [`io()`](/nextjs/app/api-reference/functions/io) رو await کن. کامپوننت رو توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ تا شل دورش پری‌رندرشده بمونه و فقط قسمت داینامیک استریم بشه.
+
+باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) رو تا جای ممکن نزدیک خواندن تصادفی ببر. اگه پدر محتوای کش‌شده داره (هدر، آمار، ناوبری)، خواندن تصادفی رو توی کامپوننت خودش جدا کن تا فقط همون تکه پشت باندری بیفته.
+
+```jsx
+import { Suspense } from 'react'
+
+export default function Page() {
+  return (
+    <DashboardShell>
+      <Suspense fallback={<TraceSkeleton />}>
+        <RequestTrace />
+      </Suspense>
+      <CachedStats />
+    </DashboardShell>
+  )
+}
+```
+
+```jsx
+import { io } from 'next/cache'
+
+export async function RequestTrace() {
+  const traceId = await getTraceId()
+  return <small>trace: {traceId}</small>
+}
+
+async function getTraceId() {
+  await io()
+  return Math.random().toString(16).slice(2)
+}
+```
+
+#### جایگزین: `await connection()`
+
+از [`await connection()`](/nextjs/app/api-reference/functions/connection) استفاده کن تا زیر همون باندری پدر `<Suspense>` منتظر یه درخواست ورودی بمونی.
+
+```jsx
+import { connection } from 'next/server'
+
+export async function RequestTrace() {
+  const traceId = await getTraceId()
+  return <small>trace: {traceId}</small>
+}
+
+async function getTraceId() {
+  await connection()
+  return Math.random().toString(16).slice(2)
+}
+```
+
+بیشتر بدون: [فرق `io()` با `connection()`](/nextjs/app/api-reference/functions/io#how-io-differs-from-connection)، [استریمینگ](/nextjs/app/guides/streaming).
+
+### بده‌بستان
+
+روت به‌ازای هر درخواست رندر می‌شه. شل به‌خاطر باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) هنوز فوری شیپ می‌شه، ولی ناحیهٔ داینامیک قبل از پینت روی رندر سرور صبر می‌کنه. مطمئن شو فال‌بک تقریب لی‌اوت نهایی‌ـه تا وقتی مقدار می‌رسه لی‌اوت جابه‌جا نشه. ببین [کم‌کردن جابه‌جایی لی‌اوت](/nextjs/app/guides/streaming#cls-cumulative-layout-shift).
+
+### دام‌ها
+
+- برای خطا‌های بعد از await‌کردن دادهٔ درخواست، ببین [IO همگام بعد از دادهٔ درخواست](/nextjs/app/api-reference/functions/io#synchronous-io-after-request-data).
+- هر UIای که بخشی از شل پری‌رندر رندر می‌شه باید قطعی باشه. شامل فال‌بک‌های [`<Suspense>`](https://react.dev/reference/react/Suspense)، [`loading.js`](/nextjs/app/api-reference/file-conventions/loading)، [`error.js`](/nextjs/app/api-reference/file-conventions/error)، [`not-found.js`](/nextjs/app/api-reference/file-conventions/not-found) و [`global-error.js`](/nextjs/app/api-reference/file-conventions/error#global-error) می‌شه. صدای [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) یا [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) توی هرکدومشون همین خطا رو می‌ده.
+- اگه از [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) به‌عنوان آی‌دی یکتا برای لاگینگ یا همبستگی استفاده می‌شه، یه عدد صحیح افزایشی یا اسکوپ درخواستی [`AsyncLocalStorage`](https://nodejs.org/api/async_context.html#class-asynclocalstorage) رو در نظر بگیر. اونا اصلاً خطا نمی‌دن چون از دید Next.js غیرقابل‌پیش‌بینی نیستن.
+- مقدار‌های تصادفی تولیدشده داخل پکیج‌های ثالث این خطا رو توی کد پروژه‌ت سطحی می‌کنن. همون رفع‌ها توی محل صدایی که مقدار رو مصرف می‌کنه صدق می‌کنن.
+- اگه کامپوننتی مستقیم بعد از `await io()` یا `await connection()`، `Math.random()` رو صدا بزنه، [`react-hooks/purity`](https://react.dev/reference/eslint-plugin-react-hooks/lints/purity) هنوز فلگش می‌کنه. رول رو برای اون خط خاموش کن.
+
+## مقدار تصادفی رو کش کن [#cache-the-random-value]
+
+این راه رو وقتی انتخاب کن که یه مقدار تصادفی ثابت به‌ازای هر بیلد، دیپلوی یا پنجرهٔ `cacheLife` اوکیه. مورد کلاسیک شافل روزانهٔ آیتم‌هاست که همون شافل برای هر بازدیدکننده اون روز اوکیه. صدای [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) رو ببر توی تابعی با [`use cache`](/nextjs/app/api-reference/directives/use-cache) به‌عنوان اولین استیتمنت. Next.js تابع رو به‌ازای هر کلید کش یه‌بار ارزیابی می‌کنه و نتیجه رو دوباره استفاده می‌کنه.
+
+### الگو‌ها
+
+#### تابع تولیدکننده رو کش کن
+
+تولید تصادفی رو توی تابع خودش با [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچ. مقدار برگشتی بخشی از انتري کشه، پس هر مصرف‌کننده تا وقتی کش باطل نشه همون عدد تصادفی رو می‌بینه.
+
+```jsx
+async function getRandomSeed() {
+  'use cache'
+  return Math.random()
+}
+
+export default async function Page() {
+  const products = await getCachedProducts()
+  const seed = await getRandomSeed()
+  return <ProductsView products={randomize(products, seed)} />
+}
+```
+
+بیشتر بدون: [کش‌کردن با `use cache`](/nextjs/app/api-reference/directives/use-cache).
+
+#### پنجرهٔ چرخش رو با `cacheLife` کنترل کن
+
+وقتی می‌خوای مقدار تصادفی طبق برنامه بچرخه (آیتم برجستهٔ روزانه، شافل ساعتی)، یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ست کن.
+
+```jsx
+import { cacheLife } from 'next/cache'
+
+async function getDailySeed() {
+  'use cache'
+  cacheLife('days')
+  return Math.random()
+}
+```
+
+بیشتر بدون: [کانفیگ لایف‌تایم کش](/nextjs/app/api-reference/functions/cacheLife).
+
+### بده‌بستان
+
+هر بازدیدکننده توی پنجرهٔ کش همون مقدار «تصادفی» رو می‌بینه. این برای ترتیب‌بندی گلوبال و چرخش فیچر جواب درسته، ولی برای یکتایی هرکاربری یا هرچیز حساس به امنیت (آی‌دی سشن‌ها، توکن‌های CSRF، نانس‌ها) جواب غلطه. برای مقدار یکتا به‌ازای هر درخواست از [توی هر درخواست تولید کن](#generate-on-every-request) استفاده کن.
+
+### دام‌ها
+
+- داخل اسکوپ [`use cache`](/nextjs/app/api-reference/directives/use-cache) نمی‌تونی [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) صدا بزنی، یعنی نمی‌تونی مقدار تصادفی رو با هویت درخواست کلید بزنی.
+- اگه همون مقدار تصادفی جا‌های زیادی استفاده می‌شه، تابع کش‌شده رو ببر بالا تا همهٔ مصرف‌کننده‌ها انتري کش رو به اشتراک بذارن به‌جای اینکه توی هر محل صدا مقدار کش‌شدهٔ متفاوت تولید کنن.
+- اگه تابعی رو کش می‌کنی و هنوز این خطا رو می‌بینی، [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ممکنه برای پری‌رندر خیلی کوتاه باشه. ببین [کش‌های کوتاه‌مدت](#short-lived-caches).
+
+### کش‌های کوتاه‌مدت
+
+[`use cache`](/nextjs/app/api-reference/directives/use-cache) یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) قبول می‌کنه. یه پروفایل کوتاه (مثل `"seconds"` یا `"minutes"`) که `revalidate`ـش از لایف‌تایم مؤثر پری‌رندر کوتاه‌تره نمی‌ذاره مقدار توی پری‌رندر شامل بشه. سگمنت به‌جاش یه حفرهٔ داینامیک می‌شه. انتري کش هنوز به [Client Cache](/nextjs/app/glossary#client-cache) کمک می‌کنه و از API‌های بالادست محافظت می‌کنه، ولی صفحه برمی‌گرده به استریمینگ.
+
+برای پری‌رندرشده نگه‌داشتن صفحه، از پروفایلی با پنجرهٔ revalidate بلندتر مثل `"default"` (15 دقیقه)، `"hours"` یا `"days"` استفاده کن. اگه پروفایل کوتاه عمدیه، مقدار رو داینامیک در نظر بگیر و به‌جاش از [توی هر درخواست تولید کن](#generate-on-every-request) استفاده کن.
+
+## روی کلاینت رندر کن
+
+این راه رو وقتی انتخاب کن که مقدار تصادفی بخشی از UI کلاینته، مثل رنگ آواتار. خواندن رو ببر توی یه [Client Component](/nextjs/app/getting-started/server-and-client-components#using-client-components) و توی یه باندری پدر `<Suspense>` بپیچش.
+
+### الگو‌ها
+
+#### کامپوننت رو ببر سمت کلاینت
+
+اگه `Avatar` موقع رندر `Math.random()` صدا می‌زنه، `'use client'` رو به فایلش اضافه کن. توی پدر، فقط `<Avatar />` رو بپیچ تا بقیهٔ صفحه پری‌رندر بشه:
+
+```jsx
+<Suspense fallback={initials}>
+  <Avatar />
+</Suspense>
+```
+
+بیشتر بدون: [Suspense رو بالای Client Component بذار](/nextjs/messages/blocking-prerender-random-client#place-suspense-above-the-client-component).
+
+#### مقدار رو داخل `useEffect` محاسبه کن
+
+دایرکتیو [`use client`](/nextjs/app/api-reference/directives/use-client) رو اضافه کن. استیت رو با پلیس‌هولدر قطعی مقداردهی کن و مقدار واقعی رو داخل [`useEffect`](https://react.dev/reference/react/useEffect) ست کن که فقط توی مرورگر بعد از هایدریشن اجرا می‌شه.
+
+```jsx
+'use client'
+
+import { startTransition, useEffect, useState } from 'react'
+
+export function Avatar() {
+  const [color, setColor] = useState('#888')
+  useEffect(() => {
+    // اگه این آپدیت ساسپند شد، UI فعلی رو نشون بده.
+    startTransition(() => {
+      setColor(`#${Math.random().toString(16).slice(2, 8).padEnd(6, '0')}`)
+    })
+  }, [])
+  return <div style={{ background: color }} />
+}
+```
+
+بیشتر بدون: [موقع کلیک سید شافل تازه تولید کن](/nextjs/messages/blocking-prerender-random-client#compute-on-user-interaction).
+
+#### مقدار تولیدشدهٔ سرور رو به کلاینت پاس بده
+
+اگه مقدار تصادفی باید توی HTML رندرشدهٔ سرور ظاهر بشه، [روی سرور تولیدش کن](#generate-on-every-request) و [به‌عنوان پراپ پاسش بده](/nextjs/app/getting-started/server-and-client-components#passing-data-from-server-to-client-components) تا اولین رندر مرورگر از همون مقدار استفاده کنه.
+
+بیشتر بدون: [Client Componentها](/nextjs/app/getting-started/server-and-client-components#using-client-components).
+
+### بده‌بستان
+
+صفحهٔ پری‌رندرشده فال‌بک رو نشون می‌ده. اگه رنگ رو توی افکت تولید کنی، تا وقتی افکت اجرا بشه رنگ اولیه رو نشون می‌ده. پاس‌دادن مقدار تولیدشدهٔ سرور به‌عنوان پراپ می‌ذاره سرور و مرورگر از همون اول همون مقدار رو رندر کنن. تکنیک‌های حذف فلش رو توی [جلوگیری از فلش قبل از هایدریشن](/nextjs/app/guides/preventing-flash-before-hydration) ببین.
+
+### دام‌ها
+
+- [Client Componentها هنوز می‌تونن روی سرور رندر شن](/nextjs/app/getting-started/server-and-client-components#on-the-server). یه باندری Suspense به‌تنهایی API رو فقط‌مرورگری نمی‌کنه.
+
+## وقتی خواندن از یه لایبرری خارجی میاد
+
+اگه همه باید همون نتیجه رو ببینن، مثل شافل روزانه، [تابع سروری که لایبرری رو صدا می‌زنه رو کش کن](#cache-the-random-value). اگه هر درخواست نتیجهٔ تازه لازم داره، [صدای لایبرری رو عقب بنداز تا زمان درخواست](#generate-on-every-request). برای کار فقط‌مرورگری، ببین [روی کلاینت رندر کن](#render-on-the-client).
+
+## چک‌کردن رفع
+
+بعد از اعمال رفع، روت رو ریلود کن و چک کن صفحه فوری UI معنادار رو پینت می‌کنه و فال‌بک‌های `<Suspense>` فقط ناحیه‌هایی رو می‌پوشونن که استریم می‌شن. یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنهٔ صفحه می‌تونه با یه شل خالی از ولیدیشن رد بشه که هدف ناوبری فوری رو خراب می‌کنه.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، اورلی خطا با مسیر فایل و شماره خط به کامپوننت خراب اشاره می‌کنه. اگه از بیلد کار می‌کنی، خروجی پیش‌فرض [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) خلاصه‌تره. از [`--debug-prerender`](/nextjs/app/guides/building#debug-prerender-errors) برای استک‌تریس دقیق‌تر یا [`--debug-build-paths`](/nextjs/app/guides/building#build-specific-routes) برای بیلد روت‌های مشخص استفاده کن.
+
+## چرا `instant = false` این خطا رو پاک نمی‌کنه
+
+این خطا از پری‌رندر میاد، نه از ولیدیشن ناوبری فوری. `Math.random()` توی هر رندر مقدار متفاوت برمی‌گردونه، پس پری‌رندر نمی‌تونه فارغ از کانفیگ `instant` سگمنت یا [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) اونو توی یه شل استاتیک بپزه. یکی از رفع‌های بالا رو استفاده کن.
+
+## خطا‌های ولیدیشن مرتبط
+
+مرجع کامل رو توی [خطا‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) ببین.

@@ -1,0 +1,171 @@
+---
+title: تابع prefetch — prefetch
+description: کار رانتایم رو تا یه prefetch به‌ازای هر لینک یا یه ناوبری با تابع prefetch عقب بنداز.
+---
+
+صدا زدن `await prefetch()` کار رانتایمی زیرش رو از [App Shell](/nextjs/app/glossary#app-shell) روت بیرون نگه می‌داره. اون کار می‌تونه موقع یه prefetch به‌ازای هر لینک یا ناوبری اجرا بشه، در حالی که فال‌بک نزدیک‌ترین مرز [`<Suspense>`](https://react.dev/reference/react/Suspense) توی شل رندر می‌شه.
+
+`prefetch()` رو برای محتوایی استفاده کن که وگرنه App Shell رندرش می‌کرد ولی ساختش گرونه. prerender‌های استاتیک همچنان محتوا رو توی خروجی‌شون شامل می‌کنن.
+
+## استفاده
+
+این تابع [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) لازم داره و اگه فعال نباشه خطا پرتاب می‌کنه. بدون [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) یه روت App Shell نداره، پس تابع اثری نداره. Partial Prefetching رو سراسری، یا یه روت یه روت، با [فعال‌کردن Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) روشن کن.
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+export default nextConfig
+```
+
+با روشن‌بودن Partial Prefetching، Next.js خروجی سرور-رندرشده رو مرحله‌ای لود می‌کنه، قبل و موقع یه ناوبری کلاینت. اینا [مرحله‌های ناوبری](/nextjs/app/glossary#navigation-stages) روت‌ان:
+
+1. یه `<Link>` پیش‌فرض App Shell رو لود می‌کنه که بخشی از روت رو نگه می‌داره که به URL وابسته نیست.
+2. یه [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch) اختیاری، یا [`router.prefetch(href, { kind: 'full' })`](/nextjs/app/api-reference/functions/use-router) هم می‌تونه محتوایی رو لود کنه که به URL لینک وابسته‌ست.
+3. وقتی کاربر لینک رو فالو می‌کنه، ناوبری بقیهٔ روت رو رندر می‌کنه.
+
+موقع رندر رانتایم، `await prefetch()` محتوا رو از App Shell بیرون نگه می‌داره، پس موقع یه prefetch به‌ازای هر لینک یا ناوبری رندر می‌شه. prerender‌های استاتیک همچنان می‌تونن محتوا رو شامل کنن.
+
+صدا زدن `router.prefetch(href)` بدون `kind`، یا با `'auto'` یا `'shell'`، فقط App Shell رو زیر Partial Prefetching درخواست می‌کنه. محتوا زیر `await prefetch()` رو رندر نمی‌کنه.
+
+برای اینکه محتوا از prefetch‌های به‌ازای هر لینک هم بیرون بمونه و منتظر ناوبری بمونه، از [`navigation()`](/nextjs/app/api-reference/functions/navigation) استفاده کن.
+
+> **خوبه بدونی**: `prefetch()` یه زیردرخت رو عقب می‌ندازه. برای اینکه یه App Shell استاتیک توی کل روت لازم داشته باشی، از [`ensureStatic = 'shell'`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic#shell) استفاده کن. یه مثال کامل رو توی [نگه‌داشتن صفحه‌ها به‌صورت استاتیک](/nextjs/app/guides/keeping-pages-static) ببین.
+
+همه‌چی بالای `prefetch()` توی App Shell رندر می‌شه و همه‌چی پایینش موقع یه prefetch به‌ازای هر لینک یا موقع ناوبری رندر می‌شه. عقب‌انداختن به کامپوننتی که `await`ش می‌کنه و درخت زیرش اسکوپ داره: برنچ‌های خواهر توی شل مثل معمول رندر می‌شن. بالای کاری بذارش که می‌خوای عقب بندازی و کامپوننت رو توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ:
+
+```tsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { cacheLife, prefetch } from 'next/cache'
+
+export default function Page() {
+  return (
+    <>
+      <Suspense fallback={<p>Loading greeting...</p>}>
+        <Greeting /> {/* توی App Shell */}
+      </Suspense>
+      <Suspense fallback={<p>Loading recommendations...</p>}>
+        {/* فال‌بک توی App Shell هست، پیشنهاد‌ها نیستن */}
+        <Recommendations />
+      </Suspense>
+    </>
+  )
+}
+
+async function Greeting() {
+  const session = (await cookies()).get('session')?.value
+  return <p>{session ? 'Welcome back' : 'Welcome'}</p>
+}
+
+async function Recommendations() {
+  await prefetch() // کار رانتایمی پایینش موقع یه prefetch به‌ازای هر لینک یا ناوبری رندر می‌شه
+  const items = await getRecommendations()
+  return <List items={items} />
+}
+
+async function getRecommendations() {
+  'use cache: private'
+  cacheLife('hours')
+  const session = (await cookies()).get('session')?.value
+  return db.recommendations.rank({ session })
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { cacheLife, prefetch } from 'next/cache'
+
+export default function Page() {
+  return (
+    <>
+      <Suspense fallback={<p>Loading greeting...</p>}>
+        <Greeting /> {/* توی App Shell */}
+      </Suspense>
+      <Suspense fallback={<p>Loading recommendations...</p>}>
+        {/* فال‌بک توی App Shell هست، پیشنهاد‌ها نیستن */}
+        <Recommendations />
+      </Suspense>
+    </>
+  )
+}
+
+async function Greeting() {
+  const session = (await cookies()).get('session')?.value
+  return <p>{session ? 'Welcome back' : 'Welcome'}</p>
+}
+
+async function Recommendations() {
+  await prefetch() // کار رانتایمی پایینش موقع یه prefetch به‌ازای هر لینک یا ناوبری رندر می‌شه
+  const items = await getRecommendations()
+  return <List items={items} />
+}
+
+async function getRecommendations() {
+  'use cache: private'
+  cacheLife('hours')
+  const session = (await cookies()).get('session')?.value
+  return db.recommendations.rank({ session })
+}
+```
+
+سلام‌و‌احوال‌پرسی سشن رو می‌خونه و توی App Shell می‌مونه. پیشنهاد‌ها هم اون رو می‌خونن، داخل `getRecommendations`، پس اون خوندن هم همراه رتبه‌بندی عقب می‌فته. `prefetch()` رو حذف کن و اونا بخشی از App Shell می‌شن که هر لینک به روت لودش می‌کنه.
+
+دایرکتیو رو روی تابعی بذار که پایینش صدا زده می‌شه، مثل `getRecommendations` این‌جا. `await prefetch()` داخل اسکوپ کش‌شده، مثل [`use cache`](/nextjs/app/api-reference/directives/use-cache) یا [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private)، مجاز نیست.
+
+## فرق `prefetch()` با `connection()`
+
+تابع [`connection()`](/nextjs/app/api-reference/functions/connection) منتظر یه ریکوئست واقعی می‌مونه. کد بعدش رو از prerender و prefetch حذف می‌کنه و اون کار رو وابسته به ریکوئست می‌کنه.
+
+`await prefetch()` کد بعدش رو از App Shell حذف می‌کنه. می‌تونه موقع یه prefetch به‌ازای هر لینک resolve بشه، بدون اینکه اون کار رو وابسته به ریکوئست کنه. پس تابعی که بعد از `await prefetch()` صدا زده می‌شه می‌تونه از [`"use cache"`](/nextjs/app/api-reference/directives/use-cache) استفاده کنه و طول عمر کشش رو نگه داره، بدون اینکه نتیجه‌ش رو برای هر لینک به روت بسازه.
+
+وقتی کار باید برای یه ریکوئست واقعی اجرا بشه از `connection()` استفاده کن. وقتی کار قابل استفادهٔ دوباره‌ست ولی باید فقط برای یه prefetch انتخاب‌شده به‌ازای هر لینک یا یه ناوبری اجرا بشه از `prefetch()` استفاده کن.
+
+## کی استفاده‌ش کنی
+
+وقتی محتوای زیرش ساختش گرونه و نباید توی App Shellـی ساخته بشه که هر `<Link>` به روت لودش می‌کنه، از `prefetch()` استفاده کن.
+
+ساختن App Shell اون کد رو اجرا نمی‌کنه، پس ریکوئست‌های بالادستیش تا یه prefetch به‌ازای هر لینک یا ناوبری صادر نمی‌شن.
+
+بدون کش‌گذاشتن محتوا هم اون رو از شل بیرون نگه می‌داره، ولی طول عمر کشش رو از دست می‌دی و نمی‌تونی موقع یه prefetch به‌ازای هر لینک در دسترسش کنی. با `prefetch()`، محتوا رو می‌تونی با [`use cache`](/nextjs/app/api-reference/directives/use-cache) یا [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) کش کنی، بهش طول عمر بدی و به یه prefetch به‌ازای هر لینک یا ناوبری عقب بندازیش.
+
+خوندن‌های بدون کش، مقدار‌هایی با زمان [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale) کوتاه و هرچیزی پشت `params` یا `searchParams` از قبل به‌تنهایی از شل بیرون گذاشته می‌شن.
+
+### استاتیک نگه‌داشتن App Shell
+
+وقتی هر خوندن [`cookies()`](/nextjs/app/api-reference/functions/cookies) و [`headers()`](/nextjs/app/api-reference/functions/headers) پایین `prefetch()` باشه، prerenderـی که یه prefetch شل تریگر می‌کرد نمی‌تونه بیشتر از خروجی استاتیکی بسازه که بیلد از قبل ساخته، پس شل به‌جای اون از اون خروجی سرو می‌شه. این‌طوری شکل‌دادن یه روت یه بهینه‌سازی اختیاریه: پاسخ استاتیک رو می‌تونی توی CDN کش کنی، پس یه `<Link>` پیش‌فرض به روت اصلاً CPU سرور مصرف نمی‌کنه. روتی که `params` یا `searchParams` رو resolve می‌کنه اون prerender رو می‌گیره، و مثال بالا هم همین‌طوره: سلام‌و‌احوال‌پرسیش سشن رو توی شل می‌خونه، پس شل به‌ازای هر بازدیدکننده یه‌بار رندر می‌شه و فقط پیشنهاد‌ها عقب می‌فتن.
+
+## خوبه بدونی
+
+- این تابع روی لود اولیهٔ یه صفحه اثری نداره.
+- برخلاف [`connection()`](/nextjs/app/api-reference/functions/connection)، زیردرخت رو وابسته به ریکوئست علامت نمی‌زنه. محتوا زیر `await prefetch()` کاملاً قابل کش می‌مونه و می‌تونی توی [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچیش.
+- کال بیرون مرز `<Suspense>` توی دولوپمنت یه [Instant Insight](/nextjs/messages/instant-navigation-stage) نشون می‌ده. روت کاملاً prerender‌شده بی‌اثر می‌مونه، ولی اینسایت مشخص می‌کنه که اگه روت بعداً رندر رانتایمی لازم داشته باشه، اون کال محتوا رو بدون فال‌بک عقب می‌نداخت.
+- صداش‌کردن داخل `use cache`،‏ `use cache: private`،‏ [`unstable_cache()`](/nextjs/app/api-reference/functions/unstable_cache)،‏ [`after()`](/nextjs/app/api-reference/functions/after)،‏ [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) یا Client Component پرتاب می‌کنه.
+- توی `page` یا `layout`ـی که کانفیگ سگمنت روت [`prefetch`](/nextjs/app/api-reference/file-conventions/route-segment-config/prefetch) رو ست می‌کنه، تابع رو با اسم دیگه‌ای ایمپورت کن، مثلاً `import { prefetch as prefetchStage } from 'next/cache'`، چون هر دو اسمشون `prefetch` هست.
+
+## مرجع
+
+### تایپ
+
+```ts
+function prefetch(): Promise<void>
+```
+
+### پارامتر‌ها
+
+- این تابع هیچ پارامتری نمی‌گیره.
+
+### خروجی
+
+یه `Promise<void>`. قرار نیست مصرف بشه.
+
+## تاریخچهٔ نسخه‌ها
+
+| نسخه | تغییر‌ها |
+| --- | --- |
+| `v16.4.0` | `prefetch` معرفی شد و اسم `unstable_prefetch` استفاده‌شده توی ریلیز‌های canary قبلی رو جایگزین کرد. |

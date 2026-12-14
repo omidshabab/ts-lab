@@ -1,0 +1,62 @@
+---
+title: پشتیبانی از دارایی‌های استاتیک Immutable — Supporting Immutable Static Assets
+description: توی یه آداپتر از دارایی‌های استاتیک immutable پشتیبانی کن.
+---
+
+برای اطلاعات روبه‌روی کاربر نهایی دربارهٔ این فیچر، [`config.supportsImmutableAssets`](/nextjs/app/api-reference/config/next-config-js/supportsImmutableAssets) رو ببین.
+
+وقتی `config.supportsImmutableAssets` فعاله، Next.js دارایی‌های استاتیک immutable و content-addressed رو زیر مسیر عمومی `/_next/static/immutable/*` خروجی می‌ده. این پیشوند رو می‌تونی استفاده کنی تا دارایی‌های استاتیک immutable رو در سطح CDN از دارایی‌های استاتیک غیر immutable تشخیص بدی.
+
+موقع رانتایم، این دارایی‌های استاتیک immutable بدون پارامتر کوئری `?dpl` درخواست می‌شن و پس توی یه نیم‌اسپیس مشترک بین دیپلوی‌ها زندگی می‌کنن. باید مطمئن بشی این دارایی‌ها immutable‌ان و عوض نمی‌شن (حتی بعد از یه دیپلوی جدید) یا حذف نمی‌شن (تا وقتی دیپلوی‌های فعالی هستن که ازشون استفاده می‌کنن). Next.js ممکنه از یه هش محتوای کوتاه‌تر و بریده‌شده به‌عنوان اسم فایل استفاده کنه، پس `outputs.staticFiles[].immutableHash` هش کامل محتوا رو داره که می‌تونی باهاش ولیدیت کنی هیچ برخورد هش اتفاق نیفتاده.
+
+می‌تونی از `config.outputHashSalt` استفاده کنی تا برای هش‌های محتوا نمک بذاری، اگه به هر دلیلی می‌خوای هش‌ها رو بچرخونی (مثلاً بعد از تشخیص یه برخورد هش).
+
+حواست باشه باید پشتیبانی از دارایی‌های استاتیک غیر immutable رو ادامه بدی (که ممکنه بین دیپلوی‌ها عوض بشن و همچنان با پارامتر کوئری `?dpl` درخواست بشن)، مثلاً برای پوشهٔ `public` یا برای نسخه‌های قدیمی‌تر Next.js.
+
+> **خوبه بدونی**: با `output: 'standalone'`، دارایی‌های استاتیک immutable فقط وقتی فعال‌ان که یه آداپتر کانفیگ شده باشه. بیلد همچنان قبل از نوشتن دایرکتوری standalone،‏ `onBuildComplete` آداپتر رو صدا می‌زنه، پس آداپتر می‌تونه فایل‌های immutable رو دیپلوی کنه. بدون آداپتر، `config.supportsImmutableAssets` برای بیلد‌های standalone نادیده گرفته می‌شه.
+
+## پیاده‌سازی آداپتر
+
+باید:
+
+1. توی `modifyConfig`، پراپرتی `config.supportsImmutableAssets` رو روی `true` بذاری (اگه از قبل توسط کاربر روی `false` ست نشده باشه) تا نشون بدی از دیپلوی دارایی‌های استاتیک immutable پشتیبانی می‌کنی، و
+2. توی `onBuildComplete`، پراپرتی `outputs.staticFiles[].immutableHash` رو بخونی تا مشخص کنی کدوم دارایی‌های استاتیک immutable‌ان و باید بدون پارامتر کوئری `?dpl` درخواست بشن.
+
+```js
+/** @type {import('next').NextAdapter} */
+const adapter = {
+  name: 'my-custom-adapter',
+
+  async modifyConfig(config, { phase }) {
+    if (phase === 'phase-production-build') {
+      config.supportsImmutableAssets =
+        // پیش‌فرض true هست، ولی بذار کاربر‌ها آپت‌اوت کنن
+        config.supportsImmutableAssets ?? true
+
+      // به‌صورت اختیاری، یه نمک برای هش‌های محتوا پاس بده
+      // config.outputHashSalt = getSaltForCurrentProject()
+    }
+    return config
+  },
+
+  async onBuildComplete({ outputs }) {
+    for (const output of outputs.staticFiles) {
+      if (output.immutableHash != null) {
+        // این باید توی `output.pathname` قابل درخواست باشه،
+        // حتی بدون پارامتر کوئری `?dpl`.
+        uploadOrVerifyImmutableStaticAsset(
+          output.filePath,
+          output.pathname,
+          output.immutableHash
+        )
+      } else {
+        // این یه دارایی استاتیک غیر immutableـه و با
+        // پارامتر کوئری `?dpl` درخواست می‌شه، اسکوپ‌شده به دیپلوی.
+        uploadStaticAsset(output.filePath, output.pathname)
+      }
+    }
+
+    // بقیهٔ خروجی‌ها رو پردازش کن....
+  },
+}
+```

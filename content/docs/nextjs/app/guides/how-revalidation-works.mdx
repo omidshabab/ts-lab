@@ -1,0 +1,88 @@
+---
+title: revalidation توی Next.js چطور کار می‌کنه — How revalidation works in Next.js
+description: یه بررسی عمیق از اینکه Next.js چطور محتوای کش‌شده رو revalidate می‌کنه، شامل سیستم تگ و سازگاری کش.
+---
+
+## مدل revalidation
+
+صفحه‌ی [Caching](/nextjs/app/getting-started/caching) نحوه‌ی استفاده از `use cache`، ‏`cacheTag` و `cacheLife` رو کاور می‌کنه. این صفحه توضیح می‌ده **revalidation داخلی چطور کار می‌کنه**، برای مهندس‌های پلتفرم و کاربر‌های پیشرفته‌ای که لازم دارن سیستم رو بفهمن تا [cache handler‌های سفارشی](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) پیاده کنن یا رفتار revalidation رو دیباگ کنن.
+
+بیشتر route‌ها توی Next.js می‌تونن در صورت نیاز revalidate بشن. این شامل route‌های App Router و route‌های Pages Router می‌شه که ورودی‌های کش ISR/prerender تولید می‌کنن. route‌های Pages Router که خودکار به‌صورت استاتیک بهینه شدن (خروجی خالص استاتیک) در صورت نیاز revalidate نمی‌شن. توانایی آپدیت کردن محتوای کش‌شده بدون ری-دیپلوی، بخش اصلی‌ای از [مدل رندرینگ](/nextjs/app/guides/rendering-philosophy) توی Next.js ئه.
+
+دو نوع revalidation هست:
+
+- **Revalidation زمان‌محور** از پترن stale-while-revalidate استفاده می‌کنه. محتوای کش‌شده فوراً سرو می‌شه و وقتی سن محتوا از مدت [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) یا `revalidate` می‌گذره، یه regeneration پس‌زمینه تریگر می‌شه. محتوای stale تا وقتی محتوای تازه آماده بشه سرو می‌شه.
+- **Revalidation درخواستی** محتوای کش‌شده رو صریحاً با صدا زدن [`revalidateTag()`](/nextjs/app/api-reference/functions/revalidateTag) یا [`revalidatePath()`](/nextjs/app/api-reference/functions/revalidatePath) invalidate می‌کنه. ریکوئست بعدی به اون محتوا یه رندر تازه تریگر می‌کنه.
+
+> **نکته:** API‌های ISR درخواستی توی Pages Router (مثلاً `res.revalidate()` و فلو‌ی `x-prerender-revalidate`) هنوز ساپورت می‌شن و از cache handler سرور (`cacheHandler`، مفرد) استفاده می‌کنن. آپشن `cacheHandlers` (جمع) برای دایرکتیو‌های `'use cache'` ئه.
+
+## چی revalidate می‌شه
+
+وقتی یه route revalidate می‌شه، Next.js **هر دو** ریسپانس HTML و payload ماژول RSC (React Server Components payload) رو از همون درخت کامپوننت React بازتولید می‌کنه. هر دو آرتیفکت با هم توی همون ورودی کش ذخیره می‌شن.
+
+این سازگاری مهمه چون payload ماژول RSC برای ناوبری‌های سمت کلاینت استفاده می‌شه. ناوبری‌های مرورگر و ناوبری‌های سمت کلاینت باید محتوای یکسان نگه دارن.
+
+### اگه از sync بیان بیرون چی می‌شه
+
+اگه کش یه پلتفرم HTML از یه رندر و payload ماژول RSC از یه رندر دیگه سرو کنه، کاربر‌ها ممکنه موقع ناوبری سمت کلاینت محتوای stale یا نامطابق ببینن. راه حل اصلی اینه که ریسپانس‌های HTML و RSC رو با هم و با همون TTL و پالیسی invalidation کش کنی و به [`Vary` header](/nextjs/app/guides/cdn-caching) که Next.js ست می‌کنه احترام بذاری. برای جزئیات، [CDN Caching](/nextjs/app/guides/cdn-caching) رو ببین.
+
+یه مشکل جدا ولی مرتبط، **cross-deployment skew** ئه: موقع دیپلوی‌های rolling، یه کلاینت ساخته‌شده با دیپلوی A ممکنه ریسپانس‌هایی از یه سرور در حال اجرای دیپلوی B دریافت کنه. ‏[`deploymentId`](/nextjs/app/api-reference/config/next-config-js/deploymentId) این رو کم می‌کنه: وقتی کلاینت یه deployment ID متفاوت از سرور تشخیص می‌ده، یه ناوبری سخت تریگر می‌کنه تا محتوای سازگار fetch بشه.
+
+## معماری سیستم تگ
+
+Next.js از یه سیستم تگ‌محور استفاده می‌کنه تا ترک کنه کدوم محتوای کش‌شده لازم داره invalidate بشه. دو نوع تگ هست:
+
+### تگ‌های صریح
+
+تگ‌های صریح رو دولوپر با [`cacheTag()`](/nextjs/app/api-reference/functions/cacheTag) داخل یه تابع `use cache` ست می‌کنه، یا با `next: { tags: [...] }` روی یه کال `fetch`. وقتی [`revalidateTag('my-tag', 'max')`](/nextjs/app/api-reference/functions/revalidateTag) صدا زده می‌شه، همه‌ی ورودی‌های کش با اون تگ invalidate می‌شن.
+
+### تگ‌های نرم
+
+تگ‌های نرم خودکار توسط Next.js بر اساس مسیر route تولید می‌شن، با پیشوند `_N_T_`. مثلاً route ‏`/blog/hello` تگ‌های نرمی مثل `_N_T_/layout`، ‏`_N_T_/blog/layout`، ‏`_N_T_/blog/hello/layout` و `_N_T_/blog/hello` تولید می‌کنه. هر سگمنت توی مسیر یه تگ layout می‌گیره، به‌علاوه‌ی خود route برگ.
+
+تگ‌های نرم اجازه می‌دن [`revalidatePath()`](/nextjs/app/api-reference/functions/revalidatePath) از طریق همون سیستم تگ‌محور کار کنه. وقتی `revalidatePath('/blog/hello')` صدا زده می‌شه، ورودی‌های کش مرتبط با تگ route برگ اون مسیر و تگ‌های نرم layout جدش رو invalidate می‌کنه (مثلاً `_N_T_/layout`، ‏`_N_T_/blog/layout`، ‏`_N_T_/blog/hello/layout` و `_N_T_/blog/hello`).
+
+توی [API کش هندلر](/nextjs/app/api-reference/config/next-config-js/cacheHandlers)، تگ‌های نرم به متد `get()` به‌عنوان پارامتر `softTags` پاس داده می‌شن. هندلرت باید چک کنه آیا هیچ تگ نرمی بعد از timestamp ورودی کش invalidate شده یا نه. متد `getExpiration()` جدیدترین timestamp revalidation بین همه‌ی تگ‌های داده‌شده رو برمی‌گردونه، یا `0` اگه هیچ‌کدوم revalidate نشدن. می‌تونه `Infinity` هم برگردونه تا سیگنال بده تگ‌های نرم باید به‌جاش به `get()` پاس داده بشن و اونجا برای اکسپایر چک بشن. هندلرت باید ورودی رو stale در نظر بگیره اگه timestamp برگشتی جدیدتر از timestamp خود ورودی باشه. برای سمانتیک کامل، [مرجع API کش هندلر](/nextjs/app/api-reference/config/next-config-js/cacheHandlers#getexpiration) رو ببین.
+
+## ملاحظات چند-اینستنسی
+
+وقتی چند اینستنس Next.js پشت یه load balancer اجرا می‌کنی، ایونت‌های revalidation به‌صورت پیش‌فرض لوکالن. صدا زدن `revalidateTag()` روی اینستنس A فقط کش روی همون اینستنس رو invalidate می‌کنه. اینستنس‌های دیگه تا وقتی از invalidation باخبر بشن محتوای stale رو سرو می‌کنن.
+
+API کش هندلر دو هوک برای هماهنگی توزیعی می‌ده:
+
+- **`updateTags()`** وقتی `revalidateTag()` صدا زده می‌شه صدا زده می‌شه. هندلرت باید ایونت invalidation رو توی استوریج مشترک بنویسه (مثلاً Redis یا دیتابیس) تا بقیه‌ی اینستنس‌ها بتونن پیداش کنن.
+- **`refreshTags()`** به‌صورت دوره‌ای صدا زده می‌شه، ولی همیشه قبل از شروع یه ریکوئست جدید. هندلرت باید استوریج مشترک رو برای ایونت‌های invalidation اخیر چک کنه و state تگ لوکالش رو بر همون اساس آپدیت کنه.
+
+برای جزئیات پیاده‌سازی و یه نمونه Redis، [Custom Cache Handlers](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) رو ببین.
+
+## پترن‌های پیاده‌سازی برای پلتفرم‌ها
+
+### تک اینستنس
+
+کش فایل‌سیستم پیش‌فرض سازگاری رو خودکار هندل می‌کنه. write‌های کش روی فایل‌سیستم لوکال اتمیک‌ان و state تگ توی حافظه نگه داشته می‌شه. نیازی به کانفیگ اضافی نیست.
+
+### چند اینستنس با کش مشترک
+
+بدون هماهنگی، هر اینستنس مستقل محتوا سرو می‌کنه و revalidation رو فقط با کش لوکالش هندل می‌کنه. کاربر‌های مختلف ممکنه بسته به اینکه کدوم اینستنس ریکوئستشون رو سرو می‌کنه محتوای متفاوتی ببینن و revalidation درخواستی فقط روی اینستنسی اثر می‌ذاره که کال رو دریافت کرده.
+
+برای کم کردن این پنجره و مطمئن شدن از انتشار revalidation بین اینستنس‌ها:
+
+1. timestamp‌های invalidation تگ رو توی یه سرویس مشترک ذخیره کن (Redis، DynamoDB یا یه HTTP API ساده).
+2. ‏`updateTags()` رو پیاده کن تا توی سرویس مشترک بنویسه.
+3. ‏`refreshTags()` رو پیاده کن تا از سرویس مشترک بخونه. هندلرت باید ارور‌های `refreshTags()` رو بگیره: اگه throw کنه، اکسپشن به‌عنوان یه failure ریکوئست منتشر می‌شه. گرفتن ارور اجازه می‌ده ریکوئست‌ها با آخرین state تگ لوکال شناخته‌شده ادامه بدن و محتوای بالقوه stale سرو کنن تا اتصال برگرده.
+4. ورودی‌های کش (HTML + payload ماژول RSC) رو توی استوریج مشترک ذخیره کن. write‌های اتمیک پنجره‌ی عدم تطابق رو بیشتر کم می‌کنن ولی برای درستی لازم نیستن.
+
+### یکپارچگی CDN
+
+اگه CDN ریسپانس‌های Next.js رو کش می‌کنه، باید به هدر `Vary` و دایرکتیو‌های `Cache-Control` که Next.js ست می‌کنه احترام بذاره. ریسپانس‌های HTML و payload ماژول RSC رو جدا با TTL‌های مختلف کش نکن. برای جزئیات، [CDN Caching](/nextjs/app/guides/cdn-caching) رو ببین.
+
+## تخریب graceful
+
+سیستم revalidation دسترس‌پذیری رو به سازگاری سخت‌گیرانه ترجیح می‌ده. محتوا همیشه سرو می‌شه، حتی وقتی تضمین‌های زیرساختی کاملاً نتونن برقرار بشن:
+
+- **فیل شدن write کش:** ریسپانس باز هم به کاربر سرو می‌شه چون write‌ها asynchronous هستن. ورودی کش از دست می‌ره و ریکوئست بعدی یه رندر تازه تریگر می‌کنه.
+- **فیل شدن read کش:** هندلرت باید ارور‌های داخلی رو بگیره و `undefined` برگردونه (سیگنال cache miss). بعد route تازه رندر سروری می‌شه. یه ارور پرتاب‌شده به‌عنوان cache miss در نظر گرفته نمی‌شه؛ به‌عنوان ارور رندر منتشر می‌شه، پس همیشه برای سیگنال دادن miss، ‏`undefined` برگردون.
+- **ناسازگاری کش HTML/RSC:** اگه CDN ریسپانس‌های HTML و RSC رو با TTL‌های مختلف یا timing invalidation متفاوت کش کنه، کاربر‌ها ممکنه موقع ناوبری سمت کلاینت محتوای نامطابق ببینن. با هم کششون کن و به هدر `Vary` احترام بذار تا ازش جلوگیری کنی.
+- **Cross-deployment skew:** موقع دیپلوی‌های rolling، ‏[`deploymentId`](/nextjs/app/api-reference/config/next-config-js/deploymentId) رو کانفیگ کن تا تغییر build ID یه ناوبری سخت تریگر کنه و محتوای سازگار fetch بشه.
+
+فیل شدن کش‌ها نتیجه‌ش پرفورمنس تخریب‌شده‌ست (محتوای stale، رندر‌های اضافی)، نه اپ‌های خراب.

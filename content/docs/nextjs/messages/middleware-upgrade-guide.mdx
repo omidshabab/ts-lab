@@ -1,0 +1,394 @@
+---
+title: راهنمای ارتقای Middleware — Middleware Upgrade Guide
+description: تغییر‌های API میدل‌ور رو ببین، دلیلشون رو بفهم و میدل‌ور فعلی‌ت رو به API جدید مایگریت کن.
+---
+
+وقتی داریم Middleware رو برای انتشار عمومی (GA) بهتر می‌کنیم، بر اساس فیدبکت یه سری تغییر توی API‌های Middleware (و نحوه تعریفش توی اپت) دادیم.
+
+این راهنمای ارتقا کمکت می‌کنه تغییر‌ها، دلیلشون و نحوه مایگریت میدل‌ور فعلی‌ت به API جدید رو بفهمی. این راهنما برای دولوپر‌های Next.js ئه که:
+
+- در حال حاضر از فیچر‌های بتای Middleware توی Next.js استفاده می‌کنن
+- تصمیم گرفتن به نسخه stable بعدی Next.js (`v12.2`) ارتقا بدن
+
+می‌تونی از امروز با آخرین ریلیز (`npm i next@latest`) شروع کنی به ارتقای استفاده‌ت از Middleware.
+
+> **نکته:** تغییر‌های توصیف‌شده توی این راهنما توی Next.js `12.2` هستن. می‌تونی ساختار فعلی سایتت، از جمله Middleware توکار، رو تا وقتی به `12.2` (یا بیلد `canary` از Next.js) بری نگه داری.
+
+اگه ESLint کانفیگ کردی، باید `npm i eslint-config-next@latest --save-dev` رو اجرا کنی تا کانفیگ ESLint ارتقا پیدا کنه و مطمئن بشی همون نسخه Next.js استفاده می‌شه. شاید هم لازم باشه VSCode رو ری‌استارت کنی تا تغییر‌ها اعمال بشن.
+
+## استفاده از Middleware توی Next.js روی Vercel
+
+اگه داری Next.js رو روی Vercel استفاده می‌کنی، دیپلوی‌های فعلی‌ت با Middleware همچنان کار می‌کنن و می‌تونی همچنان سایتت رو با Middleware دیپلوی کنی. وقتی سایتت رو به نسخه stable بعدی Next.js (`v12.2`) ارتقا می‌دی، باید این راهنمای ارتقا رو برای آپدیت Middleware‌ت دنبال کنی.
+
+## تغییر‌های شکننده
+
+1. [نبود Middleware توکار](#no-nested-middleware)
+2. [نبود بدنه ریسپانس](#no-response-body)
+3. [بازطراحی API کوکی‌ها](#cookies-api-revamped)
+4. [هلپر جدید User-Agent](#new-user-agent-helper)
+5. [نبود دیتای Page Match](#no-more-page-match-data)
+6. [اجرای Middleware روی ریکوئست‌های داخلی Next.js](#executing-middleware-on-internal-nextjs-requests)
+
+## نبود Middleware توکار
+
+### خلاصه تغییر‌ها
+
+- یه فایل Middleware واحد کنار پوشه `pages` تعریف کن
+- لازم نیست پیشوند فایل با آندرلاین باشه
+- می‌تونی با آبجکت کانفیگ اکسپورت‌شده، matcher سفارشی برای تعریف روت‌های مچ‌شونده بذاری
+
+### توضیح
+
+قبلاً می‌تونستی فایل `_middleware.ts` رو زیر دایرکتوری `pages` و توی هر سطحی بسازی. اجرای Middleware بر اساس مسیر فایل ساخته‌شده‌ش بود.
+
+بر اساس فیدبک مشتری‌ها، این API رو با یه Middleware ریشه واحد عوض کردیم که این بهبود‌ها رو می‌ده:
+
+- **اجرای سریع‌تر با تأخیر کمتر**: با Middleware توکار، یه ریکوئست واحد می‌تونست چند تابع Middleware رو صدا بزنه. یه Middleware واحد یعنی یه اجرای تابع که کارآمدتره.
+- **هزینه کمتر**: استفاده از Middleware به‌ازای هر بار صدا زدن حساب می‌شه. با Middleware توکار، یه ریکوئست واحد می‌تونست چند تابع Middleware رو صدا بزنه، یعنی چند هزینه Middleware به‌ازای هر ریکوئست. یه Middleware واحد یعنی یه صدا زدن به‌ازای هر ریکوئست و از نظر هزینه به‌صرفه‌تره.
+- **فیلتر راحت‌تر روی چیزهایی جز روت‌ها**: با Middleware توکار، فایل‌های Middleware توی دایرکتوری `pages` بودن و Middleware بر اساس مسیر ریکوئست اجرا می‌شد. با رفتن به یه Middleware ریشه واحد، باز هم می‌تونی کد رو بر اساس مسیر ریکوئست اجرا کنی، ولی حالا راحت‌تر می‌تونی Middleware رو بر اساس شرط‌های دیگه، مثل `cookies` یا بودن یه هدر ریکوئست، اجرا کنی.
+- **ترتیب اجرای قطعی**: با Middleware توکار، یه ریکوئست واحد می‌تونست چند تابع Middleware رو مچ کنه. مثلاً یه ریکوئست به `/dashboard/users/*` هم Middleware تعریف‌شده توی `/dashboard/users/_middleware.ts` رو صدا می‌زد هم Middleware توی `/dashboard/_middleware.js`. ولی ترتیب اجرا رو سخت می‌شه استدلال کرد. رفتن به یه Middleware واحد ریشه، ترتیب اجرا رو صریح‌تر تعریف می‌کنه.
+- **پشتیبانی از Layout‌های Next.js ‏(RFC)**: رفتن به یه Middleware واحد ریشه به پشتیبانی از [Layout‌های جدید (RFC) توی Next.js](https://nextjs.org/blog/layouts-rfc) کمک می‌کنه.
+
+### نحوه ارتقا
+
+باید **یه فایل Middleware واحد** توی اپت اعلان کنی، کنار دایرکتوری `pages` باشه و **بدون** پیشوند `_` اسمش رو بذاری. فایل Middleware‌ت باز هم می‌تونه پسوند `.ts` یا `.js` داشته باشه.
+
+Middleware برای **هر روت توی اپ** صدا زده می‌شه و می‌تونی با matcher سفارشی فیلتر‌های مچ تعریف کنی. نمونه زیر Middleware‌ای ئه که برای `/about/*` و `/dashboard/:path*` تریگر می‌شه، matcher سفارشی توی یه آبجکت کانفیگ اکسپورت‌شده تعریف شده:
+
+```ts
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+
+export function middleware(request: NextRequest) {
+  return NextResponse.rewrite(new URL('/about-2', request.url))
+}
+
+// هم مقدار رشته‌ای واحد و هم آرایه‌ای از matcher‌ها رو پشتیبانی می‌کنه
+export const config = {
+  matcher: ['/about/:path*', '/dashboard/:path*'],
+}
+```
+
+کانفیگ matcher امکان regex کامل رو هم می‌ده، پس مچ‌هایی مثل negative lookahead یا مچ کاراکتری پشتیبانی می‌شن. نمونه negative lookahead برای مچ همه چیز به‌جز مسیر‌های خاص اینجاست:
+
+```ts
+export const config = {
+  matcher: [
+    /*
+     * همه مسیرهای ریکوئست رو مچ کن به‌جز اون‌هایی که با این‌ها شروع می‌شن:
+     * - api (روت‌های API)
+     * - _next/static (فایل‌های استاتیک)
+     * - favicon.ico (فایل favicon)
+     */
+    '/((?!api|_next/static|favicon.ico).*)',
+  ],
+}
+```
+
+کانفیگ آپشن ترجیح داده می‌شه چون روی هر ریکوئست صدا زده نمی‌شه، ولی می‌تونی از شرط‌ها هم استفاده کنی تا Middleware فقط وقتی روی مسیر‌های خاص مچ شد اجرا بشه. یه مزیت شرط‌ها تعریف ترتیب صریح برای اجرای Middleware ئه. نمونه زیر نشون می‌ده چطور دو Middleware توکاری که قبلاً داشتی رو ادغام کنی:
+
+```ts
+import type { NextRequest } from 'next/server'
+
+export function middleware(request: NextRequest) {
+  if (request.nextUrl.pathname.startsWith('/about')) {
+    // این لاجیک فقط برای /about اعمال می‌شه
+  }
+
+  if (request.nextUrl.pathname.startsWith('/dashboard')) {
+    // این لاجیک فقط برای /dashboard اعمال می‌شه
+  }
+}
+```
+
+## نبود بدنه ریسپانس
+
+### خلاصه تغییر‌ها
+
+- Middleware دیگه نمی‌تونه بدنه ریسپانس بسازه
+- اگه Middleware‌ت _بدنه_ بده، ارور ران‌تایم پرتاب می‌شه
+- به استفاده از `rewrite`/`redirect` به page/API‌های هندل‌کننده ریسپانس مایگریت کن
+
+### توضیح
+
+برای احترام به تفاوت‌های نویگیشن سمت کلاینت و سمت سرور، و برای اینکه مطمئن بشیم دولوپر‌ها Middleware ناامن نمی‌سازن، داریم امکان فرستادن بدنه ریسپانس توی Middleware رو برمی‌داریم. این تضمین می‌کنه Middleware فقط برای `rewrite`، `redirect` یا تغییر ریکوئست ورودی (مثلاً [ست کردن کوکی‌ها](#cookies-api-revamped)) استفاده بشه.
+
+الگو‌های زیر دیگه کار نمی‌کنن:
+
+```js
+new Response('a text value')
+new Response(streamOrBuffer)
+new Response(JSON.stringify(obj), { headers: 'application/json' })
+NextResponse.json()
+```
+
+### نحوه ارتقا
+
+برای جاهایی که Middleware برای جواب دادن استفاده می‌شه (مثل احراز هویت)، باید به استفاده از `rewrite`/`redirect` به pageهایی که ارور احراز هویت، فرم‌های لاگین نشون می‌دن، یا به یه API Route مایگریت کنی.
+
+#### قبل
+
+```ts
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+import { isAuthValid } from './lib/auth'
+
+export function middleware(request: NextRequest) {
+  // تابع نمونه برای ولیدیت کردن احراز هویت
+  if (isAuthValid(request)) {
+    return NextResponse.next()
+  }
+
+  return NextResponse.json({ message: 'Auth required' }, { status: 401 })
+}
+```
+
+#### بعد
+
+```ts
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+import { isAuthValid } from './lib/auth'
+
+export function middleware(request: NextRequest) {
+  // تابع نمونه برای ولیدیت کردن احراز هویت
+  if (isAuthValid(request)) {
+    return NextResponse.next()
+  }
+
+  const loginUrl = new URL('/login', request.url)
+  loginUrl.searchParams.set('from', request.nextUrl.pathname)
+
+  return NextResponse.redirect(loginUrl)
+}
+```
+
+#### API Route‌های Edge
+
+اگه قبلاً از Middleware برای فوروارد هدر‌ها به یه API خارجی استفاده می‌کردی، حالا می‌تونی از [API Route‌های Edge](/nextjs/pages/building-your-application/routing/api-routes) استفاده کنی:
+
+```ts
+import { type NextRequest } from 'next/server'
+
+export const config = {
+  runtime: 'edge',
+}
+
+export default async function handler(req: NextRequest) {
+  const authorization = req.cookies.get('authorization')
+  return fetch('https://backend-api.com/api/protected', {
+    method: req.method,
+    headers: {
+      authorization,
+    },
+    redirect: 'manual',
+  })
+}
+```
+
+## بازطراحی API کوکی‌ها
+
+### خلاصه تغییر‌ها
+
+| اضافه‌شده          | حذف‌شده       |
+| ------------------------ | ------------- |
+| `cookies.set`            | `cookie`      |
+| `cookies.delete`         | `clearCookie` |
+| `cookies.getWithOptions` | `cookies`     |
+
+### توضیح
+
+بر اساس فیدبک بتا، داریم API کوکی‌ها توی `NextRequest` و `NextResponse` رو عوض می‌کنیم تا بیشتر با مدل `get`/`set` هم‌راستا بشن. API ‏`Cookies` از Map ارث می‌بره، شامل متدهایی مثل [entries](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Map/entries) و [values](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Map/values).
+
+### نحوه ارتقا
+
+`NextResponse` حالا یه نمونه `cookies` با این‌ها داره:
+
+- `cookies.delete`
+- `cookies.set`
+- `cookies.getWithOptions`
+
+و همچنین متد‌های توسعه‌یافته دیگه از `Map`.
+
+#### قبل
+
+```ts
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+
+export function middleware(request: NextRequest) {
+  // یه نمونه از کلاس بساز تا به متدهای پابلیک دسترسی پیدا کنی. می‌تونی از `redirect()` یا `rewrite()` هم استفاده کنی
+  let response = NextResponse.next()
+  // کوکی‌ها رو از ریکوئست بگیر
+  let cookieFromRequest = request.cookies['my-cookie']
+  // `cookie` رو ست کن
+  response.cookie('hello', 'world')
+  // `cookie` رو با آپشن ست کن
+  const cookieWithOptions = response.cookie('hello', 'world', {
+    path: '/',
+    maxAge: 1000 * 60 * 60 * 24 * 7,
+    httpOnly: true,
+    sameSite: 'strict',
+    domain: 'example.com',
+  })
+  // `cookie` رو پاک کن
+  response.clearCookie('hello')
+
+  return response
+}
+```
+
+#### بعد
+
+```ts
+export function middleware() {
+  const response = new NextResponse()
+
+  // یه کوکی ست کن
+  response.cookies.set('vercel', 'fast')
+
+  // یه کوکی دیگه رو با آپشن ست کن
+  response.cookies.set('nextjs', 'awesome', { path: '/test' })
+
+  // جزئیات کامل کوکی رو بگیر
+  const { value, ...options } = response.cookies.getWithOptions('vercel')
+  console.log(value) // => 'fast'
+  console.log(options) // => { name: 'vercel', Path: '/test' }
+
+  // حذف کردن کوکی اون رو منقضی‌شده مارک می‌کنه
+  response.cookies.delete('vercel')
+
+  return response
+}
+```
+
+## هلپر جدید User-Agent
+
+### خلاصه تغییر‌ها
+
+- دسترسی به user agent دیگه روی آبجکت ریکوئست در دسترس نیست
+- یه هلپر جدید `userAgent` اضافه کردیم تا سایز Middleware رو `17kb` کم کنه
+
+### توضیح
+
+برای کمک به کم کردن سایز Middleware‌ت، user agent رو از آبجکت ریکوئست برداشتیم و یه هلپر جدید `userAgent` ساختیم.
+
+هلپر از `next/server` ایمپورت می‌شه و بهت اجازه می‌ده opt-in کنی به استفاده از user agent. هلپر به همون پراپرتی‌هایی دسترسی می‌ده که قبلاً از آبجکت ریکوئست در دسترس بودن.
+
+### نحوه ارتقا
+
+- هلپر `userAgent` رو از `next/server` ایمپورت کن
+- پراپرتی‌هایی که لازم داری رو destructure کن
+
+#### قبل
+
+```ts
+import { NextRequest, NextResponse } from 'next/server'
+
+export function middleware(request: NextRequest) {
+  const url = request.nextUrl
+  const viewport = request.ua.device.type === 'mobile' ? 'mobile' : 'desktop'
+  url.searchParams.set('viewport', viewport)
+  return NextResponse.rewrite(url)
+}
+```
+
+#### بعد
+
+```ts
+import { NextRequest, NextResponse, userAgent } from 'next/server'
+
+export function middleware(request: NextRequest) {
+  const url = request.nextUrl
+  const { device } = userAgent(request)
+  const viewport = device.type === 'mobile' ? 'mobile' : 'desktop'
+  url.searchParams.set('viewport', viewport)
+  return NextResponse.rewrite(url)
+}
+```
+
+## نبود دیتای Page Match
+
+### خلاصه تغییر‌ها
+
+- از [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern) استفاده کن تا چک کنی Middleware برای یه page match خاص صدا زده می‌شه یا نه
+
+### توضیح
+
+در حال حاضر، Middleware تخمین می‌زنه آیا داری یه asset از یه Page رو سرو می‌کنی یا نه بر اساس manifest روت‌های Next.js (کانفیگ داخلی). این مقدار از طریق `request.page` سطح میاد.
+
+برای اینکه مچ page و asset دقیق‌تر بشه، حالا داریم از API استاندارد وب `URLPattern` استفاده می‌کنیم.
+
+### نحوه ارتقا
+
+از [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern) استفاده کن تا چک کنی Middleware برای یه page match خاص صدا زده می‌شه یا نه.
+
+#### قبل
+
+```ts
+import { NextResponse } from 'next/server'
+import type { NextRequest, NextFetchEvent } from 'next/server'
+
+export function middleware(request: NextRequest, event: NextFetchEvent) {
+  const { params } = event.request.page
+  const { locale, slug } = params
+
+  if (locale && slug) {
+    const { search, protocol, host } = request.nextUrl
+    const url = new URL(`${protocol}//${locale}.${host}/${slug}${search}`)
+    return NextResponse.redirect(url)
+  }
+}
+```
+
+#### بعد
+
+```ts
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+
+const PATTERNS = [
+  [
+    new URLPattern({ pathname: '/:locale/:slug' }),
+    ({ pathname }) => pathname.groups,
+  ],
+]
+
+const params = (url) => {
+  const input = url.split('?')[0]
+  let result = {}
+
+  for (const [pattern, handler] of PATTERNS) {
+    const patternResult = pattern.exec(input)
+    if (patternResult !== null && 'pathname' in patternResult) {
+      result = handler(patternResult)
+      break
+    }
+  }
+  return result
+}
+
+export function middleware(request: NextRequest) {
+  const { locale, slug } = params(request.url)
+
+  if (locale && slug) {
+    const { search, protocol, host } = request.nextUrl
+    const url = new URL(`${protocol}//${locale}.${host}/${slug}${search}`)
+    return NextResponse.redirect(url)
+  }
+}
+```
+
+## اجرای Middleware روی ریکوئست‌های داخلی Next.js
+
+### خلاصه تغییر‌ها
+
+- Middleware برای _همه_ ریکوئست‌ها اجرا می‌شه، از جمله `_next`
+
+### توضیح
+
+قبل از Next.js ‏`v12.2`، Middleware برای ریکوئست‌های `_next` اجرا نمی‌شد.
+
+برای جاهایی که Middleware برای احراز هویت استفاده می‌شه، باید به استفاده از `rewrite`/`redirect` به Pageهایی که ارور احراز هویت، فرم‌های لاگین نشون می‌دن، یا به یه API Route مایگریت کنی.
+
+برای نمونه اینکه چطور به استفاده از `rewrite`/`redirect` مایگریت کنی، [نبود بدنه ریسپانس](#no-response-body) رو ببین.

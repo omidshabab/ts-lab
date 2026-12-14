@@ -137,7 +137,8 @@ for (const file of pages) {
   lines.forEach((line, idx) => {
     if (line.trim().startsWith("```")) inCode = !inCode;
     if (inCode) return;
-    for (const m of line.matchAll(linkRe)) {
+    const scanLine = line.replace(/`[^`]*`/g, "");
+    for (const m of scanLine.matchAll(linkRe)) {
       const raw = m[1] ?? m[2];
       const [path, anchor] = raw.split("#");
       const target = decodeURIComponent(path).replace(/\/$/, "") || "/";

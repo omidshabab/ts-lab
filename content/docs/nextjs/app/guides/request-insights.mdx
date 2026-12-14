@@ -1,0 +1,174 @@
+---
+title: تشخیص درخواست‌های کند توسعه با Request Insights — Diagnosing slow development requests with Request Insights
+description: تایم‌لاین‌های درخواست و فچ‌های سرور رو بازرسی کن تا پیدا کنی چی پاسخ‌های App Router رو توی توسعه به تأخیر می‌ندازه با Request Insights.
+---
+
+Request Insights نشون می‌ده اپ Next.js‌ت کجا برای هندل درخواست‌های App Router توی توسعه وقت صرف می‌کنه و برای کامپایل، لود ماژول، واکشی دیتا و رندر یه تایم‌لاین ضبط می‌کنه. سرور توسعه تا 500 درخواست تکمیل‌شده رو توی حافظه نگه می‌داره تا ری‌استارت بشه.
+
+می‌تونی این تایم‌لاین‌ها رو توی overlay Next.js DevTools بازرسی کنی، یا از ترمینال با [CLI برای اسکریپت‌ها و ایجنت‌های کدنویس](#cli-for-scripts-and-coding-agents) کوئری‌شون کنی. Request Insights رو توی `next.config.js` فعال کن و `next dev` رو ری‌استارت کن تا ضبط درخواست‌ها شروع بشه.
+
+وقتی Next.js یه روت اپ رو مچ می‌کنه، ردیف درخواست الگوی روتش رو نشون می‌ده، مثل `/products/[id]`. برای یه rewrite، این روت مقصد مچ‌شده‌ست، حتی اگه پاسخ یه پیج fallback رو رندر کنه. URL درخواست همچنان مسیر ورودی رو مشخص می‌کنه.
+
+## مثال
+
+به‌عنوان مثال، از پنل Request Insights توی Next.js DevTools استفاده می‌کنیم تا یه پیج `/reports` رو تشخیص بدیم که بیش از سه ثانیه طول می‌کشه لود بشه.
+
+### قدم ۱: Request Insights رو فعال کن و درخواست کند رو انتخاب کن
+
+Request Insights رو توی `next.config.ts` یا `next.config.js` فعال کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    requestInsights: true,
+  },
+}
+
+export default nextConfig
+```
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    requestInsights: true,
+  },
+}
+
+module.exports = nextConfig
+```
+
+اگه `next dev` از قبل در حال اجراست ری‌استارتش کن. فرض کن `http://localhost:3000/reports` بعدش `3.65s` طول می‌کشه پاسخ بده. فقط از مرورگر نمی‌تونی بگی اون تأخیر کامپایل on-demand روته یا کار کند سروری توی خود روت.
+
+روی دکمهٔ Next.js DevTools توی گوشهٔ مرورگر کلیک کن و **Request Insights** رو انتخاب کن. لیست **Requests** درخواست‌های تکمیل‌شده رو از جدیدترین تا قدیمی‌ترین با روت، تایپ (`Page load`، `RSC`، `API`)، مدت و استاتوس نشون می‌ده. چون لود یه پیج می‌تونه چند درخواست تریگر کنه، از این ستون‌ها استفاده کن تا ردیف `Page load`ـه `/reports`ـه `3.65s` رو پیدا و انتخاب کنی.
+
+### قدم ۲: تایم‌لاین درخواست رو بازرسی کن
+
+انتخاب درخواست `3.65s`ـه `/reports` اوررویوش، تایم‌لاین **Trace** و جدول **Fetches**ـش رو باز می‌کنه:
+
+![Request Insights که یه فچ متادیتای 3.53 ثانیه‌ای رو هایلایت می‌کنه](https://nextjs.org/docs/light/request-insights-slow-request.png)
+
+trace هر عملیات سروری رو روی تایم‌لاین درخواست می‌ذاره، تو در تو زیر اسپن والدی که شروعش کرده. توی این مثال، می‌بینیم:
+
+- کامپایل و لود ماژول توی میلی‌ثانیه توی شروع درخواست کامل می‌شن، پس کامپایل سرد باعث تأخیر نشده.
+- فچ `GET /reports` برای پیج کنار تولید متادیتا شروع می‌شه و توی `120ms` تموم می‌شه.
+- `ResolveMetadata.generateMetadata`، `3.54s` از درخواست `3.65s` رو اسپن می‌کنه و تقریباً کل نوار با یه فچ `GET /metadata`ـه `3.53s` پر شده (`cache: skip` توی جدول **Fetches**).
+
+این نشون می‌ده `generateMetadata` پاسخ رو موقع منتظرموندن روی `/metadata` بلاک کرده، پس قدم بعدی بازرسی `generateMetadata` و اون اندپوینته.
+
+وقتی بخشی از یه نوار اسپن با یه اسپن فرزند پوشش داده نشده، اون زمان بی‌نسبت متعلق به نزدیک‌ترین والد قابل‌مشاهده‌شه. **Verbose traces** رو توی منوی تنظیمات Request Insights (آیکون چرخ‌دنده) روشن کن تا اسپن‌های فریم‌ورکی که به‌صورت پیش‌فرض پنهانن نشون داده بشن.
+
+## گنجوندن کوئری‌های دیتابیس و اسپن‌های OpenTelemetry دیگه
+
+به‌صورت پیش‌فرض، Request Insights اسپن‌های Next.js و فراخوانی‌های `fetch` رو ضبط می‌کنه. اگه یه درخواست به‌خاطر کاری کنده که از `fetch` استفاده نمی‌کنه، مثل یه کوئری دیتابیس، لوکاپ Redis یا منطق سفارشی اپ، اون انتظار به‌عنوان یه خلأ بی‌نسبت روی اسپن والد ظاهر می‌شه.
+
+اگه اپت یا کلاینت دیتابیست اسپن‌های [OpenTelemetry](/nextjs/app/guides/open-telemetry) تولید می‌کنه، تابع `createRequestInsightsSpanProcessor()` رو از `next/experimental/request-insights` توی `instrumentation.ts` رجیستر کن تا اون اسپن‌ها رو مستقیم توی `next dev` به Request Insights بدی:
+
+```ts
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+```js
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs') {
+    const { NodeTracerProvider } = await import('@opentelemetry/sdk-trace-node')
+    const { createRequestInsightsSpanProcessor } = await import(
+      'next/experimental/request-insights'
+    )
+
+    new NodeTracerProvider({
+      spanProcessors: [createRequestInsightsSpanProcessor()],
+    }).register()
+  }
+}
+```
+
+اسپن‌ها از اینسترومنتیشن‌های دیتابیس OpenTelemetry یا `@opentelemetry/api` بعد روی تایم‌لاین Request Insights تو در تو زیر اسپن Next.jsـی که شروع‌شون کرده ظاهر می‌شن، بدون نیاز به یه کالکتور خارجی OpenTelemetry. روی یه اسپن OpenTelemetry توی trace کلیک کن تا اتریبیوت‌هاش رو بازرسی کنی (مثل `db.query.summary` یا `db.operation.name`)، یا از منوی **Filter** استفاده کن تا درخواست‌ها رو بر اساس فعالیت **OpenTelemetry** فیلتر کنی. بیرون `next dev`، تابع `createRequestInsightsSpanProcessor()` یه no-opـه.
+
+## CLI برای اسکریپت‌ها و ایجنت‌های کدنویس
+
+برای ورک‌فلو‌های ترمینالی، اسکریپت‌ها و ایجنت‌های کدنویس مثل [`next-performance`](/nextjs/app/guides/ai-agents#next-performance)، کامند `next experimental-request-insights` همون هیستوری in-memory رو از سرور در حال اجرای `next dev` کوئری می‌کنه.
+
+درخواست‌های نگه‌داشته‌شده برای یه روت رو لیست کن:
+
+```bash
+next experimental-request-insights list --route /reports
+```
+
+```txt
+Showing 1 of 1 matching requests (newest first).
+/reports 3.65 s ok
+  kind request id UCnuZCvP page UCnuZCvP
+  fetch 120 ms 200 skip (cache: no-store) GET http://127.0.0.1:4318/reports
+  fetch 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
+```
+
+هر ورودی `kind` درخواستش رو گزارش می‌ده:
+
+- `request` کار درخواست مرورگری یا سروریه، مثل یه لود پیج، ناوبری RSC سمت کلاینت یا درخواست API.
+- `instant-insights` یه رندر پس‌زمینه‌ست که Next.js توی توسعه، بعد از یه درخواست `parent`، برای [اعتبارسنجی Instant Navigation](/nextjs/app/guides/instant-navigation#validate-instant-navigation) اجرا می‌کنه. رندر‌های اعتبارسنجی توی همون سرور توسعه اجرا می‌شن، پس می‌تونن با درخواست‌های پیج یا API هم‌پوشانی داشته باشن و کندشون کنن.
+
+برای بازرسی هم‌زمانی به ترتیب زمانی، بر اساس زمان شروع سورت کن تا زمان‌های شروع و پایان نسبی شامل بشن:
+
+```bash
+next experimental-request-insights list --sort start
+```
+
+```txt
+Showing 1 of 1 retained requests (most recent, by start time).
+/reports 3.65 s ok
+  kind request id UCnuZCvP page UCnuZCvP
+  timeline +0 ms to +3.65 s
+  fetch 120 ms 200 skip (cache: no-store) GET http://127.0.0.1:4318/reports
+  fetch 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
+```
+
+بعد درخواست مچ‌شده رو با استفاده از ID کاملش یا یه پیشوند بدون ابهام بازرسی کن:
+
+```bash
+next experimental-request-insights get UCnuZCvP
+```
+
+```txt
+/reports 3.65 s ok
+  request UCnuZCvPiW3e3fY9LzIAb
+  page UCnuZCvPiW3e3fY9LzIAb
+  Spans (relative to request start):
+    ...
+    +102 ms 3.55 s render route (app) /reports
+      span 0000000000000018 parent 0000000000000015
+    +112 ms 3.54 s generateMetadata /reports/page
+      span 000000000000001d parent 0000000000000018
+    +112 ms 3.53 s fetch GET http://127.0.0.1:4318/metadata
+      span 000000000000001e parent 000000000000001d
+  Fetches (relative to request start):
+    +110 ms 120 ms 200 skip (cache: no-store) GET http://127.0.0.1:4318/reports
+    +112 ms 3.53 s 200 skip (cache: no-store) GET http://127.0.0.1:4318/metadata
+```
+
+کامند `get` اسپن‌ها و فچ‌های درخواست رو نسبت به شروع درخواست چاپ می‌کنه و هر درخواست همزمان، از جمله ورودی‌های `instant-insights`، رو زیر `Overlapping requests` با مقدار زمان مشترک لیست می‌کنه. بعد از درخواست، `get` ورودی‌های `instant-insights`ـی که شروع کرده رو چاپ می‌کنه، اگه داشته باشه.
+
+`--json` رو به `list` اضافه کن برای خلاصه‌های ماشین‌خوان، یا به `get` برای درخواست کامل با اتریبیوت‌های اسپن. اگه کشف خودکار lockfile نمی‌تونه یه سرور توسعهٔ سفارشی رو پیدا کنه، اوریجینش رو با `--url http://localhost:3000` پاس بده.
+
+## قدم‌های بعدی
+
+حالا می‌دونی چطوری یه درخواست نگه‌داشته‌شده رو توی Request Insights پیدا کنی، trace و فچ‌هاش رو بخونی تا locate کنی چی پاسخ رو به تأخیر انداخته و تایم‌لاین‌های درخواست رو از CLI کوئری کنی.
+
+بعد، یاد بگیر چطوری:
+
+- از [آپشن‌های CLI‌ی `next experimental-request-insights`](/nextjs/app/api-reference/cli/next#next-experimental-request-insights-options) استفاده کنی.
+- [Next.js DevTools](/nextjs/app/guides/devtools) رو کاوش کنی.
+- یه اپ Next.js رو [دیباگ کنی](/nextjs/app/guides/debugging).

@@ -1,0 +1,279 @@
+---
+title: تابع navigation — navigation
+description: کار رانتایم رو تا وقتی کاربر ناوبری می‌کنه با تابع navigation عقب بنداز.
+---
+
+صدا زدن `await navigation()` کار رانتایم زیرش رو بیرون [App Shell](/nextjs/app/glossary#app-shell) و prefetchهای per-link نگه می‌داره. کار وقتی اجرا می‌شه که کاربر ناوبری کنه، درحالی‌که fallback نزدیک‌ترین باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) توی خروجی prefetch‌شده رندر می‌شه.
+
+از `navigation()` برای محتوای قابل‌استفاده‌ی دوباره‌ای استفاده کن که ساختنش گرونه و باید منتظر ناوبری بمونه. prerenderهای استاتیک هنوز محتوا رو توی خروجی‌شون شامل می‌کنن، پس می‌تونه توی یه prefetch استاتیک ظاهر بشه.
+
+## استفاده
+
+این تابع به [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) نیاز داره و بدونش خطا می‌ده. برای روت‌هایی با [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) در نظر گرفته شده، که می‌تونی سراسری یا روت‌به‌روت با [فعال کردن Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) فعالش کنی.
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+export default nextConfig
+```
+
+با فعال بودن Partial Prefetching، Next.js خروجی رندرشده سمت سرور رو مرحله‌ای لود می‌کنه، قبل و موقع یه ناوبری کلاینتی. اینا [مراحل ناوبری](/nextjs/app/glossary#navigation-stages) روت‌ان:
+
+1. یه `<Link>` پیش‌فرض، [App Shell](/nextjs/app/glossary#app-shell) رو لود می‌کنه که قسمت وابسته‌نبودنی روت به URL رو نگه می‌داره.
+2. یه [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch) اختیاری همچنین می‌تونه محتوای وابسته به URL لینک رو لود کنه.
+3. وقتی کاربر لینک رو دنبال می‌کنه، ناوبری بقیه‌ی روت رو رندر می‌کنه.
+
+موقع رندر رانتایم، await کردن `navigation()` محتوا رو بیرون App Shell و prefetchهای per-link نگه می‌داره، پس موقع ناوبری رندر می‌شه. prerenderهای استاتیک هنوز می‌تونن محتوا رو شامل بشن. برای اینکه قبل از کلیک برای یه لینک خاص لودش کنی، [prefetch کردن محتوای عقب‌افتاده برای ناوبری احتمالی](#prefetching-deferred-content-for-a-likely-navigation) رو ببین.
+
+بدون Partial Prefetching، `navigation()` هنوز محتوا رو برای یه `<Link>` پیش‌فرض عقب می‌ندازه، ولی [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch) کل روت، شامل محتوای عقب‌افتاده، رو fetch می‌کنه، درست مثل یه ناوبری.
+
+برای اینکه محتوا رو بیرون App Shell نگه داری ولی توی یه prefetch per-link شاملش کنی، از [`prefetch()`](/nextjs/app/api-reference/functions/prefetch) استفاده کن.
+
+> **نکته:** `navigation()` یه زیردرخت رو عقب می‌ندازه. برای اینکه یه App Shell استاتیک و prefetchهای per-link استاتیک توی کل روت لازم باشن، از [`ensureStatic = 'prefetch'`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic#prefetch) استفاده کن. یه مثال کامل توی [استاتیک نگه داشتن صفحه‌ها](/nextjs/app/guides/keeping-pages-static) هست.
+
+همه‌ی چی بالای `navigation()` می‌تونه توی App Shell یا یه prefetch per-link رندر بشه، درحالی‌که همه‌ی چی زیرش منتظر ناوبری می‌مونه. عقب انداختن به کامپوننتی که await می‌کنه و درخت زیرش محدوده: شاخه‌های sibling رفتار موجودشون رو نگه می‌دارن. بالای کدی بذارش که می‌خوای عقب بندازی و کامپوننت رو داخل [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ:
+
+```tsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { cacheLife, navigation } from 'next/cache'
+
+export default function Page({ params }: PageProps<'/post/[slug]'>) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading post...</p>}>
+        <PostBody params={params} /> {/* توی یه prefetch per-link */}
+      </Suspense>
+      <Suspense fallback={<p>Loading comments...</p>}>
+        {/* fallback توی prefetch هست، کامنت‌ها نیستن */}
+        <Comments params={params} />
+      </Suspense>
+    </>
+  )
+}
+
+async function Comments({ params }: { params: Promise<{ slug: string }> }) {
+  await navigation() // کار رانتایم زیرش موقع ناوبری رندر می‌شه
+  const { slug } = await params
+  const sort = (await cookies()).get('comment-sort')?.value ?? 'newest'
+  const items = await getComments(slug, sort)
+  return <CommentList items={items} />
+}
+
+async function getComments(slug: string, sort: string) {
+  'use cache'
+  cacheLife('hours')
+  return db.comments.list({ slug, sort })
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { cacheLife, navigation } from 'next/cache'
+
+export default function Page({ params }) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading post...</p>}>
+        <PostBody params={params} /> {/* توی یه prefetch per-link */}
+      </Suspense>
+      <Suspense fallback={<p>Loading comments...</p>}>
+        {/* fallback توی prefetch هست، کامنت‌ها نیستن */}
+        <Comments params={params} />
+      </Suspense>
+    </>
+  )
+}
+
+async function Comments({ params }) {
+  await navigation() // کار رانتایم زیرش موقع ناوبری رندر می‌شه
+  const { slug } = await params
+  const sort = (await cookies()).get('comment-sort')?.value ?? 'newest'
+  const items = await getComments(slug, sort)
+  return <CommentList items={items} />
+}
+
+async function getComments(slug, sort) {
+  'use cache'
+  cacheLife('hours')
+  return db.comments.list({ slug, sort })
+}
+```
+
+کامنت‌ها بر اساس slug واکشی می‌شن، پس prefetch کردنشون یه prefetch per-link لازم می‌کنه. `await` کردن `navigation()` قبل از اون دسترسی به دیتا، اونا رو بیرون prefetch نگه می‌داره، پس وقتی کاربر ناوبری می‌کنه رندر می‌شن.
+
+slug و کوکی هر دو زیر `navigation()` خونده می‌شن و به‌عنوان آرگومان پاس داده می‌شن، پس `getComments` به‌ازای هر پست و ترتیب sort کش می‌کنه، نه به‌ازای هر بازدیدکننده. URL تا وقتی محتوای عقب‌افتاده رندر بشه resolve شده، پس `params` زیر `navigation()` در دسترسه.
+
+دایرکتیو رو روی یه تابعی بذار که زیرش صدا زده می‌شه، همون‌طوری که اینجا `getComments` می‌کنه. `await` کردن `navigation()` داخل یه اسکوپ کش‌شده، مثل [`use cache`](/nextjs/app/api-reference/directives/use-cache) یا [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private)، مجاز نیست.
+
+## تفاوت `navigation()` با `connection()` [#how-navigation-differs-from-connection]
+
+تابع [`connection()`](/nextjs/app/api-reference/functions/connection) منتظر یه درخواست واقعی می‌مونه. کد بعدش از prerender کردن و از همه‌ی prefetchها حذف می‌شه، پس هیچ‌وقت توی خروجی استاتیک ظاهر نمی‌شه.
+
+`await` کردن `navigation()` فقط عوض می‌کنه کد بعدش کی لود بشه. prerenderهای استاتیک هنوز شاملش می‌کنن و یه لینک [`prefetch="navigation"`](#prefetching-deferred-content-for-a-likely-navigation) می‌تونه قبل از کلیک لودش کنه.
+
+وقتی کار باید برای یه درخواست واقعی اجرا بشه از `connection()` استفاده کن. وقتی کار قابل‌استفاده‌ی دوباره‌ست ولی باید منتظر بمونه تا کاربر ناوبری کنه از `navigation()` استفاده کن.
+
+## کی استفاده‌ش کنی
+
+وقتی محتوای زیرش ساختنش گرونه و نه App Shell و نه prefetchهای per-link نباید بسازنش از `navigation()` استفاده کن.
+
+نه App Shell رانتایم و نه یه prefetch per-link رانتایم اون کد رو اجرا نمی‌کنن، پس درخواست‌های آپ‌استریمش تا وقتی کاربر ناوبری کنه صادر نمی‌شن.
+
+کش‌نکردن محتوا هم اون رو بیرون prefetchها نگه می‌داره، ولی طول عمر کشش رو از دست می‌ده.
+
+با `navigation()` محتوا رو می‌شه با [`use cache`](/nextjs/app/api-reference/directives/use-cache) کش کرد، بهش طول عمر داد و به ناوبری عقب انداخت. بهش یه زمان [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale) پنج دقیقه یا بیشتر بده و روتر سمت کلاینت بعد از اولین باری که کاربر وارد روت می‌شه reuseش می‌کنه. زیر اون، یه [طول عمر کوتاه اون رو بیرون App Shell نگه می‌داره](/nextjs/app/api-reference/functions/cacheLife#prerendering-behavior)، پس هر ناوبری دوباره fetchش می‌کنه.
+
+### استاتیک نگه داشتن prefetch یه روت
+
+وقتی همه‌ی خوندن‌های [`cookies()`](/nextjs/app/api-reference/functions/cookies)، [`headers()`](/nextjs/app/api-reference/functions/headers)، `params` و `searchParams` زیر `navigation()` قرار می‌گیرن، prerenderی که یه prefetch راه می‌نداخت نمی‌تونه بیشتر از خروجی استاتیکی تولید کنه که build از قبل ساخته، پس prefetch به‌جاش از همون خروجی سرو می‌شه. شکل دادن به روت این‌طوری یه بهینه‌سازی اختیاری‌ست: یه ریسپانس استاتیک رو می‌شه توی CDN کش کرد، پس یه لینک به روت اصلاً CPU سرور هزینه نداره.
+
+```tsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { navigation } from 'next/cache'
+
+export default function Page() {
+  return (
+    <>
+      <FeedHeader /> {/* استاتیک، و کل prefetch هم همین‌طور */}
+      <Suspense fallback={<p>Loading stories...</p>}>
+        <Stories />
+      </Suspense>
+    </>
+  )
+}
+
+async function Stories() {
+  await navigation()
+  const topic = (await cookies()).get('topic')?.value ?? 'all'
+  return <StoryList items={await getStories(topic)} />
+}
+```
+
+### Prefetch کردن محتوای عقب‌افتاده برای ناوبری احتمالی [#prefetching-deferred-content-for-a-likely-navigation]
+
+App Shell و prefetchهای per-link نقطه‌ی شروع درستی برای بیشتر لینک‌ان. تنظیم کردن `prefetch="navigation"` روی یه `<Link>` یه اصلاح per-link برای روتی‌ست که از قبل با `navigation()` کار عقب می‌ندازه. برای لینکی استفاده‌ش کن که احتمال داره کاربر دنبالش کنه، مثل پست بعدی یه سری، تا محتوای عقب‌افتاده رو قبل از کلیک لود کنه:
+
+```tsx
+import Link from 'next/link'
+
+export function NextPost({ slug }: { slug: string }) {
+  return (
+    <Link href={`/post/${slug}`} prefetch="navigation">
+      Next post
+    </Link>
+  )
+}
+```
+
+```jsx
+import Link from 'next/link'
+
+export function NextPost({ slug }) {
+  return (
+    <Link href={`/post/${slug}`} prefetch="navigation">
+      Next post
+    </Link>
+  )
+}
+```
+
+روی صفحه‌ی پست، prefetch از `navigation()` رد می‌شه، ولی از دیتای کش‌نشده رد نمی‌شه:
+
+```tsx
+import { Suspense } from 'react'
+
+export default function Page({ params }: PageProps<'/post/[slug]'>) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading comments...</p>}>
+        <Comments params={params} /> {/* توی prefetch هست */}
+      </Suspense>
+      <Suspense fallback={<p>Loading views...</p>}>
+        <ViewCount params={params} /> {/* موقع ناوبری رندر می‌شه */}
+      </Suspense>
+    </>
+  )
+}
+
+async function ViewCount({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params
+  const views = await getViewCount(slug)
+  return <p>{views} views</p>
+}
+
+async function getViewCount(slug: string) {
+  return db.views.count({ slug }) // کش‌نشده، توی هر درخواست خونده می‌شه
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+
+export default function Page({ params }) {
+  return (
+    <>
+      <Suspense fallback={<p>Loading comments...</p>}>
+        <Comments params={params} /> {/* توی prefetch هست */}
+      </Suspense>
+      <Suspense fallback={<p>Loading views...</p>}>
+        <ViewCount params={params} /> {/* موقع ناوبری رندر می‌شه */}
+      </Suspense>
+    </>
+  )
+}
+
+async function ViewCount({ params }) {
+  const { slug } = await params
+  const views = await getViewCount(slug)
+  return <p>{views} views</p>
+}
+
+async function getViewCount(slug) {
+  return db.views.count({ slug }) // کش‌نشده، توی هر درخواست خونده می‌شه
+}
+```
+
+کامنت‌ها از کامپوننت `Comments` توی [مثال بالا](#usage) میان که قبل از خوندن دیتاش `navigation()` رو await می‌کنه، پس به‌محض اینکه کاربر ناوبری کنه ظاهر می‌شن. تعداد بازدید کش‌نشده‌ست، پس هنوز روی ناوبری رندر می‌شه.
+
+وقتی محتوای عقب‌افتاده دیتای درخواست می‌خونه، مثل کوکی‌ها یا یه پارامتری که prerender نشده، هرکدوم از این prefetchها یه رندر سمت سرور برای یه کاربر و یه لینک‌ان، پس بسنجشون در برابر اینکه کاربرا هر چند وقت لینک رو دنبال می‌کنن.
+
+محتوای عقب‌افتاده‌ای که هیچ دیتای درخواستی نمی‌خونه از قبل توی خروجی استاتیک build هست، پس هر لینکی بدون opt-in لودش می‌کنه. برای اینکه این رو برای کل روت لازم کنی، [`ensureStatic = 'navigation'`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) رو تنظیم کن.
+
+بدون Partial Prefetching، `prefetch="navigation"` مثل `prefetch={true}` رفتار می‌کنه. برای اینکه همون prefetch رو از کد شروع کنی، [`router.prefetch(href, { kind: 'navigation' })`](/nextjs/app/api-reference/functions/use-router#routerprefetch) رو صدا بزن.
+
+## خوبه بدونی
+
+- این تابع روی لود اولیه‌ی یه صفحه اثری نداره.
+- خوندن `cookies()` یا `headers()` زیر `navigation()` باعث نمی‌شه App Shell یا prefetchهای per-link به‌ازای هر درخواست رندر بشن، پس هنوز می‌شه از خروجی استاتیک سرو بشن. اون دسترسی‌ها نادیده گرفته می‌شن، چون توی یه prefetch هم resolve نمی‌شدن.
+- یه فراخوانی بیرون یه باندری `<Suspense>` توی دولوپمنت یه [Instant Insight](/nextjs/messages/instant-navigation-stage) نشون می‌ده. یه روت کاملاً prerender‌شده بی‌تأثیر می‌مونه، ولی insight مشخص می‌کنه اون فراخوانی اگه روت بعداً به رندر رانتایم نیاز داشته باشه محتوا رو بدون fallback عقب می‌نداخت.
+- صدا زدنش داخل `use cache`، `use cache: private`، [`unstable_cache()`](/nextjs/app/api-reference/functions/unstable_cache)، [`after()`](/nextjs/app/api-reference/functions/after)، [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) یا یه Client Component خطا می‌ده.
+
+## مرجع
+
+### تایپ
+
+```ts
+function navigation(): Promise<void>
+```
+
+### پارامتر‌ها
+
+- این تابع هیچ پارامتری نمی‌گیره.
+
+### خروجی
+
+یه `Promise<void>`. قرار نیست مصرف بشه.
+
+## تاریخچه‌ی نسخه‌ها
+
+| نسخه | تغییرات |
+| --------- | -------------------------------------------------------------------------------------------------- |
+| `v16.4.0` | `navigation` معرفی شد و جای اسم `unstable_navigation` استفاده‌شده توی ریلیز‌های canary قبلی رو گرفت. |

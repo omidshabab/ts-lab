@@ -1,0 +1,274 @@
+---
+title: تست کردن آداپتور‌ها — Testing Adapters
+description: آداپتور‌ها رو با harness تست سازگاری Next.js و اسکریپت‌های lifecycle سفارشی ولیدیت کن.
+---
+
+Next.js یه harness تست برای ولیدیت کردن آداپتور‌ها می‌ده. اجرای تست‌های end-to-end برای دیپلوی.
+
+یه نمونه workflow برای GitHub Actions:
+
+```yaml
+name: test-e2e-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      nextjsRef:
+        description: 'Next.js repo ref (branch/tag/SHA)'
+        default: 'canary'
+        type: string
+  # schedule:
+  #   - cron: '0 2 * * *'
+
+jobs:
+  build:
+    name: Build Next.js + adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: adapter
+
+      - uses: actions/checkout@v4
+        with:
+          repository: vercel/next.js
+          ref: ${{ inputs.nextjsRef || 'canary' }}
+          path: nextjs
+          fetch-depth: 25
+
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+
+      - name: Setup pnpm
+        run: npm i -g corepack@0.31 && corepack enable
+
+      - name: Install & build Next.js
+        working-directory: nextjs
+        run: pnpm install && pnpm build && pnpm install
+
+      - name: Install Playwright
+        working-directory: nextjs
+        run: pnpm playwright install --with-deps chromium
+
+      - name: Build adapter
+        working-directory: adapter
+        run: pnpm install && pnpm build
+
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            nextjs
+            adapter
+            ~/.cache/ms-playwright
+          key: build-${{ github.sha }}-${{ github.run_id }}
+
+  test:
+    name: Tests (${{ matrix.group }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          [
+            1/16,
+            2/16,
+            3/16,
+            4/16,
+            5/16,
+            6/16,
+            7/16,
+            8/16,
+            9/16,
+            10/16,
+            11/16,
+            12/16,
+            13/16,
+            14/16,
+            15/16,
+            16/16,
+          ]
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            nextjs
+            adapter
+            ~/.cache/ms-playwright
+          key: build-${{ github.sha }}-${{ github.run_id }}
+
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+
+      - name: Setup pnpm
+        run: npm i -g corepack@0.31 && corepack enable
+
+      - name: Ensure Playwright browser
+        working-directory: nextjs
+        run: pnpm playwright install chromium
+
+      - name: Make scripts executable
+        run: chmod +x adapter/scripts/e2e-deploy.sh
+          adapter/scripts/e2e-logs.sh
+          adapter/scripts/e2e-cleanup.sh
+
+      - name: Run deploy tests
+        working-directory: nextjs
+        env:
+          NEXT_TEST_MODE: deploy
+          NEXT_E2E_TEST_TIMEOUT: 240000
+          NEXT_EXTERNAL_TESTS_FILTERS: test/deploy-tests-manifest.json
+          ADAPTER_DIR: ${{ github.workspace }}/adapter
+          IS_TURBOPACK_TEST: 1
+          NEXT_TEST_JOB: 1
+          NEXT_TELEMETRY_DISABLED: 1
+
+          # اینا رو به اسکریپت‌های آداپتورت عوض کن
+          # اگه اسکریپت‌ها توی دایرکتوری `scripts` ریپوی آداپتورن همون‌طوری نگهشون دار
+          NEXT_TEST_DEPLOY_SCRIPT_PATH: ${{ github.workspace }}/adapter/scripts/e2e-deploy.sh
+          NEXT_TEST_DEPLOY_LOGS_SCRIPT_PATH: ${{ github.workspace }}/adapter/scripts/e2e-logs.sh
+          NEXT_TEST_CLEANUP_SCRIPT_PATH: ${{ github.workspace }}/adapter/scripts/e2e-cleanup.sh
+        run: node run-tests.js --timings -g ${{ matrix.group }} -c 2 --type e2e
+
+      - name: Save test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adapter-test-results-${{ strategy.job-index }}
+          path: '**/*.results.json'
+          retention-days: 1
+
+  upload-results:
+    name: Report results to nextjs.org
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # ساختن یه توکن OIDC گیت‌هاب برای احراز هویت آپلود نتایج.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: vercel/next.js
+          ref: ${{ inputs.nextjsRef || 'canary' }}
+          path: nextjs
+
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: adapter-test-results-*
+          path: adapter-test-results
+          merge-multiple: true
+
+      - name: Upload adapter test results
+        working-directory: nextjs
+        run: node scripts/upload-adapter-test-results.mjs --results-root ../adapter-test-results
+```
+
+## گزارش نتایج به nextjs.org
+
+جاب `upload-results` بالا نتایج‌ت رو به endpoint نتایج تست آداپتور می‌فرسته، که ماتریس [پشتیبانی آداپتور بر اساس پروایدر](https://nextjs.org/docs/app/api-reference/adapters/supported-providers) رو قدرت می‌ده.
+
+آپلود با یه توکن OIDC مربوط به GitHub Actions احراز هویت می‌شه، پس به پرمیشن `id-token: write` نشون‌داده‌شده بالا نیاز داره. هیچ secretی صادر یا ذخیره نمی‌شه: اسم پروایدر و SHA کامیت از claimهای توکن مشتق می‌شن، یعنی نتایج فقط می‌تونن به ریپو و workflowای نسبت داده بشن که تولیدشون کرده.
+
+**لیست شدن:** ماتریس برای آداپتور‌های [Ecosystem Working Group](https://nextjs.org/ecosystem-working-group) بازه. ببین [دیپلوی روی پلتفرم‌ها](/nextjs/app/guides/deploying-to-platforms) برای اینکه چطور آداپتور‌های ولیدیت‌شده و working group کار می‌کنن. ریپو و workflow‌ت به‌عنوان بخشی از اون پروسه ثبت می‌شن. نتایج‌ت بعد از اجرای workflow بعدی‌ت روی ماتریس ظاهر می‌شن. تا اون موقع آپلود `403 Forbidden` برمی‌گردونه.
+
+harness تست دنبال این متغیر‌های محیطی می‌گرده:
+
+- `NEXT_TEST_DEPLOY_SCRIPT_PATH`: مسیر executableای که اپ تست جدا رو بیلد و دیپلوی می‌کنه
+- `NEXT_TEST_DEPLOY_LOGS_SCRIPT_PATH`: مسیر executableای که لاگ‌های build و runtime اون دیپلوی رو برمی‌گردونه
+- `NEXT_TEST_CLEANUP_SCRIPT_PATH`: مسیر executable اختیاریای که بعد از اجرای تست دیپلوی رو teardown می‌کنه
+
+## قرارداد اسکریپت دیپلوی سفارشی
+
+اسکریپت دیپلوی `NEXT_TEST_DEPLOY_SCRIPT_PATH` با `cwd` تنظیم‌شده روی اپ موقت جدایی که harness تست Next.js می‌سازه اجرا می‌شه.
+
+اسکریپت دیپلوی باید این قرارداد رو دنبال کنه:
+
+- موقع فیل شدن با یه کد غیرصفر خارج بشه.
+- URL دیپلوی رو به `stdout` پرینت کنه. این برای ولیدیت دیپلوی استفاده می‌شه. از نوشتن هر چیز دیگه‌ای توی `stdout` پرهیز کن.
+- خروجی تشخیصی رو به `stderr` یا فایل‌هایی داخل working directory بنویس.
+
+چون اسکریپت دیپلوی و اسکریپت لاگ‌ها به‌عنوان پروسه‌های جدا اجرا می‌شن، هر دیتایی که می‌خوای بعداً استفاده کنی، مثل build IDها یا لاگ‌های سرور، باید توی فایل‌هایی داخل working directory persist بشه.
+
+یه نمونه اسکریپت دیپلوی:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+# آداپتور رو نصب کن، اپ رو بیلد بگیر و دیپلوی یا شروعش کن.
+node -e "
+const pkg=JSON.parse(require('fs').readFileSync('package.json','utf8'));
+pkg.dependencies=pkg.dependencies||{};
+pkg.dependencies['adapter']='file:${ADAPTER_DIR}';
+require('fs').writeFileSync('package.json',JSON.stringify(pkg,null,2));
+" >&2
+
+# مسیر آداپتور رو تنظیم کن تا اپ ازش استفاده کنه.
+export NEXT_ADAPTER_PATH="${ADAPTER_DIR}/dist/index.js"
+
+# اپ رو بیلد بگیر
+pnpm build
+
+# هر متادیتای لازم بعدی رو توی فایل‌های working directory بنویس.
+BUILD_ID="$(cat .next/BUILD_ID)"
+DEPLOYMENT_ID="my-adapter-local"
+# اگه آداپتورت assetهای استاتیک immutable رو فعال می‌کنه، این رو روی "1" تنظیم کن.
+NEXT_SUPPORTS_IMMUTABLE_ASSETS="0"
+
+{
+  echo "BUILD_ID: $BUILD_ID"
+  echo "DEPLOYMENT_ID: $DEPLOYMENT_ID"
+  echo "NEXT_SUPPORTS_IMMUTABLE_ASSETS: $NEXT_SUPPORTS_IMMUTABLE_ASSETS"
+} >> .adapter-build.log
+
+# اپ رو شروع یا دیپلوی کن. URL رو توی همین نقطه بگیر یا اسکریپت رو جوری کن که URL رو به stdout خروجی بده.
+provider-cli-to-deploy
+
+# نمونه خروجی URL:
+# echo "http://127.0.0.1:3000"
+```
+
+## قرارداد اسکریپت لاگ‌های سفارشی
+
+اسکریپت لاگ‌ها `NEXT_TEST_DEPLOY_LOGS_SCRIPT_PATH` با `cwd` تنظیم‌شده روی اپ موقت جدایی که harness تست Next.js می‌سازه اجرا می‌شه.
+
+علاوه‌براین، `NEXT_TEST_DIR` و `NEXT_TEST_DEPLOY_URL` رو به‌عنوان متغیر محیطی می‌گیره.
+
+خروجی‌ش باید شامل خط‌هایی باشه که با اینا شروع می‌شن:
+
+- `BUILD_ID:`
+- `DEPLOYMENT_ID:`
+- `NEXT_SUPPORTS_IMMUTABLE_ASSETS:`
+
+بعد از اون markerها، اسکریپت لاگ‌ها می‌تونه هر لاگ build یا سرور اضافه‌ای رو پرینت کنه که به دیباگ فیل شدن‌ها کمک می‌کنه.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -f ".adapter-build.log" ]; then
+  cat ".adapter-build.log"
+fi
+
+if [ -f ".adapter-server.log" ]; then
+  echo "=== .adapter-server.log ==="
+  cat ".adapter-server.log"
+fi
+```
+
+یه الگو اینه که اسکریپت دیپلوی، `.adapter-build.log` و `.adapter-server.log` رو بنویسه، بعد اسکریپت لاگ‌ها اون فایل‌ها رو replay کنه تا harness بتونه markerهای لازم رو استخراج کنه. این یه گزینه‌ست، هر پلتفرم راه‌های مختلفی برای گرفتن لاگ‌ها داره.
+
+## قرارداد اسکریپت cleanup سفارشی
+
+اسکریپت cleanup مربوط به `NEXT_TEST_CLEANUP_SCRIPT_PATH` با `cwd` تنظیم‌شده روی اپ موقت جدایی که harness تست Next.js می‌سازه اجرا می‌شه.
+
+علاوه‌براین، `NEXT_TEST_DIR` و `NEXT_TEST_DEPLOY_URL` رو به‌عنوان متغیر محیطی می‌گیره.
+
+اسکریپت cleanup می‌تونه برای پاک‌سازی هر منابعی که اسکریپت دیپلوی ساخته استفاده بشه. بعد از تموم شدن تست‌ها اجرا می‌شه.

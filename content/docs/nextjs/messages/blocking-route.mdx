@@ -1,0 +1,342 @@
+---
+title: دادهٔ کش‌نشده بیرون از `<Suspense>` خونده شد — Uncached data was accessed outside of `<Suspense>`
+description: وقتی داده‌ای بدون کش یا وابسته به درخواست بیرون از Suspense خونده می‌شه این خطا میاد و این‌جا راه رفعش رو پیدا می‌کنی.
+---
+
+## چرا این خطا رخ داد
+
+وقتی قابلیت `cacheComponents` فعاله، Next.js انتظار داره دور هر کامپوننتی که داده‌ای رو await می‌کنه و باید توی هر درخواست کاربر خونده بشه یه باندری پدر `Suspense` باشه. هدف این الزام اینه که Next.js بتونه وقتی اون داده خونده و رندر می‌شه یه فال‌بک مفید بده.
+
+بعضی داده‌ها ذاتاً فقط وقتی یه درخواست کاربر در حال هندل‌شدنـه در دسترسن، مثل هدر‌های درخواست. ولی Next.js به‌طور پیش‌فرض فرض می‌کنه هر دادهٔ ناهمگام باید توی هر درخواست کاربر خونده بشه، مگر اینکه مشخصاً با `"use cache"` کشش کنی.
+
+این معمولاً وقتی میاد که یه کامپوننت یکی از کار‌های زیر رو بدون باندری پدر `<Suspense>` انجام بده:
+
+- منتظر `params` توی یه Page یا Layout بشه، یا منتظر `searchParams` توی یه Page بشه
+- صدای `cookies()`، `headers()` یا `connection()` رو بزنه
+- داده‌ای رو فچ کنه که با `"use cache"` کش نشده
+
+رفعش بستگی داره به اینکه چه داده‌ای رو داری می‌خونی و می‌خوای اپ‌ت چطور رفتار کنه — مثال‌های پایین رو ببین.
+
+> **نکته:** توی `next dev`، اورلی خطا معمولاً به کامپوننت خراب اشاره می‌کنه. اگه خطا فقط موقع `next build` میاد (مثلاً توی CI)، `next build --debug-prerender` رو اجرا کن تا استک‌تریس پری‌رندر کامپوننت دقیق رو نام ببره.
+
+## راه‌های ممکن برای رفعش
+
+### دسترسی به داده
+
+وقتی با `fetch`، یه کلاینت دیتابیس یا هر ماژول دیگه‌ای که IO ناهمگام انجام می‌ده به داده دسترسی پیدا می‌کنی، Next.js نیت‌ت رو این‌طور تفسیر می‌کنه که انتظار داری داده توی هر درخواست کاربر لود بشه.
+
+اگه انتظار داری این داده وقتی یه صفحه کامل یا جزئاً پری‌رندر می‌شه استفاده بشه، باید با `"use cache"` کشش کنی.
+
+قبل:
+
+```jsx
+async function getRecentArticles() {
+  return db.query(...)
+}
+
+export default async function Page() {
+  const articles = await getRecentArticles(token);
+  return <ArticleList articles={articles}>
+}
+```
+
+بعد:
+
+```jsx
+import { cacheTag, cacheLife } from 'next/cache'
+
+async function getRecentArticles() {
+  "use cache"
+  // این کش رو می‌تونی با وبهوک یا سرور اکشن، وقتی revalidateTag("articles") رو صدا می‌زنی، دوباره اعتبارسنجی کنی
+  cacheTag("articles")
+  // این کش بعد از یه ساعت دوباره اعتبارسنجی می‌شه حتی اگه دستور صریح revalidate نرسیده باشه
+  cacheLife('hours')
+  return db.query(...)
+}
+
+export default async function Page() {
+  const articles = await getRecentArticles(token);
+  return <ArticleList articles={articles}>
+}
+```
+
+اگه این داده باید توی هر درخواست کاربر خونده بشه، باید با `Suspense` ری‌اکت یه UI فال‌بک بدی. جایی که باندری Suspense رو می‌ذاری باید به نوع UI فال‌بکی بستگی داشته باشه که می‌خوای رندر کنی. می‌تونه بلافاصله بالای کامپوننتی باشه که به این داده دسترسی پیدا می‌کنه یا حتی توی Root Layoutـت باشه.
+
+قبل:
+
+```jsx
+async function getLatestTransactions() {
+  return db.query(...)
+}
+
+export default async function Page() {
+  const transactions = await getLatestTransactions(token);
+  return <TransactionList transactions={transactions}>
+}
+```
+
+بعد:
+
+```jsx
+import { Suspense } from 'react'
+
+async function TransactionList() {
+  const transactions = await db.query(...)
+  return ...
+}
+
+function TransactionSkeleton() {
+  return <ul>...</ul>
+}
+
+export default async function Page() {
+  return (
+    <Suspense fallback={<TransactionSkeleton />}>
+      <TransactionList/>
+    </Suspense>
+  )
+}
+```
+
+### هدر‌ها
+
+اگه با `headers()`، `cookies()` یا `draftMode()` به هدر‌های درخواست دسترسی پیدا می‌کنی، در نظر بگیر که می‌تونی استفاده از این API‌ها رو عمیق‌تر توی درخت کامپوننت‌های موجودت ببری.
+
+قبل:
+
+```jsx
+export async function Inbox({ token }) {
+  const email = await getEmail(token)
+  return (
+    <ul>
+      {email.map((e) => (
+        <EmailRow key={e.id} />
+      ))}
+    </ul>
+  )
+}
+```
+
+```jsx
+import { cookies } from 'next/headers'
+
+import { Inbox } from './inbox'
+
+export default async function Page() {
+  const token = (await cookies()).get('token')
+  return (
+    <Suspense fallback="loading your inbox...">
+      <Inbox token={token}>
+    </Suspense>
+  )
+}
+```
+
+بعد:
+
+```jsx
+import { cookies } from 'next/headers'
+
+export async function Inbox() {
+  const token = (await cookies()).get('token')
+  const email = await getEmail(token)
+  return (
+    <ul>
+      {email.map((e) => (
+        <EmailRow key={e.id} />
+      ))}
+    </ul>
+  )
+}
+```
+
+```jsx
+import { Inbox } from './inbox'
+
+export default async function Page() {
+  return (
+    <Suspense fallback="loading your inbox...">
+      <Inbox>
+    </Suspense>
+  )
+}
+```
+
+به‌جای اون می‌تونی بالای کامپوننتی که به هدر‌های درخواست دسترسی پیدا می‌کنه یه باندری Suspense اضافه کنی.
+
+### پارام‌ها و سرچ‌پارام‌ها
+
+`params` لی‌اوت و `params` و `searchParams` پیج پرامیسن. اگه مستقیم توی کامپوننت Page یا Layoutـت بدون باندری `<Suspense>` منتظرشون بشی، صفحه می‌تونه از پری‌رندرشدن بلاک بشه. می‌تونی با این کار‌ها درستش کنی:
+
+- پرامیس رو به یه کامپوننت فرزند پیچیده توی `<Suspense>` پاس بده و اون‌جا منتظرش بشی
+- یه فایل [`loading.js`](/nextjs/app/api-reference/file-conventions/loading) به سگمنت روت اضافه کنی
+- از [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) استفاده کنی تا مقدار‌های معلوم پارام رو موقع بیلد بدی (ببین [پایین](#generatestaticparams))
+
+مثلاً `const { id } = await params` مستقیم توی یه کامپوننت Page یه تریگر رایج برای این خطاست:
+
+قبل:
+
+```jsx
+export default async function ProductPage({ params }) {
+  const { id } = await params
+  const product = await db.product.find(id)
+  return (
+    <div>
+      <Breadcrumbs />
+      <h1>{product.name}</h1>
+    </div>
+  )
+}
+```
+
+بعد:
+
+```jsx
+import { Suspense } from 'react'
+
+export default function ProductPage({ params }) {
+  return (
+    <div>
+      <Breadcrumbs />
+      <Suspense fallback={<p>Loading product...</p>}>
+        <ProductDetails params={params} />
+      </Suspense>
+    </div>
+  )
+}
+
+async function ProductDetails({ params }) {
+  const { id } = await params
+  const product = await db.product.find(id)
+  return <h1>{product.name}</h1>
+}
+```
+
+اگه کل صفحه به `params` وابسته‌ست و محتوای استاتیکی برای نشون‌دادن نداری، اضافه‌کردن یه فایل [`loading.js`](/nextjs/app/api-reference/file-conventions/loading) به سگمنت روت یه جایگزین ساده‌تره.
+
+همین الگو برای `searchParams` هم صدق می‌کنه:
+
+قبل:
+
+```jsx
+export async function Map({ lat, lng }) {
+  const mapData = await fetch(`https://...?lat=${lat}&lng=${lng}`)
+  return drawMap(mapData)
+}
+```
+
+```jsx
+import { cookies } from 'next/headers'
+
+import { Map } from './map'
+
+export default async function Page({ searchParams }) {
+  const { lat, lng } = await searchParams;
+  return (
+    <Suspense fallback="loading your inbox...">
+      <Map lat={lat} lng={lng}>
+    </Suspense>
+  )
+}
+```
+
+بعد:
+
+```jsx
+export async function Map({ coords }) {
+  const { lat, lng } = await coords
+  const mapData = await fetch(`https://...?lat=${lat}&lng=${lng}`)
+  return drawMap(mapData)
+}
+```
+
+```jsx
+import { cookies } from 'next/headers'
+
+import { Map } from './map'
+
+export default async function Page({ searchParams }) {
+  const coords = searchParams.then(sp => ({ lat: sp.lat, lng: sp.lng }))
+  return (
+    <Suspense fallback="loading your inbox...">
+      <Map coord={coords}>
+    </Suspense>
+  )
+}
+```
+
+به‌جای اون می‌تونی بالای کامپوننتی که به `params` یا `searchParams` دسترسی پیدا می‌کنه یه باندری Suspense اضافه کنی تا Next.js بفهمه وقتی منتظر خونده‌شدن این دادهٔ درخواستـی، چه UIای باید استفاده بشه.
+
+#### `generateStaticParams`
+
+برای `params` لی‌اوت و Page می‌تونی از [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) استفاده کنی تا مقدار‌های نمونه برای ولیدیشن موقع بیلد بدی، که می‌ذاره مستقیم بدون Suspense منتظر پارام‌ها بشی.
+
+```jsx
+export async function generateStaticParams() {
+  return [{ slug: 'hello-world' }]
+}
+
+export default async function Page({ params }) {
+  const { slug } = await params //  با generateStaticParams معتبره
+  return <div>Blog post: {slug}</div>
+}
+```
+
+توجه کن ولیدیشن به مسیر بستگی داره. پارامتر‌های ران‌تایم ممکنه برنچ‌های شرطی رو تریگر کنن که بدون Suspense به API‌های ران‌تایم دسترسی پیدا می‌کنن، یا محتوای داینامیک بدون Suspense یا `use cache`، و نتیجه‌ش خطاست. ببین [روت‌های داینامیک با Cache Components](/nextjs/app/api-reference/file-conventions/dynamic-routes#with-cache-components).
+
+### کش‌های کوتاه‌مدت
+
+`"use cache"` می‌ذاره یه [`cacheLife()`](/nextjs/app/api-reference/functions/cacheLife) توصیف کنی که ممکنه برای پری‌رندرکردن عملی خیلی کوتاه باشه. فایده‌ش اینه که هنوز می‌تونه یه زمان کش غیرصفر توصیف کنه تا کش روتر کلاینت بتونه انتري کش رو توی مرورگر دوباره استفاده کنه و وقتی ترافیک درخواست بالاست برای محافظت از API‌های بالادست هم می‌تونه مفید باشه.
+
+اگه انتظار داشتی انتري `"use cache"` پری‌رندرپذیر باشه، سعی کن یه `cacheLife()` کمی طولانی‌تر توصیف کنی.
+
+قبل:
+
+```jsx
+import { cacheLife } from 'next/cache'
+
+async function getDashboard() {
+  "use cache"
+  // این کش بعد از ۱ ثانیه دوباره اعتبارسنجی می‌شه. اون‌قدر کوتاهه که
+  // Next.js روی سرور پری‌رندرش نمی‌کنه ولی روتر کلاینت
+  // می‌تونه نتیجه رو تا ۳۰ ثانیه دوباره استفاده کنه مگر اینکه کاربر دستی رفرش کنه
+  cacheLife('seconds')
+  return db.query(...)
+}
+
+export default async function Page() {
+  const data = await getDashboard(token);
+  return <Dashboard data={data}>
+}
+```
+
+بعد:
+
+```jsx
+import { cacheLife } from 'next/cache'
+
+async function getDashboard() {
+  "use cache"
+  // این کش بعد از ۱ دقیقه دوباره اعتبارسنجی می‌شه. اون‌قدر طولانیه که
+  // Next.js هنوز یه صفحهٔ کامل یا جزئاً پری‌رندرشده تولید می‌کنه
+  cacheLife('minutes')
+  return db.query(...)
+}
+
+export default async function Page() {
+  const data = await getDashboard(token);
+  return <Dashboard data={data}>
+}
+```
+
+به‌جای اون می‌تونی بالای کامپوننتی که به این دادهٔ کش‌شدهٔ کوتاه‌مدت دسترسی پیدا می‌کنه یه باندری Suspense اضافه کنی تا Next.js بفهمه وقتی موقع یه درخواست کاربر به این داده دسترسی پیدا می‌کنه، چه UIای باید استفاده بشه.
+
+## لینک‌های مفید
+
+- [API ری‌اکت `Suspense`](https://react.dev/reference/react/Suspense)
+- [تابع `headers`](/nextjs/app/api-reference/functions/headers)
+- [تابع `cookies`](/nextjs/app/api-reference/functions/cookies)
+- [تابع `draftMode`](/nextjs/app/api-reference/functions/draft-mode)
+- [تابع `connection`](/nextjs/app/api-reference/functions/connection)
+- [تابع `cacheLife`](/nextjs/app/api-reference/functions/cacheLife)
+- [تابع `cacheTag`](/nextjs/app/api-reference/functions/cacheTag)

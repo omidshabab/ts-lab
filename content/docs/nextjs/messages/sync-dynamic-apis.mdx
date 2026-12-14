@@ -1,0 +1,91 @@
+---
+title: API‌های پویا ناهمگام هستن — Dynamic APIs are Asynchronous
+description: ببین چرا دسترسی همگام به بعضی API‌ها الان هشدار می‌ده.
+---
+
+## چرا این هشدار رخ داد
+
+یه جایی توی کدت از یه API استفاده کردی که وارد [رندر پویا](/nextjs/app/glossary#dynamic-rendering) می‌شه.
+
+API‌های پویا اینان:
+
+- prop‌های `params` و `searchParams` که به page‌ها، layout‌ها، metadata API‌ها و route handler‌ها داده می‌شن
+- `cookies()`، `draftMode()` و `headers()` از `next/headers`
+
+توی Next 15، این API‌ها ناهمگام شدن. بیشترش رو توی [راهنمای ارتقای Next.js 15](/nextjs/app/guides/upgrading/version-15) بخون.
+
+مثلاً این کد هشدار می‌ده:
+
+```jsx filename="app/[id]/page.js"
+function Page({ params }) {
+  // دسترسی مستقیم به `params.id`.
+  return <p>ID: {params.id}</p>
+}
+```
+
+این شامل شمردن (مثلاً `{...params}` یا `Object.keys(params)`) یا iterate روی خروجی این API‌ها هم می‌شه (مثلاً `[...headers()]` یا `for (const cookie of cookies())`، یا صریحاً با `cookies()[Symbol.iterator]()`).
+
+## راه‌های رفع مشکل
+
+کدماد [`next-async-request-api`](/nextjs/app/guides/upgrading/codemods#next-async-request-api) خیلی از این مورد‌ها رو خودکار درست می‌کنه:
+
+```bash filename="Terminal"
+npx @next/codemod@canary next-async-request-api .
+```
+
+کدماد همه مورد‌ها رو پوشش نمی‌ده، پس ممکنه لازم باشه بعضی کد‌ها رو دستی درست کنی.
+
+اگه هشدار روی سرور رخ داده (مثلاً یه route handler یا Server Component)، باید dynamic API رو `await` کنی تا property‌هایش رو بگیری:
+
+```jsx filename="app/[id]/page.js"
+async function Page({ params }) {
+  // دسترسی ناهمگام به `params.id`.
+  const { id } = await params
+  return <p>ID: {id}</p>
+}
+```
+
+اگه هشدار توی یه کامپوننت همگام رخ داده (مثلاً Client Component)، اول باید با `React.use()` Promise رو باز کنی:
+
+```jsx filename="app/[id]/page.js"
+'use client'
+import * as React from 'react'
+
+function Page({ params }) {
+  // دسترسی ناهمگام به `params.id`.
+  const { id } = React.use(params)
+  return <p>ID: {id}</p>
+}
+```
+
+### مورد‌های غیرقابل مهاجرت
+
+اگه کدماد Next.js چیزی پیدا کنه که نمی‌تونه مهاجرت بده، یه کامنت با پیشوند `@next-codemod-error` و اکشن پیشنهادی می‌ذاره، مثلاً:
+
+توی این مورد، باید کال `cookies()` رو دستی `await` کنی و تابع رو async کنی. بعد مصرف‌های اون تابع رو refactor کن که درست `await` بشن:
+
+```ts
+export function MyCookiesComponent() {
+  const c =
+    /* @next-codemod-error این کال رو دستی await کن و تابع رو async کن و refactor‌ش کن */
+    cookies()
+  return c.get('name')
+}
+```
+
+### اجبار مهاجرت با Linter
+
+اگه کامنت‌هایی که با `@next-codemod-error` شروع می‌شن و کدماد گذاشته رو درست نکردی، Next.js هم توی dev و هم توی build خطا می‌ده تا مجبورت کنه مشکل‌ها رو درست کنی.
+
+می‌تونی تغییر‌ها رو review کنی و پیشنهاد توی کامنت‌ها رو دنبال کنی. یا تغییر‌های لازم رو می‌دی و کامنت رو حذف می‌کنی، یا پیشوند کامنت `@next-codemod-error` رو با `@next-codemod-ignore` جایگزین می‌کنی.
+
+اگه اکشنی لازم نیست، پیشوند `@next-codemod-ignore` خطای build رو رد می‌کنه.
+
+```diff
+- /* @next-codemod-error <suggested message> */
++ /* @next-codemod-ignore */
+```
+
+> **نکته:** می‌تونی باز کردن Promise (با `await` یا `React.use`) رو بندازی تا وقتی که واقعاً لازم داری مقدار رو مصرف کنی.
+>
+> این کار می‌ذاره Next.js بخش بیشتری از صفحه‌ت رو به‌صورت استاتیک رندر کنه.

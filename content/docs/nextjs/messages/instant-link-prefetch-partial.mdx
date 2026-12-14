@@ -1,0 +1,157 @@
+---
+title: دیتای داینامیک موقع prefetch پیدا شد — Next.js encountered dynamic data during prefetching
+description: وقتی یه لینک با prefetch کامل دیتای داینامیک رو موقع prefetch می‌کشه، چطور Partial Prefetching رو روشن کنی یا از prefetch پیش‌فرض استفاده کنی.
+---
+
+این بینش بخشی از فیچر [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations)‌ه که توی Next.js 16.3 اومده. اگه تازه‌کاری، اول راهنمای [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) رو بخون تا ببینی ناوبری فوری چیه و Next.js چطور اعتبارسنجی‌ش می‌کنه، بعد برگرد این‌جا برای فیکس مشخص.
+
+موقع یه [ناوبری سمت کلاینت](/nextjs/app/glossary#client-side-navigation)، یه [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link) به روتی رفته که [Partial Prefetching](/nextjs/app/glossary#partial-prefetching) رو روشن نکرده. وقتی [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) روشنه، `prefetch={true}` یه prefetch کامل قدیمیه که دیتای داینامیک روت رو همراه [App Shell](/nextjs/app/glossary#app-shell)ـش می‌کشه پایین. این prefetchها رو کندتر و پرهزینه‌تر می‌کنه.
+
+روت‌هایی که وارد Partial Prefetching می‌شن موقع prefetch دیتای داینامیک رو رد می‌کنن و آزاد می‌ذارنت انتخاب کنی کی لود بشه: موقع ناوبری با [streaming](/nextjs/app/glossary#streaming)، جلوتر با [prefetch به‌ازای هر لینک](/nextjs/app/guides/optimizing-prefetching)، یا اصلاً نه. این چک موقع ناوبری فایر می‌شه، نه موقع prefetch، پس اپ‌هایی که اخیراً Cache Components رو روشن کردن برای هر `<Link prefetch={true}>` توی صفحه غرق وارنینگ نمی‌شن.
+
+## راه‌های فیکس
+
+- [وارد Partial Prefetching شو](#opt-into-partial-prefetching) — با `export const prefetch = 'partial'`
+- [از prefetch پیش‌فرض استفاده کن](#use-the-default-prefetch) — پراپ `prefetch` رو حذف کن
+- [اعتبارسنجی این روت رو غیرفعال کن](#disable-validation-on-this-route) — با `export const instant = false`
+
+## وارد Partial Prefetching شو [#opt-into-partial-prefetching]
+
+این فیکس رو بگیر وقتی روت مقصد [App Shell](/nextjs/app/glossary#app-shell) داره و زیرش محتوای داینامیکه. واردشدن به Partial Prefetching به Next.js می‌گه فقط App Shell رو prefetch کنه و دیتای داینامیک رو به ناوبری بسپره. بعد از اینکه به‌ازای هر روت یا سراسری واردش شدی، تصمیم بگیر کدوم لینک‌ها باید محتوای مخصوص URL رو هم prefetch کنن.
+
+### الگو‌ها
+
+#### ورود به‌ازای هر روت
+
+[`prefetch`](/nextjs/app/api-reference/file-conventions/route-segment-config/prefetch) رو از صفحه یا لی‌اوت روتی که لینک بهش اشاره می‌کنه اکسپورت کن.
+
+```jsx
+export const prefetch = 'partial'
+
+export default function DashboardPage() {
+  return <Dashboard />
+}
+```
+
+#### ورود سراسری اپ
+
+[`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) رو توی `next.config` روی `true` بذار تا کل اپ وارد بشه.
+
+```js
+module.exports = {
+  partialPrefetching: true,
+}
+```
+
+#### همچنان دیتای داینامیک رو prefetch کن
+
+مقدار `'partial'` فقط App Shell رو لود می‌کنه؛ یعنی محتوای استاتیک و کش‌شده‌ی روت. دیتای داینامیک بدون کش دیگه prefetch نمی‌شه. برای اینکه محتوایی رو که با `prefetch={true}` می‌اومد پایین همچنان prefetch کنی، دو قدم رو برو:
+
+1. با [`use cache`](/nextjs/app/api-reference/directives/use-cache) کشش کن. اگه محتوا به URL وابسته نیست، توی App Shell میاد و همون کافیه.
+2. اگه به دیتای URL وابسته‌ست (`params`،‏ `searchParams`)، نمی‌تونه توی App Shell مشترک بیاد. با Partial Prefetching روشن، `prefetch={true}` لینک رو وارد [prefetch به‌ازای هر لینک](/nextjs/app/guides/optimizing-prefetching) می‌کنه تا محتوای کش‌شده قبل از ناوبری حل بشه.
+
+```jsx
+import { Suspense } from 'react'
+
+export const prefetch = 'partial'
+
+async function getMetrics(range) {
+  'use cache'
+  const res = await fetch(`https://api.example.com/metrics?range=${range}`)
+  return res.json()
+}
+
+async function Metrics({ searchParams }) {
+  const { range } = await searchParams
+  return <MetricsView metrics={await getMetrics(range)} />
+}
+
+export default function DashboardPage({ searchParams }) {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <Metrics searchParams={searchParams} />
+    </Suspense>
+  )
+}
+```
+
+بیشتر یاد بگیر: [Adopting Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching).
+
+### هزینه‌اش
+
+دیتای داینامیک روت توی prefetch نمیاد. کاربر به‌محض اینکه لینک وارد viewport می‌شه App Shell رو می‌بینه و محتوای داینامیک بعد از ناوبری استریم می‌شه. محتوای داینامیک دیرتر از prefetch کامل می‌رسه. چقدر دیرتر بستگی داره به اینکه دیتای داینامیک چقدر طول می‌کشه فچ بشه.
+
+### نکته‌های مهم
+
+- Partial Prefetching فقط با [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) روشن کار می‌کنه.
+- اگه روت App Shell روشنی نداره (همه‌چی زیر لی‌اوت دیتای داینامیک می‌خونه)، Partial Prefetching چیزی برای prefetch نداره و مثل بدون prefetch رفتار می‌کنه. اول محتوای استاتیک رو بالای باندری داینامیک ببر.
+
+## از prefetch پیش‌فرض استفاده کن [#use-the-default-prefetch]
+
+این فیکس رو بگیر وقتی `prefetch={true}` رو ست کردی تا یه روت پربازدید رو گرم کنی و می‌تونی فچ دیتای داینامیک موقع ناوبری رو بپذیری. پراپ رو حذف کن تا لینک از استراتژی پیش‌فرض prefetch استفاده کنه؛ زیر Cache Components این استراتژی App Shell (محتوای استاتیک و کش‌شده‌ی روت) رو prefetch می‌کنه و دیتای داینامیک رو رد می‌کنه.
+
+### الگو‌ها
+
+#### پراپ `prefetch` رو حذف کن
+
+```jsx
+import Link from 'next/link'
+
+export default function Nav() {
+  return <Link href="/dashboard">Dashboard</Link>
+}
+```
+
+### هزینه‌اش
+
+لینک دیگه prefetch کامل رو اجبار نمی‌کنه. کاربر وقتی لینک وارد viewport می‌شه App Shell (محتوای استاتیک و کش‌شده) رو می‌گیره و دیتای داینامیک موقع ناوبری فچ می‌شه. این رفتار پیش‌فرض زیر Cache Componentsـه.
+
+### نکته‌های مهم
+
+- حذف `prefetch={true}` prefetch رو غیرفعال نمی‌کنه؛ به پیش‌فرض برمی‌گرده. برای غیرفعال‌کردن کامل prefetch از `prefetch={false}` استفاده کن.
+- جدول کامل اینکه هر پراپ `<Link>` زیر هر کانفیگ چی دانلود می‌کنه رو توی [Adopting Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) ببین.
+
+## اعتبارسنجی این روت رو غیرفعال کن
+
+این فیکس رو بگیر وقتی به رفتار prefetch کامل قدیمی نیاز داری و نمی‌تونی روت مقصد رو وارد Partial Prefetching کنی. ست‌کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` روی روت مقصد اون رو از اعتبارسنجی ناوبری فوری خارج می‌کنه.
+
+### الگو‌ها
+
+#### روت رو از اعتبارسنجی خارج کن
+
+این اکسپورت رو به فایل صفحه یا لی‌اوت روت مقصد اضافه کن.
+
+```jsx
+export const instant = false
+
+export default function DashboardPage() {
+  return <Dashboard />
+}
+```
+
+### هزینه‌اش
+
+لینک همچنان prefetch کامل می‌کنه، شامل دیتای داینامیک، و وارنینگ دیگه گزارش نمی‌شه.
+
+### نکته‌های مهم
+
+- `instant = false` همه‌ی چک‌های ناوبری فوری رو برای روت غیرفعال می‌کنه، نه فقط این یکی. این شامل وارنینگ‌های [Blocking-route](/nextjs/messages/blocking-prerender-runtime) و [unrendered-segment](/nextjs/messages/instant-unrendered-segment) و بقیه‌ی بینش‌های روت می‌شه.
+
+## چک‌کردن فیکس
+
+بعد از اعمال فیکس، به روت برو و چک کن بینش دیگه توی اورلی dev نمیاد و صفحه بلافاصله UI معنادار رو نشون می‌ده، با فال‌بک‌های [`<Suspense>`](https://react.dev/reference/react/Suspense) که فقط ناحیه‌های استریم‌شونده رو پوشش می‌دن. یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنه‌ی صفحه می‌تونه با یه شل خالی اعتبارسنجی رو رد کنه، که هدف ناوبری فوری رو خراب می‌کنه.
+
+بستگی به [سطح اعتبارسنجی‌ت](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) داره، ممکنه این فقط توی توسعه بیاد.
+
+## اعتبارسنجی رو نمی‌خوای؟
+
+اعتبارسنجی ناوبری فوری به‌صورت پیش‌فرض توی اپ‌های [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) اجرا می‌شه و همین ارور رو میاره.
+
+- **یه سگمنت**: [`export const instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو به فایل صفحه یا لی‌اوت اضافه کن. خود سگمنت آپت‌اوت می‌شه؛ سگمنت‌های فرزند موقع ناوبری‌های سمت کلاینت باز هم اعتبارسنجی می‌شن.
+- **کل اپ**: [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو توی `next.config` روی `'manual-warning'` بذار. این‌طوری اعتبارسنجی فقط روی سگمنت‌هایی می‌مونه که صریحاً `instant` رو اکسپورت کردن.
+
+مدل کامل رو توی [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) ببین.
+
+## بینش‌های مرتبط
+
+مرجع کامل این‌جاست: [Instant Navigation validation errors](/nextjs/messages/instant-navigation-validation).

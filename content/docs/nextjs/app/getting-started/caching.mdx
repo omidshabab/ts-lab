@@ -1,0 +1,586 @@
+---
+title: کش — Caching
+description: یاد بگیر چطور توی Next.js داده و UI رو کش کنی.
+---
+
+> این صفحه کش‌کردن با [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو پوشش می‌ده؛ یعنی توی فایل `next.config.ts` گزینه‌ی [`cacheComponents: true`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو روشن کرده باشی. اگه Cache Components نداری، [راهنمای مدل قبلی Caching و Revalidating](/nextjs/app/guides/caching-without-cache-components) رو ببین.
+
+کش‌کردن یعنی نتیجه‌ی فچ داده و محاسبه‌های دیگه رو ذخیره کنی تا درخواست‌های بعدی برای همون داده سریع‌تر جواب بگیرن و کار دوباره انجام نشه.
+
+## روشن کردن Cache Components [#enabling-cache-components]
+
+اپ‌های جدید App Router که با پیش‌فرض‌های پیشنهادی [`create-next-app`](/nextjs/app/api-reference/cli/create-next-app) ساخته شدن، از قبل Cache Components و Partial Prefetching رو روشن دارن.
+
+برای روشن‌کردنش توی اپ موجود یا دستی‌ساخته، آپشن‌های [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) و [`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) رو به فایل کانفیگ Next اضافه کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+export default nextConfig
+```
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+module.exports = nextConfig
+```
+
+`partialPrefetching` رو صریح ست کن. اگه ست نکنی یه هشدار می‌بینی، چون اولین ریلیز Cache Components شامل Partial Prefetching نبود. فقط وقتی `false` بذار که داری [یه اپی رو که قبل از Partial Prefetching اومده بوده مهاجرت می‌کنی](/nextjs/app/guides/adopting-partial-prefetching). توی ریلیز ماژور بعدی هر دو همه‌جا روشن می‌شن و این آپشن‌ها حذف می‌شن.
+
+> **نکته:** وقتی Cache Components روشنه، Route Handler‌های از نوع `GET` همون مدل پری‌رندر صفحه‌ها رو دارن. جزئیات توی [Route Handler‌ها با Cache Components](/nextjs/app/getting-started/route-handlers#with-cache-components) هست.
+
+## استفاده [#usage]
+
+دایرکتیو [`use cache`](/nextjs/app/api-reference/directives/use-cache) مقدار برگشتی تابع و کامپوننت‌های async رو کش می‌کنه. دو سطح داره:
+
+- **سطح داده:** یه تابع که داده فچ یا محاسبه می‌کنه کش کن (مثل `getProducts()` یا `getUser(id)`)
+- **سطح UI:** یه کامپوننت یا صفحه‌ی کامل کش کن (مثل `async function BlogPosts()`)
+
+دایرکتیو کش به نتیجه یه طول عمر می‌ده که Next.js ازش برای بازاعتبارسنجی زمانی و بهینه‌سازی رندر استفاده می‌کنه. برای بازاعتبارسنجی on-demand بعد از mutation، [Revalidating](/nextjs/app/getting-started/revalidating) رو ببین. برای اینکه نتیجه‌های کش‌شده چطور بخشی از شل استاتیک می‌شن و ممکنه توی [prefetch](#prefetching) بیان، [پری‌رندر](#prerendering) رو ببین.
+
+> **نکته:** پیشنهاد می‌شه هر دایرکتیو کش رو با یه [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) همراه کنی. بدون اون پروفایل پیش‌فرض `default` اعمال می‌شه.
+
+آرگومان‌ها و هر مقداری که از اسکوپ‌های بالاتر گرفته شده خودکار بخشی از [کلید کش](/nextjs/app/api-reference/directives/use-cache#cache-keys) می‌شن؛ یعنی ورودی‌های مختلف entry‌های جدا می‌سازن. برای اینکه یه entry چی نگه می‌داره [خروجی کش](/nextjs/app/api-reference/directives/use-cache#cache-output) رو ببین و برای محدودیت‌ها و کارکرد آرگومان‌ها [شرایط سریال‌سازی](/nextjs/app/api-reference/directives/use-cache#constraints).
+
+### کش‌کردن در سطح داده
+
+برای کش‌کردن یه تابع async که داده فچ می‌کنه، دایرکتیو `use cache` رو بالای بدنه‌ی تابع بذار:
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export async function getUsers() {
+  'use cache'
+  cacheLife('hours')
+  return db.query('SELECT * FROM users')
+}
+```
+
+کش سطح داده وقتی خوبه که همون داده توی چند کامپوننت استفاده می‌شه، یا می‌خوای داده رو جدا از UI کش کنی.
+
+### کش‌کردن در سطح UI
+
+برای کش‌کردن یه کامپوننت، صفحه یا layout کامل، دایرکتیو `use cache` رو بالای بدنه‌ی کامپوننت یا صفحه بذار:
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export default async function Page() {
+  'use cache'
+  cacheLife('hours')
+
+  const users = await db.query('SELECT * FROM users')
+
+  return (
+    <ul>
+      {users.map((user) => (
+        <li key={user.id}>{user.name}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+> اگه `"use cache"` رو بالای یه فایل بذاری، همه‌ی تابع‌های export‌شده‌ی اون فایل کش می‌شن.
+
+### استریم داده‌ی بدون کش [#streaming-uncached-data]
+
+برای کامپوننت‌هایی که داده رو از یه منبع async مثل API، دیتابیس یا هر عملیات async دیگه می‌گیرن و روی هر درخواست داده‌ی تازه می‌خوان، از `"use cache"` استفاده نکن.
+
+به‌جاش کامپوننت رو توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ و یه fallback UI بده. fallback همراه شل پری‌رندرشده میاد، درحالی‌که کار async موقع درخواست اجرا می‌شه.
+
+```tsx
+import { Suspense } from 'react'
+
+async function LatestPosts() {
+  const data = await fetch('https://api.example.com/posts')
+  const posts = await data.json()
+  return (
+    <ul>
+      {posts.map((post) => (
+        <li key={post.id}>{post.title}</li>
+      ))}
+    </ul>
+  )
+}
+
+export default function Page() {
+  return (
+    <>
+      <h1>My Blog</h1>
+      <Suspense fallback={<p>Loading posts...</p>}>
+        <LatestPosts />
+      </Suspense>
+    </>
+  )
+}
+```
+
+مثلاً `<p>Loading posts...</p>` توی شل استاتیک میاد و پست‌ها موقع درخواست استریم می‌شن.
+
+اگه دور خواندن بدون کش، boundary به اسم `<Suspense>` نذاری، dev overlay این insight رو به اسم **blocking-route** با این فیکس نشون می‌ده:
+
+- [قرار دادن داخل Suspense یا انتقال به داخلش](/nextjs/messages/blocking-prerender-dynamic#wrap-in-or-move-into-suspense)
+
+```tsx
+<Suspense fallback={…}>
+  <DataChild />
+</Suspense>
+```
+
+> **نکته:** هر کارت فیکس به یه راهنمای دقیق با الگو‌ها، نمونه‌کد‌ها و trade-off‌ها لینک می‌ده. روی کارت کلیک کن تا بری توش.
+
+`<Suspense>` موقع تمام‌شدن کار async یه fallback UI می‌ده، ولی خودش کامپوننت رو داینامیک نمی‌کنه. اگه کامپوننت فقط کار sync انجام بده، موقع پری‌رندر تموم می‌شه، چه توی `<Suspense>` باشه چه نه.
+
+## کار با runtime API‌ها [#working-with-runtime-apis]
+
+runtime API‌ها به اطلاعاتی نیاز دارن که فقط موقع درخواست کاربر در دسترسه:
+
+- [`cookies`](/nextjs/app/api-reference/functions/cookies): داده‌ی کوکی کاربر
+- [`headers`](/nextjs/app/api-reference/functions/headers): هدر‌های درخواست
+- [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional): پارامتر‌های کوئری URL
+- [`params`](/nextjs/app/api-reference/file-conventions/page#params-optional): پارامتر‌های روت داینامیک. با [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) مقدار‌های مشخص رو موقع بیلد پری‌رندر کن، یا با [ISR با Cache Components](/nextjs/app/guides/incremental-static-regeneration-cache-components) بذار [App Shell](/nextjs/app/glossary#app-shell) بیاد و پارامتر‌های نامعلوم پس‌زمینه پر بشن.
+
+کامپوننت‌هایی که به runtime API دسترسی دارن رو توی `<Suspense>` بپیچ:
+
+```tsx
+import { cookies } from 'next/headers'
+import { Suspense } from 'react'
+
+async function UserGreeting() {
+  const cookieStore = await cookies()
+  const theme = cookieStore.get('theme')?.value || 'light'
+  return <p>Your theme: {theme}</p>
+}
+
+export default function Page() {
+  return (
+    <>
+      <h1>Dashboard</h1>
+      <Suspense fallback={<p>Loading...</p>}>
+        <UserGreeting />
+      </Suspense>
+    </>
+  )
+}
+```
+
+دسترسی به runtime API بدون `<Suspense>` همون insight به اسم **blocking-route** رو توی dev overlay میاره، با همون فیکس:
+
+- [قرار دادن داخل Suspense یا انتقال به داخلش](/nextjs/messages/blocking-prerender-dynamic#wrap-in-or-move-into-suspense)
+
+```tsx
+<Suspense fallback={…}>
+  <DataChild />
+</Suspense>
+```
+
+داده‌ی وابسته به runtime رو می‌تونی باز هم با طول عمر کش بدی؛ با [`"use cache: private"`](/nextjs/app/api-reference/directives/use-cache-private)، یه variant دیگه که با Cache Components میاد. این به تابعی که کوکی، هدر یا `searchParams` رو مستقیم می‌خونه طول عمر می‌ده تا بتونه توی [prefetch](#prefetching) بیاد.
+
+بخش بعدی یه جایگزین برای `use cache: private` نشون می‌ده: استخراج یه مقدار runtime و پاس دادنش به یه تابع کش‌شده‌ی اشتراکی.
+
+### پاس دادن مقادیر runtime به تابع‌های کش‌شده [#passing-runtime-values-to-cached-functions]
+
+می‌تونی مقدار‌ها رو از runtime API‌ها دربیاری و به‌عنوان آرگومان به تابع‌های کش‌شده پاس بدی:
+
+```tsx
+import { cookies } from 'next/headers'
+import { Suspense } from 'react'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <ProfileContent />
+    </Suspense>
+  )
+}
+
+// این کامپوننت (بدون کش) داده‌ی runtime رو می‌خونه
+async function ProfileContent() {
+  const session = (await cookies()).get('session')?.value
+  return <CachedContent sessionId={session} />
+}
+
+// کامپوننت کش‌شده مقدار استخراج‌شده رو به‌صورت prop می‌گیره
+async function CachedContent({ sessionId }: { sessionId: string }) {
+  'use cache'
+  // sessionId بخشی از کلید کش می‌شه
+  const data = await fetchUserData(sessionId)
+  return <div>{data}</div>
+}
+```
+
+موقع درخواست، `<CachedContent />` اگه entry کش متناظری پیدا نکنه اجرا می‌شه و نتیجه رو برای درخواست‌های بعدی با همون `sessionId` ذخیره می‌کنه.
+
+> **نکته:** چون `<CachedContent />` پشت داده‌ی درخواست قایم شده، به شل استاتیک پری‌رندرشده اضافه نمی‌شه. موقع اجرا پیش‌فرض [داخل حافظه](/nextjs/app/api-reference/directives/use-cache#runtime-caching-considerations) کش می‌شه که روی درخواست‌های سرورلس پایدار نمی‌مونه، پس ممکنه هر درخواست دوباره محاسبه بشه. برای کش بادوام و اشتراکی، [`'use cache: remote'`](/nextjs/app/api-reference/directives/use-cache-remote) رو بردار.
+
+با این الگو، [prefetch](#prefetching) می‌تونه `<CachedContent />` رو با سشن واقعی کاربر، موقع ترنزیشن کلاینت، پری‌رندر کنه و نتیجه رو قبل از کلیک آماده داشته باشه. این حتی وقتی entry‌های سمت سرور به‌ندرت بین درخواست‌ها می‌مونن هم کار می‌کنه، چون طول عمری که تعیین می‌کنی می‌ذاره نتیجه وارد پری‌فچ بشه؛ اون‌جا کلاینت اون رو برای پنجره‌ی `stale` از [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) تازه حساب می‌کنه.
+
+## استاتیک، کش‌شده و استریم کنار هم [#static-cached-and-streaming]
+
+یه نمونه‌ی کامل که محتوای استاتیک، داینامیک کش‌شده و داینامیک استریم‌شده رو روی یه صفحه کنار هم نشون می‌ده:
+
+```tsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { cacheLife, cacheTag } from 'next/cache'
+import Link from 'next/link'
+
+export default function BlogPage() {
+  return (
+    <>
+      {/* محتوای استاتیک؛ خودکار پری‌رندر می‌شه */}
+      <header>
+        <h1>Our Blog</h1>
+        <nav>
+          <Link href="/">Home</Link> | <Link href="/about">About</Link>
+        </nav>
+      </header>
+
+      {/* محتوای داینامیک کش‌شده؛ توی شل استاتیک میاد */}
+      <BlogPosts />
+
+      {/* محتوای داینامیک runtime؛ موقع درخواست استریم می‌شه */}
+      <Suspense fallback={<p>Loading your preferences...</p>}>
+        <UserPreferences />
+      </Suspense>
+    </>
+  )
+}
+
+type Post = { id: string; title: string; author: string; date: string }
+
+// همه همین پست‌ها رو می‌بینن (هر ساعت بازاعتبارسنجی می‌شه)
+async function BlogPosts() {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('posts')
+
+  const res = await fetch('https://api.vercel.app/blog')
+  const posts: Post[] = await res.json()
+
+  return (
+    <section>
+      <h2>Latest Posts</h2>
+      <ul>
+        {posts.map((post) => (
+          <li key={post.id}>
+            <h3>{post.title}</h3>
+            <p>
+              By {post.author} on {post.date}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+// UIای که به مقدار ذخیره‌شده توی کوکی بستگی داره
+async function UserPreferences() {
+  const theme = (await cookies()).get('theme')?.value || 'light'
+  const favoriteCategory = (await cookies()).get('category')?.value
+
+  return (
+    <aside>
+      <p>Your theme: {theme}</p>
+      {favoriteCategory && <p>Favorite category: {favoriteCategory}</p>}
+    </aside>
+  )
+}
+```
+
+موقع پری‌رندر، هدر (استاتیک) و پست‌های بلاگ (کش‌شده با `use cache`) بخشی از شل استاتیک می‌شن، همراه fallback UI ترجیحات کاربر. ترجیحات UI که توی کوکی ذخیره شدن موقع درخواست استریم می‌شن.
+
+اینجا خوندن `cookies()` کل روت رو داینامیک نمی‌کنه، برخلاف مدل رندر قبلی. boundary به اسم Suspense اون‌جا fallback UI می‌ده که دسترسی runtime استریم می‌شه، و محتوای استاتیک و کش‌شده باز هم توی HTML اولیه میان.
+
+همون‌طور که `<Suspense>` دسترسی async رو نگه می‌داره، یه **error boundary** خطا‌ها رو نگه می‌داره؛ دور یه زیردرخت که ممکنه موقع رندر خطا بده بپیچش. برای boundary‌های سطح کامپوننت از [`catchError`](/nextjs/app/api-reference/functions/catchError) استفاده کن، یا برای روت از فایل [`error.js`](/nextjs/app/api-reference/file-conventions/error).
+
+داخل [`generateMetadata`](/nextjs/app/api-reference/functions/generate-metadata#with-cache-components) و [`generateViewport`](/nextjs/app/api-reference/functions/generate-viewport#with-cache-components) هم فچ‌های بدون کش یا دسترسی runtime همون insight‌ها و خطا‌های صفحه‌ت رو میارن و کمکت می‌کنن رندری که می‌خوای رو بسازی. برای ISR افزایشی با مقدار‌های معلوم و نامعلوم پارم، [ISR با Cache Components](/nextjs/app/guides/incremental-static-regeneration-cache-components) رو ببین.
+
+## مقادیر تصادفی و تایم‌استمپ‌ها [#random-values-and-timestamps]
+
+عملیات‌هایی مثل `Math.random()`، `Date.now()` یا `crypto.randomUUID()` هر بار اجرا مقدار متفاوتی می‌دن. Cache Components ازت می‌خواد این‌ها رو صریح هندل کنی.
+
+> **نکته:** `performance.now()` برای telemetryـه، پس Next.js اون رو مقداری که باید ازش محافظت بشه حساب نمی‌کنه. برای تایمینگ استفاده کن و نتیجه رو به لاگر یا متریک‌ت بده، نه اینکه رندرش کنی.
+
+**برای ساختن مقدار یکتا به‌ازای هر درخواست**، کار رو بسپر به زمان درخواست؛ قبل از این عملیات‌ها [`await io()`](/nextjs/app/api-reference/functions/io) رو صدا بزن و کامپوننت رو توی `<Suspense>` بپیچ:
+
+```tsx
+import { io } from 'next/cache'
+import { Suspense } from 'react'
+
+async function UniqueContent() {
+  await io()
+  const uuid = crypto.randomUUID()
+  return <p>Request ID: {uuid}</p>
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading...</p>}>
+      <UniqueContent />
+    </Suspense>
+  )
+}
+```
+
+اگه کد باید منتظر یه درخواست واقعی کاربر بمونه، به‌جاش از [`connection()`](/nextjs/app/api-reference/functions/connection) استفاده کن. [فرق `io()` و `connection()`](/nextjs/app/api-reference/functions/io#how-io-differs-from-connection) رو ببین.
+
+یا می‌تونی **نتیجه رو کش کنی** تا همه‌ی کاربر‌ها تا بازاعتبارسنجی همون مقدار رو ببینن:
+
+```tsx
+export default async function Page() {
+  'use cache'
+  const buildId = crypto.randomUUID()
+  return <p>Build ID: {buildId}</p>
+}
+```
+
+لازم نیست حفظ کنی کدوم عملیات این‌طوری رفتار می‌کنه. dev overlay یه insight به اسم **blocking-prerender-random**، **blocking-prerender-current-time** یا **blocking-prerender-crypto** (بستگی به کال داره) با این فیکس‌ها میاره:
+
+- [ساختن روی هر درخواست](/nextjs/messages/blocking-prerender-random#generate-on-every-request)
+
+```tsx
+await io()
+const id = Math.random()
+return <Item id={id} />
+```
+
+- [کش‌کردن مقدار](/nextjs/messages/blocking-prerender-random#cache-the-random-value)
+
+```tsx
+function RandomId() {
+  "use cache"
+  return String(Math.random())
+}
+```
+
+## مقادیر قابل پیش‌بینی [#predictable-values]
+
+برخلاف مقدار‌های تصادفی و تایم‌استمپ‌ها که بین دو رندر فرق دارن، ایمپورت ماژول، I/O سنکرون و محاسبه‌های خالص هر بار اجرا همون نتیجه رو می‌دن. کامپوننت‌هایی که فقط از این عملیات استفاده می‌کنن خودکار پری‌رندر می‌شن و خروجی‌شون موقع بیلد بخشی از HTML استاتیک می‌شه.
+
+```tsx
+import fs from 'node:fs'
+
+export default async function Page() {
+  const constants = await import('./constants.json')
+  const content = fs.readFileSync('./config.json', 'utf-8')
+  const items = JSON.parse(content).items ?? []
+
+  return (
+    <div>
+      <h1>{constants.appName}</h1>
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>{item.value}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+```
+
+> **نکته:** این کوئری‌های دیتابیس‌های embedded با API سنکرون رو هم شامل می‌شه، مثل `better-sqlite3` یا [`node:sqlite`](https://nodejs.org/api/sqlite.html) داخلی Node.js. اگه داده‌ی به‌ازای هر درخواست از یه منبع سنکرون می‌خوای، قبل از کوئری [`await io()`](/nextjs/app/api-reference/functions/io) رو صدا بزن، یا اگه کوئری باید منتظر درخواست واقعی کاربر بمونه [`connection()`](/nextjs/app/api-reference/functions/connection).
+
+بعضی API‌های async منابع محلی رو می‌خونن که به درخواست ورودی وابسته نیستن، مثل فونت‌ها یا فایل‌های کانفیگ. وقتی انتظار داری اون منابع روی هر درخواست یکی باشن، یه بار در سطح ماژول بخونشون، نه موقع رندر.
+
+اگه داده باید موقع رندر محاسبه بشه و بین درخواست‌ها reuse بشه، خواندن رو توی [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچ. اگه داده به درخواست ورودی وابسته‌ست یا انتظار داری با زمان عوض بشه، موقع رندر زمان درخواست بخونش.
+
+```tsx
+import { readFile } from 'node:fs/promises'
+
+const content = await readFile('./config.json', 'utf-8')
+const items = JSON.parse(content).items ?? []
+
+export default function Page() {
+  return (
+    <ul>
+      {items.map((item) => (
+        <li key={item.id}>{item.value}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+توی این نمونه انتظار می‌ره فایل کانفیگ روی هر درخواست یکی باشه، پس یه بار در سطح ماژول خونده می‌شه. صدا زدن `await readFile()` داخل کامپوننت داده‌ی بدون کش حساب می‌شه که باید یا داخل `use cache` دسترسی داشته باشه یا پشت یه boundary به اسم `<Suspense>`. چون این فایل به درخواست وابسته نیست و انتظار نداری عوض بشه، اسکوپ ماژول ساده‌ترین گزینه‌ست.
+
+## پری‌رندر کردن [#prerendering]
+
+موقع بیلد، Next.js درخت کامپوننت‌های روتت رو رندر می‌کنه. اینکه هر کامپوننت چطور هندل بشه بستگی به API‌هایی داره که استفاده می‌کنه:
+
+- [`use cache`](#usage): نتیجه کش می‌شه و توی شل استاتیک میاد، تا وقتی طول عمرش [خیلی کوتاه نباشه](/nextjs/app/api-reference/functions/cacheLife#prerendering-behavior)
+- [`<Suspense>`](#streaming-uncached-data): fallback UI توی شل استاتیک میاد، درحالی‌که محتوا موقع درخواست استریم می‌شه
+- [مقادیر قابل پیش‌بینی](#predictable-values): ایمپورت ماژول، `fs.readFileSync` و محاسبه‌های خالص موقع پری‌رندر تموم می‌شن و خودکار توی شل استاتیک میان
+- [مقادیر تصادفی و تایم‌استمپ‌ها](#random-values-and-timestamps): با `io()` + `<Suspense>` یه مقدار یکتا به‌ازای هر درخواست بگیر، یا با `use cache` یه مقدار رو بین کاربر‌ها share کن
+
+این یه شل استاتیک می‌سازه که شامل HTML برای لود‌های اولیه‌ی صفحه و یه [RSC Payload](/nextjs/app/getting-started/server-and-client-components#on-the-server) سریال‌شده برای نویگیشن کلاینت‌سمته؛ پس مرورگر چه مستقیم بره روی URL چه از صفحه‌ی دیگه ترنزیشن کنه، محتوای کامل‌رندرشده رو فوری می‌گیره. به این روش رندر **Partial Prerendering (PPR)** می‌گن، رفتار پیش‌فرض با Cache Components.
+
+![صفحه‌ی محصول که بخشی‌ش دوباره رندر شده؛ نویگیشن و اطلاعات محصول استاتیک‌ان و سبد و پیشنهاد‌ها داینامیکن](https://nextjs.org/learn/light/thinking-in-ppr.png)
+
+هر شل استاتیک ساخته‌شده رو می‌تونی مستقیم از CDN سرو کنی، بدون اینکه بری سراغ سرور آپ‌استریم. این نویگیشن‌های مستقیم رو [فوری](#instant-navigation) می‌کنه.
+
+چی توی شل استاتیک یه روت میره بستگی به این داره که موقع بیلد چی معلومه. وقتی [پارامتر‌های داینامیک](/nextjs/app/api-reference/functions/generate-static-params) یه روت معلومن، شل شامل همون محتوای مشخص می‌شه و هر داده‌ی بدون کش یا runtime باقی‌مونده باز هم پشت fallback به اسم `<Suspense>` استریم می‌شه. وقتی پارامتر‌ها معلوم نیستن، نسخه‌ی قابل‌استفاده‌ی مستقل از URL همون [**App Shell**](/nextjs/app/glossary#app-shell)ـه؛ همون شل استاتیک، با بخش‌های وابسته به پارم که پشت fallback موندن. [بازتولید استاتیک افزایشی](#incremental-static-regeneration) نسخه‌های مشخص رو بعد از اولین بازدید پر می‌کنه.
+
+> **نکته:** محتوای پری‌رندرشده داخل `<Suspense>` معمولاً بخشی از first paintـه. روی صفحه‌ای با HTML زیاد، fallback یه boundary ممکنه موقع بازدید مستقیم برای لحظه‌ای دیده بشه. [راهنمای استریمینگ](/nextjs/app/guides/streaming#when-a-fallback-shows-around-static-content) رو ببین تا بفهمی چرا.
+
+Next.js ازت می‌خواد کامپوننت‌هایی که موقع پری‌رندر تموم نمی‌شن رو صریح هندل کنی. یه insight اعتبارسنجی توی dev overlay و کنسول dev سرور میاره که اسم روت رو می‌گه و به فیکس‌ها اشاره می‌کنه (کش‌کردن دسترسی، منتقل‌کردن به داخل `<Suspense>`، یا opt out کردن روت). این اعتبارسنجی هر روت رو مجبور می‌کنه یه شل استاتیک تولید کنه، پس نویگیشن‌های مستقیم فوری می‌مونن.
+
+![نمودار صفحه‌ی پری‌رندرشده‌ی جزئی روی کلاینت، با UI لودینگ برای بخش‌هایی که در حال استریم‌ان](https://nextjs.org/docs/light/server-rendering-with-streaming.png)
+
+> **تماشا کن:** 🎥 چرا Partial Prerendering و چطور کار می‌کنه → [YouTube (10 minutes)](https://www.youtube.com/watch?v=MTcPrTIBkpA).
+
+### بزرگ‌کردن شل استاتیک [#maximizing-the-static-shell]
+
+هرچی کار asyncـت عمیق‌تر توی درخت بشینه، بخش بیشتری از صفحه می‌تونه پری‌رندر بشه. این الگوی ساختاریه که Cache Components پاداشش می‌ده؛ یه تمرین کلی که ارزش داره همه‌جا اعمالش کنی و پایه‌ی نویگیشن فوری و پری‌فچینگ بعدی‌ـه. روی همه‌ی [runtime API‌ها](#working-with-runtime-apis) و عملیات async مثل فچ داده اعمال می‌شه.
+
+یه layout رو در نظر بگیر که `params` رو در سطح بالا destructure کرده:
+
+```tsx
+export default async function Layout({
+  children,
+  params,
+}: LayoutProps<'/shop/[slug]'>) {
+  const { slug } = await params
+
+  return (
+    <div>
+      <Sidebar />
+      <h1>{slug}</h1>
+      {children}
+    </div>
+  )
+}
+```
+
+اگه این پارم داینامیک باشه (با [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) داده نشده باشه)، داده‌ی runtimeـه و layout نمی‌تونه پری‌رندر بشه.
+
+ولی اغلب می‌شه مقدار پارم رو پایین‌تر توی درخت خوند. به‌جای await در سطح layout، promise پارم رو پاس بده پایین و اون‌جا await کن:
+
+```tsx
+import { Suspense } from 'react'
+
+// async نیست؛ این layout هیچ‌وقت params رو await نمی‌کنه
+export default function Layout({
+  children,
+  params,
+}: LayoutProps<'/shop/[slug]'>) {
+  return (
+    <div>
+      <Sidebar />
+      <Suspense fallback={<h1>Loading...</h1>}>
+        {/* await داخل boundary اتفاق می‌فته، پس شل هنوز رندر می‌شه */}
+        {params.then(({ slug }) => (
+          <SlugHeading slug={slug} />
+        ))}
+      </Suspense>
+      {children}
+    </div>
+  )
+}
+
+function SlugHeading({ slug }: { slug: string }) {
+  return <h1>{slug}</h1>
+}
+```
+
+حالا `<Sidebar />`، `{children}` و fallback Suspense همه بخشی از شل استاتیک‌ان. فقط `SlugHeading` موقع درخواست استریم می‌شه. می‌تونی کل promise به اسم `params` رو پاس بدی و توی کامپوننت فرزند await کنی.
+
+همین اصل روی `cookies()`، `headers()`، `searchParams` و فچ داده اعمال می‌شه. برای الگوی مرتبط، [Reuse داده با `React.cache`](/nextjs/app/getting-started/fetching-data#reusing-data-with-reactcache) رو ببین.
+
+برای ورک‌فلوی کامل، [بهینه‌سازی شل استاتیک](/nextjs/app/guides/optimizing-the-static-shell) رو ببین.
+
+### نویگیشن فوری
+
+Cache Components توی نسخه‌ی 16.0.0 با این راستی‌آزمایی اومد که بازدید‌های مستقیم از یه روت یه شل استاتیک تولید می‌کنن. نویگیشن‌های کلاینت فرق دارن؛ یه boundary به اسم `<Suspense>` که یه بازدید مستقیم رو پوشش می‌ده ممکنه موقع ترنزیشن بخشی از رندر نباشه. درست‌کردن اون ساختار وقتی راحت‌تره که فریم‌ورک کمک کنه. Cache Components حالا این نویگیشن‌ها رو هم اعتبارسنجی می‌کنه و insight و خطا می‌ده تا نویگیشن‌های روتت رو فوری کنی. مثلاً داده رو توی `<Suspense>` بپیچ، با `use cache` کشش کن، یا جایی که دسترسی اتفاق می‌فته رو عوض کن.
+
+[راهنمای Instant navigation](/nextjs/app/guides/instant-navigation) رو برای نمونه‌ها و ابزار‌های بازرسی بخون.
+
+### پری‌فچ‌کردن [#prefetching]
+
+با روشن‌بودن [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching)، روتر پیش‌فرض App Shell هر روت رو پری‌فچ می‌کنه. App Shell شامل محتوای استاتیک و داده‌ی سشن برگرفته از `cookies()` و `headers()`ـه. برای اینکه محتوای کش‌شده‌ای که به **داده‌ی URL** یه لینک وابسته‌ست رو هم پری‌فچ کنی، مثل `searchParams` یا `params` داینامیک، روی همون لینک `prefetch={true}` بذار.
+
+با [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch) که به یه روت [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) اشاره می‌کنه، Next.js درخت کامپوننت‌های اون روت رو موقع پری‌فچ دوباره رندر می‌کنه، این بار با URL مقصد رزالوشده. همون قانون‌ها اعمال می‌شن، ولی حالا که `searchParams` و `params` توی اسکوپ‌ان بخش بیشتری از درخت رزالو می‌شه:
+
+- [`use cache`](#usage) که با مقدار‌های استخراج‌شده از runtime API‌ها (پاس‌داده‌شده به‌عنوان آرگومان) صدا زده شده وارد پری‌فچ اون لینک می‌شه
+- [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) روی سرور اجرا می‌شه، داده‌ی runtime رو مستقیم می‌خونه و نتیجه رو توی مرورگر، به‌عنوان بخشی از پری‌فچ اون لینک کش می‌کنه
+- fallback‌های [`<Suspense>`](#streaming-uncached-data) توی UI پری‌فچ‌شده می‌مونن، درحالی‌که محتوای بدون کش موقع درخواست استریم می‌شه
+
+این پری‌فچ به‌ازای هر لینک شامل محتوای کش‌شده‌ای می‌شه که بعد از معلوم‌شدن URL مقصد رزالو می‌شه. هزینه‌ش یه صدازدن سرور به‌ازای هر لینک پری‌فچ‌پذیره.
+
+مثلاً یه صفحه‌ی جستجو رو در نظر بگیر که `searchParams` رو از URL می‌خونه:
+
+```tsx
+import { Suspense } from 'react'
+
+export default function SearchPage(props: PageProps<'/search'>) {
+  return (
+    <Suspense fallback={<p>Loading results...</p>}>
+      <Results searchParams={props.searchParams} />
+    </Suspense>
+  )
+}
+
+async function Results({
+  searchParams,
+}: Pick<PageProps<'/search'>, 'searchParams'>) {
+  const { q } = await searchParams
+  const results = await search(q)
+  return (
+    <ul>
+      {results.map((result) => (
+        <li key={result.id}>{result.title}</li>
+      ))}
+    </ul>
+  )
+}
+
+async function search(query: string | string[] | undefined) {
+  'use cache'
+  return db.search(query)
+}
+```
+
+روی بازدید مستقیم، `<Results>` پشت fallback استریم می‌شه.
+
+وقتی یه [`<Link>`](/nextjs/app/api-reference/components/link) به `/search?q=shoes` پری‌فچ می‌شه، فریم‌ورک `searchParams` رو از URL لینک رزالو می‌کنه، پس نتیجه‌ی کش‌شده‌ی `search` قبل از کلیک توی پری‌رندر runtime میاد. بعد مرورگر اون رو reuse می‌کنه تا زمان [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale)ـش بگذره یا `searchParams` عوض بشن.
+
+[پذیرش Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) رو ببین تا بفهمی پری‌فچ `<Link>` چطور رفتار می‌کنه و چطور adopt‌ش کنی.
+
+[راهنمای بهینه‌سازی پری‌فچ](/nextjs/app/guides/optimizing-prefetching) برای الگو‌های کامل و [مرجع prefetch](/nextjs/app/api-reference/file-conventions/route-segment-config/prefetch) برای همه‌ی مود‌ها رو ببین.
+
+## داده‌ی کش‌شده کجا ذخیره می‌شه
+
+خروجی یه تابع کش‌شده توی یه **RSC payload** سریال می‌شه، موقع بیلد یا موقع اجرا. همه‌ی بقیه از همین payload کار می‌کنن. Next.js اون رو به HTML رندر می‌کنه، توی یه استور سرور یا ریموت نگهش می‌داره، یا می‌فرسته به مرورگر؛ و [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) تعیین می‌کنه هر کپی چقدر تازه بمونه:
+
+- **خروجی پری‌رندرشده.** payload به HTML رندر می‌شه و HTML و RSC payload موقع self-host روی دیسک ذخیره می‌شن، یا توی استورج بادوام پلتفرمت پشت CDN. بازدید مستقیم HTML می‌گیره و نویگیشن کلاینت RSC payload می‌گیره. با هم موقع بیلد [شل استاتیک](#prerendering) و بعد از آپگرید [ISR](#incremental-static-regeneration) صفحه‌ی مشخصن، با [`revalidate`](/nextjs/app/api-reference/functions/cacheLife#revalidate) و [`expire`](/nextjs/app/api-reference/functions/cacheLife#expire) که کنترل می‌کنن کی بازسازی بشه.
+- **استور اشتراکی.** پیش‌فرض نتیجه توی یه استور درون‌حافظه‌ای به‌ازای هر instance می‌مونه که روی سرورلس زودگذره. [`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote) اون رو می‌بره به یه [cache handler](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) بادوام که بین instance‌ها share شده؛ یه رفت‌وبرگشت شبکه که فقط با **نرخ هیت بالا** می‌ارزه.
+- **مرورگر.** payload توی RSCای که برای نویگیشن کلاینت یا [prefetch](#prefetching) فرستاده شده میاد؛ اون‌جا مرورگر اون رو برای پنجره‌ی [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale) خودش تازه نگه می‌داره. نتیجه‌های [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) فقط این‌جا زندگی می‌کنن.
+
+> **نکته:** یه [App Shell](/nextjs/app/glossary#app-shell) که `cookies()` یا `headers()` رو می‌خونه مخصوص سشنه و به‌ازای هر سشن روی کلاینت کش می‌شه، نه توی کش اشتراکی سرور.
+
+خروجی پری‌رندرشده و استور درون‌حافظه‌ای به یه دیپلویمنت محدودن. یه دیپلوی جدید پری‌رندر‌های جدید می‌سازه و با یه استور درون‌حافظه‌ای خالی شروع می‌کنه. entry‌های یه [cache handler](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) بادوام، مثل اونی که پشت [`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote)ـه، می‌تونن carry over بشن تا وقتی کد تابع کش‌شده عوض نشده، چون [کلید کش](/nextjs/app/api-reference/directives/use-cache#cache-keys) از همون کد برگرفته می‌شه. برای رفتار به‌ازای هر محیط [ملاحظات کش runtime](/nextjs/app/api-reference/directives/use-cache#runtime-caching-considerations) و برای کانفیگ کش سرور [Self-hosting](/nextjs/app/guides/self-hosting#caching-and-isr) رو ببین.
+
+> **نکته:** توی بیلد‌های پروداکشن با Turbopack entry‌ها به دیپلوی جدید carry over می‌شن. با webpack به یه دیپلویمنت محدودن. [ماندگاری بین دیپلویمنت‌ها](/nextjs/app/api-reference/directives/use-cache-remote#persistence-across-deploys) رو ببین.
+
+## بازتولید استاتیک افزایشی
+
+توی یه روت با سگمنت‌های پارم داینامیک، [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) URLهایی رو که لیست می‌کنی موقع بیلد پری‌رندر می‌کنه. هر URL دیگه‌ای [App Shell](/nextjs/app/glossary#app-shell) رو فوری می‌گیره، بعد پس‌زمینه با پارم‌های معلوم‌شده‌ش آپگرید می‌شه و برای بازدیدکننده‌ی بعدی کش می‌شه.
+
+ورک‌فلوی کامل توی [ISR با Cache Components](/nextjs/app/guides/incremental-static-regeneration-cache-components) هست.
+
+## بات‌ها و کراولر‌ها
+
+با [Partial Prerendering](#prerendering)، متادیتا می‌تونه داینامیک باشه، درحالی‌که بقیه‌ی صفحه توی یه شل استاتیک پری‌رندر شده. شل فوری سرو می‌شه و متادیتا بعدش استریم می‌شه. بعضی بات‌ها و کراولر‌ها این رو نمی‌تونن هندل کنن و باید متادیتا رو توی تگ `<head>` داکیومنت ببینن. Next.js اون‌ها رو از user agent تشخیص می‌ده، شل استاتیک رو رد می‌کنه و صفحه رو موقع درخواست داینامیک رندر می‌کنه.
+
+منابع داده‌ای که موقع پری‌رندر بیلد در دسترسن باید موقع درخواست هم در دسترس باشن. وگرنه رندر ممکنه خطا بده و این بات‌ها خطای 500 می‌گیرن. [بات‌ها و کراولر‌ها](/nextjs/app/guides/streaming#bots-and-crawlers) توی راهنمای Streaming رو ببین تا بفهمی کدوم user agent‌ها رو پوشش می‌ده و چطور لیست رو عوض کنی.

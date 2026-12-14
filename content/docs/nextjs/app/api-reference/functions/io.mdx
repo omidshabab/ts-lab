@@ -1,0 +1,118 @@
+---
+title: تابع io — io
+description: مرجع API تابع io.
+---
+
+وقتی [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) فعال باشه، Next.js ازت می‌خواد تصمیم بگیری یه مقدار همگام مثل `new Date()` یا `Math.random()` رو یه بار بگیری و برای همه‌ی بازدیدکننده‌ها reuse کنی، یا برای هر درخواست تازه بسازی.
+
+برای اینکه مقدار رو توی [شل استاتیک](/nextjs/app/glossary#static-shell) بگیری، پیچش توی [`"use cache"`](/nextjs/app/api-reference/directives/use-cache). برای اینکه بیرون شل استاتیک نگهش داری، از `await io()` استفاده کن که موقع prerender کردن suspend می‌کنه.
+
+موقع یه درخواست، داخل اسکوپ‌های کش‌شده، توی مرورگر و توی اپ‌هایی بدون Cache Components (از جمله Pages Router)، صدا زدن `io()` فوراً resolve می‌شه.
+
+## استفاده
+
+`io()` رو صدا بزن تا به Next.js بگی یه عملیات IO بعدش میاد.
+
+توی یه Server Component، قبل از خوندن یه مقدار مثل `new Date()`، `Math.random()`، `crypto.randomUUID()` یا یه درایور دیتابیس همگام مثل [`node:sqlite`](https://nodejs.org/api/sqlite.html)، `await io()` رو صدا بزن:
+
+```tsx
+import { Suspense } from 'react'
+import { io } from 'next/cache'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading...</p>}>
+      <CurrentTime />
+    </Suspense>
+  )
+}
+
+async function CurrentTime() {
+  await io()
+  return <p>{new Date().toISOString()}</p>
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { io } from 'next/cache'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading...</p>}>
+      <CurrentTime />
+    </Suspense>
+  )
+}
+
+async function CurrentTime() {
+  await io()
+  return <p>{new Date().toISOString()}</p>
+}
+```
+
+توی این روت، `CurrentTime` داخل یه باندری `<Suspense>` پیچیده شده؛ موقع prerender کردن، `await io()` suspend می‌کنه و fallback توی شل استاتیک فرستاده می‌شه. اگه `CurrentTime` به‌جاش داخل یه اسکوپ [`"use cache"`](/nextjs/app/api-reference/directives/use-cache) رندر می‌شد، `io()` یه no-op بود، مقدار توی شل استاتیک گرفته می‌شد و هیچ باندری `<Suspense>`ای لازم نبود.
+
+توی یه Client Component، قبل از خوندن یه سورس همگام مثل `Date.now()`، `io()` رو با هوک [`use`](https://react.dev/reference/react/use) ری‌اکت صدا بزن. Client Componentها موقع SSR روی سرور prerender می‌شن، جایی که خوندن در غیر این صورت توی شل استاتیک قرار می‌گرفت:
+
+```tsx
+'use client'
+import { use } from 'react'
+import { io } from 'next/cache'
+
+export function CurrentTime() {
+  use(io())
+  // موقع درخواست، بعد از `io()` اجرا می‌شه
+  // eslint-disable-next-line react-hooks/purity
+  return <div>{Date.now()}</div>
+}
+```
+
+```jsx
+'use client'
+import { use } from 'react'
+import { io } from 'next/cache'
+
+export function CurrentTime() {
+  use(io())
+  // موقع درخواست، بعد از `io()` اجرا می‌شه
+  // eslint-disable-next-line react-hooks/purity
+  return <div>{Date.now()}</div>
+}
+```
+
+## وقتی به `io()` نیاز نداری [#when-you-dont-need-io]
+
+اگه یه عملیات از قبل prerender کردن رو suspend کنه، مثل یه `fetch` کش‌نشده یا کوئری async دیتابیس داخل `<Suspense>`، قبلش به یه فراخوانی اضافه‌ی `io()` نیاز نداری.
+
+### IO همگام بعد از دیتای درخواست [#synchronous-io-after-request-data]
+
+موقع prerender کردن زمان build، `await` کردن [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) قبل از اجرای کد بعدی suspend می‌کنه. با [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching)، این APIها می‌تونن موقع prerender رانتایم resolve بشن. یه خوندن کش‌نشده‌ی زمان یا تصادفی بعد از این APIها هنوز می‌تونه خطای prerender بده، حتی داخل `<Suspense>`.
+
+قبل از خوندن همگام، یا قبل از صدا زدن یه helper که اون رو انجام می‌ده، `await io()` رو صدا بزن. برای اینکه helper به‌جاش واجد شرایط prefetch رانتایم بمونه، [مقدار‌های لازم درخواست رو بیرون یه اسکوپ `use cache` بخون و به‌عنوان آرگومان پاس بده](/nextjs/app/getting-started/caching#passing-runtime-values-to-cached-functions). خوندن همگام رو توی اسکوپ کش‌شده قرار بده.
+
+## تفاوت `io()` با `connection()` [#how-io-differs-from-connection]
+
+برخلاف [`connection()`](/nextjs/app/api-reference/functions/connection)، `io()` داخل یه اسکوپ [`"use cache"`](/nextjs/app/api-reference/directives/use-cache) هم کار می‌کنه، جایی که فوراً resolve می‌شه، پس یه تابع که صداش می‌زنه می‌تونه هم توی کد کش‌شده و هم کش‌نشده اجرا بشه. صدا زدن `connection()` داخل یه اسکوپ کش خطا می‌ده. بیرون یه اسکوپ کش، این دوتا مثل هم رفتار می‌کنن: کد بعد از هرکدوم از همه‌ی prerenderها حذف می‌شه، خواه prerender موقع build اجرا بشه خواه برای یه [prefetch](/nextjs/app/guides/prefetching). `io()` رو روی `connection()` ترجیح بده و فقط وقتی نیاز داری منتظر یه درخواست واقعی کاربر بمونی سراغ `connection()` برو.
+
+## مرجع
+
+### تایپ
+
+```ts
+function io(): Promise<void>
+```
+
+### پارامتر‌ها
+
+- این تابع هیچ پارامتری نمی‌گیره.
+
+### خروجی
+
+یه `Promise<void>`. با فعال بودن Cache Components، await کردن این promise جلوی prerender کردن رو می‌گیره تا کد بعدی از خروجی prerender حذف بشه. توی هر کانتکست دیگه (درخواست‌های واقعی، اسکوپ‌های کش، [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params)، مرورگر و روت‌های بدون Cache Components)، فوراً resolve می‌شه.
+
+## تاریخچه‌ی نسخه‌ها
+
+| نسخه | تغییرات |
+| --------- | ----------- |
+| `v16.3.0` | `io` اضافه شد. |

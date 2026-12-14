@@ -1,0 +1,359 @@
+---
+title: کامپایلر Next.js — Next.js Compiler
+description: کامپایلر Next.js، نوشته‌شده با Rust، که اپت رو transform و minify می‌کنه.
+---
+
+کامپایلر Next.js، نوشته‌شده با Rust با استفاده از [SWC](https://swc.rs/)، به Next.js اجازه می‌ده کد جاوااسکریپت‌ت رو برای پروداکشن transform و minify کنه. این جایگزین Babel برای فایل‌های منفرد و Terser برای minify کردن باندل‌های خروجی می‌شه.
+
+کامپایل با کامپایلر Next.js، 17 برابر سریع‌تر از Babelـه و از نسخهٔ 12 Next.js به‌صورت پیش‌فرض فعال‌ـه. اگه کانفیگ Babel موجود داری یا داری از [فیچر‌های پشتیبانی‌نشده](#unsupported-features) استفاده می‌کنی، اپ‌ت از کامپایلر Next.js opt-out می‌کنه و به استفاده از Babel ادامه می‌ده.
+
+## چرا SWC؟
+
+[SWC](https://swc.rs/) یه پلتفرم extensible مبتنی بر Rust برای نسل بعدی ابزار‌های سریع دولوپریه.
+
+SWC رو می‌شه برای کامپایل، minify، باندلینگ و بیشتر استفاده کرد – و طوری طراحی شده که قابل گسترش باشه. چیزی‌ست که می‌تونی صداش بزنی تا transformهای کد انجام بده (داخلی یا سفارشی). اجرای اون transformها از طریق ابزار‌های سطح بالاتر مثل Next.js اتفاق می‌فته.
+
+ما ساخت روی SWC رو برای چند دلیل انتخاب کردیم:
+
+- **قابلیت گسترش:** SWC رو می‌شه به‌عنوان یه Crate داخل Next.js استفاده کرد، بدون fork کردن کتابخونه یا دور زدن محدودیت‌های طراحی.
+- **پرفورمنس:** ما تونستیم با سوئیچ به SWC توی Next.js به حدود 3 برابر Fast Refresh سریع‌تر و حدود 5 برابر build سریع‌تر برسیم، با جا برای بهینه‌سازی بیشتر که هنوز در جریانه.
+- **WebAssembly:** پشتیبانی Rust از WASM برای پشتیبانی از همه‌ی پلتفرم‌های ممکن و بردن دولوپمنت Next.js به همه‌جا ضروری‌ـه.
+- **کامیونیتی:** کامیونیتی و اکوسیستم Rust فوق‌العاده‌ان و هنوز دارن رشد می‌کنن.
+
+## فیچر‌های پشتیبانی‌شده
+
+### Styled Components
+
+داریم روی port کردن `babel-plugin-styled-components` به کامپایلر Next.js کار می‌کنیم.
+
+اول، به آخرین نسخهٔ Next.js آپدیت کن: `npm install next@latest`. بعد، فایل `next.config.js`ـت رو آپدیت کن:
+
+```js
+module.exports = {
+  compiler: {
+    styledComponents: true,
+  },
+}
+```
+
+برای حالت‌های استفاده‌ی پیشرفته، می‌تونی ویژگی‌های منفرد رو برای کامپایل styled-components کانفیگ کنی.
+
+> دقت کن: transformهای `ssr` و `displayName` نیاز اصلی برای استفاده از `styled-components` توی Next.js هستن.
+
+```js
+module.exports = {
+  compiler: {
+    // برای اطلاعات بیشتر درباره‌ی آپشن‌ها، https://styled-components.com/docs/tooling#babel-plugin رو ببین
+    styledComponents: {
+      // به‌صورت پیش‌فرض توی دولوپمنت فعاله، توی پروداکشن غیرفعاله تا سایز فایل کم بشه،
+      // تنظیم کردن این پیش‌فرض رو برای همه‌ی محیط‌ها بازتعریف می‌کنه.
+      displayName?: boolean,
+      // به‌صورت پیش‌فرض فعاله.
+      ssr?: boolean,
+      // به‌صورت پیش‌فرض فعاله.
+      fileName?: boolean,
+      // به‌صورت پیش‌فرض خالیه.
+      topLevelImportPaths?: string[],
+      // پیش‌فرضش ["index"]ـه.
+      meaninglessFileNames?: string[],
+      // به‌صورت پیش‌فرض فعاله.
+      minify?: boolean,
+      // به‌صورت پیش‌فرض فعاله.
+      transpileTemplateLiterals?: boolean,
+      // به‌صورت پیش‌فرض خالیه.
+      namespace?: string,
+      // به‌صورت پیش‌فرض غیرفعاله.
+      pure?: boolean,
+      // به‌صورت پیش‌فرض فعاله.
+      cssProp?: boolean,
+    },
+  },
+}
+```
+
+### Jest
+
+کامپایلر Next.js تست‌هات رو transpile می‌کنه و کانفیگ Jest با Next.js رو ساده می‌کنه، از جمله:
+
+- mock خودکار ایمپورت‌های `.css`، `.module.css` (و واریانت‌های `.scss`شون) و عکس‌ها
+- ستاپ خودکار `transform` با SWC
+- لود کردن `.env` (و همه‌ی واریانت‌هاش) توی `process.env`
+- نادیده گرفتن `node_modules` از resolve و transform تست‌ها
+- نادیده گرفتن `.next` از resolve تست‌ها
+- لود کردن `next.config.js` برای فلگ‌هایی که transformهای آزمایشی SWC رو فعال می‌کنن
+
+اول، به آخرین نسخهٔ Next.js آپدیت کن: `npm install next@latest`. بعد، فایل `jest.config.js`ـت رو آپدیت کن:
+
+```js
+const nextJest = require('next/jest')
+
+// مسیر اپ Next.js‌ـت رو بده که لود کردن next.config.js و فایل‌های .env رو فعال می‌کنه
+const createJestConfig = nextJest({ dir: './' })
+
+// هر کانفیگ سفارشی که می‌خوای به Jest پاس بدی
+const customJestConfig = {
+  setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
+}
+
+// createJestConfig این‌طوری اکسپورت شده تا ensure بشه next/jest می‌تونه کانفیگ Next.js رو لود کنه، که asyncـه
+module.exports = createJestConfig(customJestConfig)
+```
+
+### Relay
+
+برای فعال کردن پشتیبانی از [Relay](https://relay.dev/):
+
+```js
+module.exports = {
+  compiler: {
+    relay: {
+      // این باید با relay.config.js مچ بشه
+      src: './',
+      artifactDirectory: './__generated__',
+      language: 'typescript',
+      eagerEsModules: false,
+    },
+  },
+}
+```
+
+> **نکته:** توی Next.js، همه‌ی فایل‌های جاوااسکریپت توی دایرکتوری `pages` روت در نظر گرفته می‌شن. پس، برای `relay-compiler` باید تنظیمات `artifactDirectory` رو بیرون `pages` مشخص کنی، وگرنه `relay-compiler` فایل‌ها رو کنار فایل سورس توی دایرکتوری `__generated__` می‌سازه و اون فایل روت در نظر گرفته می‌شه که buildهای پروداکشن رو می‌شکنه.
+
+### حذف کردن ویژگی‌های ری‌اکت
+
+اجازه می‌ده ویژگی‌های JSX رو حذف کنی. این اغلب برای تست استفاده می‌شه. مشابه `babel-plugin-react-remove-properties`.
+
+برای حذف کردن ویژگی‌هایی که با regex پیش‌فرض `^data-test` مچ می‌شن:
+
+```js
+module.exports = {
+  compiler: {
+    reactRemoveProperties: true,
+  },
+}
+```
+
+برای حذف کردن ویژگی‌های سفارشی:
+
+```js
+module.exports = {
+  compiler: {
+    // regexهایی که اینجا تعریف شدن توی Rust پردازش می‌شن پس سینتکسش با
+    // `RegExp`های جاوااسکریپت فرق می‌کنه. https://docs.rs/regex رو ببین.
+    reactRemoveProperties: { properties: ['^data-custom$'] },
+  },
+}
+```
+
+### حذف Console
+
+این transform اجازه می‌ده همه‌ی فراخوانی‌های `console.*` رو از کد اپلیکیشن حذف کنی (نه `node_modules`). مشابه `babel-plugin-transform-remove-console`.
+
+همه‌ی فراخوانی‌های `console.*` رو حذف کن:
+
+```js
+module.exports = {
+  compiler: {
+    removeConsole: true,
+  },
+}
+```
+
+خروجی `console.*` رو به‌جز `console.error` حذف کن:
+
+```js
+module.exports = {
+  compiler: {
+    removeConsole: {
+      exclude: ['error'],
+    },
+  },
+}
+```
+
+### دکوریتور‌های Legacy
+
+Next.js خودکار `experimentalDecorators` رو توی `jsconfig.json` یا `tsconfig.json` تشخیص می‌ده. دکوریتور‌های legacy معمولاً با نسخه‌های قدیمی کتابخونه‌هایی مثل `mobx` استفاده می‌شن.
+
+این فلگ فقط برای سازگاری با اپلیکیشن‌های موجود پشتیبانی می‌شه. پیشنهاد نمی‌کنیم از دکوریتور‌های legacy توی اپ‌های جدید استفاده کنی.
+
+اول، به آخرین نسخهٔ Next.js آپدیت کن: `npm install next@latest`. بعد، فایل `jsconfig.json` یا `tsconfig.json`ـت رو آپدیت کن:
+
+```js
+{
+  "compilerOptions": {
+    "experimentalDecorators": true
+  }
+}
+```
+
+### importSource
+
+Next.js خودکار `jsxImportSource` رو توی `jsconfig.json` یا `tsconfig.json` تشخیص می‌ده و اعمالش می‌کنه. این معمولاً با کتابخونه‌هایی مثل [Theme UI](https://theme-ui.com) استفاده می‌شه.
+
+اول، به آخرین نسخهٔ Next.js آپدیت کن: `npm install next@latest`. بعد، فایل `jsconfig.json` یا `tsconfig.json`ـت رو آپدیت کن:
+
+```js
+{
+  "compilerOptions": {
+    "jsxImportSource": "theme-ui"
+  }
+}
+```
+
+### Emotion
+
+داریم روی port کردن `@emotion/babel-plugin` به کامپایلر Next.js کار می‌کنیم.
+
+اول، به آخرین نسخهٔ Next.js آپدیت کن: `npm install next@latest`. بعد، فایل `next.config.js`ـت رو آپدیت کن:
+
+```js
+
+module.exports = {
+  compiler: {
+    emotion: boolean | {
+      // پیش‌فرضش trueـه. وقتی تایپ build پروداکشن باشه غیرفعال می‌شه.
+      sourceMap?: boolean,
+      // پیش‌فرضش 'dev-only'ـه.
+      autoLabel?: 'never' | 'dev-only' | 'always',
+      // پیش‌فرضش '[local]'ـه.
+      // مقدارهای مجاز: `[local]` ‏`[filename]` و `[dirname]`
+      // این آپشن فقط وقتی کار می‌کنه که autoLabel روی 'dev-only' تنظیم شده باشه.
+      // می‌ذاره فرمت لیبل حاصل رو تعریف کنی.
+      // فرمت از طریق رشته تعریف می‌شه که در اون قسمت‌های متغیر داخل براکت مربعی [] محصور می‌شن.
+      // مثلاً labelFormat: "my-classname--[local]"، که توش [local] با اسم متغیری که نتیجه بهش اختصاص داده شده جایگزین می‌شه.
+      labelFormat?: string,
+      // پیش‌فرضش undefinedـه.
+      // این آپشن می‌ذاره به کامپایلر بگی به چه ایمپورت‌هایی باید نگاه کنه
+      // تا مشخص کنه چی رو باید transform کنه پس اگه اکسپورت‌های Emotion رو دوباره اکسپورت کنی،
+      // هنوز می‌تونی از transformها استفاده کنی.
+      importMap?: {
+        [packageName: string]: {
+          [exportName: string]: {
+            canonicalImport?: [string, string],
+            styledBaseImport?: [string, string],
+          }
+        }
+      },
+    },
+  },
+}
+```
+
+### مینیفیکیشن
+
+کامپایلر swc Next.js از v13 به‌صورت پیش‌فرض برای مینیفیکیشن استفاده می‌شه. این 7 برابر سریع‌تر از Terserـه.
+
+> **نکته:** از v15 به بعد، مینیفیکیشن رو نمی‌شه با `next.config.js` سفارشی کرد. پشتیبانی از فلگ `swcMinify` حذف شده.
+
+### Transpilation ماژول
+
+Next.js می‌تونه خودکار وابستگی‌ها رو از پکیج‌های لوکال (مثل monorepoها) یا از وابستگی‌های خارجی (`node_modules`) transpile و باندل کنه. این جایگزین پکیج `next-transpile-modules` می‌شه.
+
+```js
+module.exports = {
+  transpilePackages: ['@acme/ui', 'lodash-es'],
+}
+```
+
+### ماژولار کردن ایمپورت‌ها
+
+این آپشن توسط [`optimizePackageImports`](/nextjs/app/api-reference/config/next-config-js/optimizePackageImports) توی Next.js 13.5 جایگزین شده. پیشنهاد می‌کنیم آپگرید کنی تا از آپشن جدید استفاده کنی که نیاز به کانفیگ دستی pathهای ایمپورت نداره.
+
+### Define (جایگزینی متغیر‌ها موقع build)
+
+آپشن `define` می‌ذاره متغیر‌ها رو توی کدت موقع build به‌صورت استاتیک جایگزین کنی.
+این آپشن یه آبجکت به‌عنوان جفت‌های کلید-مقدار می‌گیره، که کلید‌ها متغیرهایی هستن که باید با مقدار‌های متناظرشون جایگزین بشن.
+
+از فیلد `compiler.define` توی `next.config.js` استفاده کن تا متغیر‌ها رو برای همه‌ی محیط‌ها (سرور، edge و کلاینت) تعریف کنی. یا، از `compiler.defineServer` استفاده کن تا متغیر‌ها رو فقط برای کد سمت سرور (سرور و edge) تعریف کنی:
+
+```js
+module.exports = {
+  compiler: {
+    define: {
+      MY_VARIABLE: 'my-string',
+      'process.env.MY_ENV_VAR': 'my-env-var',
+    },
+    defineServer: {
+      MY_SERVER_VARIABLE: 'my-server-var',
+    },
+  },
+}
+```
+
+### هوک‌های Lifecycle build
+
+کامپایلر Next.js از هوک‌های lifecycle پشتیبانی می‌کنه که می‌ذارن موقع نقاط خاص پروسه‌ی build کد سفارشی اجرا کنی. در حال حاضر، هوک زیر پشتیبانی می‌شه:
+
+#### runAfterProductionCompile
+
+یه تابع هوک که بعد از تموم شدن کامپایل build پروداکشن اجرا می‌شه، ولی قبل از اجرای کار‌های بعد از کامپایل مثل type checking و ساخت صفحه‌های استاتیک. این هوک دسترسی به متادیتای پروژه از جمله دایرکتوری پروژه و دایرکتوری خروجی build می‌ده و برای ابزار‌های شخص ثالث مفیدش می‌کنه تا خروجی‌های build مثل sourcemapها رو جمع کنن.
+
+```js
+module.exports = {
+  compiler: {
+    runAfterProductionCompile: async ({ distDir, projectDir }) => {
+      // کد سفارشی تو اینجا
+    },
+  },
+}
+```
+
+این هوک یه آبجکت با ویژگی‌های زیر رو می‌گیره:
+
+- `distDir`: دایرکتوری خروجی build (پیش‌فرضش `.next`ـه)
+- `projectDir`: دایرکتوری ریشه‌ی پروژه
+
+## فیچر‌های آزمایشی
+
+### پروفایل‌گیری SWC Trace
+
+می‌تونی traceهای داخلی transform مربوط به SWC رو به‌صورت [فرمت trace event کرومیوم](https://docs.google.com/document/d/1CvAClvFfyA5R-PhYUmn5OOQtYMH4h6I0nSsKchNAySU/preview?mode=html#%21=) بسازی.
+
+```js
+module.exports = {
+  experimental: {
+    swcTraceProfiling: true,
+  },
+}
+```
+
+وقتی فعال بشه، swc یه trace به اسم `swc-trace-profile-${timestamp}.json` زیر `.next/` می‌سازه. trace viewer کرومیوم (chrome://tracing/، https://ui.perfetto.dev/)، یا یه flamegraph viewer سازگار (https://www.speedscope.app/) می‌تونه traceهای ساخته‌شده رو لود و نشون بده.
+
+### پلاگین‌های SWC (آزمایشی)
+
+می‌تونی transform مربوط به swc رو با استفاده از پشتیبانی آزمایشی پلاگین SWC نوشته‌شده با wasm کانفیگ کنی تا رفتار transform رو سفارشی کنی.
+
+```js
+module.exports = {
+  experimental: {
+    swcPlugins: [
+      [
+        'plugin',
+        {
+          ...pluginOptions,
+        },
+      ],
+    ],
+  },
+}
+```
+
+`swcPlugins` یه آرایه از tupleها برای کانفیگ پلاگین‌ها رو می‌گیره. یه tuple شامل path پلاگین و یه آبجکت برای کانفیگ پلاگینه. path می‌تونه اسم یه پکیج ماژول npm باشه یا مسیر مطلق خود باینری `.wasm`.
+
+## فیچر‌های پشتیبانی‌نشده
+
+وقتی اپلیکیشن‌ت یه فایل `.babelrc` داره، Next.js خودکار برمی‌گرده به استفاده از Babel برای transform کردن فایل‌های منفرد. این سازگاری با اپلیکیشن‌های موجودی رو مطمئن می‌کنه که از پلاگین‌های سفارشی Babel استفاده می‌کنن.
+
+اگه داری از یه ستاپ سفارشی Babel استفاده می‌کنی، [لطفاً کانفیگت رو به اشتراک بذار](https://github.com/vercel/next.js/discussions/30174). داریم روی port کردن هرچقدر ممکن از transformهای رایج Babel و همچنین پشتیبانی از پلاگین‌ها در آینده کار می‌کنیم.
+
+## تاریخچه‌ی نسخه‌ها
+
+| نسخه | تغییرات |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v13.1.0` | [Module Transpilation](https://nextjs.org/blog/next-13-1#built-in-module-transpilation-stable) و [Modularize Imports](https://nextjs.org/blog/next-13-1#import-resolution-for-smaller-bundles) پایدار شدن. |
+| `v13.0.0` | SWC Minifier به‌صورت پیش‌فرض فعال شد. |
+| `v12.3.0` | SWC Minifier [پایدار شد](https://nextjs.org/blog/next-12-3#swc-minifier-stable). |
+| `v12.2.0` | پشتیبانی آزمایشی از [SWC Plugins](#swc-plugins-experimental) اضافه شد. |
+| `v12.1.0` | پشتیبانی از Styled Components، Jest، Relay، Remove React Properties، Legacy Decorators، Remove Console و jsxImportSource اضافه شد. |
+| `v12.0.0` | کامپایلر Next.js [معرفی شد](https://nextjs.org/blog/next-12). |

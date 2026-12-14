@@ -1,0 +1,281 @@
+---
+title: Next.js موقع پری‌رندر به مقدار ناپایدار Date.now() خورد — Next.js encountered the unstable value Date.now() while prerendering
+description: وقتی موقع پری‌رندر یه Server Component زمان فعلی رو می‌خونه این خطا میاد و این‌جا راه رفعش رو پیدا می‌کنی.
+---
+
+این خطا بخشی از قابلیت [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) در Next.js 16.3ـه. اگه تازه واردی، اول راهنمای [تضمین ناوبری فوری](/nextjs/app/guides/instant-navigation) رو ببین، بعد برگرد این‌جا برای رفع مشخص.
+
+موقع [پری‌رندرینگ](/nextjs/app/glossary#prerendering)، یه Server Component [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now)، [`Date()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date) یا [`new Date()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date) رو صدا زده. [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) می‌تونن HTML پری‌رندرشده رو توی درخواست‌های بعدی دوباره استفاده کنن، پس تایم‌استمپی که موقع بیلد گرفته شده وقتی کسی صفحه رو باز می‌کنه ممکنه کهنه باشه.
+
+API‌های غیرقابل‌پیش‌بینی دیگه ([`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random)، [`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID)) صفحه‌های خطای موازی دارن: ببین [`Math.random()`](/nextjs/messages/blocking-prerender-random) و [API‌های کریپتو](/nextjs/messages/blocking-prerender-crypto). مورد Client Component هست توی [`Date.now()` توی یه Client Component](/nextjs/messages/blocking-prerender-current-time-client).
+
+## راه‌های رفع این خطا
+
+- [توی هر درخواست تولید کن](#generate-on-every-request)
+- [تایم‌استمپ رو کش کن](#cache-the-timestamp)
+- [روی کلاینت رندر کن](#render-on-the-client)
+- [برای تله‌متری از API تایمینگ استفاده کن](#for-telemetry-use-a-timing-api)
+
+## توی هر درخواست تولید کن [#generate-on-every-request]
+
+این راه رو وقتی انتخاب کن که کاربر باید زمان فعلی رو ببینه. یه بنر «آخرین به‌روزرسانی»، یه تایم‌استمپ سروری روی تراکنش، یه بنر «سال نو مبارک» که نیمه‌شب عوض می‌شه.
+
+### الگو‌ها
+
+#### قبل از خواندن تایم‌استمپ `await io()` کن
+
+قبل از صدای [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) یا [`new Date()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date)، [`io()`](/nextjs/app/api-reference/functions/io) رو await کن. بیرون اسکوپ کش، کد بعد از `await` موقع درخواست اجرا می‌شه. کامپوننت رو توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ تا شل دورش پری‌رندرشده بمونه و فقط قسمت داینامیک استریم بشه.
+
+باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) رو تا جای ممکن نزدیک خواندن تایم‌استمپ ببر. اگه پدر محتوای کش‌شده داره (متریک‌ها، هدر‌ها، ناوبری)، تایم‌استمپ رو توی کامپوننت خودش جدا کن تا فقط همون تکه پشت باندری بیفته.
+
+```jsx
+import { Suspense } from 'react'
+
+export default function Page() {
+  return (
+    <DashboardShell>
+      <Suspense fallback={<UpdatedAtSkeleton />}>
+        <UpdatedAt />
+      </Suspense>
+      <CachedMetrics />
+    </DashboardShell>
+  )
+}
+```
+
+```jsx
+import { io } from 'next/cache'
+
+export async function UpdatedAt() {
+  await io()
+  return <small>Updated at {new Date().toLocaleString()}</small>
+}
+```
+
+#### جایگزین: `await connection()`
+
+از [`await connection()`](/nextjs/app/api-reference/functions/connection) استفاده کن تا زیر همون باندری پدر `<Suspense>` منتظر یه درخواست ورودی بمونی.
+
+```jsx
+import { connection } from 'next/server'
+
+export async function UpdatedAt() {
+  await connection()
+  return <small>Updated at {new Date().toLocaleString()}</small>
+}
+```
+
+بیشتر بدون: [فرق `io()` با `connection()`](/nextjs/app/api-reference/functions/io#how-io-differs-from-connection)، [استریمینگ](/nextjs/app/guides/streaming).
+
+### بده‌بستان
+
+روت به‌ازای هر درخواست رندر می‌شه. شل به‌خاطر باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) هنوز فوری شیپ می‌شه، ولی ناحیهٔ داینامیک قبل از پینت روی رندر سرور صبر می‌کنه. فال‌بک رو طوری طراحی کن که تقریب لی‌اوت نهایی باشه. یه اسپینر جنریک یا باکس خالی وقتی محتوا می‌رسه لی‌اوت رو جابه‌جا می‌کنه. ببین [کم‌کردن جابه‌جایی لی‌اوت](/nextjs/app/guides/streaming#cls-cumulative-layout-shift).
+
+### دام‌ها
+
+- برای خطا‌های بعد از await‌کردن دادهٔ درخواست، ببین [IO همگام بعد از دادهٔ درخواست](/nextjs/app/api-reference/functions/io#synchronous-io-after-request-data).
+- هر UIای که بخشی از شل پری‌رندر رندر می‌شه باید قطعی باشه. شامل فال‌بک‌های [`<Suspense>`](https://react.dev/reference/react/Suspense)، [`loading.js`](/nextjs/app/api-reference/file-conventions/loading)، [`error.js`](/nextjs/app/api-reference/file-conventions/error)، [`not-found.js`](/nextjs/app/api-reference/file-conventions/not-found) و [`global-error.js`](/nextjs/app/api-reference/file-conventions/error#global-error) می‌شه. صدای [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) توی هرکدومشون همین خطا رو می‌ده.
+- اگه داری زمان نسبی نشون می‌دی («3 دقیقه پیش»)، فرمتبندی نسبی باید سمت کلاینت باشه تا بدون رندر دوباره آپدیت بشه. ببین [روی کلاینت رندر کن](#render-on-the-client).
+- اگه کامپوننتی مستقیم بعد از `await io()` یا `await connection()`، `Date.now()` رو صدا بزنه، [`react-hooks/purity`](https://react.dev/reference/eslint-plugin-react-hooks/lints/purity) هنوز فلگش می‌کنه. رول رو برای اون خط خاموش کن.
+
+## تایم‌استمپ رو کش کن [#cache-the-timestamp]
+
+این راه رو وقتی انتخاب کن که تایم‌استمپ کهنه برای پنجرهٔ کش اوکیه. یه فوتر «آخرین رفرش» روی گزارش روزانه، یه بنر «تا اینجا» روی چارت ساعتی. صدای [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) رو ببر توی تابعی با [`use cache`](/nextjs/app/api-reference/directives/use-cache). Next.js تابع رو به‌ازای هر کلید کش یه‌بار ارزیابی می‌کنه و نتیجه رو دوباره استفاده می‌کنه.
+
+### الگو‌ها
+
+#### تابع تولیدکننده رو کش کن
+
+خواندن تایم‌استمپ رو توی تابعی با [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچ. مقدار برگشتی بخشی از انتري کشه، پس هر مصرف‌کننده تا وقتی کش باطل نشه همون تایم‌استمپ رو می‌بینه.
+
+```jsx
+async function getRenderedAt() {
+  'use cache'
+  return Date.now()
+}
+
+export default async function Page() {
+  const renderedAt = await getRenderedAt()
+  return <ReportFooter renderedAt={renderedAt} />
+}
+```
+
+بیشتر بدون: [کش‌کردن با `use cache`](/nextjs/app/api-reference/directives/use-cache).
+
+#### تایم‌استمپ رو کنار داده‌ای که بهش ربط داره کش کن
+
+وقتی تایم‌استمپ «این محتوای کش‌شده کی تولید شد» رو ثبت می‌کنه (فوتر «آخرین رفرش»، تایم‌استمپ تولید)، خواندن [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) رو توی همون تابع کش‌شده‌ای بذار که داده رو تولید می‌کنه. تایم‌استمپ و داده بخشی از یه انتري کشن، پس با هم رفرش می‌شن.
+
+```jsx
+async function InformationTable() {
+  'use cache'
+  const data = await fetch('https://api.example.com/info')
+  return (
+    <>
+      <table>{renderData(await data.json())}</table>
+      <small>Last refresh: {new Date().toString()}</small>
+    </>
+  )
+}
+```
+
+#### حاشیه‌های ثابت مثل سال کپی‌رایت رو کش کن
+
+برای مقدار‌هایی مثل سال فعلی که توی فوتر کپی‌رایت استفاده می‌شه، خواندن کش‌شده عملاً هیچ‌وقت عوض نمی‌شه (تا سال بعد)، پس می‌تونه توی انتري `cacheLife('max')` زندگی کنه.
+
+```jsx
+import { cacheLife } from 'next/cache'
+
+async function getCurrentYear() {
+  'use cache'
+  cacheLife('max')
+  return new Date().getFullYear()
+}
+
+export default async function Layout({ children }) {
+  return (
+    <>
+      <main>{children}</main>
+      <footer>Copyright {await getCurrentYear()}</footer>
+    </>
+  )
+}
+```
+
+#### پنجرهٔ چرخش رو با `cacheLife` ست کن
+
+وقتی می‌خوای تایم‌استمپ طبق برنامه رفرش بشه، یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ست کن.
+
+```jsx
+import { cacheLife } from 'next/cache'
+
+async function getHourlyTimestamp() {
+  'use cache'
+  cacheLife('hours')
+  return Date.now()
+}
+```
+
+بیشتر بدون: [کانفیگ لایف‌تایم کش](/nextjs/app/api-reference/functions/cacheLife).
+
+### بده‌بستان
+
+هر بازدیدکننده توی پنجرهٔ کش همون تایم‌استمپ رو می‌بینه. این برای لیبل‌های «تا اینجا» روی دادهٔ کش‌شده اوکیه، برای لیبل‌های «همین الان» غلطه.
+
+### دام‌ها
+
+- تایم‌استمپ کش‌شده زمان آخرین کش‌میسه، نه زمان بازدید فعلی. اگه کاربر انتظار داره زمان نشون‌داده‌شده با بازدیدش بخونه، به‌جاش از [توی هر درخواست تولید کن](#generate-on-every-request) استفاده کن.
+- اگه تابعی رو کش می‌کنی و هنوز این خطا رو می‌بینی، [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ممکنه برای پری‌رندر خیلی کوتاه باشه. ببین [کش‌های کوتاه‌مدت](#short-lived-caches).
+
+### کش‌های کوتاه‌مدت
+
+[`use cache`](/nextjs/app/api-reference/directives/use-cache) یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) قبول می‌کنه. یه پروفایل کوتاه (مثل `"seconds"` یا `"minutes"`) که `revalidate`ـش از لایف‌تایم مؤثر پری‌رندر کوتاه‌تره نمی‌ذاره مقدار توی پری‌رندر شامل بشه. سگمنت به‌جاش یه حفرهٔ داینامیک می‌شه. انتري کش هنوز به [Client Cache](/nextjs/app/glossary#client-cache) کمک می‌کنه و از API‌های بالادست محافظت می‌کنه، ولی صفحه برمی‌گرده به استریمینگ.
+
+برای پری‌رندرشده نگه‌داشتن صفحه، از پروفایلی با پنجرهٔ revalidate بلندتر مثل `"default"` (15 دقیقه)، `"hours"` یا `"days"` استفاده کن. اگه پروفایل کوتاه عمدیه، مقدار رو داینامیک در نظر بگیر و به‌جاش از [توی هر درخواست تولید کن](#generate-on-every-request) استفاده کن.
+
+## روی کلاینت رندر کن
+
+این راه رو وقتی انتخاب کن که زمان می‌تونه بعد از یه فال‌بک ظاهر بشه. خواندن رو ببر توی یه [Client Component](/nextjs/app/getting-started/server-and-client-components#using-client-components) و توی یه باندری پدر `<Suspense>` بپیچش.
+
+### الگو‌ها
+
+#### کامپوننت رو ببر سمت کلاینت
+
+اگه `TimeDisplay` موقع رندر `Date.now()` صدا می‌زنه، `'use client'` رو به فایلش اضافه کن. توی پدر، فقط `<TimeDisplay />` رو بپیچ تا بقیهٔ صفحه پری‌رندر بشه:
+
+```jsx
+<Suspense fallback="…">
+  <TimeDisplay />
+</Suspense>
+```
+
+بیشتر بدون: [Suspense رو بالای Client Component بذار](/nextjs/messages/blocking-prerender-current-time-client#place-suspense-above-the-client-component).
+
+#### مقدار رو بعد از مانت بخون
+
+برای ساعت تیک‌تاکی، تایمر رو توی `useEffect` شروع کن.
+
+```jsx
+'use client'
+
+import { startTransition, useEffect, useState } from 'react'
+
+export function Now() {
+  const [now, setNow] = useState(null)
+  useEffect(() => {
+    // اگه این آپدیت ساسپند شد، UI فعلی رو نشون بده.
+    const tick = () => startTransition(() => setNow(Date.now()))
+    tick()
+    const id = setInterval(tick, 1000)
+    return () => clearInterval(id)
+  }, [])
+  return <time>{now === null ? '…' : new Date(now).toLocaleTimeString()}</time>
+}
+```
+
+بیشتر بدون: [تایم‌استمپ رو بعد از مانت مقداردهی کن](/nextjs/messages/blocking-prerender-current-time-client#use-useeffect-to-initialize-after-mount)، [موقع کلیک تایم‌استمپ ثبت کن](/nextjs/messages/blocking-prerender-current-time-client#compute-on-user-interaction) یا [تاریخ لوکالایزشده رو با فال‌بک نشون بده](/nextjs/app/guides/preventing-flash-before-hydration#rendering-client-specific-content).
+
+### بده‌بستان
+
+صفحهٔ پری‌رندرشده فال‌بک رو نشون می‌ده. اگه مقدار رو توی افکت بخونی، تا وقتی افکت اجرا بشه حالت اولیه رو نشون می‌ده. تکنیک‌های حذف فلش رو توی [جلوگیری از فلش قبل از هایدریشن](/nextjs/app/guides/preventing-flash-before-hydration) ببین.
+
+### دام‌ها
+
+- اگه سرور و مرورگر توی رندر اول به یه تایم‌استمپ نیاز دارن، [روی سرور تولیدش کن](#generate-on-every-request) و به‌عنوان پراپ پاس بده.
+
+## برای تله‌متری از API تایمینگ استفاده کن
+
+این راه رو وقتی انتخاب کن که تایم‌استمپ اصلاً برای کاربر قابل‌مشاهده نیست. لاگینگ، اینسترومنتیشن پرفورمنس، همبستگی اسپن‌ها: همهٔ اندازه‌گیری‌هایی که ساعت لازم دارن ولی چیزی رندر نمی‌کنن. برو سراغ [`performance.now()`](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now)، یه تایمر مونوتونیک با رزولوشن بالا که همون معنای («زمان فعلی ساعت دیواری») رو نداره که نمی‌ذاره پری‌رندر بشه.
+
+### الگو‌ها
+
+#### `Date.now()` رو با `performance.now()` عوض کن
+
+جایگزین دراپ‌این برای هر محاسبهٔ زمان سپری‌شده.
+
+```jsx
+export default async function Page() {
+  const data = await getTimedReport()
+  return <Report data={data} />
+}
+
+async function getTimedReport() {
+  const start = performance.now()
+  const data = await computeReport()
+  const elapsedMs = performance.now() - start
+  console.log(`computeReport took ${elapsedMs}ms`)
+  return data
+}
+```
+
+بیشتر بدون: [`performance.now()`](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now).
+
+### بده‌بستان
+
+[`performance.now()`](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now) یه تایم‌استمپ با رزولوشن بالا نسبت به مبدأ زمان برمی‌گردونه، نه زمان ساعت دیواری. اگه واقعاً باید بدونی «امروز چندمه»، ابزار اشتباهیه. فقط برای مدت‌زمان‌ها ازش استفاده کن.
+
+### دام‌ها
+
+- مقدار‌های [`performance.now()`](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now) از سرور رو نمی‌تونی با مقدار‌های مرورگر مقایسه کنی. هر محیط مبدأ زمان خودش رو داره.
+- مقدار [`performance.now()`](https://developer.mozilla.org/en-US/docs/Web/API/Performance/now) رو به خروجی رندرشده یا یه تابع کش‌شده پاس نده. تایم‌استمپ با رزولوشن بالا غیرقطعیه و نباید روی چیزی که پری‌رندر می‌شه اثر بذاره.
+- برای زمان مطلق توی یه ابزار آبزروبیلیتی، از `performance.timeOrigin + performance.now()` استفاده کن تا بدون فعال‌کردن این خطا تایم‌استمپ ساعت دیواری بگیری.
+
+## وقتی خواندن از یه لایبرری خارجی میاد
+
+اگه تایم‌استمپ ثبت می‌کنه دادهٔ مشترک کی آماده شده، [تابع سروری که لایبرری رو صدا می‌زنه رو کش کن](#cache-the-timestamp) تا تایم‌استمپ و داده با هم دوباره استفاده شن. اگه باید هر بازدید رو نشون بده، [لایبرری رو موقع درخواست صدا بزن](#generate-on-every-request). برای کار فقط‌مرورگری، ببین [روی کلاینت رندر کن](#render-on-the-client). اگه خواندن فقط برای اینسترومنتیشنه، چک کن لایبرری می‌تونه [از API تایمینگ استفاده کنه](#for-telemetry-use-a-timing-api) یا نه.
+
+مثلاً `dehydrate()` توی TanStack Query ساعت رو روی سرور می‌خونه. ببین چطور [تایم‌استمپ هایدریشن رو کش کنی](/nextjs/app/guides/client-side-data-fetching/tanstack-query#build-a-prerenderable-hydration-state).
+
+## چک‌کردن رفع
+
+بعد از اعمال رفع، روت رو ریلود کن و چک کن صفحه فوری UI معنادار رو پینت می‌کنه و فال‌بک‌های `<Suspense>` فقط ناحیه‌هایی رو می‌پوشونن که استریم می‌شن. یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنهٔ صفحه می‌تونه با یه شل خالی از ولیدیشن رد بشه که هدف ناوبری فوری رو خراب می‌کنه.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، اورلی خطا با مسیر فایل و شماره خط به کامپوننت خراب اشاره می‌کنه. اگه از بیلد کار می‌کنی، خروجی پیش‌فرض [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) خلاصه‌تره. از [`--debug-prerender`](/nextjs/app/guides/building#debug-prerender-errors) برای استک‌تریس دقیق‌تر یا [`--debug-build-paths`](/nextjs/app/guides/building#build-specific-routes) برای بیلد روت‌های مشخص استفاده کن.
+
+## چرا `instant = false` این خطا رو پاک نمی‌کنه
+
+این خطا از پری‌رندر میاد، نه از ولیدیشن ناوبری فوری. `new Date()` و `Date.now()` توی هر رندر مقدار متفاوت برمی‌گردونن، پس پری‌رندر نمی‌تونه فارغ از کانفیگ `instant` سگمنت یا [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) اونا رو توی یه شل استاتیک بپزه. یکی از رفع‌های بالا رو استفاده کن.
+
+## خطا‌های ولیدیشن مرتبط
+
+مرجع کامل رو توی [خطا‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) ببین.

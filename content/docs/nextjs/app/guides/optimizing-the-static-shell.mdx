@@ -1,0 +1,700 @@
+---
+title: بهینه‌سازی shell استاتیک — Optimizing the static shell
+description: یاد بگیر چطور با Cache Components layout‌ها، ناوبری و حالت‌های لودینگ مفید رو در دسترس نگه داری.
+---
+
+## بهینه‌سازی shell استاتیک
+
+[Cache Components](/nextjs/app/getting-started/caching) می‌تونن یه shell استاتیک رو prerender کنن درحالی‌که محتوای request-time استریم می‌شه. shell می‌تونه layout، ناوبری، heading‌ها و حالت‌های لودینگ متمرکز route رو visible نگه داره به‌جای اینکه کل صفحه رو با یه fallback گسترده جایگزین کنه.
+
+اپ‌هایی که قبل از Cache Components نوشته شدن اغلب دیتای ریکوئست رو نزدیک بالای یه layout یا صفحه await می‌کنن. با فعال بودن Cache Components، اون route‌ها ممکنه از قبل یه shell استاتیک کوچیک داشته باشن، گاهی ساخته‌شده از یه حالت لودینگ گسترده‌ی تکی.
+
+توی این راهنما یاد می‌گیری چطور shell رو بزرگ کنی، با ردیابی هر خوندن دیتا تا UI‌ای که بهش نیاز داره، کش کردن کار قابل reuse و بردن کار request-time پشت مرز‌های متمرکز `<Suspense>`. این پترن‌ها محتوای مهم رو زود در دسترس نگه می‌دارن و جا رو رزرو می‌کنن وقتی بقیه‌ی صفحه استریم می‌شه.
+
+> **نکته:** این راهنما روی Cache Components تمرکز داره، که shell استاتیک و ولیدیشن ناوبری فوری توصیف‌شده پایین رو فعال می‌کنه. خیلی از پترن‌های زیرین، مثل بردن دسترسی دیتا نزدیک‌تر به UI‌ای که بهش نیاز داره، استریمینگ با مرز‌های متمرکز `<Suspense>`، جلوگیری از waterfall‌ها و طراحی حالت‌های لودینگ پایدار، توی بقیه‌ی اپ‌های App Router هم مفیدن. دایرکتیو‌های کش و ورک‌فلو‌ی ولیدیشن نیاز به Cache Components دارن.
+
+## استفاده از اسکیل optimizer (پیشنهادی)
+
+اسکیل [`next-cache-components-optimizer`](/nextjs/app/guides/ai-agents#next-cache-components-optimizer) این راهنما رو با یه ایجنت کدنویسی اعمال می‌کنه. از [لوپ وریفای `instant()`](#step-4-verify-the-instant-ui) پایین استفاده می‌کنه تا shell استاتیک موردنظرت رو بگیره، رفتار فعلی رو ثابت کنه و تست پاس‌شده رو به‌عنوان coverage رگرسیون نگه داره.
+
+اسکیل می‌تونه یه ناوبری کلاینت رو هم هدف بگیره که UI مقصدش فوری کامیت نمی‌شه. همون پترن‌ها رو روی سگمنت‌های مقصدی که عوض می‌شن اعمال می‌کنه، بعد ناوبری نامبرده رو از طریق لینک واقعیش وریفای می‌کنه. اگه مقصد از قبل UI فوری داره و می‌خوای محتوای مخصوص URL اضافی رو قبل از کلیک شامل کنی، به‌جاش [Optimizing prefetching](/nextjs/app/guides/optimizing-prefetching) رو استفاده کن.
+
+اسکیل رو نصب کن:
+
+```bash
+npx skills add vercel/next.js --skill next-cache-components-optimizer
+```
+
+بعد به ایجنت route و UI‌ای رو بده که باید توی shell استاتیکش باشه:
+
+```prompt
+Optimize the static shell for /[team]/settings using the next-cache-components-optimizer Skill. On an initial load, the settings frame and heading should be available immediately.
+```
+
+## پیش‌نیاز‌ها
+
+اول [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو فعال کن و ارور‌های ولیدیشن بلاک‌کننده‌ی route رو resolve کن. برای ورک‌فلو‌ی مهاجرت، [Migrating to Cache Components](/nextjs/app/guides/migrating-to-cache-components) رو ببین.
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+برای ناوبری‌های کلاینت، در نظر بگیر [Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) رو هم فعال کنی. با فعال بودن Partial Prefetching، کامپوننت `<Link prefetch={true}>` می‌تونه محتوای کش‌شده‌ی مخصوص URL رو قبل از کلیک شامل کنه و موقع ناوبری UI بیشتری رو فوری در دسترس کنه. برای انتخاب اینکه کدوم محتوا رو prefetch کنی، [Optimizing prefetching](/nextjs/app/guides/optimizing-prefetching) رو ببین.
+
+## پترن‌ها
+
+پترن‌های زیر می‌تونن UI مفیدتری رو توی shell استاتیک در دسترس کنن:
+
+| پترن | کی استفاده کن | نتیجه |
+| --- | --- | --- |
+| [نگه داشتن UI استاتیک توی shell](#keep-static-ui-in-the-shell) | UI به دیتا نیاز نداره | UI می‌تونه توی shell استاتیک رندر بشه |
+| [استریم کار request-time](#stream-request-time-work) | یه ناحیه به دیتایی نیاز داره که فقط موقع ریکوئست معلومه | نزدیک‌ترین fallback ‏`<Suspense>`ش می‌تونه اول رندر بشه |
+| [کش کار قابل reuse](#cache-reusable-work) | یه نتیجه می‌تونه بین ریکوئست‌ها reuse بشه | نتیجه‌ی کامل می‌تونه توی shell استاتیک رندر بشه |
+
+### نگه داشتن UI استاتیک توی shell
+
+یه مرز `<Suspense>` کنترل می‌کنه کدوم بخش از UI رو fallbackش جایگزین می‌کنه وقتی فرزندی suspend می‌شه. UI استاتیک می‌تونه بدون مشکل داخل یه مرز بشینه. با این حال، اگه همون مرز همچنین شامل کار کند یا request-time باشه، اون fallback موقتاً UI استاتیک رو هم جایگزین می‌کنه.
+
+```tsx
+// قبل: یه حالت لودینگ کل صفحه رو جایگزین می‌کنه
+<Suspense fallback={<ProductsSkeleton />}>
+  <h1>Products</h1>
+  <p>Browse the latest products.</p>
+  <LiveInventory />
+</Suspense>
+```
+
+برای اینکه heading‌ها، ناوبری، محتوای کش‌شده و بقیه‌ی UI پایدار رو visible نگه داری، اون‌ها رو از هر حالت لودینگی که لازم نیست جزوش باشن بیرون کن. بعد مرز رو بیار پایین تا ناحیه‌ی کوچیک‌تری که می‌تونه suspend بشه:
+
+```tsx
+// بعد: فقط اینونتوری از حالت لودینگ استفاده می‌کنه
+<main>
+  <h1>Products</h1>
+  <p>Browse the latest products.</p>
+  <Suspense fallback={<InventorySkeleton />}>
+    <LiveInventory />
+  </Suspense>
+</main>
+```
+
+وقتی heading اصلی یا کاندید دیگه‌ی [Largest Contentful Paint](/nextjs/app/guides/streaming#lcp-largest-contentful-paint) به دیتای قابل reuse وابسته‌ست، [اون دیتا رو کش کن](#cache-reusable-work) تا محتوای کامل بتونه توی shell رندر بشه. اگه دیتا باید منتظر ریکوئست بمونه، حالت لودینگش رو متمرکز نگه دار تا بقیه‌ی صفحه رو عقب نندازه.
+
+### استریم کار request-time
+
+بعضی دیتا‌ها رو نمی‌شه دونست تا وقتی ریکوئستی بیاد، باید برای هر ریکوئست دوباره محاسبه بشن، یا طول عمر کششون برای prerender کوتاهه. اگه یه layout یا صفحه اون کار رو نزدیک بالا await کنه، می‌تونه کل صفحه رو از رندر شدن بلاک کنه. ناحیه‌ای رو که به نتیجه نیاز داره جدا کن و بذار فقط همون ناحیه suspend بشه تا بقیه‌ی صفحه بتونه اول رندر بشه.
+
+#### دسترسی دیتا رو بیار پایین
+
+دیتای request-time رو توی ناحیه‌ی منطقی UI که ازش استفاده می‌کنه resolve کن. این می‌تونه یه Server Component باشه که دیتا رو await می‌کنه یا یه Client Component که یه Promise پاس‌داده‌شده از سرور رو باز می‌کنه.
+
+**دسترسی دیتا رو ببر داخل یه Server Component.** وقتی صفحه خودش دیتای request-time رو resolve می‌کنه، heading و بقیه‌ی UI مستقلش نمی‌تونن رندر بشن تا اون کار تموم بشه:
+
+```tsx
+// قبل: کار request-time صفحه رو بلاک می‌کنه
+export default async function ProductPage({
+  params,
+}: PageProps<'/products/[slug]'>) {
+  const { slug } = await params
+  const product = await db.products.findBySlug(slug)
+
+  return (
+    <main>
+      <h1>Product</h1>
+      <ProductDetails product={product} />
+    </main>
+  )
+}
+```
+
+‏`params`، ‏`searchParams` یا یه خوندن دیگه‌ی دیتای request-time رو ببر داخل Server Component‌ای که ناحیه‌ی UI مرتبط رو نشون می‌ده. اون کامپوننت رو پشت `<Suspense>` بذار تا خواهر‌هاش بتونن رندر بشن درحالی‌که کار resolve می‌شه:
+
+```tsx
+// بعد: فقط ناحیه‌ی محصول منتظر می‌مونه
+import { Suspense } from 'react'
+
+export default function ProductPage({ params }: PageProps<'/products/[slug]'>) {
+  return (
+    <main>
+      <h1>Product</h1>
+      <Suspense fallback={<ProductSkeleton />}>
+        <Product params={params} />
+      </Suspense>
+    </main>
+  )
+}
+
+async function Product({
+  params,
+}: Pick<PageProps<'/products/[slug]'>, 'params'>) {
+  const { slug } = await params
+  const product = await db.products.findBySlug(slug)
+  return <ProductDetails product={product} />
+}
+```
+
+heading و fallback محصول می‌تونن قبل از اینکه کوئری محصول request-time تموم بشه رندر بشن. Request API‌هایی مثل `cookies()` و `headers()` رو هم می‌تونی ببری داخل یه کامپوننت متمرکز:
+
+```tsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+
+export default function DashboardLayout({ children }) {
+  return (
+    <DashboardShell>
+      <Suspense fallback={<UserMenuSkeleton />}>
+        <UserMenu />
+      </Suspense>
+      {children}
+    </DashboardShell>
+  )
+}
+
+async function UserMenu() {
+  const cookieStore = await cookies()
+  const menuStyle = cookieStore.get('menu-style')?.value ?? 'compact'
+
+  return <DashboardMenu menuStyle={menuStyle} />
+}
+```
+
+layout می‌تونه `DashboardShell` رو برگردونه قبل از اینکه `UserMenu` ریکوئست ورودی رو بخونه.
+
+**یه Promise رو این‌لاین resolve کن.** برای یه ناحیه‌ی کوچیک، لازم نیست فقط برای await کردن یه Promise کامپوننت دیگه بسازی. ‏`params`، ‏`searchParams` یا یه Promise دیگه رو این‌لاین با `.then()` داخل مرز resolve کن:
+
+```tsx
+<Suspense fallback={<ProductTabsSkeleton />}>
+  {searchParams.then(({ tab = 'details' }) => (
+    <ProductTabs activeTab={tab} />
+  ))}
+</Suspense>
+```
+
+**یه Promise رو به یه Client Component پاس بده.** یه Client Component تعاملی ممکنه به دیتای فچ‌شده روی سرور نیاز داشته باشه. await کردن اون دیتا توی والدش همچنین UI پایدار والد رو عقب می‌انداخت:
+
+```tsx
+// قبل: صفحه منتظر دیتای چارت می‌مونه
+export default async function DashboardPage() {
+  const activity = await getActivity()
+
+  return (
+    <main>
+      <h1>Dashboard</h1>
+      <ActivityChart data={activity} />
+    </main>
+  )
+}
+```
+
+ریکوئست رو بدون await کردن شروع کن، بعد Promise رو به Client Component پشت `<Suspense>` پاس بده:
+
+```tsx
+// بعد: heading می‌تونه رندر بشه درحالی‌که چارت منتظره
+import { Suspense } from 'react'
+import { getActivity } from '@/app/lib/data'
+import { ActivityChart } from './activity-chart'
+
+export default function DashboardPage() {
+  const activityPromise = getActivity()
+
+  return (
+    <Suspense fallback={<ActivityChartSkeleton />}>
+      <ActivityChart dataPromise={activityPromise} />
+    </Suspense>
+  )
+}
+```
+
+Client Component ‏Promise رو با [`use()`](https://react.dev/reference/react/use) توی ریکت باز می‌کنه:
+
+```tsx
+'use client'
+
+import { use } from 'react'
+
+type Activity = { date: string; value: number }
+
+export function ActivityChart({
+  dataPromise,
+}: {
+  dataPromise: Promise<Activity[]>
+}) {
+  const activity = use(dataPromise)
+
+  return <Chart data={activity} />
+}
+```
+
+برای دیتای URL، یه Client Component اغلب می‌تونه به‌جای دریافت یه Promise از [`useParams()`](/nextjs/app/api-reference/functions/use-params) یا [`useSearchParams()`](/nextjs/app/api-reference/functions/use-search-params) استفاده کنه. هر دو هوک موقع یه ناوبری کلاینت به‌صورت سنکرون resolve می‌شن چون روتر از قبل URL رو داره.
+
+برای مثال‌های بیشتر از resolve کردن کار request-time نزدیک‌تر به UI‌ای که ازش استفاده می‌کنه، [Push dynamic access down](/nextjs/app/guides/streaming#push-dynamic-access-down) رو ببین.
+
+#### طراحی حالت‌های لودینگ
+
+قبل از این ریفکتور، یه route ممکنه به یه [`loading.tsx` فایل](/nextjs/app/api-reference/file-conventions/loading) تکی برای کل سگمنت تکیه کنه. این اغلب کافیه درحالی‌که صفحه به‌عنوان یه واحد لود می‌شه. وقتی دسترسی دیتا رو میاری پایین تا UI کامل‌تری رو آشکار کنی، از [مرز‌های متمرکز `<Suspense>`](/nextjs/app/guides/streaming#granular-streaming-with-suspense) استفاده کن و حالت‌های لودینگشون رو عمدی‌تر انتخاب کن. فایل `loading.tsx` می‌تونه به‌عنوان یه fallback خارجی بمونه، یا حذف بشه وقتی route دیگه بهش نیاز نداره.
+
+**ناحیه‌های مستقل رو جدا آشکار کن.** وقتی هر ناحیه‌ی کامل ابعاد قابل پیش‌بینی داره و می‌تونه خودش ظاهر بشه، از مرز‌های خواهر استفاده کن. هر fallback باید فضای موردنیاز ناحیه‌ی کاملش رو رزرو کنه:
+
+```tsx
+<Suspense fallback={<AccountHeaderSkeleton />}>
+  <AccountHeader />
+</Suspense>
+<Suspense fallback={<ActivitySkeleton />}>
+  <Activity />
+</Suspense>
+```
+
+**ناحیه‌های مرتبط رو توی استیج‌ها آشکار کن.** وقتی گروه باید اول با هم ظاهر بشه و بعد جزئیات بیشتری رو آشکار کنه، یا وقتی آشکار کردن یه ناحیه با ارتفاع متغیر به‌تنهایی می‌تونه محتوای زیرش رو شیفت بده، مرز‌ها رو نست کن:
+
+```tsx
+<Suspense fallback={<AccountSkeleton />}>
+  <AccountHeader />
+  <Suspense fallback={<ActivitySkeleton />}>
+    <Activity />
+  </Suspense>
+</Suspense>
+```
+
+React باز هم می‌تونه کار‌های مستقل قابل دسترس رو موقع همون رندر شروع کنه. نست کردن ترتیب آشکارسازی رو عوض می‌کنه. ریکوئست‌های مستقل رو ترتیبی نمی‌کنه.
+
+برای محتوای با طول متغیر، یه آپشن دیگه اینه که یه حالت جمع‌شده‌ی قابل پیش‌بینی با یه کنترل Show more یا Load more رندر کنی تا محتوای زیر بتونه بدون شیفت بعدی ظاهر بشه.
+
+وقتی route از اسلات‌های موازی استفاده می‌کنه، هر اسلات می‌تونه با حالت لودینگ خودش استریم بشه. [Loading and Error UI with Parallel Routes](/nextjs/app/api-reference/file-conventions/parallel-routes#loading-and-error-ui) رو ببین.
+
+**برای لودینگ و UI کامل از همون layout استفاده کن.** fallback‌ها می‌تونن وقتی کامپوننت‌ها و layout‌های ریسپانسیو عوض می‌شن از UI کامل دور بشن. کانتینری رو که مالک layout ئه بیرون مرز نگه دار. توی این نمونه، کارت‌های اسکلتون و کارت‌های محصول کامل هر دو از همون گرید ریسپانسیو استفاده می‌کنن:
+
+```tsx
+<ProductGrid>
+  <Suspense fallback={<ProductCardSkeletons />}>
+    <ProductCards />
+  </Suspense>
+</ProductGrid>
+```
+
+> **نکته:** وقتی داری ریفکتور می‌کنی یا UI رو آپدیت می‌کنی، یه اسکلتون ممکنه دیگه با سایز یا layout ریسپانسیو کامپوننت کامل نخونه. نگه داشتن اسکلتون کنار کامپوننت، یا اکسپورت کردنش از همون فایل، آپدیت و reuse کردنش رو هر وقت اون کامپوننت نیاز به wrap شدن توی `<Suspense>` داره راحت‌تر می‌کنه.
+
+فقط وقتی از fallback خالی استفاده کن که کامپوننت resolve‌شده هم footprint ویژوال نداره، مثل یه گیت مجوز که `null` برمی‌گردونه. در غیر این صورت، یه fallback بده که جا برای UI کامل رزرو کنه.
+
+**پترن‌های مرتبط فچ دیتا.** بعد از تقسیم کار به ناحیه‌های استریم‌شده، این پترن‌ها می‌تونن از شروع شدن دیرتر از لازم ریکوئست‌ها جلوگیری کنن:
+
+- وقتی چند ریکوئست مستقل باید توی یه ناحیه بمونن، از [فچ دیتای موازی](/nextjs/app/getting-started/fetching-data#parallel-data-fetching) استفاده کن تا با هم شروع بشن.
+- وقتی ریکوئست به یه وابستگی دیتا دیرتر توی رندر می‌رسه، از [preloading](/nextjs/app/getting-started/fetching-data#preloading-data) استفاده کن تا زودتر شروعش کنی.
+
+### کش کار قابل reuse
+
+بعد از ایزوله کردن کاری که صفحه رو بلاک می‌کنه، در نظر بگیر آیا هر subtree ‏async واقعاً باید برای هر ریکوئست دوباره محاسبه بشه. کش کردن یه تابع یا کامپوننت والد‌ها یا خواهر‌هاش رو کش نمی‌کنه. وقتی یه نتیجه می‌تونه reuse بشه، تابع یا کامپوننت رو کش کن تا UI کاملش بتونه توی shell استاتیک رندر بشه. به نتیجه یه طول عمر بده بر اساس اینکه دیتا چقدر باید تازه باشه:
+
+```tsx
+// قبل: کوئری برای هر ریکوئست اجرا می‌شه
+export async function ProductList() {
+  const products = await db.products.findMany()
+  return <List products={products} />
+}
+```
+
+```tsx
+// بعد: نتیجه‌ی قابل reuse می‌تونه توی shell رندر بشه
+import { cacheLife } from 'next/cache'
+
+export async function ProductList() {
+  'use cache'
+  cacheLife('hours')
+
+  const products = await db.products.findMany()
+  return <List products={products} />
+}
+```
+
+اگه اپ می‌تونه یه نتیجه‌ی کش‌شده رو عوض کنه، خوندن کش‌شده رو با write‌هاش با [revalidation درخواستی](/nextjs/app/getting-started/revalidating) وصل کن.
+
+**پترن‌های مرتبط کشینگ.** این پترن‌ها مقادیر گرفته‌شده از یه ریکوئست، reuse داخل یه ریکوئست و route‌های داینامیک رو کاور می‌کنن:
+
+- برای کش کردن یه نتیجه با استفاده از مقداری از `cookies()`، ‏`headers()` یا یه Request-time API دیگه، [مقدار رو بیرون اسکوپ کش‌شده بخون و به‌عنوان آرگومان پاسش بده](/nextjs/app/getting-started/caching#passing-runtime-values-to-cached-functions).
+- برای deduplicate کردن کال‌های منطبق موقع یه ریکوئست سرور بدون پایدار کردن نتیجه بین ریکوئست‌ها، از [React `cache()`](/nextjs/app/getting-started/fetching-data#reusing-data-with-reactcache) استفاده کن.
+- برای prerender کردن route‌های داینامیک شناخته‌شده و تولید بقیه در صورت نیاز، [ISR with Cache Components](/nextjs/app/guides/incremental-static-regeneration-cache-components) رو ببین.
+
+درباره‌ی اسکوپ‌ها و طول عمر‌های کش توی [Caching](/nextjs/app/getting-started/caching#usage) بیشتر یاد بگیر.
+
+## ولیدیشن رو موقع ریفکتور دنبال کن
+
+با فعال بودن Cache Components، ‏[`next dev` ولیدیت می‌کنه که هر لود صفحه یا ناوبری کلاینت UI فوری داره یا نه](/nextjs/app/guides/instant-navigation#validate-instant-navigation). یه route ممکنه از قبل برای یه نقطه‌ی ورود UI فوری داشته باشه ولی برای یه نقطه‌ی دیگه یه insight نشون بده. مثلاً یه fallback توی یه layout مشترک ممکنه یه لود صفحه رو کاور کنه بدون کاور کردن یه ناوبری کلاینت داخل اون layout.
+
+اگه موقع ریفکتور یه insight ظاهر بشه، اون لود صفحه یا ناوبری کلاینت مشخص نیاز به یه نتیجه یا fallback فوری داره. این یه هدف مفید برای پترن‌های بالا یا اسکیل optimizer هست، حتی وقتی یه نقطه‌ی ورود دیگه به همون route از قبل فوریه. فیکس‌های پیشنهادی به پترن‌های بالا مپ می‌شن:
+
+- [کامپوننت یا دیتا رو کش کن](/nextjs/messages/blocking-prerender-dynamic#cache-the-component-or-data)
+
+```tsx
+async function Posts() {
+  "use cache"
+  return <List items={…} />
+}
+```
+
+- [دورتادورش Suspense بپیچ یا ببرش داخل Suspense](/nextjs/messages/blocking-prerender-dynamic#wrap-in-or-move-into-suspense)
+
+```tsx
+<Suspense fallback={…}>
+  <DataChild />
+</Suspense>
+```
+
+Resolve کردن insight اون نقطه‌ی ورود رو فوری می‌کنه. تعیین نمی‌کنه کدوم UI باید فوری در دسترس باشه. از [Navigation Inspector](/nextjs/app/guides/instant-navigation#visualize-loading-states-with-the-nextjs-devtools) استفاده کن تا بررسی کنی چی ظاهر می‌شه و پترن‌های بالا رو اعمال کنی تا UI مفیدتری رو شامل کنی، یا route و UI فوری موردنظرت رو به [اسکیل optimizer](#use-the-optimizer-skill-recommended) بده.
+
+## نمونه
+
+یه route تنظیمات تیم رو در نظر بگیر که دیتای ریکوئست رو نزدیک بالای هم layout و هم صفحه‌اش await می‌کنه. این ساختار ممکنه توی یه اپ App Router نوشته‌شده قبل از Cache Components طبیعی حس بشه. می‌تونه همچنین از [Pages Router](/nextjs/app/guides/migrating/app-router-migration#step-6-migrating-data-fetching-methods) بیاد، جایی که یه تابع سطح route مثل `getServerSideProps` دیتا رو قبل از رندر صفحه لود می‌کنه. توی App Router، همون ساختار هیچ‌کدوم از UI تنظیمات رو توی shell استاتیک نمی‌ذاره.
+
+نمونه با یه layout و یه صفحه شروع می‌شه:
+
+```text
+app/[team]/settings/
+├── layout.tsx
+└── page.tsx
+```
+
+‏layout قبل از رندر فریم تنظیمات، احراز هویت رو resolve می‌کنه:
+
+```tsx
+import { cookies, headers } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+export default async function SettingsLayout({ children }) {
+  const cookieStore = await cookies()
+  const requestHeaders = await headers()
+  const user = await getCurrentUser({ cookieStore, requestHeaders })
+
+  if (!user) redirect('/login')
+
+  return <SettingsShell>{children}</SettingsShell>
+}
+```
+
+بعد صفحه منتظر دیتای URLش، تنظیمات تیم و توضیحات قابل reuse پلن می‌مونه قبل از رندر heading:
+
+```tsx
+export default async function SettingsPage({
+  params,
+  searchParams,
+}: PageProps<'/[team]/settings'>) {
+  const { team } = await params
+  const { section = 'profile' } = await searchParams
+  const [settings, plans] = await Promise.all([
+    getTeamSettings(team, section),
+    db.plan.findMany(),
+  ])
+
+  return (
+    <main>
+      <h1>Settings</h1>
+      <SettingsTabs activeSection={section} />
+      <PlanList plans={plans} />
+      <SettingsForm settings={settings} />
+    </main>
+  )
+}
+```
+
+قدم‌های زیر صفحه‌ی کامل و رفتار مجوزیزش رو نگه می‌دارن درحالی‌که بخش بیشتری از اون رو توی shell استاتیک در دسترس می‌کنن.
+
+### قدم 1: بردن کار وابسته به URL پشت Suspense
+
+صفحه‌ی فعلی هر دو Promise مربوط به URL رو قبل از رندر هر UI resolve می‌کنه:
+
+```tsx
+// قبل: دیتای URL صفحه رو بلاک می‌کنه
+export default async function SettingsPage({
+  params,
+  searchParams,
+}: PageProps<'/[team]/settings'>) {
+  const { team } = await params
+  const { section = 'profile' } = await searchParams
+  const settings = await getTeamSettings(team, section)
+
+  return (
+    <main>
+      <h1>Settings</h1>
+      <SettingsTabs activeSection={section} />
+      <SettingsForm settings={settings} />
+    </main>
+  )
+}
+```
+
+تب‌های تنظیمات تعاملی‌ان، پس می‌تونن URL رو مستقیم با `useSearchParams()` بخونن. فرم رندر‌شده‌ی سرور Promise‌های `params` و `searchParams` رو دریافت می‌کنه و جایی که مقادیرشون لازمه resolveشون می‌کنه.
+
+موقع prerendering، هر دو ناحیه به URL وابسته‌ان، پس یه مرز خارجی یه fallback برای گروه می‌ده. وقتی URL در دسترس شد، تب‌ها می‌تونن رندر بشن. فرم همچنین منتظر کوئری تنظیمات می‌مونه، پس یه مرز تودرتو حالت لودینگ خودش رو visible نگه می‌داره تا کار سرور تموم بشه:
+
+```tsx
+// بعد: heading قبل از محتوای وابسته به URL رندر می‌شه
+import { Suspense } from 'react'
+
+export default function SettingsPage({
+  params,
+  searchParams,
+}: PageProps<'/[team]/settings'>) {
+  return (
+    <main>
+      <h1>Settings</h1>
+      <Suspense fallback={<SettingsContentSkeleton />}>
+        <SettingsTabs />
+        <Suspense fallback={<SettingsFormSkeleton />}>
+          <TeamSettings params={params} searchParams={searchParams} />
+        </Suspense>
+      </Suspense>
+    </main>
+  )
+}
+```
+
+تب‌ها سکشن فعال رو از URL می‌خونن:
+
+```tsx
+'use client'
+
+import { useSearchParams } from 'next/navigation'
+
+export function SettingsTabs() {
+  const section = useSearchParams().get('section') ?? 'profile'
+
+  return <Tabs activeSection={section} />
+}
+```
+
+فرم هر دو Promise مربوط به URL رو قبل از شروع کوئری‌ای که به مقادیرشون وابسته‌ست await می‌کنه:
+
+```tsx
+export async function TeamSettings({
+  params,
+  searchParams,
+}: PageProps<'/[team]/settings'>) {
+  const [{ team }, { section = 'profile' }] = await Promise.all([
+    params,
+    searchParams,
+  ])
+  const settings = await getTeamSettings(team, section)
+
+  return <SettingsForm settings={settings} />
+}
+```
+
+shell ‏prerender‌شده `SettingsContentSkeleton` رو نشون می‌ده. وقتی URL در دسترس شد، تب‌ها اون fallback رو جایگزین می‌کنن درحالی‌که مرز تودرتوی فرم توی حالت لودینگش می‌مونه تا کوئری تنظیمات تموم بشه.
+
+کوئری پلن به هیچ‌کدوم از مقادیر URL وابسته نیست. ببرش داخل یه کامپوننت خواهر تا React بتونه شروعش کنه درحالی‌که شاخه‌ی وابسته به URL pending ئه. توی این نقطه باز هم برای هر ریکوئست اجرا می‌شه، پس یه مرز موقتی نگه دار:
+
+```tsx
+// بعد: کوئری مستقل پلن با صفحه شروع می‌شه
+import { Suspense } from 'react'
+
+export default function SettingsPage({
+  params,
+  searchParams,
+}: PageProps<'/[team]/settings'>) {
+  return (
+    <main>
+      <h1>Settings</h1>
+      <Suspense fallback={<PlanOptionsSkeleton />}>
+        <PlanOptions />
+      </Suspense>
+      <Suspense fallback={<SettingsContentSkeleton />}>
+        <SettingsTabs />
+        <Suspense fallback={<SettingsFormSkeleton />}>
+          <TeamSettings params={params} searchParams={searchParams} />
+        </Suspense>
+      </Suspense>
+    </main>
+  )
+}
+```
+
+```tsx
+export async function PlanOptions() {
+  const plans = await db.plan.findMany()
+  return <PlanList plans={plans} />
+}
+```
+
+heading مستقیم رندر می‌شه. ‏`PlanOptions` و شاخه‌ی تنظیمات وابسته به URL می‌تونن مستقل شروع بشن.
+
+### قدم 2: بردن احراز هویت پشت Suspense
+
+layout فعلی API‌های ریکوئست رو قبل از رندر فریم تنظیمات resolve می‌کنه:
+
+```tsx
+// قبل: احراز هویت layout رو بلاک می‌کنه
+import { cookies, headers } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+export default async function SettingsLayout({ children }) {
+  const cookieStore = await cookies()
+  const requestHeaders = await headers()
+  const user = await getCurrentUser({ cookieStore, requestHeaders })
+
+  if (!user) redirect('/login')
+
+  return <SettingsShell>{children}</SettingsShell>
+}
+```
+
+به‌جاش خوندن‌های `cookies()` و `headers()` رو ببر داخل یه گیت احراز هویت پشت `<Suspense>`. بعد layout می‌تونه فریم تنظیمات رو بدون صبر برای احراز هویت رندر کنه:
+
+```tsx
+// بعد: فقط گیت مجوز منتظر ریکوئست می‌مونه
+import { Suspense } from 'react'
+import { cookies, headers } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+export default function SettingsLayout({ children }) {
+  return (
+    <SettingsShell>
+      <Suspense fallback={null}>
+        <AuthGate />
+      </Suspense>
+      {children}
+    </SettingsShell>
+  )
+}
+
+async function AuthGate() {
+  const [cookieStore, requestHeaders] = await Promise.all([
+    cookies(),
+    headers(),
+  ])
+  const user = await getCurrentUser({ cookieStore, requestHeaders })
+
+  if (!user) redirect('/login')
+
+  return null
+}
+```
+
+‏`AuthGate` تنها کامپوننتیه که به مقادیر ریکوئست نیاز داره، پس مالک اون خوندن‌هاست. مرز خودش اجازه می‌ده فریم تنظیمات و صفحه توی shell بمونن. یه fallback خالی برای این مرز جوره چون یه گیت مجاز هم `null` برمی‌گردونه.
+
+> **نکته:** اگه یه وقفه‌ی مجوز مثل [`unauthorized()`](/nextjs/app/api-reference/functions/unauthorized) یا [`forbidden()`](/nextjs/app/api-reference/functions/forbidden) بعد از شروع استریمینگ اجرا بشه، می‌تونه UI خودش رو رندر کنه، ولی وضعیت ریسپانس `200` می‌مونه. اگه وضعیت HTTP ‏`401` یا `403` مهمه، قبل از شروع استریمینگ دسترسی رو چک کن. [Status codes](/nextjs/app/api-reference/file-conventions/loading#status-codes) رو ببین.
+
+یه ریدایرکت توی layout به‌تنهایی از یه کوئری دیتابیس یا Server Action محافظت نمی‌کنه. چک‌های مجوز رو توی تابع‌های دسترسی دیتایی که صفحه استفاده می‌کنه نگه دار و فقط UI امن رو قبل از کامل شدن احراز هویت توی shell قرار بده. برای پترن کامل، [Authentication with Cache Components](/nextjs/app/guides/authentication-with-cache-components) رو ببین.
+
+### قدم 3: کش کردن دیتای قابل reuse پلن
+
+تنظیمات تیم باید برای هر ریکوئست به‌روز و مجاز بمونه، پس به‌عنوان کار request-time پشت `<Suspense>` ادامه می‌ده. توضیحات پلن بین تیم‌ها به اشتراک گذاشته می‌شن و طبق یه زمان‌بندی معلوم عوض می‌شن، پس `PlanOptions` می‌تونه کششون کنه:
+
+```tsx
+// قبل: کوئری برای هر ریکوئست اجرا می‌شه
+export async function PlanOptions() {
+  const plans = await db.plan.findMany()
+  return <PlanList plans={plans} />
+}
+```
+
+```tsx
+// بعد: پلن‌های قابل reuse می‌تونن توی shell رندر بشن
+import { cacheLife } from 'next/cache'
+
+export async function PlanOptions() {
+  'use cache'
+  cacheLife('hours')
+
+  const plans = await db.plan.findMany()
+  return <PlanList plans={plans} />
+}
+```
+
+‏`PlanOptions` هیچ وابستگی request-time نداره، پس Next.js می‌تونه موقع تولید shell استاتیک resolveش کنه. مرز موجود `<Suspense>`ش از این جلوگیری نمی‌کنه. fallback برای این route لازم نیست، پس مرز ممکنه حذف بشه. وقتی یه کامپوننت کش‌شده برای اولین‌بار بعد از دیتای request-time می‌رسه یه مرز نگه دار تا بتونه یه کش سرد رو کاور کنه.
+
+اگه یه write توضیحات پلن رو عوض می‌کنه، از [revalidation درخواستی](/nextjs/app/getting-started/revalidating) از mutation مربوطه استفاده کن.
+
+```tsx
+<main>
+  <h1>Settings</h1>
+  <PlanOptions />
+  <Suspense fallback={<SettingsContentSkeleton />}>
+    <SettingsTabs />
+    <Suspense fallback={<SettingsFormSkeleton />}>
+      <TeamSettings params={params} searchParams={searchParams} />
+    </Suspense>
+  </Suspense>
+</main>
+```
+
+با کامل شدن ریفکتور، route توی سه استیج آشکار می‌شه:
+
+1. **توی shell استاتیک.** heading و آپشن‌های کش‌شده‌ی پلن رندر می‌شن درحالی‌که ناحیه‌ی وابسته به URL fallbackش رو نشون می‌ده.
+
+   ```tsx
+   <h1>Settings</h1>
+   <PlanOptions />
+   <SettingsContentSkeleton />
+   ```
+
+2. **وقتی URL در دسترس شد.** تب‌ها اسکلتون محتوا رو جایگزین می‌کنن درحالی‌که کوئری تنظیمات پشت fallback تودرتوش ادامه می‌ده.
+
+   ```tsx
+   <h1>Settings</h1>
+   <PlanOptions />
+   <SettingsTabs />
+   <SettingsFormSkeleton />
+   ```
+
+3. **بعد از لود تنظیمات.** فرم کامل اسکلتونش رو جایگزین می‌کنه.
+
+   ```tsx
+   <h1>Settings</h1>
+   <PlanOptions />
+   <SettingsTabs />
+   <TeamSettings />
+   ```
+
+صفحه الان UI مفید رو فوری رندر می‌کنه درحالی‌که محتوای مخصوص ریکوئست توی fallback‌های متمرکز استریم می‌شه. قدم بعدی اینه که این قرارداد رو قفل کنی.
+
+### قدم 4: وریفای کردن UI فوری
+
+از [`instant()`](/nextjs/app/guides/testing/playwright#testing-instant-navigations) استفاده کن تا محتوای سرور request-time رو عقب نگه داری و assert کنی کدوم بخش‌های صفحه فوری در دسترسن. برای اینکه hydration چطور روی این assertion‌ها اثر می‌ذاره، [لود‌های اولیه‌ی صفحه](/nextjs/app/guides/testing/playwright#initial-page-loads) رو ببین.
+
+```ts
+import { expect, test, type Page } from '@playwright/test'
+import { instant } from '@next/playwright'
+
+async function expectInstantSettingsUI(page: Page) {
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await expect(page.getByTestId('plan-options')).toBeVisible()
+  await expect(page.getByTestId('settings-tabs')).toBeVisible()
+  await expect(page.getByTestId('settings-form-skeleton')).toBeVisible()
+  await expect(page.getByTestId('settings-content-skeleton')).toHaveCount(0)
+  await expect(page.getByTestId('team-settings-form')).toHaveCount(0)
+}
+
+test('shows settings UI before request-time work completes', async ({
+  page,
+  baseURL,
+}) => {
+  await instant(
+    page,
+    async () => {
+      await page.goto('/acme/settings')
+      await expectInstantSettingsUI(page)
+    },
+    { baseURL }
+  )
+
+  await expect(page.getByTestId('team-settings-form')).toBeVisible()
+  await expect(page.getByTestId('settings-form-skeleton')).toHaveCount(0)
+})
+```
+
+داخل کال‌بک، heading و آپشن‌های کش‌شده‌ی پلن visible می‌مونن. Hydration از قبل تب‌ها رو از URL مرورگر رندر کرده، درحالی‌که `instant()` فرم request-time رو پشت `SettingsFormSkeleton` نگه می‌داره. assertion‌های نهایی تایید می‌کنن فرم کامل بعد از ر‌ها شدن pause حالتش لودینگ رو جایگزین می‌کنه.
+
+برای تست‌ها علیه `next start`، [ستاپ پروداکشن](/nextjs/app/guides/testing/playwright#production-builds) رو دنبال کن.
+
+route کامل‌شده باید همون دیتای تنظیمات، ریدایرکت‌ها، حالت‌های ارور و تعامل‌های route اصلی رو داشته باشه.
+
+### قدم 5: قرار دادن محتوای مخصوص URL توی UI فوری
+
+بازدید مستقیم با shell استاتیک مشترک و `SettingsContentSkeleton` شروع می‌شه چون route موقع prerendering ‏`searchParams` رو نمی‌دونه. وقتی URL در دسترس شد، تب‌ها اون fallback رو جایگزین می‌کنن.
+
+موقع ناوبری کلاینت، `SettingsTabs` می‌تونه URL رو به‌صورت سنکرون بخونه. بقیه‌ی محتوای سرور که به `params` یا `searchParams` مقصد وابسته‌ست جزئی از shell مشترک نیست. اگه اون کار قابل کشه، یه prefetch per-link می‌تونه قبل از کلیک resolveش کنه به‌جای استریم کردنش بعدش.
+
+وقتی محتوای مخصوص URL باید قبل از کلیک شدن یه لینک انتخاب‌شده آماده باشه، [Optimizing prefetching](/nextjs/app/guides/optimizing-prefetching) رو استفاده کن. راهنما همچنین کاور می‌کنه چطور بر اساس هزینه‌ی کار یه پالیسی prefetch انتخاب کنی.

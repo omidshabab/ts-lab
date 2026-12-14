@@ -1,0 +1,573 @@
+---
+title: چطور Incremental Static Regeneration (ISR) رو پیاده کنی — How to implement Incremental Static Regeneration (ISR)
+description: یاد بگیر چطور صفحه‌های استاتیک رو موقع اجرا با Incremental Static Regeneration بسازی یا آپدیت کنی.
+---
+
+## Incremental Static Regeneration (ISR)
+
+مثال‌ها:
+
+- [Next.js Commerce](https://vercel.com/templates/next.js/nextjs-commerce)
+- [On-Demand ISR](https://on-demand-isr.vercel.app)
+- [Next.js Forms](https://github.com/vercel/next.js/tree/canary/examples/next-forms)
+
+> **نکته:** این راهنما ISR رو بدون Cache Components کاور می‌کنه. اگه داری از [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) استفاده می‌کنی، به‌جاش [ISR with Cache Components](/nextjs/app/guides/incremental-static-regeneration-cache-components) رو ببین.
+
+Incremental Static Regeneration (ISR) اجازه می‌ده:
+
+- محتوای استاتیک رو بدون rebuild کردن کل سایت آپدیت کنی
+- با سرو صفحه‌های prerender‌شده و استاتیک برای بیشتر ریکوئست‌ها، لود سرور رو کم کنی
+- مطمئن بشی هدر‌های `cache-control` درست خودکار به صفحه‌ها اضافه می‌شن
+- مقدار زیادی صفحه‌ی محتوا رو بدون زمان‌های طولانی `next build` هندل کنی
+
+یه نمونه‌ی مینیمال اینجا می‌بینی:
+
+```tsx
+interface Post {
+  id: string
+  title: string
+  content: string
+}
+
+// Next.js وقتی ریکوئست میاد کش رو invalidate می‌کنه،
+// حداکثر هر 60 ثانیه یه بار.
+export const revalidate = 60
+
+export async function generateStaticParams() {
+  const posts: Post[] = await fetch('https://api.vercel.app/blog').then((res) =>
+    res.json()
+  )
+  return posts.map((post) => ({
+    id: String(post.id),
+  }))
+}
+
+export default async function Page({
+  params,
+}: {
+  params: Promise<{ id: string }>
+}) {
+  const { id } = await params
+  const post: Post = await fetch(`https://api.vercel.app/blog/${id}`).then(
+    (res) => res.json()
+  )
+  return (
+    <main>
+      <h1>{post.title}</h1>
+      <p>{post.content}</p>
+    </main>
+  )
+}
+```
+
+```jsx
+// Next.js وقتی ریکوئست میاد کش رو invalidate می‌کنه،
+// حداکثر هر 60 ثانیه یه بار.
+export const revalidate = 60
+
+export async function generateStaticParams() {
+  const posts = await fetch('https://api.vercel.app/blog').then((res) =>
+    res.json()
+  )
+  return posts.map((post) => ({
+    id: String(post.id),
+  }))
+}
+
+export default async function Page({ params }) {
+  const { id } = await params
+  const post = await fetch(`https://api.vercel.app/blog/${id}`).then((res) =>
+    res.json()
+  )
+  return (
+    <main>
+      <h1>{post.title}</h1>
+      <p>{post.content}</p>
+    </main>
+  )
+}
+```
+
+این نمونه این‌طوری کار می‌کنه:
+
+1. [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) ISR رو برای route داینامیک فعال می‌کنه، با برگردوندن لیست پست‌هایی که باید prerender بشن
+2. موقع `next build`، برای هر پست یه صفحه prerender می‌شه
+3. همه‌ی ریکوئست‌ها به این صفحه‌ها (مثلاً `/blog/1`) کش و فوری‌ان
+4. بعد از گذشتن 60 ثانیه، ریکوئست بعدی باز هم صفحه‌ی کش‌شده (الان stale) رو برمی‌گردونه
+5. کش invalidate می‌شه و نسخه‌ی جدیدی از صفحه شروع به تولید شدن توی پس‌زمینه می‌کنه
+6. وقتی با موفقیت ساخته شد، ریکوئست بعدی صفحه‌ی آپدیت‌شده رو برمی‌گردونه و برای ریکوئست‌های بعدی کشش می‌کنه
+7. اگه `/blog/26` درخواست بشه و وجود داشته باشه، صفحه در صورت نیاز ساخته می‌شه. این رفتار رو می‌تونی با یه مقدار متفاوت [dynamicParams](/nextjs/app/api-reference/file-conventions/route-segment-config/dynamicParams) عوض کنی. با این حال اگه پست وجود نداشته باشه، 404 برمی‌گرده.
+
+```tsx
+import type { GetStaticPaths, GetStaticProps } from 'next'
+
+interface Post {
+  id: string
+  title: string
+  content: string
+}
+
+interface Props {
+  post: Post
+}
+
+export const getStaticPaths: GetStaticPaths = async () => {
+  const posts = await fetch('https://api.vercel.app/blog').then((res) =>
+    res.json()
+  )
+  const paths = posts.map((post: Post) => ({
+    params: { id: String(post.id) },
+  }))
+
+  return { paths, fallback: 'blocking' }
+}
+
+export const getStaticProps: GetStaticProps<Props> = async ({
+  params,
+}: {
+  params: { id: string }
+}) => {
+  const post = await fetch(`https://api.vercel.app/blog/${params.id}`).then(
+    (res) => res.json()
+  )
+
+  return {
+    props: { post },
+    // Next.js وقتی ریکوئست میاد کش رو invalidate می‌کنه،
+    // حداکثر هر 60 ثانیه یه بار.
+    revalidate: 60,
+  }
+}
+
+export default function Page({ post }: Props) {
+  return (
+    <main>
+      <h1>{post.title}</h1>
+      <p>{post.content}</p>
+    </main>
+  )
+}
+```
+
+```jsx
+export async function getStaticPaths() {
+  const posts = await fetch('https://api.vercel.app/blog').then((res) =>
+    res.json()
+  )
+  const paths = posts.map((post) => ({
+    params: { id: post.id },
+  }))
+
+  return { paths, fallback: 'blocking' }
+}
+
+export async function getStaticProps({ params }) {
+  const post = await fetch(`https://api.vercel.app/blog/${params.id}`).then(
+    (res) => res.json()
+  )
+
+  return {
+    props: { post },
+    // Next.js وقتی ریکوئست میاد کش رو invalidate می‌کنه،
+    // حداکثر هر 60 ثانیه یه بار.
+    revalidate: 60,
+  }
+}
+
+export default function Page({ post }) {
+  return (
+    <main>
+      <h1>{post.title}</h1>
+      <p>{post.content}</p>
+    </main>
+  )
+}
+```
+
+این نمونه این‌طوری کار می‌کنه:
+
+1. موقع `next build`، همه‌ی پست‌های بلاگ شناخته‌شده ساخته می‌شن
+2. همه‌ی ریکوئست‌ها به این صفحه‌ها (مثلاً `/blog/1`) کش و فوری‌ان
+3. بعد از گذشتن 60 ثانیه، ریکوئست بعدی باز هم صفحه‌ی کش‌شده (الان stale) رو برمی‌گردونه
+4. کش invalidate می‌شه و نسخه‌ی جدیدی از صفحه شروع به تولید شدن توی پس‌زمینه می‌کنه
+5. وقتی با موفقیت ساخته شد، ریکوئست بعدی صفحه‌ی آپدیت‌شده رو برمی‌گردونه و برای ریکوئست‌های بعدی کشش می‌کنه
+6. اگه `/blog/26` درخواست بشه و وجود داشته باشه، صفحه در صورت نیاز ساخته می‌شه. این رفتار رو می‌تونی با یه مقدار متفاوت [fallback](/nextjs/pages/api-reference/functions/get-static-paths#fallback-false) عوض کنی. با این حال اگه پست وجود نداشته باشه، 404 برمی‌گرده.
+
+## مرجع
+
+### روت سگمنت کانفیگ
+
+- [`revalidate`](/nextjs/app/guides/caching-without-cache-components#route-segment-config-revalidate)
+- [`dynamicParams`](/nextjs/app/api-reference/file-conventions/route-segment-config/dynamicParams)
+
+### توابع
+
+- [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params)
+- [`revalidatePath`](/nextjs/app/api-reference/functions/revalidatePath)
+- [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag)
+
+### توابع Pages Router
+
+- [`getStaticProps`](/nextjs/pages/building-your-application/data-fetching/get-static-props)
+- [`res.revalidate`](/nextjs/pages/building-your-application/routing/api-routes#response-helpers)
+
+## مثال‌ها
+
+### Revalidation زمان‌محور
+
+این لیست پست‌های بلاگ رو روی /blog فچ و نشون می‌ده. بعد از گذشتن یه ساعت، بازدید‌کننده‌ی بعدی باز هم نسخه‌ی کش‌شده‌ی (stale) صفحه رو فوراً برای ریسپانس سریع دریافت می‌کنه. هم‌زمان، Next.js توی پس‌زمینه regeneration یه نسخه‌ی تازه رو تریگر می‌کنه. وقتی نسخه‌ی جدید با موفقیت ساخته شد، جای نسخه‌ی کش‌شده رو می‌گیره و بازدید‌کننده‌های بعدی محتوای آپدیت‌شده رو دریافت می‌کنن.
+
+```tsx
+interface Post {
+  id: string
+  title: string
+  content: string
+}
+
+export const revalidate = 3600 // هر ساعت invalidate کن
+
+export default async function Page() {
+  const data = await fetch('https://api.vercel.app/blog')
+  const posts: Post[] = await data.json()
+  return (
+    <main>
+      <h1>Blog Posts</h1>
+      <ul>
+        {posts.map((post) => (
+          <li key={post.id}>{post.title}</li>
+        ))}
+      </ul>
+    </main>
+  )
+}
+```
+
+```jsx
+export const revalidate = 3600 // هر ساعت invalidate کن
+
+export default async function Page() {
+  const data = await fetch('https://api.vercel.app/blog')
+  const posts = await data.json()
+  return (
+    <main>
+      <h1>Blog Posts</h1>
+      <ul>
+        {posts.map((post) => (
+          <li key={post.id}>{post.title}</li>
+        ))}
+      </ul>
+    </main>
+  )
+}
+```
+
+پیشنهاد می‌کنیم زمان revalidation بالایی ست کنی. مثلاً 1 ساعت به‌جای 1 ثانیه. اگه دقت بیشتری لازم داری، revalidation درخواستی رو در نظر بگیر. اگه دیتای ریل‌تایم لازم داری، [رندر داینامیک](/nextjs/app/glossary#dynamic-rendering) رو در نظر بگیر.
+
+### Revalidation درخواستی با `revalidatePath`
+
+برای روش دقیق‌تری از revalidation، صفحه‌های کش‌شده رو در صورت نیاز با تابع `revalidatePath` invalidate کن.
+
+مثلاً این Server Action بعد از اضافه کردن یه پست جدید صدا زده می‌شه. بدون توجه به اینکه دیتات رو از Server Component‌ت چطور می‌گیری، چه با `fetch` چه با وصل شدن به دیتابیس، این کار کش کل route رو invalidate می‌کنه. ریکوئست بعدی به اون route regeneration رو تریگر می‌کنه و دیتای تازه سرو می‌کنه، که بعد برای ریکوئست‌های بعدی کش می‌شه.
+
+> **نکته:** ‏`revalidatePath` ورودی‌های کش رو invalidate می‌کنه ولی regeneration موقع ریکوئست بعدی رخ می‌ده. اگه می‌خوای به‌جای صبر برای ریکوئست بعدی، ورودی کش رو فوراً بازتولید کنی، می‌تونی از متد [`res.revalidate`](/nextjs/pages/guides/incremental-static-regeneration#on-demand-validation-with-resrevalidate) توی Pages router استفاده کنی. داریم روش‌های جدیدی اضافه می‌کنیم تا قابلیت eager regeneration رو برای App Router بدیم.
+
+```ts
+'use server'
+
+import { revalidatePath } from 'next/cache'
+
+export async function createPost() {
+  // کش route توی /posts رو invalidate کن
+  revalidatePath('/posts')
+}
+```
+
+```js
+'use server'
+
+import { revalidatePath } from 'next/cache'
+
+export async function createPost() {
+  // کش route توی /posts رو invalidate کن
+  revalidatePath('/posts')
+}
+```
+
+[یه دمو ببین](https://on-demand-isr.vercel.app) و [سورس کد رو اکسپلور کن](https://github.com/nextjs/on-demand-isr).
+
+### Revalidation درخواستی با `revalidateTag`
+
+برای بیشتر use case‌ها، revalidate کردن کل مسیر‌ها رو ترجیح بده. اگه کنترل ریز‌تری لازم داری، می‌تونی از تابع `revalidateTag` استفاده کنی. مثلاً می‌تونی کال‌های `fetch` تکی رو تگ کنی:
+
+```tsx
+export default async function Page() {
+  const data = await fetch('https://api.vercel.app/blog', {
+    next: { tags: ['posts'] },
+  })
+  const posts = await data.json()
+  // ...
+}
+```
+
+```jsx
+export default async function Page() {
+  const data = await fetch('https://api.vercel.app/blog', {
+    next: { tags: ['posts'] },
+  })
+  const posts = await data.json()
+  // ...
+}
+```
+
+اگه داری از یه ORM استفاده می‌کنی یا به دیتابیس وصل می‌شی، می‌تونی از `unstable_cache` استفاده کنی:
+
+```tsx
+import { unstable_cache } from 'next/cache'
+import { db, posts } from '@/lib/db'
+
+const getCachedPosts = unstable_cache(
+  async () => {
+    return await db.select().from(posts)
+  },
+  ['posts'],
+  { revalidate: 3600, tags: ['posts'] }
+)
+
+export default async function Page() {
+  const posts = getCachedPosts()
+  // ...
+}
+```
+
+```jsx
+import { unstable_cache } from 'next/cache'
+import { db, posts } from '@/lib/db'
+
+const getCachedPosts = unstable_cache(
+  async () => {
+    return await db.select().from(posts)
+  },
+  ['posts'],
+  { revalidate: 3600, tags: ['posts'] }
+)
+
+export default async function Page() {
+  const posts = getCachedPosts()
+  // ...
+}
+```
+
+بعد می‌تونی از `revalidateTag` توی یه [Server Action](/nextjs/app/getting-started/mutating-data) یا [Route Handler](/nextjs/app/api-reference/file-conventions/route) استفاده کنی:
+
+```ts
+'use server'
+
+import { revalidateTag } from 'next/cache'
+
+export async function createPost() {
+  // همه‌ی دیتای تگ‌دار با 'posts' رو invalidate کن
+  revalidateTag('posts', 'max')
+}
+```
+
+```js
+'use server'
+
+import { revalidateTag } from 'next/cache'
+
+export async function createPost() {
+  // همه‌ی دیتای تگ‌دار با 'posts' رو invalidate کن
+  revalidateTag('posts', 'max')
+}
+```
+
+### ولیدیشن درخواستی با `res.revalidate()`
+
+برای روش دقیق‌تری از revalidation، از `res.revalidate` استفاده کن تا یه صفحه‌ی جدید رو در صورت نیاز از یه API Router بسازی.
+
+مثلاً این API Route می‌تونه روی `/api/revalidate?secret=<token>` صدا زده بشه تا یه پست بلاگ مشخص رو revalidate کنه. یه توکن سکرت بساز که فقط اپ Next.jsت بدونه. این سکرت برای جلوگیری از دسترسی غیرمجاز به API Route ریکوئست revalidation استفاده می‌شه.
+
+```ts
+import type { NextApiRequest, NextApiResponse } from 'next'
+
+export default async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+) {
+  // برای تایید اینکه این یه ریکوئست معتبره، سکرت رو چک کن
+  if (req.query.secret !== process.env.MY_SECRET_TOKEN) {
+    return res.status(401).json({ message: 'Invalid token' })
+  }
+
+  try {
+    // این باید مسیر واقعی باشه نه یه مسیر بازنویسی‌شده
+    // مثلاً برای "/posts/[id]" این باید "/posts/1" باشه
+    await res.revalidate('/posts/1')
+    return res.json({ revalidated: true })
+  } catch (err) {
+    // اگه اروری بود، Next.js ادامه می‌ده به
+    // نشون دادن آخرین صفحه‌ی با موفقیت ساخته‌شده
+    return res.status(500).send('Error revalidating')
+  }
+}
+```
+
+```js
+export default async function handler(req, res) {
+  // برای تایید اینکه این یه ریکوئست معتبره، سکرت رو چک کن
+  if (req.query.secret !== process.env.MY_SECRET_TOKEN) {
+    return res.status(401).json({ message: 'Invalid token' })
+  }
+
+  try {
+    // این باید مسیر واقعی باشه نه یه مسیر بازنویسی‌شده
+    // مثلاً برای "/posts/[id]" این باید "/posts/1" باشه
+    await res.revalidate('/posts/1')
+    return res.json({ revalidated: true })
+  } catch (err) {
+    // اگه اروری بود، Next.js ادامه می‌ده به
+    // نشون دادن آخرین صفحه‌ی با موفقیت ساخته‌شده
+    return res.status(500).send('Error revalidating')
+  }
+}
+```
+
+اگه داری از revalidation درخواستی استفاده می‌کنی، لازم نیست توی `getStaticProps` زمان `revalidate` مشخص کنی. Next.js مقدار پیش‌فرض `false` رو استفاده می‌کنه (بدون revalidation) و فقط وقتی `res.revalidate()` صدا زده می‌شه صفحه رو در صورت نیاز revalidate می‌کنه.
+
+### هندل کردن اکسپشن‌های گرفته‌نشده
+
+اگه موقع تلاش برای revalidate کردن دیتا اروری پرتاب بشه، آخرین دیتای با موفقیت ساخته‌شده از کش سرو داده می‌شه. توی ریکوئست بعدی، Next.js دوباره تلاش می‌کنه دیتا رو revalidate کنه. [درباره‌ی هندلینگ ارور بیشتر یاد بگیر](/nextjs/app/getting-started/error-handling).
+
+اگه توی `getStaticProps` موقع هندل کردن regeneration پس‌زمینه اروری باشه، یا تو دستی اروری پرتاب کنی، آخرین صفحه‌ی با موفقیت ساخته‌شده ادامه می‌ده به نشون داده شدن. توی ریکوئست بعدی، Next.js دوباره `getStaticProps` رو صدا می‌زنه.
+
+```tsx
+import type { GetStaticProps } from 'next'
+
+interface Post {
+  id: string
+  title: string
+  content: string
+}
+
+interface Props {
+  post: Post
+}
+
+export const getStaticProps: GetStaticProps<Props> = async ({
+  params,
+}: {
+  params: { id: string }
+}) => {
+  // اگه این ریکوئست یه ارور گرفته‌نشده پرتاب کنه، Next.js
+  // صفحه‌ی در حال نشون داده شدن رو invalidate نمی‌کنه و
+  // توی ریکوئست بعدی getStaticProps رو retry می‌کنه.
+  const res = await fetch(`https://api.vercel.app/blog/${params.id}`)
+  const post: Post = await res.json()
+
+  if (!res.ok) {
+    // اگه ارور سرور باشه، ممکنه بخوای
+    // به‌جای برگردوندن ارور پرتاب کنی تا کش آپدیت نشه
+    // تا ریکوئست موفق بعدی.
+    throw new Error(`Failed to fetch posts, received status ${res.status}`)
+  }
+
+  return {
+    props: { post },
+    // Next.js وقتی ریکوئست میاد کش رو invalidate می‌کنه،
+    // حداکثر هر 60 ثانیه یه بار.
+    revalidate: 60,
+  }
+}
+```
+
+```jsx
+export async function getStaticProps({ params }) {
+  // اگه این ریکوئست یه ارور گرفته‌نشده پرتاب کنه، Next.js
+  // صفحه‌ی در حال نشون داده شدن رو invalidate نمی‌کنه و
+  // توی ریکوئست بعدی getStaticProps رو retry می‌کنه.
+  const res = await fetch(`https://api.vercel.app/blog/${params.id}`)
+  const post = await res.json()
+
+  if (!res.ok) {
+    // اگه ارور سرور باشه، ممکنه بخوای
+    // به‌جای برگردوندن ارور پرتاب کنی تا کش آپدیت نشه
+    // تا ریکوئست موفق بعدی.
+    throw new Error(`Failed to fetch posts, received status ${res.status}`)
+  }
+
+  return {
+    props: { post },
+    // Next.js وقتی ریکوئست میاد کش رو invalidate می‌کنه،
+    // حداکثر هر 60 ثانیه یه بار.
+    revalidate: 60,
+  }
+}
+```
+
+### سفارشی کردن مکان کش
+
+می‌تونی مکان کش Next.js رو کانفیگ کنی اگه می‌خوای صفحه‌ها و دیتای کش‌شده رو توی استوریج ماندگار ذخیره کنی، یا کش رو بین چند کانتینر یا اینستنس اپ Next.jsت به اشتراک بذاری. [بیشتر یاد بگیر](/nextjs/app/guides/self-hosting#caching-and-isr).
+
+## تروبل‌شوتینگ
+
+### دیباگ کردن دیتای کش‌شده توی دولوپمنت لوکال
+
+اگه داری از API ‏`fetch` استفاده می‌کنی، می‌تونی لاگ اضافه کنی تا بفهمی کدوم ریکوئست‌ها کش شدن یا نشدن. [درباره‌ی آپشن `logging` بیشتر یاد بگیر](/nextjs/app/api-reference/config/next-config-js/logging).
+
+```jsx
+module.exports = {
+  logging: {
+    fetches: {
+      fullUrl: true,
+    },
+  },
+}
+```
+
+### وریفای کردن رفتار درست پروداکشن [#verifying-correct-production-behavior]
+
+برای وریفای اینکه صفحه‌هات توی پروداکشن درست کش و revalidate می‌شن، می‌تونی لوکال تست کنی با اجرای `next build` و بعد `next start` برای اجرای سرور پروداکشن Next.js.
+
+این اجازه می‌ده رفتار ISR رو همون‌طوری که توی یه محیط پروداکشن کار می‌کنه تست کنی. برای دیباگ بیشتر، متغیر محیطی زیر رو به فایل `.env`ت اضافه کن:
+
+```bash
+NEXT_PRIVATE_DEBUG_CACHE=1
+```
+
+این باعث می‌شه کنسول سرور Next.js هیت‌ها و میس‌های کش ISR رو لاگ کنه. می‌تونی خروجی رو بررسی کنی تا ببینی کدوم صفحه‌ها موقع `next build` ساخته می‌شن، و همچنین صفحه‌ها چطور آپدیت می‌شن وقتی مسیر‌ها در صورت نیاز دسترسی پیدا می‌کنن.
+
+## نکته‌ها
+
+- ISR فقط وقتی ساپورت می‌شه که داری از ران‌تایم Node.js استفاده می‌کنی (پیش‌فرض).
+- ISR وقتی داری یه [Static Export](/nextjs/app/guides/static-exports) می‌سازی ساپورت نمی‌شه.
+- اگه چند ریکوئست `fetch` توی یه route ‏prerender‌شده داری و هرکدوم فرکانس `revalidate` متفاوتی دارن، کمترین زمان برای ISR استفاده می‌شه. با این حال اون فرکانس‌های revalidate باز هم توسط [کش](/nextjs/app/getting-started/caching) رعایت می‌شن.
+- اگه هرکدوم از ریکوئست‌های `fetch` استفاده‌شده روی یه route زمان `revalidate` برابر `0` داشته باشن، یا یه `no-store` صریح، route داینامیک رندر می‌شه.
+- Proxy برای ریکوئست‌های ISR درخواستی اجرا نمی‌شه، یعنی هر path rewrite یا منطق توی Proxy اعمال نمی‌شه. مطمئن شو داری مسیر دقیق رو revalidate می‌کنی. مثلاً `/post/1` به‌جای یه `/post-1` بازنویسی‌شده.
+- وقتی چند اینستنس اجرا می‌کنی، کش فایل‌سیستم پیش‌فرض per-instance ئه. revalidation درخواستی فقط اینستنسی رو invalidate می‌کنه که کال رو دریافت کرده. از یه [custom cache handler](/nextjs/app/api-reference/config/next-config-js/incrementalCacheHandlerPath) مشترک استفاده کن تا بین اینستنس‌ها هماهنگ کنی. برای معماری کامل، [How Revalidation Works](/nextjs/app/guides/how-revalidation-works) رو ببین.
+- Regeneration پس‌زمینه (stale-while-revalidate) روی اینستنسی اجرا می‌شه که ریکوئست تریگر‌کننده رو دریافت کرده. روی پلتفرم‌هایی با billing per-request، این کار پس‌زمینه به‌عنوان compute اضافی حساب می‌شه.
+- می‌تونی از هدر ریسپانس `x-nextjs-cache` برای مشاهده‌ی رفتار کش استفاده کنی. مقادیر `HIT` (سرو از کش)، ‏`STALE` (سرو از کش، در حال revalidate توی پس‌زمینه)، ‏`MISS` (توی کش نیست، تازه رندر شده) یا `REVALIDATED` (بازتولید شده از طریق revalidation درخواستی).
+
+- ISR فقط وقتی ساپورت می‌شه که داری از ران‌تایم Node.js استفاده می‌کنی (پیش‌فرض).
+- ISR وقتی داری یه [Static Export](/nextjs/app/guides/static-exports) می‌سازی ساپورت نمی‌شه.
+- Proxy برای ریکوئست‌های ISR درخواستی اجرا نمی‌شه، یعنی هر path rewrite یا منطق توی Proxy اعمال نمی‌شه. مطمئن شو داری مسیر دقیق رو revalidate می‌کنی. مثلاً `/post/1` به‌جای یه `/post-1` بازنویسی‌شده.
+
+## ساپورت پلتفرم
+
+| آپشن دیپلوی | ساپورت می‌شه |
+| --- | --- |
+| [سرور Node.js](/nextjs/app/getting-started/deploying#nodejs-server) | بله |
+| [کانتینر Docker](/nextjs/app/getting-started/deploying#docker) | بله |
+| [Static export](/nextjs/app/getting-started/deploying#static-export) | نه |
+| [Adapter‌ها](/nextjs/app/getting-started/deploying#adapters) | مخصوص پلتفرم |
+
+یاد بگیر چطور وقتی داری Next.js رو سلف‌هاست می‌کنی [ISR رو کانفیگ کنی](/nextjs/app/guides/self-hosting#caching-and-isr).
+
+## تاریخچه‌ی نسخه‌ها
+
+| نسخه | تغییرات |
+| --- | --- |
+| `v14.1.0` | ‏`cacheHandler` سفارشی پایداره. |
+| `v13.0.0` | App Router معرفی شد. |
+| `v12.2.0` | Pages Router: ‏On-Demand ISR پایداره |
+| `v12.0.0` | Pages Router: [Bot-aware ISR fallback](https://nextjs.org/blog/next-12#bot-aware-isr-fallback) اضافه شد. |
+| `v9.5.0` | Pages Router: [Stable ISR معرفی شد](https://nextjs.org/blog/next-9-5). |

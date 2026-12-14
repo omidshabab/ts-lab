@@ -1,0 +1,336 @@
+---
+title: پیش‌نمایش محتوا با Draft Mode — How to preview content with Draft Mode in Next.js
+description: کش Next.js رو برای یه درخواست دور بزن تا ادیتور‌ها محتوای منتشرنشده رو از یه CMS هدلس پیش‌نمایش بگیرن.
+---
+
+**Draft Mode** می‌ذاره ادیتور‌ها ببینن محتوا‌ی درفت یا در حال انجام چطور روی سایتت رندر می‌شه، بدون اینکه منتظر بازاعتبارسنجی بمونن. وقتی یه ادیتور توی Draft Modeـه، محتوای کش‌شده یا پری‌رندرشده دور زده می‌شه و مستقیم از منابع upstream فچ می‌شه. بازدیدکننده‌های دیگه نسخه‌ی کش‌شده یا پری‌رندرشده‌ی صفحه رو می‌بینن.
+
+اگه CMSت محتوای درفت و منتشرشده رو از یه URL سرو می‌کنه، کد فچ داده‌ت نیازی نداره عوض بشه. وگرنه [وقتی CMSت یه endpoint درفت جدا داره](#when-your-cms-uses-a-separate-draft-endpoint) رو ببین.
+
+## Draft Mode چیکار می‌کنه
+
+وقتی Draft Mode برای یه درخواست روشنه:
+
+- صدازدن‌های `fetch()` کش fetch Next.js رو رد می‌کنن و مستقیم می‌رن روی شبکه.
+- کامپوننت‌ها و تابع‌های داخل [`'use cache'`](/nextjs/app/api-reference/directives/use-cache) روی هر درخواست دوباره اجرا می‌شن و نتیجه‌شون توی کش ذخیره نمی‌شه.
+- خواندن و نوشتن‌های [`unstable_cache`](/nextjs/app/api-reference/functions/unstable_cache) هم همین‌طوری دور زده می‌شن.
+- صفحه از کش پاسخ ISR حذف می‌شه و با `Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate` سرو می‌شه.
+
+این اثر چه صفحه به‌صورت استاتیک ساخته شده باشه، چه از کش سرو بشه، چه از طریق ISR بازاعتبارسنجی بشه اعمال می‌شه.
+
+## این راهنما چی رو پوشش می‌ده
+
+این راهنما فرض می‌کنه:
+
+- CMS هدلست از URLهای پیش‌نمایش قابل‌کانفیگ پشتیبانی می‌کنه (بیشترشون می‌کنن).
+- وقتی یه ادیتور روی «Preview» کلیک می‌کنه، CMS یه URL مثل `/api/draft?secret=XXX&slug=/posts/foo` رو توی یه تب جدید باز می‌کنه. secret یه توکن اشتراکیه؛ slug مسیر پیش‌نمایش‌ـه.
+- اپ Next.jsـت secret رو اعتبارسنجی می‌کنه، Draft Mode رو روشن می‌کنه و به slug ریدایرکت می‌کنه.
+
+با این قرارداد، بقیه‌ی راهنما این‌ها رو قدم‌به‌قدم جلو می‌ره:
+
+1. ساخت یه Route Handler که با ست‌کردن یه کوکی Draft Mode رو روشن می‌کنه.
+2. امن‌کردن اون هندلر با secret اشتراکی و slug از CMS.
+3. رندر صفحه‌هایی که آخرین درفت رو می‌خونن.
+4. نشون‌دادن یه بنر پیش‌نمایش با یه فرم خروج.
+
+بعدش، بسته به ستاپت:
+
+- [Draft Mode با Cache Components](#draft-mode-with-cache-components) برای نشون‌دادن state پیش‌نمایش از یه boundary به اسم `'use cache'`.
+- [وقتی CMSت یه endpoint درفت جدا داره](#when-your-cms-uses-a-separate-draft-endpoint) برای شاخه‌دادن URL فچ بر اساس `isEnabled`.
+
+> **نکته:** `GET` قراره یه متد امن و فقط‌خواندنی باشه. عملیاتی که روی درخواست‌های آینده اثر می‌ذارن، مثل روشن‌کردن Draft Mode با کوکی، باید از `POST` استفاده کنن. هندلر ورودی از `GET` استفاده می‌کنه چون داریم یه اینتگریشن پیش‌نمایش CMS رو فرض می‌کنیم: CMS URL رو توی یه تب جدید مرورگر باز می‌کنه که یه درخواست `GET`ـه. فلو خروج توی قدم 4 از `POST` استفاده می‌کنه (با [Server Action](/nextjs/app/getting-started/mutating-data) یا Route Handler از نوع `POST`).
+
+## قدم 1: ساخت یه Route Handler
+
+یه [Route Handler](/nextjs/app/api-reference/file-conventions/route) بساز که کوکی Draft Mode رو ست می‌کنه. می‌تونه هر اسمی داشته باشه، مثلاً `app/api/draft/route.ts`.
+
+```ts
+import { draftMode } from 'next/headers'
+
+export async function GET(request: Request) {
+  const draft = await draftMode()
+  draft.enable()
+  return new Response('Draft mode is enabled')
+}
+```
+
+```js
+import { draftMode } from 'next/headers'
+
+export async function GET(request) {
+  const draft = await draftMode()
+  draft.enable()
+  return new Response('Draft mode is enabled')
+}
+```
+
+`draft.enable()` یه کوکی به اسم `__prerender_bypass` ست می‌کنه. درخواست‌های بعدی‌ای که این کوکی رو دارن همه‌ی لایه‌های کش لیست‌شده‌ی بالا رو رد می‌کنن.
+
+می‌تونی با رفتن به `/api/draft` و نگاه‌کردن به developer tools مرورگرت دستی تستش کنی. به هدر پاسخ به اسم `Set-Cookie` دقت کن.
+
+همین‌طوری که نوشته شده، هندلر عمومیه: هر کسی که به `/api/draft` بزنه Draft Mode رو برای خودش روشن می‌کنه. قدم 2 این رو با یه secret اشتراکی می‌بنده تا فقط CMSت بتونه صداش بزنه.
+
+## قدم 2: دسترسی به Route Handler از CMS هدلست
+
+> این قدم‌ها فرض می‌کنن CMS هدلس تو از ست‌کردن **URLهای درفت سفارشی** پشتیبانی می‌کنه. اگه پشتیبانی نمی‌کنه، باز هم می‌تونی از این روش برای امن‌کردن URLهای درفت‌ت استفاده کنی، ولی باید URL درفت رو دستی بسازی و بهش دسترسی بگیری. قدم‌های خاص بسته به CMS هدلستت فرق دارن.
+
+برای دسترسی امن به Route Handler از CMS هدلست:
+
+1. با یه توکن‌ساز دلخواهت یه **رشته‌ی توکن سکرت** بساز. این secret فقط برای اپ Next.jsـت و CMS هدلست معلومه.
+2. اگه CMS هدلست از ست‌کردن URLهای درفت سفارشی پشتیبانی می‌کنه، یه URL درفت مشخص کن (فرض بر اینه که Route Handler‌ت توی `app/api/draft/route.ts` قرار داره). مثلاً:
+
+```bash
+https://<your-site>/api/draft?secret=<token>&slug=<path>
+```
+
+> - `<your-site>` باید دامنه‌ی دیپلویت باشه.
+> - `<token>` باید با توکن سکرتی که ساختی جایگزین بشه.
+> - `<path>` باید مسیر صفحه‌ای باشه که می‌خوای ببینی. اگه می‌خوای `/posts/one` رو ببینی، باید از `&slug=/posts/one` استفاده کنی.
+>
+> CMS هدلست ممکنه اجازه بده یه متغیر توی URL درفت بذاری تا `<path>` به‌صورت داینامیک بر اساس داده‌ی CMS ست بشه، این‌طوری: `&slug=/posts/{entry.fields.slug}`
+
+3. توی Route Handler‌ت چک کن secret match می‌کنه و پارامتر `slug` وجود داره (اگه نه، درخواست باید fail بشه)، `draft.enable()` رو صدا بزن تا کوکی ست بشه، بعد مرورگر رو به مسیر مشخص‌شده با `slug` ریدایرکت کن:
+
+```ts
+import { draftMode } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url)
+  const secret = searchParams.get('secret')
+  const slug = searchParams.get('slug')
+
+  // این secret فقط باید برای همین Route Handler و CMS معلوم باشه
+  if (secret !== 'MY_SECRET_TOKEN' || !slug) {
+    return new Response('Invalid token', { status: 401 })
+  }
+
+  // قبل از روشن‌کردن Draft Mode تأیید کن slug توی CMS وجود داره
+  const post = await getPostBySlug(slug)
+  if (!post) {
+    return new Response('Invalid slug', { status: 401 })
+  }
+
+  const draft = await draftMode()
+  draft.enable()
+
+  // به مسیر پست فچ‌شده ریدایرکت کن، نه به searchParams،
+  // تا از آسیب‌پذیری‌های open redirect جلوگیری کنی
+  redirect(post.slug)
+}
+```
+
+```js
+import { draftMode } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+export async function GET(request) {
+  const { searchParams } = new URL(request.url)
+  const secret = searchParams.get('secret')
+  const slug = searchParams.get('slug')
+
+  if (secret !== 'MY_SECRET_TOKEN' || !slug) {
+    return new Response('Invalid token', { status: 401 })
+  }
+
+  const post = await getPostBySlug(slug)
+  if (!post) {
+    return new Response('Invalid slug', { status: 401 })
+  }
+
+  const draft = await draftMode()
+  draft.enable()
+
+  redirect(post.slug)
+}
+```
+
+اگه موفق بشه، مرورگر با کوکی Draft Mode ست‌شده به مسیر هدف ریدایرکت می‌شه.
+
+## قدم 3: پیش‌نمایش محتوای درفت
+
+چون Draft Mode کش رو خودکار دور می‌زنه، صفحه‌ت نیازی نداره بدونه Draft Mode روشنه تا محتوای تازه بگیره. مثل همیشه فچ کن:
+
+```tsx
+async function getPost(slug: string) {
+  const res = await fetch(`https://cms.example.com/posts/${slug}`)
+  return res.json()
+}
+
+export default async function Page({ params }: PageProps<'/posts/[slug]'>) {
+  const { slug } = await params
+  const post = await getPost(slug)
+
+  return (
+    <main>
+      <h1>{post.title}</h1>
+      <article>{post.content}</article>
+    </main>
+  )
+}
+```
+
+```jsx
+async function getPost(slug) {
+  const res = await fetch(`https://cms.example.com/posts/${slug}`)
+  return res.json()
+}
+
+export default async function Page({ params }) {
+  const { slug } = await params
+  const post = await getPost(slug)
+
+  return (
+    <main>
+      <h1>{post.title}</h1>
+      <article>{post.content}</article>
+    </main>
+  )
+}
+```
+
+وقتی کوکی Draft Mode حاضر باشه، `fetch` بالای اون کش fetch Next.js رو رد می‌کنه و برای درفت فعلی می‌ره سراغ CMS‌ت. وقتی نباشه، همون درخواست مثل همیشه می‌تونه از کش سرو بشه.
+
+اگه CMSت به‌جای سروکردن درفت‌ها از همون endpoint، از یه URL متفاوت استفاده می‌کنه، [وقتی CMSت یه endpoint درفت جدا داره](#when-your-cms-uses-a-separate-draft-endpoint) رو ببین.
+
+## قدم 4: نشون‌دادن یه نشونگر پیش‌نمایش
+
+`isEnabled` بیشتر به‌عنوان یه سیگنال برای ادیتور مفیده: یه بنر که تأیید می‌کنه دارن به محتوای درفت نگاه می‌کنن، به‌همراه یه راه خروج. نشونگر رو از root layout‌ت رندر کن تا روی هر صفحه‌ی پیش‌نمایش بیاد.
+
+```tsx
+import { draftMode } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+async function exitPreview() {
+  'use server'
+  const draft = await draftMode()
+  draft.disable()
+  redirect('/')
+}
+
+export async function PreviewBanner() {
+  const { isEnabled } = await draftMode()
+  if (!isEnabled) return null
+
+  return (
+    <aside role="status">
+      Preview mode is on.{' '}
+      <form action={exitPreview}>
+        <button type="submit">Exit preview</button>
+      </form>
+    </aside>
+  )
+}
+```
+
+```jsx
+import { draftMode } from 'next/headers'
+import { redirect } from 'next/navigation'
+
+async function exitPreview() {
+  'use server'
+  const draft = await draftMode()
+  draft.disable()
+  redirect('/')
+}
+
+export async function PreviewBanner() {
+  const { isEnabled } = await draftMode()
+  if (!isEnabled) return null
+
+  return (
+    <aside role="status">
+      Preview mode is on.{' '}
+      <form action={exitPreview}>
+        <button type="submit">Exit preview</button>
+      </form>
+    </aside>
+  )
+}
+```
+
+خروج از Draft Mode با یه Route Handler از نوع `GET` هم کار می‌کنه، ولی `POST` از نظر معنایی درست‌تره، مثلاً با یه فرم سابمیت‌شده از طریق [Server Action](/nextjs/app/getting-started/mutating-data) یا به یه Route Handler از نوع `POST`.
+
+اگه از Route Handler از نوع `GET` استفاده می‌کنی، تریگرش کن از یه `<form method="GET">` به‌جای [`<Link>`](/nextjs/app/api-reference/components/link). Next.js کامپوننت‌های `<Link>` رو پیش‌فرض پری‌فچ می‌کنه که کوکی رو قبل از کلیک ادیتور پاک می‌کنه. فرم‌ها پری‌فچ نمی‌شن، فارغ از متد.
+
+## Draft Mode با Cache Components
+
+می‌تونی `isEnabled` رو داخل یه اسکوپ [`'use cache'`](/nextjs/app/api-reference/directives/use-cache) بخونی تا یه نشونگر پیش‌نمایش رو از یه کامپوننت کش‌شده رندر کنی. دورزدن کش باز هم اعمال می‌شه، پس کامپوننت روی هر درخواست درفت با داده‌ی تازه دوباره اجرا می‌شه.
+
+```tsx
+import { draftMode } from 'next/headers'
+
+async function Post({ slug }: { slug: string }) {
+  'use cache'
+
+  const post = await fetch(`https://cms.example.com/posts/${slug}`).then((r) =>
+    r.json()
+  )
+  const { isEnabled } = await draftMode()
+
+  return (
+    <article>
+      {isEnabled && <p role="status">Draft preview</p>}
+      <h1>{post.title}</h1>
+      <div>{post.content}</div>
+    </article>
+  )
+}
+```
+
+```jsx
+import { draftMode } from 'next/headers'
+
+async function Post({ slug }) {
+  'use cache'
+
+  const post = await fetch(`https://cms.example.com/posts/${slug}`).then((r) =>
+    r.json()
+  )
+  const { isEnabled } = await draftMode()
+
+  return (
+    <article>
+      {isEnabled && <p role="status">Draft preview</p>}
+      <h1>{post.title}</h1>
+      <div>{post.content}</div>
+    </article>
+  )
+}
+```
+
+> **نکته:** `draftMode().enable()` و `draftMode().disable()` رو نمی‌تونی داخل اسکوپ دایرکتیو کش صدا بزنی؛ به‌جاش Draft Mode رو از یه [Route Handler](/nextjs/app/api-reference/file-conventions/route) یا [Server Action](/nextjs/app/getting-started/mutating-data) تاگل کن.
+
+## وقتی CMSت یه endpoint درفت جدا داره
+
+اگه CMSت محتوای درفت رو توی یه URL متفاوت نشون می‌ده یا به credentialهای متفاوت نیاز داره، فچ‌ت رو بر اساس `isEnabled` شاخه بده:
+
+```tsx
+import { draftMode } from 'next/headers'
+
+async function getPost(slug: string) {
+  const { isEnabled } = await draftMode()
+  const baseUrl = isEnabled
+    ? 'https://cms.example.com/preview'
+    : 'https://cms.example.com/published'
+
+  const res = await fetch(`${baseUrl}/posts/${slug}`)
+  return res.json()
+}
+```
+
+```jsx
+import { draftMode } from 'next/headers'
+
+async function getPost(slug) {
+  const { isEnabled } = await draftMode()
+  const baseUrl = isEnabled
+    ? 'https://cms.example.com/preview'
+    : 'https://cms.example.com/published'
+
+  const res = await fetch(`${baseUrl}/posts/${slug}`)
+  return res.json()
+}
+```
+
+دورزدن کش روی هر دو شاخه باز هم اعمال می‌شه؛ fork فقط انتخاب می‌کنه از کجا بخونه.

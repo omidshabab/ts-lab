@@ -1,0 +1,650 @@
+---
+title: چطور با TanStack Query دیتای سمت کلاینت رو فچ کنی — How to fetch client-side data with TanStack Query
+description: با TanStack Query دیتای سمت کلاینت رو فچ کن و اگه خواستی دیتای اولیه رو از Server Component بده.
+---
+
+## فچ کردن دیتا سمت کلاینت
+
+از [TanStack Query](https://tanstack.com/query) استفاده کن تا توی Client Component‌ها دیتا فچ کنی، دیتای اولیه رو از Server Component‌ها بدی و mutation‌های مرورگر رو با دیتای کش‌شده‌ی سرور هماهنگ کنی. برای انتخاب یه پترن، [Client-side data fetching](/nextjs/app/guides/client-side-data-fetching) رو ببین.
+
+## راه‌اندازی پرووایدر
+
+route‌هایی رو که از TanStack Query استفاده می‌کنن دورتادورشون یه `QueryClientProvider` بپیچ. برای هر رندر سرور یه query client جدید بساز و توی مرورگر یه query client رو reuse کن:
+
+```tsx
+'use client'
+
+import type { ReactNode } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+let browserQueryClient: QueryClient | undefined
+
+function getQueryClient() {
+  // ریکوئست‌های سرور رو جدا نگه دار و کش مرورگر رو بین رندر‌ها حفظ کن.
+  if (typeof window === 'undefined') return new QueryClient()
+  browserQueryClient ??= new QueryClient()
+  return browserQueryClient
+}
+
+export function Providers({ children }: { children: ReactNode }) {
+  return (
+    <QueryClientProvider client={getQueryClient()}>
+      {children}
+    </QueryClientProvider>
+  )
+}
+```
+
+پرووایدر رو از نزدیک‌ترین layout مشترک رندر کن:
+
+```tsx
+import { Providers } from './providers'
+
+export default function Layout({ children }: LayoutProps<'/products'>) {
+  return <Providers>{children}</Providers>
+}
+```
+
+[راه‌اندازی کامل پرووایدر توی سورس دمو](https://github.com/nextjs/next-spa-patterns/tree/main/app/react-query) رو ببین یا درباره‌ی آپشن‌های پرووایدر توی [راهنمای Advanced SSR توی TanStack Query](https://tanstack.com/query/latest/docs/framework/react/guides/advanced-ssr) یاد بگیر.
+
+## فچ کردن دیتا سمت کلاینت
+
+TanStack Query می‌تونه کاملاً توی مرورگر فچ کنه وقتی نمای اولیه می‌تونه منتظر یه ریکوئست مرورگر بعد از hydration بمونه. بر اساس اینکه UI لودینگ کجا باید ظاهر بشه، [حالت لودینگ این‌لاین یا Suspense](/nextjs/app/guides/client-side-data-fetching#choose-a-client-fetching-pattern) رو انتخاب کن. توی این مثال‌ها، `query` خالی شروع می‌شه و بعد از hydration از state کلاینت آپدیت می‌شه.
+
+وقتی کامپوننت باید حالت‌های لودینگ و ارور خودش رو رندر کنه از `useQuery` استفاده کن. آپشن `enabled` ریکوئست رو عقب می‌اندازه تا interaction یه اینپوت بده:
+
+```tsx
+'use client'
+
+import { useQuery } from '@tanstack/react-query'
+
+type Product = { id: string; name: string }
+
+async function searchProducts(query: string): Promise<Product[]> {
+  const response = await fetch(
+    `/api/products?query=${encodeURIComponent(query)}`
+  )
+  if (!response.ok) throw new Error('Failed to fetch products')
+  return response.json()
+}
+
+export function ProductAutocomplete({ query }: { query: string }) {
+  const {
+    data = [],
+    error,
+    isPending,
+  } = useQuery({
+    queryKey: ['product-search', query],
+    queryFn: () => searchProducts(query),
+    enabled: query.length > 0,
+  })
+
+  if (!query) return null
+  if (error) return <p>Failed to load products.</p>
+  if (isPending) return <p>Loading products...</p>
+
+  return (
+    <ul>
+      {data.map((product) => (
+        <li key={product.id}>{product.name}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+بیشتر یاد بگیر: [TanStack Query queries](https://tanstack.com/query/latest/docs/framework/react/guides/queries).
+
+## استفاده از Suspense برای دیتای کلاینت [#use-suspense-for-client-data]
+
+وقتی نزدیک‌ترین مرز Suspense باید UI لودینگ رو تعریف کنه از `useSuspenseQuery` استفاده کن. پوسته‌ی تعاملی رو بیرون مرز نگه دار تا موقع لود نتایج در دسترس بمونه:
+
+```tsx
+'use client'
+
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { Suspense } from 'react'
+
+type Product = { id: string; name: string }
+
+async function searchProducts(query: string): Promise<Product[]> {
+  const response = await fetch(
+    `/api/products?query=${encodeURIComponent(query)}`
+  )
+  if (!response.ok) throw new Error('Failed to fetch products')
+  return response.json()
+}
+
+export function ProductAutocomplete({ query }: { query: string }) {
+  if (!query) return null
+
+  return (
+    <Suspense fallback={<p>Loading products...</p>}>
+      <ProductResults query={query} />
+    </Suspense>
+  )
+}
+
+function ProductResults({ query }: { query: string }) {
+  const { data } = useSuspenseQuery({
+    queryKey: ['product-search', query],
+    queryFn: () => searchProducts(query),
+  })
+
+  return (
+    <ul>
+      {data.map((product) => (
+        <li key={product.id}>{product.name}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+اگه ریکوئست اولیه فیل بشه، `useSuspenseQuery` ارور رو به نزدیک‌ترین [error boundary](/nextjs/app/getting-started/error-handling#nested-error-boundaries) منتشر می‌کنه.
+
+بعد از اینکه یه کوئری دیتا گرفت، refetch‌های بعدی برای همون کوئری دیتای کش‌شده رو رندر‌شده نگه می‌دارن به‌جای اینکه دوباره fallback ‏Suspense رو نشون بدن. از `isFetching` برای فیدبک ریفرش پس‌زمینه استفاده کن.
+
+اگه نمای اولیه به دیتا نیاز داره، از یه Server Component بده، همون‌طوری که پایین نشون داده شده.
+
+> **نکته:** چند کال `useSuspenseQuery` توی یه کامپوننت به‌صورت ترتیبی اجرا می‌شن. کوئری‌های مستقل رو توی کامپوننت‌های خواهر بذار، یا از [`useSuspenseQueries`](https://tanstack.com/query/latest/docs/framework/react/reference/useSuspenseQueries) استفاده کن. درباره‌ی [request waterfall‌ها](https://tanstack.com/query/latest/docs/framework/react/guides/request-waterfalls) بیشتر یاد بگیر.
+
+## دادن دیتای اولیه از یه Server Component
+
+وقتی رندر اولیه به دیتا نیاز داره و TanStack Query باید توی مرورگر مدیریت‌ش کنه، از [پترن دیتای داده‌شده توسط سرور](/nextjs/app/guides/client-side-data-fetching#choose-a-client-fetching-pattern) استفاده کن. یه Server Component می‌تونه قبل از اینکه کلاینت دست بگیره، دیتای اولیه‌ی کوئری بده.
+
+TanStack Query 5.40.0 یا جدیدتر می‌تونه کوئری‌های pending رو dehydrate کنه. ‏`prefetchQuery` رو بدون await کردن شروع کن، بعد state ‏dehydrate‌شده رو به `<HydrationBoundary>` پاس بده. روی سرور `queryFn` رو override کن چون URL نسبی Route Handler فقط توی مرورگر resolve می‌شه:
+
+```tsx
+import { Suspense } from 'react'
+import {
+  defaultShouldDehydrateQuery,
+  dehydrate,
+  HydrationBoundary,
+  QueryClient,
+} from '@tanstack/react-query'
+import { getProduct } from './data'
+import { productCache } from './product-cache'
+import { ProductView } from './product-view'
+
+export default function Page({ params }: PageProps<'/products/[id]'>) {
+  return (
+    <Suspense fallback={<p>Loading…</p>}>
+      {params.then(({ id }) => (
+        <ProductData id={id} />
+      ))}
+    </Suspense>
+  )
+}
+
+function ProductData({ id }: { id: string }) {
+  const queryClient = new QueryClient()
+
+  // await نشده، پس رندر block نمی‌شه.
+  void queryClient.prefetchQuery({
+    ...productCache.options(id),
+    queryFn: () => getProduct(id),
+  })
+
+  return (
+    <HydrationBoundary
+      state={dehydrate(queryClient, {
+        shouldDehydrateQuery: (query) =>
+          defaultShouldDehydrateQuery(query) ||
+          query.state.status === 'pending',
+      })}
+    >
+      <ProductView id={id} />
+    </HydrationBoundary>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import {
+  defaultShouldDehydrateQuery,
+  dehydrate,
+  HydrationBoundary,
+  QueryClient,
+} from '@tanstack/react-query'
+import { getProduct } from './data'
+import { productCache } from './product-cache'
+import { ProductView } from './product-view'
+
+export default function Page({ params }) {
+  return (
+    <Suspense fallback={<p>Loading…</p>}>
+      {params.then(({ id }) => (
+        <ProductData id={id} />
+      ))}
+    </Suspense>
+  )
+}
+
+function ProductData({ id }) {
+  const queryClient = new QueryClient()
+
+  // await نشده، پس رندر block نمی‌شه.
+  void queryClient.prefetchQuery({
+    ...productCache.options(id),
+    queryFn: () => getProduct(id),
+  })
+
+  return (
+    <HydrationBoundary
+      state={dehydrate(queryClient, {
+        shouldDehydrateQuery: (query) =>
+          defaultShouldDehydrateQuery(query) ||
+          query.state.status === 'pending',
+      })}
+    >
+      <ProductView id={id} />
+    </HydrationBoundary>
+  )
+}
+```
+
+سرور و Client Component باید از همون کلید کوئری استفاده کنن. کلید و آپشن‌های کوئری رو با هم نگه دار تا هر دو محل فراخوانی یه هویت مشترک داشته باشن:
+
+```ts
+import { queryOptions } from '@tanstack/react-query'
+
+export type Product = { id: string; name: string }
+
+export const productCache = {
+  key: (id: string) => ['product', id] as const,
+  options: (id: string) =>
+    queryOptions({
+      queryKey: productCache.key(id),
+      queryFn: async (): Promise<Product> => {
+        const res = await fetch(`/api/products/${id}`)
+        if (!res.ok) throw new Error('Failed to fetch product')
+        return res.json()
+      },
+      staleTime: 30_000,
+    }),
+}
+```
+
+```js
+import { queryOptions } from '@tanstack/react-query'
+
+export const productCache = {
+  key: (id) => ['product', id],
+  options: (id) =>
+    queryOptions({
+      queryKey: productCache.key(id),
+      queryFn: async () => {
+        const res = await fetch(`/api/products/${id}`)
+        if (!res.ok) throw new Error('Failed to fetch product')
+        return res.json()
+      },
+      staleTime: 30_000,
+    }),
+}
+```
+
+تابع کوئری یه [Route Handler](/nextjs/app/api-reference/file-conventions/route) رو fetch می‌کنه تا بتونه سمت کلاینت اجرا بشه. ‏`staleTime` با تازه نگه داشتن دیتای hydrated به مدت 30 ثانیه، از refetch فوری سمت کلاینت جلوگیری می‌کنه. مدت رو بر اساس اینکه دیتا چقدر سریع می‌تونه عوض بشه انتخاب کن.
+
+فیچر‌های بزرگ‌تر می‌تونن آپشن‌های کوئری رو توی یه ماژول جدا که روبه کلاینته بذارن، تا وقتی هر caller کلید رو از همون قرارداد کش ایمپورت می‌کنه. درباره‌ی [پیش‌فرض‌های TanStack Query](https://tanstack.com/query/latest/docs/framework/react/guides/important-defaults) بیشتر یاد بگیر.
+
+مثل SWR، ‏`params.then()` آیدی رو داخل `<Suspense>` resolve می‌کنه و `ProductData` زیر مرز prefetch می‌کنه.
+
+Client Component همون کلید کوئری رو با `useSuspenseQuery` می‌خونه (یا با `useQuery` تا حالت‌های `isPending` و `error` رو این‌لاین رندر کنه):
+
+```tsx
+'use client'
+
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { productCache } from './product-cache'
+
+export function ProductView({ id }: { id: string }) {
+  const { data } = useSuspenseQuery(productCache.options(id))
+
+  return <h1>{data.name}</h1>
+}
+```
+
+```jsx
+'use client'
+
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { productCache } from './product-cache'
+
+export function ProductView({ id }) {
+  const { data } = useSuspenseQuery(productCache.options(id))
+
+  return <h1>{data.name}</h1>
+}
+```
+
+بیشتر یاد بگیر: [TanStack Query Advanced SSR](https://tanstack.com/query/latest/docs/framework/react/guides/advanced-ssr).
+
+## کش کردن دیتای داده‌شده توسط سرور با Cache Components
+
+قبل از استفاده از این پترن، [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو توی `next.config.ts` فعال کن. بعد می‌تونی دیتای سروری رو که به TanStack Query داده می‌شه کش کنی. [`use cache`](/nextjs/app/api-reference/directives/use-cache) رو اضافه کن، یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) انتخاب کن و [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) رو اعمال کن تا mutation‌ها بتونن invalidateش کنن:
+
+```ts
+import { cacheLife, cacheTag } from 'next/cache'
+import type { Product } from './product-cache'
+
+export async function getProduct(id: string): Promise<Product> {
+  'use cache'
+  cacheLife('max')
+  cacheTag(`product:${id}`)
+
+  const product = await db.product.findUnique({ where: { id } })
+  if (!product) throw new Error('Product not found')
+  return product
+}
+```
+
+```js
+import { cacheLife, cacheTag } from 'next/cache'
+
+export async function getProduct(id) {
+  'use cache'
+  cacheLife('max')
+  cacheTag(`product:${id}`)
+
+  const product = await db.product.findUnique({ where: { id } })
+  if (!product) throw new Error('Product not found')
+  return product
+}
+```
+
+این نمونه از `cacheLife('max')` استفاده می‌کنه چون write‌ها تگ product رو invalidate می‌کنن. داخل پروفایل کش، `stale` کنترل می‌کنه کش کلاینت Next.js چقدر می‌تونه یه payload ‏prefetch‌شده رو reuse کنه، درحالی‌که `revalidate` و `expire` کش سرور رو کنترل می‌کنن. وقتی مقدار سرور باید با زمان ریفرش بشه، یه پروفایل کوتاه‌تر انتخاب کن.
+
+TanStack Query مالک یه کش مرورگر جداست، پس `staleTime`ش لازم نیست با `cacheLife` یکی باشه.
+
+با فعال بودن Cache Components، Next.js Client Component‌ها رو هم prerender می‌کنه. یه کوئری لازم برای رندر اولیه رو پشت [Suspense](/nextjs/app/getting-started/fetching-data#streaming) نگه دار. TanStack Query می‌تونه موقع ساختن state کوئری فعال، زمان فعلی رو بخونه و مرز اجازه می‌ده Next.js اون کار رو عقب بندازه به‌جای اینکه یه [ارور prerender زمان فعلی](/nextjs/messages/blocking-prerender-current-time-client) بندازه.
+
+وقتی همون mutation کش مرورگر رو آپدیت می‌کنه و دیتای کش‌شده‌ی سرور رو invalidate می‌کنه، ممکنه هر دو هویت رو توی یه قرارداد مشترک تعریف کنی:
+
+```diff
+ export const productCache = {
+   key: (id: string) => ['product', id] as const,
++  tag: (id: string) => `product:${id}`,
+   // ...
+ }
+```
+
+```diff
+ export const productCache = {
+   key: (id) => ['product', id],
++  tag: (id) => `product:${id}`,
+   // ...
+ }
+```
+
+بعد تابع سرور می‌تونه `cacheTag(productCache.tag(id))` رو صدا بزنه. این قرارداد رو از ایمپورت‌های فقط-سرور و فقط-کلاینت خالی نگه دار تا هر دو لایه‌ی کش بتونن reuseش کنن.
+
+> **نکته:** ‏`dehydrate()` توی TanStack Query موقع prerender کردن Cache Components زمان فعلی رو می‌خونه. برای دیتای اولیه‌ی کش‌شده از [هلپر hydration قابل prerender](#build-a-prerenderable-hydration-state) استفاده کن.
+
+## هماهنگ کردن کش‌های سرور و کلاینت بعد از mutation‌ها
+
+Hydration مقدار اولیه‌ی کش کلاینت رو می‌ده. بعد از hydration، TanStack Query مالک کپی مرورگر و revalidationشه. برای دیتای reuse‌شده، کلید کوئری و تگ سرور رو توی همون قرارداد کش نگه دار:
+
+```ts
+export const activityCache = {
+  key: ['activity', 'unread'] as const,
+  tag: (userId: string) => `activity:${userId}`,
+}
+```
+
+```js
+export const activityCache = {
+  key: ['activity', 'unread'],
+  tag: (userId) => `activity:${userId}`,
+}
+```
+
+موقع mutation، از کال‌بک [`onMutate`](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates) توی `useMutation` استفاده کن تا کش رو فوراً آپدیت کنی و اگه write فیل شد توی `onError` مقدار قبلی رو برگردونی. این نمونه مقدار optimistic رو بعد از موفق شدن اکشن نگه می‌داره چون مقدار نهایی معلومه:
+
+```tsx
+'use client'
+
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { markActivityReadAction } from './actions'
+import { activityCache } from './activity-cache'
+
+export function MarkReadButton() {
+  const queryClient = useQueryClient()
+  const queryKey = activityCache.key
+
+  const markRead = useMutation({
+    mutationFn: markActivityReadAction,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey })
+      const previous = queryClient.getQueryData(queryKey)
+      queryClient.setQueryData(queryKey, { count: 0 })
+      return { previous }
+    },
+    onError: (_error, _variables, context) => {
+      queryClient.setQueryData(queryKey, context?.previous)
+    },
+  })
+
+  return <button onClick={() => markRead.mutate()}>Mark read</button>
+}
+```
+
+```jsx
+'use client'
+
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { markActivityReadAction } from './actions'
+import { activityCache } from './activity-cache'
+
+export function MarkReadButton() {
+  const queryClient = useQueryClient()
+  const queryKey = activityCache.key
+
+  const markRead = useMutation({
+    mutationFn: markActivityReadAction,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey })
+      const previous = queryClient.getQueryData(queryKey)
+      queryClient.setQueryData(queryKey, { count: 0 })
+      return { previous }
+    },
+    onError: (_error, _variables, context) => {
+      queryClient.setQueryData(queryKey, context?.previous)
+    },
+  })
+
+  return <button onClick={() => markRead.mutate()}>Mark read</button>
+}
+```
+
+Server Action توی دیتابیس می‌نویسه و دیتای تگ‌دار سرور رو با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) expire می‌کنه. کوئری کش‌شده‌ی سرور رو با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) تگ کن تا تگ یکی بشه:
+
+```ts
+'use server'
+
+import { updateTag } from 'next/cache'
+import {
+  getCurrentUserId,
+  markActivityRead as markActivityReadInDatabase,
+} from './data'
+import { activityCache } from './activity-cache'
+
+export async function markActivityReadAction() {
+  const userId = await getCurrentUserId()
+  await markActivityReadInDatabase(userId)
+  updateTag(activityCache.tag(userId))
+}
+```
+
+```js
+'use server'
+
+import { updateTag } from 'next/cache'
+import {
+  getCurrentUserId,
+  markActivityRead as markActivityReadInDatabase,
+} from './data'
+import { activityCache } from './activity-cache'
+
+export async function markActivityReadAction() {
+  const userId = await getCurrentUserId()
+  await markActivityReadInDatabase(userId)
+  updateTag(activityCache.tag(userId))
+}
+```
+
+مقدار optimistic کوئری اسکرین فعلی رو آپدیت می‌کنه. ‏`updateTag` مطمئن می‌شه خوندن کش‌شده‌ی بعدی سرور activity تازه برمی‌گردونه.
+
+> **نکته:** وقتی Server Action یه خوندن کش‌شده رو تغییر می‌ده که باید write رو فوراً نشون بده، `updateTag` رو صدا بزن. یه خوندن بدون کش تگ سروری برای آپدیت کردن نداره. برای رفتار‌های دیگه‌ی invalidation، [Client-side data fetching](/nextjs/app/guides/client-side-data-fetching#coordinate-mutations) رو ببین.
+
+## ساخت یه state hydration قابل prerender [#build-a-prerenderable-hydration-state]
+
+پترن TanStack Query بالا از `dehydrate()` برای ساختن state ‏hydration استفاده می‌کنه. با Cache Components، ‏`dehydrate()` موقع prerender کردن زمان فعلی (`Date.now()`) رو می‌خونه و یه [ارور prerender زمان فعلی](/nextjs/messages/blocking-prerender-current-time) ایجاد می‌کنه.
+
+به‌جاش، فقط اون timestamp رو کش کن و state ‏dehydrate‌شده رو دستی بساز. خوندن زمان رو با [`use cache`](/nextjs/app/api-reference/directives/use-cache) و با همون تگ‌های خوندن‌های دیتا wrap کن. وقتی mutation اون تگ‌ها رو invalidate می‌کنه، دیتا و timestampش با هم جلو میرن، پس `<HydrationBoundary>` توی ناوبری بعدی کوئری کلاینت رو overwrite می‌کنه:
+
+```tsx
+import 'server-only'
+
+import { cacheLife, cacheTag } from 'next/cache'
+import {
+  defaultShouldDehydrateQuery,
+  QueryClient,
+  type DehydratedState,
+  type QueryKey,
+} from '@tanstack/react-query'
+
+type HydratedQuery = {
+  queryKey: QueryKey
+  data: unknown
+}
+
+type HydrationOptions = {
+  tags: string[]
+}
+
+async function getHydrationUpdatedAt(tags: string[]) {
+  'use cache'
+  cacheTag(...tags)
+  cacheLife('max')
+  return Date.now()
+}
+
+export async function dehydrate(
+  queries: HydratedQuery[],
+  options: HydrationOptions
+): Promise<DehydratedState> {
+  const updatedAt = await getHydrationUpdatedAt(options.tags)
+
+  const queryClient = new QueryClient()
+
+  for (const query of queries) {
+    queryClient.setQueryData(query.queryKey, query.data, { updatedAt })
+  }
+
+  return {
+    mutations: [],
+    queries: queryClient
+      .getQueryCache()
+      .getAll()
+      .filter((query) => defaultShouldDehydrateQuery(query))
+      .map((query) => ({
+        dehydratedAt: updatedAt,
+        queryHash: query.queryHash,
+        queryKey: query.queryKey,
+        state: query.state,
+        ...(query.meta ? { meta: query.meta } : {}),
+      })),
+  }
+}
+```
+
+```js
+import 'server-only'
+
+import { cacheLife, cacheTag } from 'next/cache'
+import { defaultShouldDehydrateQuery, QueryClient } from '@tanstack/react-query'
+
+async function getHydrationUpdatedAt(tags) {
+  'use cache'
+  cacheTag(...tags)
+  cacheLife('max')
+  return Date.now()
+}
+
+export async function dehydrate(queries, options) {
+  const updatedAt = await getHydrationUpdatedAt(options.tags)
+
+  const queryClient = new QueryClient()
+
+  for (const query of queries) {
+    queryClient.setQueryData(query.queryKey, query.data, { updatedAt })
+  }
+
+  return {
+    mutations: [],
+    queries: queryClient
+      .getQueryCache()
+      .getAll()
+      .filter((query) => defaultShouldDehydrateQuery(query))
+      .map((query) => ({
+        dehydratedAt: updatedAt,
+        queryHash: query.queryHash,
+        queryKey: query.queryKey,
+        state: query.state,
+        ...(query.meta ? { meta: query.meta } : {}),
+      })),
+  }
+}
+```
+
+هلپر رو توی سگمنتی که مالک دیتاست await کن و دیتا رو پاس بده، با همون تگ‌هایی که روی خوندن زیرین `getProduct` استفاده شده. نتیجه رو داخل `ProductData` به `<HydrationBoundary>` بده:
+
+```tsx
+import { HydrationBoundary } from '@tanstack/react-query'
+import { dehydrate } from '@/app/lib/hydrate'
+import { getProduct } from './data'
+import { productCache } from './product-cache'
+import { ProductView } from './product-view'
+
+async function ProductData({ id }: { id: string }) {
+  const product = await getProduct(id)
+  const state = await dehydrate(
+    [{ queryKey: productCache.key(id), data: product }],
+    { tags: [productCache.tag(id)] }
+  )
+
+  return (
+    <HydrationBoundary state={state}>
+      <ProductView id={id} />
+    </HydrationBoundary>
+  )
+}
+```
+
+```jsx
+import { HydrationBoundary } from '@tanstack/react-query'
+import { dehydrate } from '@/app/lib/hydrate'
+import { getProduct } from './data'
+import { productCache } from './product-cache'
+import { ProductView } from './product-view'
+
+async function ProductData({ id }) {
+  const product = await getProduct(id)
+  const state = await dehydrate(
+    [{ queryKey: productCache.key(id), data: product }],
+    { tags: [productCache.tag(id)] }
+  )
+
+  return (
+    <HydrationBoundary state={state}>
+      <ProductView id={id} />
+    </HydrationBoundary>
+  )
+}
+```
+
+> **نکته:** timestamp باید هر وقت دیتای hydrated عوض می‌شه جلو بره. این هلپر برای دیتای سرور تگ‌محور خوبه چون هر دو از همون تگ‌ها استفاده می‌کنن. برای دیتای سرور زمان‌محور، دیتا و timestamp ‏hydration رو از همون اسنپ‌شات کش‌شده بگیر به‌جای اینکه پنجره‌های زمانی نامرتبط نگه داری.
+
+دمو‌ی لایو [`next-spa-patterns`](https://next-spa-patterns.labs.vercel.dev/react-query) و [سورس کدش](https://github.com/nextjs/next-spa-patterns/tree/main/app/react-query) رو ببین. درباره‌ی [optimistic update‌های TanStack Query](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates) و [داکیومنت TanStack Query](https://tanstack.com/query/latest/docs/framework/react/overview) بیشتر یاد بگیر.

@@ -1,0 +1,189 @@
+---
+title: "نبودن مرز Suspense با useSearchParams — Missing Suspense boundary with useSearchParams"
+description: "اگه دور useSearchParams() مرز Suspense نذاری، کل صفحه می‌ره سمت رندر کلاینتی و تا لود شدن جاوااسکریپت صفحه‌ت خالی می‌مونه."
+---
+
+## چرا این خطا رخ می‌ده
+
+اگه پارامتر‌های سرچ رو با `useSearchParams()` بخونی و دورش مرز `Suspense` نذاری، کل صفحه‌ت سوییچ می‌کنه به رندر کلاینتی. ممکنه صفحه‌ت تا وقتی جاوااسکریپت کلاینتی لود نشده خالی بمونه.
+
+## راه‌های رفعش
+
+چند تا گزینه داری؛ بستگی داره چی می‌خوای:
+
+- اگه می‌خوای روت‌ت استاتیک جنریت بشه، کوچیک‌ترین ساب‌تری‌ای که `useSearchParams()` رو صدا می‌زنه رو دورش `Suspense` بذار. مثلاً استفاده‌ش رو بفرست توی یه Client Component فرزند و اون کامپوننت رو با `Suspense` رندر کن. این‌جوری شل استاتیک‌ت می‌مونه و از بیل‌اوت کامل CSR جلوگیری می‌کنی.
+- اگه می‌خوای روت‌ت داینامیک رندر بشه، توی یه Server Component (مثل Page یا Layout دورش) از تابع [`connection`](/nextjs/app/api-reference/functions/connection) استفاده کن. این تابع منتظر ریکوئست ورودی می‌مونه و همه‌چیز پایینش رو از پری‌رندر حذف می‌کنه.
+
+```tsx
+import { connection } from 'next/server'
+
+export default async function Page() {
+  await connection()
+  return <div>...</div>
+}
+```
+
+```jsx
+import { connection } from 'next/server'
+
+export default async function Page() {
+  await connection()
+  return <div>...</div>
+}
+```
+
+- قبل از اینکه APIـِ `connection` بیاد، گذاشتن `export const dynamic = 'force-dynamic'` توی `page.tsx` یا `layout.tsx`ـِ Server Component روت رو می‌فرستاد سمت رندر on-demand. حواست باشه گذاشتن `dynamic` توی یه `page.tsx`ـِ Client Component (`'use client'`) هیچ اثری نداره.
+
+```tsx
+export const dynamic = 'force-dynamic'
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  return children
+}
+```
+
+```jsx
+export const dynamic = 'force-dynamic'
+
+export default function RootLayout({ children }) {
+  return children
+}
+```
+
+- یه راه دیگه اینه که Pageـِ Server Component مقدار `searchParams` رو پاس بده پایین به Client Component‌ها. توی Client Component می‌تونی با `use()`ـِ ری‌اکت بازش کنی (مطمئن شو دورش مرز `Suspense` هست). [چی رو کی استفاده کنی](/nextjs/app/getting-started/layouts-and-pages#what-to-use-and-when) رو ببین.
+
+```tsx
+import { Suspense } from 'react'
+import ClientSearch from './client-search'
+
+export default function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string }>
+}) {
+  return (
+    <Suspense fallback={<>...</>}>
+      <ClientSearch searchParams={searchParams} />
+    </Suspense>
+  )
+}
+```
+
+```tsx
+'use client'
+
+import { use } from 'react'
+
+export default function ClientSearch({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string }>
+}) {
+  const params = use(searchParams)
+  return <div>Query: {params.q}</div>
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import ClientSearch from './client-search'
+
+export default function Page({ searchParams }) {
+  return (
+    <Suspense fallback={<>...</>}>
+      <ClientSearch searchParams={searchParams} />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import { use } from 'react'
+
+export default function ClientSearch({ searchParams }) {
+  const params = use(searchParams)
+  return <div>Query: {params.q}</div>
+}
+```
+
+- یه گزینه دیگه اینه که Page رو برگردونی به Server Component و کد فقط-کلاینتی (که از `useSearchParams` استفاده می‌کنه) رو ایزوله کنی توی Client Component‌های فرزند.
+
+```tsx
+'use client'
+
+import { useSearchParams } from 'next/navigation'
+import { Suspense } from 'react'
+
+function Search() {
+  const searchParams = useSearchParams()
+
+  return <input placeholder="Search..." />
+}
+
+export function Searchbar() {
+  return (
+    <Suspense fallback={<p>Loading search...</p>}>
+      <Search />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import { useSearchParams } from 'next/navigation'
+import { Suspense } from 'react'
+
+function Search() {
+  const searchParams = useSearchParams()
+
+  return <input placeholder="Search..." />
+}
+
+export function Searchbar() {
+  return (
+    <Suspense fallback={<p>Loading search...</p>}>
+      <Search />
+    </Suspense>
+  )
+}
+```
+
+## غیرفعال‌کردن
+
+> **نکته:** این فقط توی Next.js نسخهٔ 14.x هست. اگه روی نسخه‌های بالاتر از 14 هستی، با روش‌های بالا درستش کن.
+
+توصیه نمی‌کنیم این rule رو غیرفعال کنی. ولی اگه لازم شد، می‌تونی با گذاشتن آپشن `missingSuspenseWithCSRBailout` روی `false` توی `next.config.js`ـت غیرفعالش کنی:
+
+```js
+module.exports = {
+  experimental: {
+    missingSuspenseWithCSRBailout: false,
+  },
+}
+```
+
+این آپشن کانفیگ توی یه نسخهٔ major آینده حذف می‌شه.
+
+## دیباگ‌کردن
+
+اگه نمی‌تونی پیدا کنی `useSearchParams()` کجا بدون مرز `Suspense` استفاده شده، می‌تونی استک‌تریس‌های دقیق‌تری بگیری با اجرای این دستور:
+
+```bash
+next build --debug-prerender
+```
+
+این دستور استک‌تریس‌های مینیفای‌نشده با source map می‌ده که پیدا کردن دقیق کامپوننت و روت مشکل‌ساز رو راحت‌تر می‌کنه.
+
+## لینک‌های مفید
+
+- [`useSearchParams`](/nextjs/app/api-reference/functions/use-search-params)
+- [`connection`](/nextjs/app/api-reference/functions/connection)
+- [دیباگ‌کردن خطا‌های پری‌رندر](/nextjs/app/api-reference/cli/next#debugging-prerender-errors)

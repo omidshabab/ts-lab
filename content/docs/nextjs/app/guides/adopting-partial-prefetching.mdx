@@ -1,0 +1,555 @@
+---
+title: مهاجرت به Partial Prefetching — Adopting Partial Prefetching
+description: یاد بگیر Partial Prefetching رو چطوری فعال کنی و برای `<Link>` چی عوض می‌شه.
+---
+
+[Partial Prefetching](/nextjs/app/glossary#partial-prefetching) عوض می‌کنه یه `<Link>` برای یه روت Cache Components چی دانلود می‌کنه. وقتی فعالش کنی، یه `<Link>`، [App Shell](/nextjs/app/glossary#app-shell) روت رو prefetch می‌کنه: محتوای استاتیکش و محتوای کش‌شده‌ای که به URL وابسته نیست. Next.js برای هر روت یه App Shell می‌سازه و برای هر لینک به اون روت reuse می‌کنه، به‌جای این‌که هر لینک رو جدا prefetch کنه مثل قبل.
+
+برای prefetch بیشتر از App Shell، یه لینک می‌تونه با [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch) وارد [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) بشه. بعد prefetch می‌تونه محتوای کش‌شدهٔ وابسته به URL که به `params`، `searchParams` یا کل URL وابسته‌ست رو resolve کنه.
+
+در این مسیر، Next.js بینش‌های [ناوبری فوری](/nextjs/app/guides/instant-navigation) رو توی توسعه نشون می‌ده و لینک یا روتی که باید عوض کنی رو نام می‌بره.
+
+> **نکته**: Partial Prefetching فقط وقتی کار می‌کنه که [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) فعال باشه.
+
+## از اسکیل مهاجرت استفاده کن (پیشنهادی) [#use-the-adoption-skill-recommended]
+
+اسکیل [`next-partial-prefetching-adoption`](/nextjs/app/guides/ai-agents#next-partial-prefetching-adoption) این مهاجرت رو با یه ایجنت کدنویس پیش می‌بره. فراخوانی‌های `<Link prefetch={true}>`‌ت رو بررسی می‌کنه، UI‌ی prefetch‌شده‌ای که باید حفظ بشه رو با تست‌های [`instant()`](#verify-prefetched-ui-with-tests) ضبط می‌کنه وقتی یه تست‌ریگ پروداکشن در دسترسه، بعد فلگ رو فعال می‌کنه و هر روت رو برای بینش‌های همین راهنما چک می‌کنه.
+
+اسکیل رو نصب کن:
+
+```bash
+npx skills add vercel/next.js --skill next-partial-prefetching-adoption
+```
+
+بعد این پرامپت رو به ایجنت بده:
+
+```prompt
+Adopt Partial Prefetching in this project using the next-partial-prefetching-adoption skill.
+```
+
+## یا دستی مهاجرت کن
+
+برای مهاجرت دستی یه اپ موجود:
+
+1. [prefetchهای کامل موجود](#migrate-existing-full-prefetches) رو بررسی کن و انتخاب کن کدوم بخش از هر مقصد همچنان باید prefetch بشه. می‌تونی از تست‌های [`instant()`](#verify-prefetched-ui-with-tests) برای اضافه‌کردن پوشش رگرسیون استفاده کنی.
+2. [`partialPrefetching`](#enable-partial-prefetching) رو فعال کن. برای مهاجرت‌های بزرگ‌تر، می‌تونی [به‌صورت تدریجی مهاجرت کنی](#adopting-incrementally) با فلگ سراسری خاموش. بینش [دیتای داینامیک موقع prefetching](/nextjs/messages/instant-link-prefetch-partial) هر مقصدی رو که هنوز از prefetch کامل قدیمی استفاده می‌کنه مشخص می‌کنه.
+3. [دیتای URL رو پشت Suspense ببر](#move-url-data-behind-suspense) و بینش [دیتای URL بیرون Suspense](/nextjs/messages/instant-shell-url-data) رو حل کن.
+4. به‌صورت اختیاری، [دیتای URL رو prefetch کن](#prefetching-url-data) روی روت‌هایی که استریم‌شدن بعد از ناوبری براشون کافی نیست.
+
+هر دو بینش فقط مخصوص توسعه‌ان و هیچ‌وقت بیلد رو بلاک نمی‌کنن. توی overlay توسعه میان با کارت‌های فیکسی که به صفحهٔ مستندات هر فیکس لینک می‌دن. اگه یه روت آمادهٔ مهاجرت نیست، از پیج یا لیاوت‌ش [`instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) اکسپورت کن تا روت از اعتبارسنجی ناوبری فوری خارج بشه و بعد بهش برگردی.
+
+## فعال‌کردن Partial Prefetching
+
+> **نکته**: توی یه اپ موجود، قبل از فعال‌کردن Partial Prefetching، UI‌ای که [`<Link prefetch={true}>`](#migrate-existing-full-prefetches) تحویل می‌ده رو بررسی کن. این لینک‌ها از prefetch کامل قدیمی استفاده می‌کنن و فعال‌کردن Partial Prefetching رفتارشون رو عوض می‌کنه.
+
+[`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) رو توی `next.config.ts` فعال کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+export default nextConfig
+```
+
+بعد از فعال‌کردن فلگ، لینک‌هایی که از رفتار پیش‌فرض، `prefetch="auto"` یا `prefetch={true}` استفاده می‌کنن، App Shell مقصد رو prefetch می‌کنن. یه لینک با `prefetch={true}` همچنین می‌تونه محتوای کش‌شدهٔ وابسته به URL رو resolve کنه، ولی دیگه محتوای داینامیک کش‌نشده از prefetch کامل قدیمی رو شامل نمی‌شه. پروژه‌های جدید می‌تونن فلگ رو بدون این حسابرسی فعال کنن چون prefetch کامل قدیمی برای مهاجرت ندارن.
+
+> **نکته**: وقتی `cacheComponents` بدون مقدار `partialPrefetching` فعال می‌شه، Next.js یه هشدار لاگ می‌کنه و ازت می‌خواد روی `true` یا `false` ست کنی. `false` رو فقط برای نگه‌داشتن رفتار قبلی prefetch ست کن درحالی‌که داری این راهنما رو کار می‌کنی. هر دو فیچر توی ریلیز major بعدی همه‌جا فعال می‌شن و آپشن‌ها حذف می‌شن.
+
+## برای `<Link>` چی عوض می‌شه
+
+| پراپ `<Link>` | قبل (پیش‌فرض Cache Components) | بعد از Partial Prefetching |
+|---|---|---|
+| `<Link href="/x">` | رندر کش‌شدهٔ پیج رو prefetch می‌کرد. | App Shell مشترک `/x` رو prefetch می‌کنه. |
+| `<Link href="/x" prefetch>` | رندر کش‌شدهٔ پیج **و** هر محتوای داینامیک رو prefetch می‌کرد. | App Shell رو prefetch می‌کنه، به‌علاوهٔ محتوای کش‌شدهٔ وابسته به URL از طریق [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) وقتی `/x` می‌خونتش. |
+| `<Link href="/x" prefetch={false}>` | Prefetching رو برای این لینک غیرفعال می‌کرد. | بدون تغییر. همچنان غیرفعاله. |
+
+App Shell بین همهٔ لینک‌ها به یه روت داده‌شده به اشتراک گذاشته می‌شه، مستقل از پارام‌های داینامیک، پس رندر چندتا `<Link>` به همون مقصد کار رو چندبرابر نمی‌کنه.
+
+## مهاجرت prefetchهای کامل موجود
+
+قبل از Partial Prefetching، یه `<Link>` که مقدار مؤثر `prefetch`‌ش `true`ـه، مقصد کامل رو prefetch می‌کنه، از جمله محتوای داینامیک کش‌نشده. این شامل `prefetch={true}`، پراپ برهنهٔ `prefetch` و پراپ‌های wrapper یا شرطی‌ای می‌شه که به `true` resolve می‌شن. مقدار پیش‌فرض، `prefetch="auto"` و `prefetch={false}` از prefetch کامل قدیمی استفاده نمی‌کنن.
+
+یه prefetch کامل قدیمی می‌تونه UI‌ی بیشتری از اون‌چه ناوبری نیاز داره شامل بشه. توی بیشتر حالت‌ها، محتوای اصلی بالای مقصد باید قبل از ناوبری در دسترس باشه، درحالی‌که محتوای ثانویه یا پرتغییر می‌تونه بعدش استریم بشه.
+
+> **نکته**: `cookies()` و `headers()` یه prefetch رو به URL گره نمی‌زنن. اونا به‌ازای هر session فرق می‌کنن، نه به‌ازای هر لینک، پس App Shell همچنان محتوای session رو حمل می‌کنه. فقط `params` و `searchParams` [دیتای URL](/nextjs/app/glossary#url-data)‌ان که به‌ازای هر لینک فرق می‌کنن و نمی‌تونن توی App Shell مشترک بیان.
+
+### صحت‌سنجی UI‌ی prefetch‌شده با تست‌ها [#verify-prefetched-ui-with-tests]
+
+برای صحت‌سنجی برنامه‌ای مهاجرت، یه تست [`instant()`](/nextjs/app/guides/testing/playwright#testing-instant-navigations) می‌تونه UI‌ای رو ضبط کنه که باید از یه prefetch کامل موجود در دسترس بمونه. لینک سورس دقیق رو تست کن چون لینک‌های مختلف به همون مقصد می‌تونن تنظیمات prefetch متفاوتی داشته باشن:
+
+```ts
+import { expect, test } from '@playwright/test'
+import { instant } from '@next/playwright'
+
+test('preserves the prefetched product summary', async ({ page }) => {
+  await page.goto('/products')
+
+  await instant(page, async () => {
+    const link = page.getByRole('link', { name: 'Baseball Cap' })
+    await expect(link).toBeVisible()
+    await link.click()
+    await page.waitForURL((url) => url.pathname === '/products/baseball-cap')
+
+    await expect(
+      page.getByRole('heading', { name: 'Baseball Cap' })
+    ).toBeVisible()
+    await expect(page.getByTestId('product-summary')).toBeVisible()
+  })
+})
+```
+
+این بیس‌لاین رو روی یه بیلد پروداکشن با `partialPrefetching` غیرفعال اجرا کن چون prefetch خودکار توی `next dev` اجرا نمی‌شه. بعد همون تست رو بعد از مهاجرت مقصد دوباره اجرا کن. اگه فیل شد، UI انتخاب‌شده دیگه prefetch نمی‌شه. دیتای قابل‌استفادهٔ مجدد یا subtree‌ای که باید در دسترس بمونه رو کش کن، بعد تست پاس‌شده رو به‌عنوان پوشش رگرسیون نگه دار.
+
+### محتوای استاتیک یا کش‌شده
+
+خروجی از قبل توی App Shellـه. `prefetch={true}` حالا-اضافی رو حذف کن:
+
+```tsx
+// قبل
+<Link href="/about" prefetch={true}>About</Link>
+// بعد
+<Link href="/about">About</Link>
+```
+
+### محتوای کش‌نشده
+
+با `use cache` کشش کن تا توی App Shell بیاد، بعد `prefetch={true}` رو از لینک‌ها حذف کن:
+
+```tsx
+// قبل
+export default async function Page() {
+  const res = await fetch('https://api.example.com/products')
+  return <ProductList products={await res.json()} />
+}
+```
+
+```jsx
+// قبل
+export default async function Page() {
+  const res = await fetch('https://api.example.com/products')
+  return <ProductList products={await res.json()} />
+}
+```
+
+```tsx
+// بعد - کش‌شده، پس App Shell حملش می‌کنه
+async function getProducts() {
+  'use cache'
+  const res = await fetch('https://api.example.com/products')
+  return res.json()
+}
+
+export default async function Page() {
+  return <ProductList products={await getProducts()} />
+}
+```
+
+```jsx
+// بعد - کش‌شده، پس App Shell حملش می‌کنه
+async function getProducts() {
+  'use cache'
+  const res = await fetch('https://api.example.com/products')
+  return res.json()
+}
+
+export default async function Page() {
+  return <ProductList products={await getProducts()} />
+}
+```
+
+> **نکته**: App Shell محتوای کش‌شده‌ای رو حمل می‌کنه که زمان [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale)‌ش حداقل 5 دقیقه‌ست، که برای پروفایل `default` استفاده‌شده بالا و همهٔ presetها به‌جز `seconds` برقراره. محتوای کوتاه‌عمرتر به‌جاش بعد از ناوبری استریم می‌شه. [رفتار Prerendering](/nextjs/app/api-reference/functions/cacheLife#prerendering-behavior) رو ببین.
+
+### محتوای session
+
+محتوای پشت [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) به‌ازای هر session فرق می‌کنه، نه به‌ازای هر لینک، و [دیتای session توی App Shell resolve می‌شه](/nextjs/app/guides/optimizing-prefetching#include-session-data-in-the-shell)، پس محتوای کش‌شدهٔ session همچنان شامل می‌شه. مقدار session رو بیرون تابع کش‌شده بخون و پاس بده، بعد `prefetch={true}` رو از لینک‌ها حذف کن:
+
+```tsx
+// قبل
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+
+async function TeamTopics() {
+  const team = (await cookies()).get('team')?.value
+  const topics = await db.topics.forTeam(team)
+  return <TopicList topics={topics} />
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <TeamTopics />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+// قبل
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+
+async function TeamTopics() {
+  const team = (await cookies()).get('team')?.value
+  const topics = await db.topics.forTeam(team)
+  return <TopicList topics={topics} />
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <TeamTopics />
+    </Suspense>
+  )
+}
+```
+
+```tsx
+// بعد - lookup پشت مقدار session کش شده
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+
+async function getTopics(team: string | undefined) {
+  'use cache'
+  return db.topics.forTeam(team)
+}
+
+async function TeamTopics() {
+  const team = (await cookies()).get('team')?.value
+  return <TopicList topics={await getTopics(team)} />
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <TeamTopics />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+// بعد - lookup پشت مقدار session کش شده
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+
+async function getTopics(team) {
+  'use cache'
+  return db.topics.forTeam(team)
+}
+
+async function TeamTopics() {
+  const team = (await cookies()).get('team')?.value
+  return <TopicList topics={await getTopics(team)} />
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <TeamTopics />
+    </Suspense>
+  )
+}
+```
+
+### دیتای URL
+
+[دیتای URL](/nextjs/app/glossary#url-data) (`params`، `searchParams`) به‌ازای هر لینک فرق می‌کنه، پس محتوایی که بهش وابسته‌ست نمی‌تونه توی App Shell مشترک بیاد و بعد از ناوبری از پشت باندری `<Suspense>`‌ش استریم می‌شه. لینک‌ها `prefetch={true}` رو نگه می‌دارن و [Prefetch دیتای URL](#prefetching-url-data) prefetch محتوا قبل از کلیک رو پوشش می‌ده.
+
+### محتوای بلادرنگ
+
+یه prefetch از محتوای بلادرنگ تا موقع کلیک کهنه می‌شه، پس چیزی برای حفظ‌کردن نیست. `prefetch={true}` رو حذف کن و بذار محتوا از پشت باندری `<Suspense>`‌ش استریم بشه.
+
+| مقصد | پیشنهاد |
+|---|---|
+| [کاملاً استاتیک، یا محتوای از قبل کش‌شده](#static-or-cached-content) | `prefetch={true}` حالا-اضافی رو حذف کن. |
+| [محتوای کش‌نشده‌ای که تحویل داده می‌شه و می‌خوای قبل از کلیک نگهش داری](#uncached-content) | با `use cache` کشش کن، بعد `prefetch={true}` رو حذف کن. |
+| [محتوای تحویل‌داده‌شده‌ای که به `cookies()` یا `headers()` وابسته‌ست](#session-content) | lookup رو پشت مقدار session کش کن، بعد `prefetch={true}` رو حذف کن. |
+| [دیتای URL می‌خونه، یا محتوای کش‌شده‌ای داره که بهش وابسته‌ست](#url-data) | `prefetch={true}` رو نگه دار تا محتوا قبل از کلیک resolve بشه. |
+| [محتوای بلادرنگ تحویل می‌ده که باید به‌ازای هر درخواست تازه بمونه](#real-time-content) | `prefetch={true}` رو حذف کن و بذار محتوا استریم بشه. |
+
+## مهاجرت تدریجی
+
+مهاجرت لازم نیست توی یه تغییر اتفاق بیفته. [`prefetch = 'partial'`](/nextjs/app/api-reference/file-conventions/route-segment-config/prefetch) عوض می‌کنه لینک‌های به یه روت چطوری prefetch بشن، پس با فلگ سراسری هنوز خاموش، می‌تونی هر مقصد رو جدا مهاجرت و دیپلوی کنی.
+
+قبل از این‌که یه مقصد وارد Partial Prefetching بشه، `prefetch={true}` prefetch کامل قدیمی رو انجام می‌ده. ناوبری از طریق یکی از این لینک‌ها توی توسعه بینش [دیتای داینامیک موقع prefetching](/nextjs/messages/instant-link-prefetch-partial) رو نشون می‌ده، مقصد رو نام می‌بره و به فیکس‌هاش اشاره می‌کنه:
+
+- **وارد Partial Prefetching شو** — [جزئیات](/nextjs/messages/instant-link-prefetch-partial#opt-into-partial-prefetching)
+
+  ```tsx
+  // page.tsx یا layout.tsx
+  export const prefetch = 'partial'
+  ```
+
+- **از prefetch پیش‌فرض استفاده کن** — [جزئیات](/nextjs/messages/instant-link-prefetch-partial#use-the-default-prefetch)
+
+  ```tsx
+  <Link href="/dashboard">
+    Dashboard
+  </Link>
+  ```
+
+هر کارت کلیک‌پذیره و صفحه‌ای با الگو‌ها، نمونه‌کد‌ها و ترایدآف‌ها باز می‌کنه.
+
+1. با یه مقصد شروع کن. UIی prefetch‌شدهٔ موردنظر رو حفظ کن و لینک‌های `prefetch={true}`‌ش رو با [الگو‌های بالا](#migrate-existing-full-prefetches) آپدیت کن. بعد `export const prefetch = 'partial'` رو به پیج یا لیاوت‌ش اضافه کن، که بینش رو برای هر لینکی که به روت اشاره می‌کنه پاک می‌کنه:
+
+   ```tsx filename="app/dashboard/page.tsx" switcher
+   // قبل
+   export default function Page() {
+     return <Dashboard />
+   }
+   ```
+
+   ```jsx filename="app/dashboard/page.js" switcher
+   // قبل
+   export default function Page() {
+     return <Dashboard />
+   }
+   ```
+
+   ```tsx filename="app/dashboard/page.tsx" switcher
+   // بعد - بدون فلگ سراسری مهاجرت کرده
+   export const prefetch = 'partial'
+
+   export default function Page() {
+     return <Dashboard />
+   }
+   ```
+
+   ```jsx filename="app/dashboard/page.js" switcher
+   // بعد - بدون فلگ سراسری مهاجرت کرده
+   export const prefetch = 'partial'
+
+   export default function Page() {
+     return <Dashboard />
+   }
+   ```
+
+   > **نکته**: اگه پیج یا لیاوت از قبل [`prefetch()`](/nextjs/app/api-reference/functions/prefetch) رو صدا می‌زنه، با یه اسم دیگه importش کن، مثلاً `import { prefetch as prefetchStage } from 'next/cache'`، تا با اکسپورت `prefetch` تداخل پیدا نکنه.
+
+2. تغییر رو دیپلوی کن. لینک‌های به مقصد مهاجرت‌کرده App Shell رو لود می‌کنن، و بینش برای مقصد‌هایی که هنوز بهشون نرسیدی همچنان میاد.
+3. تکرار کن تا همهٔ مقصد‌های در محدوده مهاجرت کنن، بعد [فلگ رو فعال کن](#enable-partial-prefetching).
+
+   > **نکته**: فعال‌کردن فلگ همچنین [آپگرید App Shellها برای paramsهای لیست‌نشده](/nextjs/app/guides/incremental-static-regeneration-cache-components) رو شروع می‌کنه، که اکسپورت‌های per-route انجام نمی‌دن. روی روت‌هایی با `generateStaticParams`، اولین بازدید از هر URL‌ای که برنگردونده بود یه رندر پس‌زمینه و یه رایت کش ISR تریگر می‌کنه.
+
+اکسپورت‌های per-route `prefetch = 'partial'` حالا اضافی‌ان. با یه پاس همه‌شون رو با codemod [`remove-partial-prefetch`](/nextjs/app/guides/upgrading/codemods#remove-partial-prefetch) حذف کن که `export const prefetch = 'partial'` رو از هر `page` و `layout` برمی‌داره:
+
+```bash
+npx @next/codemod@canary remove-partial-prefetch ./app
+```
+
+> **نکته**: توی پروژهٔ با `src/`، مقدار `./src/app` رو پاس بده. یه مسیر اشتباه به‌جای فیل‌شدن `0 ok` گزارش می‌کنه، پس تعداد فایل‌ها رو چک کن.
+
+codemod فقط مقدار `'partial'` رو حذف می‌کنه و مقادیر دیگه‌ای مثل `prefetch = 'force-disabled'` رو سر جاشون می‌ذاره.
+
+## بردن دیتای URL پشت Suspense
+
+با فلگ فعال، Next.js هر App Shell رو موقع ناوبری توی توسعه اعتبارسنجی می‌کنه. App Shell بین همهٔ لینک‌ها به یه روت به اشتراک گذاشته می‌شه، پس نمی‌تونه دیتایی رو داشته باشه که متعلق به یه URL تکیه. خوندن [`params`](/nextjs/app/api-reference/file-conventions/page#params-optional) یا [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional) بیرون یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) شل رو به URL لینک گره می‌زنه و بینش [دیتای URL بیرون Suspense](/nextjs/messages/instant-shell-url-data) رو نشون می‌ده، روت رو نام می‌بره و به فیکس‌هاش اشاره می‌کنه:
+
+- **توی Suspense بپیچ یا ببر داخلش** — [جزئیات](/nextjs/messages/instant-shell-url-data#wrap-in-or-move-into-suspense)
+
+  ```tsx
+  <Suspense fallback={…}>
+    <Details params={params} />
+  </Suspense>
+  ```
+
+- **اجازه بده روت بلاک کنه** — [جزئیات](/nextjs/messages/instant-shell-url-data#allow-blocking-route)
+
+  ```tsx
+  // page.tsx یا layout.tsx
+  export const instant = false
+  ```
+
+بینش هیچ‌وقت بیلد رو بلاک نمی‌کنه، پس این پاس می‌تونه هر وقت بعد از روشن‌شدن فلگ اتفاق بیفته. هر روت رو توی `next dev` لود کن تا چک کنی هست یا نه.
+
+فیکس اینه که بخش‌های مستقل‌از-URL روت رو بیرون باندری نگه داری و خوندن `params` یا `searchParams` رو ببری توی یه فرزند پیچیده‌شده توی `<Suspense>`:
+
+```tsx
+// قبل - await کردن params بالا App Shell رو به یه URL گره می‌زنه
+export default async function Page({ params }: PageProps<'/products/[slug]'>) {
+  const { slug } = await params
+  const product = await getProduct(slug)
+  return (
+    <ProductLayout>
+      <Details product={product} />
+    </ProductLayout>
+  )
+}
+```
+
+```jsx
+// قبل - await کردن params بالا App Shell رو به یه URL گره می‌زنه
+export default async function Page({ params }) {
+  const { slug } = await params
+  const product = await getProduct(slug)
+  return (
+    <ProductLayout>
+      <Details product={product} />
+    </ProductLayout>
+  )
+}
+```
+
+```tsx
+// بعد - promise رو بدون await پایین پاس بده
+import { Suspense } from 'react'
+import { ProductDetails } from './product-details'
+
+export default function Page({ params }: PageProps<'/products/[slug]'>) {
+  return (
+    <ProductLayout>
+      <Suspense fallback={<DetailsSkeleton />}>
+        <ProductDetails params={params} />
+      </Suspense>
+    </ProductLayout>
+  )
+}
+```
+
+```jsx
+// بعد - promise رو بدون await پایین پاس بده
+import { Suspense } from 'react'
+import { ProductDetails } from './product-details'
+
+export default function Page({ params }) {
+  return (
+    <ProductLayout>
+      <Suspense fallback={<DetailsSkeleton />}>
+        <ProductDetails params={params} />
+      </Suspense>
+    </ProductLayout>
+  )
+}
+```
+
+فرزند promise رو داخل باندری await می‌کنه:
+
+```tsx
+export async function ProductDetails({
+  params,
+}: Pick<PageProps<'/products/[slug]'>, 'params'>) {
+  const { slug } = await params
+  const product = await getProduct(slug)
+  return <Details product={product} />
+}
+```
+
+```jsx
+export async function ProductDetails({ params }) {
+  const { slug } = await params
+  const product = await getProduct(slug)
+  return <Details product={product} />
+}
+```
+
+همه‌چیز بیرون باندری توی App Shell مشترک می‌مونه، و فقط ناحیهٔ وابسته به URL به‌ازای هر ناوبری رندر می‌شه. روت رو دوباره لود یا بهش ناوبری کن تا مطمئن بشی بینش رفته و پیج همچنان UI معنادار نشون می‌ده.
+
+> **نکته**: یه خوندن `params` یا `searchParams` داخل [`generateMetadata`](/nextjs/app/api-reference/functions/generate-metadata) به‌عنوان [دیتای URL توی `generateMetadata()`](/nextjs/messages/blocking-prerender-metadata-runtime) میاد به‌جاش.
+
+## Prefetch دیتای URL
+
+محتوایی که به [دیتای URL](/nextjs/app/glossary#url-data) وابسته‌ست (`params`، `searchParams`) نمی‌تونه توی App Shell مشترک بیاد، پس بعد از ناوبری استریم می‌شه. [Prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) اونو قبل از کلیک برای لینک‌هایی با `prefetch={true}` resolve می‌کنه، به قیمت یه فراخوانی سرور به‌ازای هر لینک قابل‌پریفچ. برای قابل-resolve‌کردن محتوا موقع prefetch، پشت خوندنش با [`use cache`](/nextjs/app/api-reference/directives/use-cache) کشش کن. برای یه صفحهٔ جستجویی که `searchParams` می‌خونه:
+
+```tsx
+// قبل - نتیجه‌ها بعد از ناوبری استریم می‌شن
+import { Suspense } from 'react'
+
+async function getResults(query: string) {
+  const res = await fetch(`https://api.example.com/search?q=${query}`)
+  return res.json()
+}
+
+async function Results({
+  searchParams,
+}: Pick<PageProps<'/search'>, 'searchParams'>) {
+  const { q } = await searchParams
+  return <ResultList results={await getResults(q)} />
+}
+
+export default function Page({ searchParams }: PageProps<'/search'>) {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <Results searchParams={searchParams} />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+// قبل - نتیجه‌ها بعد از ناوبری استریم می‌شن
+import { Suspense } from 'react'
+
+async function getResults(query) {
+  const res = await fetch(`https://api.example.com/search?q=${query}`)
+  return res.json()
+}
+
+async function Results({ searchParams }) {
+  const { q } = await searchParams
+  return <ResultList results={await getResults(q)} />
+}
+
+export default function Page({ searchParams }) {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <Results searchParams={searchParams} />
+    </Suspense>
+  )
+}
+```
+
+```tsx
+// بعد - نتیجه‌ها کش و پشت searchParams resolve‌شده prefetch می‌شن
+import { Suspense } from 'react'
+
+async function getResults(query: string) {
+  'use cache'
+  const res = await fetch(`https://api.example.com/search?q=${query}`)
+  return res.json()
+}
+
+async function Results({
+  searchParams,
+}: Pick<PageProps<'/search'>, 'searchParams'>) {
+  const { q } = await searchParams
+  return <ResultList results={await getResults(q)} />
+}
+
+export default function Page({ searchParams }: PageProps<'/search'>) {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <Results searchParams={searchParams} />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+// بعد - نتیجه‌ها کش و پشت searchParams resolve‌شده prefetch می‌شن
+import { Suspense } from 'react'
+
+async function getResults(query) {
+  'use cache'
+  const res = await fetch(`https://api.example.com/search?q=${query}`)
+  return res.json()
+}
+
+async function Results({ searchParams }) {
+  const { q } = await searchParams
+  return <ResultList results={await getResults(q)} />
+}
+
+export default function Page({ searchParams }) {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <Results searchParams={searchParams} />
+    </Suspense>
+  )
+}
+```
+
+[راهنمای بهینه‌سازی prefetching](/nextjs/app/guides/optimizing-prefetching) پوشش می‌ده کی هزینه‌ش می‌ارزه و الگو‌های کش پشت خوندن‌های runtime چیه.

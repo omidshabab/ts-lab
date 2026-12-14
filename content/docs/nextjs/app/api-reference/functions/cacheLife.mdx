@@ -1,0 +1,604 @@
+---
+title: تابع cacheLife — cacheLife
+description: یاد بگیر چطور با تابع cacheLife زمان انقضای کش یه تابع یا کامپوننت کش‌شده رو تنظیم کنی.
+---
+
+تابع `cacheLife` برای تنظیم طول عمر کش یه تابع یا کامپوننت استفاده می‌شه. باید کنار دایرکتیو [`use cache`](/nextjs/app/api-reference/directives/use-cache) و داخل اسکوپ همون تابع یا کامپوننت استفاده بشه.
+
+## استفاده
+
+### راه‌اندازی پایه
+
+برای استفاده از `cacheLife`، اول فلگ [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو توی فایل `next.config.js`‌ـت فعال کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+```js
+const nextConfig = {
+  cacheComponents: true,
+}
+
+module.exports = nextConfig
+```
+
+`cacheLife` فقط داخل یه اسکوپ کش دایرکتیو قابل استفاده‌ست.
+
+یه دایرکتیو کش (مثلاً `use cache`) رو توی سطح فایل یا بالای یه تابع یا کامپوننت async اضافه کن.
+
+`cacheLife` رو نمی‌شه توی اسکوپ ماژول استفاده کرد. صدا زدنش توی سطح بالای یه فایل خطا می‌ده.
+
+> **نکته:**
+>
+> - پیشنهاد می‌شه توی هر اسکوپ `use cache` یه `cacheLife` تنظیم کنی تا رفتارش سر جای فراخوانیش مشخص باشه. اگه حذفش کنی، طول عمر ضمنی می‌مونه (پروفایل `default` اعمال می‌شه) و فهمیدنش سخت‌تر می‌شه، مثلاً توی [اسکوپ‌های کش تو‌در‌تو](#nested-caching-behavior).
+> - `cacheLife` رو توی همون تابع یا کامپوننتی صدا بزن که کش اونجا تعریف شده. انتزاعیش نکن توی ابزار‌های مشترک تا رفتار کش واضح و قابل فهم بمونه.
+> - اگه `cacheLife` رو صدا می‌زنی، مطمئن شو به‌ازای هر فراخوانی تابع فقط یه فراخوانی اجرا می‌شه. می‌تونی توی شاخه‌های مختلف کنترل صداش بزنی، ولی به‌ازای هر درخواست فقط یکیش باید اجرا بشه. مثال [طول عمر‌های شرطی کش](#conditional-cache-lifetimes) رو ببین.
+
+### استفاده از پروفایل‌های آماده
+
+Next.js پروفایل‌های کش آماده‌ای می‌ده که نیاز‌های رایج کش رو پوشش می‌دن. هر پروفایل سه عامل رو بالانس می‌کنه:
+
+- چقدر طول می‌کشه تا کاربرا محتوای کش‌شده رو بدون چک کردن آپدیت ببینن (سمت کلاینت)
+- محتوای تازه روی سرور هر چند وقت یه بار ساخته می‌شه
+- محتوای قدیمی کی کامل منقضی می‌شه
+
+بر اساس اینکه محتوای‌ت هر چند وقت یه بار عوض می‌شه یه پروفایل انتخاب کن:
+
+- **`seconds`** - دیتای real-time (قیمت سهام، امتیاز‌های زنده)
+- **`minutes`** - آپدیت مکرر (فید‌های اجتماعی، اخبار)
+- **`hours`** - چند آپدیت در روز (موجودی محصول، هوا)
+- **`days`** - آپدیت روزانه (پست‌های وبلاگ، مقاله‌ها)
+- **`weeks`** - آپدیت هفتگی (پادکست‌ها، خبرنامه‌ها)
+- **`max`** - به‌ندرت عوض می‌شه (صفحه‌های حقوقی، محتوای آرشیوی)
+
+`cacheLife` رو import کن و اسم یه پروفایل رو پاس بده:
+
+```tsx
+'use cache'
+import { cacheLife } from 'next/cache'
+
+export default async function BlogPage() {
+  cacheLife('days') // محتوای وبلاگ روزانه آپدیت می‌شه
+
+  const posts = await getBlogPosts()
+  return <div>{/* پست‌ها رو رندر کن */}</div>
+}
+```
+
+اسم پروفایل به Next.js می‌گه کل خروجی تابع رو چطور کش کنه. اگه `cacheLife` رو صدا نزنی، پروفایل `default` استفاده می‌شه. جزئیات زمان‌بندی توی [پروفایل‌های کش آماده](#preset-cache-profiles) هست.
+
+## مرجع [#reference]
+
+### ویژگی‌های پروفایل کش
+
+پروفایل‌های کش با سه ویژگی زمانی رفتار کش رو کنترل می‌کنن:
+
+- **[`stale`](#stale)**: کلاینت چقدر می‌تونه بدون چک کردن سرور از دیتای کش‌شده استفاده کنه
+- **[`revalidate`](#revalidate)**: بعد از این مدت، درخواست بعدی یه رفرش پس‌زمینه راه می‌ندازه
+- **[`expire`](#expire)**: بعد از این مدت بدون درخواست، درخواست بعدی منتظر محتوای تازه می‌مونه
+
+#### `stale`
+
+**سمت کلاینت:** کلاینت چقدر می‌تونه بدون چک کردن سرور از دیتای کش‌شده استفاده کنه.
+
+توی این مدت، روتر سمت کلاینت محتوای کش‌شده رو فوراً نشون می‌ده، بدون هیچ درخواست شبکه‌ای. بعد از تموم شدن این دوره، روتر باید موقع ناوبری یا درخواست بعدی از سرور چک کنه. این کار لود فوری صفحه از کش کلاینت رو می‌ده، ولی دیتا ممکنه قدیمی باشه.
+
+- اگه حذف بشه، مقدار `stale` پروفایل `default` اعمال می‌شه (5 دقیقه؛ [`staleTimes`](/nextjs/app/api-reference/config/next-config-js/staleTimes) رو ببین)
+- همچنین مشخص می‌کنه محتوا می‌تونه جزئی از [App Shell](/nextjs/app/glossary#app-shell) روت باشه یا نه. [رفتار prerender](#prerendering-behavior) رو ببین.
+
+```tsx
+cacheLife({ stale: 300 }) // 5 دقیقه
+```
+
+#### `revalidate`
+
+سرور هر چند وقت یه بار محتوای کش‌شده رو توی پس‌زمینه دوباره می‌سازه.
+
+- وقتی یه درخواست بعد از این دوره برسه، سرور:
+  1. نسخه‌ی کش‌شده رو فوراً سرو می‌کنه (اگه در دسترس باشه)
+  2. محتوا رو توی پس‌زمینه دوباره می‌سازه
+  3. کش رو با محتوای تازه آپدیت می‌کنه
+- مشابه [Incremental Static Regeneration (ISR)](/nextjs/app/guides/incremental-static-regeneration)
+- اگه حذف بشه، مقدار `revalidate` پروفایل `default` اعمال می‌شه (15 دقیقه)
+
+```tsx
+cacheLife({ revalidate: 900 }) // 15 دقیقه
+```
+
+#### `expire`
+
+حداکثر زمانی که قبل از اون سرور باید محتوای کش‌شده رو دوباره بسازه.
+
+- بعد از این دوره بدون ترافیک، سرور موقع درخواست بعدی محتوا رو به‌صورت همگام دوباره می‌سازه
+- وقتی هر دو تا `revalidate` و `expire` رو تنظیم می‌کنی، `expire` باید بلندتر از `revalidate` باشه. Next.js این رو ولیدیت می‌کنه و برای کانفیگ‌های نامعتبر خطا می‌ده.
+- اگه حذف بشه، مقدار `expire` پروفایل `default` اعمال می‌شه (هرگز منقضی نمی‌شه)
+
+```tsx
+cacheLife({ expire: 3600 }) // 1 ساعت
+```
+
+### پروفایل‌های کش آماده [#preset-cache-profiles]
+
+اگه پروفایلی مشخص نکنی، Next.js از پروفایل `default` استفاده می‌کنه. پیشنهاد می‌شه صریحاً یه پروفایل تنظیم کنی تا رفتار کش واضح بشه.
+
+| **پروفایل** | **حالت استفاده** | `stale` | `revalidate` | `expire` |
+| ----------- | -------------------------------------- | ---------- | ------------ | -------- |
+| `default` | محتوای استاندارد | 5 دقیقه | 15 دقیقه | هرگز |
+| `seconds` | دیتای real-time | 30 ثانیه | 1 ثانیه | 1 دقیقه |
+| `minutes` | محتوای مکرراً آپدیت‌شونده | 5 دقیقه | 1 دقیقه | 1 ساعت |
+| `hours` | محتوای آپدیت‌شونده چند بار در روز | 5 دقیقه | 1 ساعت | 1 روز |
+| `days` | محتوای آپدیت‌شونده روزانه | 5 دقیقه | 1 روز | 1 هفته |
+| `weeks` | محتوای آپدیت‌شونده هفتگی | 5 دقیقه | 1 هفته | 30 روز |
+| `max` | محتوای پایدار که به‌ندرت عوض می‌شه | 5 دقیقه | 30 روز | 1 سال |
+
+### بازتعریف پروفایل‌های کش پیش‌فرض [#overriding-the-default-cache-profiles]
+
+پروفایل‌های آماده به دوره‌های زمانی آشنا (`seconds`، `minutes`، `hours`، `days`، `weeks`) نگاشت می‌شن، کنار `default` و `max`. می‌تونی همون‌جوری که هستن استفاده‌شون کنی، یا هرکدوم رو از جمله `default` و `max` رو توی `next.config.ts` بازتعریف کنی. اسم‌های داخلی با autocomplete ادیتور کار می‌کنن.
+
+بازتعریف یه مقدار داخلی یه الگوی پشتیبانی‌شده‌ست، ولی توی پروژه‌ت مستندش کن تا یه فراخوانی مثل `cacheLife('hours')` مقدارهایی رو نشون بده که خودت تنظیم کردی، نه presetها. پروفایل‌های اسم‌دار بر اساس زمان یه انتظار شهودی دارن (`days` تقریباً 24 ساعت خونده می‌شه)، پس بازتعریف‌شون بیشتر از بازتعریف `default` یا `max` خواننده رو غافلگیر می‌کنه، چون اونا مدت خاصی رو القا نمی‌کنن. یه رویکرد هم‌قدر معتبر هم اینه که به‌جای اورلود کردن یه اسم داخلی، [پروفایل سفارشی](#custom-cache-profiles) خودت رو تعریف کنی.
+
+بازتعریف `default` همچنین طول عمری رو عوض می‌کنه که وقتی یه اسکوپ `use cache` هیچ `cacheLife`ای صدا نزده اعمال می‌شه. مثال زیر `default` رو روی revalidate یک‌ساعته تنظیم می‌کنه:
+
+```ts
+const nextConfig = {
+  cacheComponents: true,
+  cacheLife: {
+    // پروفایل 'default' رو بازتعریف کن
+    default: {
+      stale: 300, // 5 دقیقه
+      revalidate: 3600, // 1 ساعت
+      expire: 86400, // 1 روز
+    },
+  },
+}
+
+export default nextConfig
+```
+
+> **نکته:** امضای تایپ تابع `cacheLife` موقع `next dev`، `next build` یا [`next typegen`](/nextjs/app/api-reference/cli/next#next-typegen-options) از روی `next.config.ts` ساخته می‌شه، پس autocomplete ادیتور و هینت JSDoc برای یه پروفایل بازتعریف‌شده مقدارهایی رو نشون می‌دن که خودت تنظیم کردی، نه presetها.
+
+### پروفایل‌های کش سفارشی [#custom-cache-profiles]
+
+با اسم‌های خودت توی `next.config.ts` پروفایل‌های کش قابل‌استفاده‌ی دوباره تعریف کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  cacheLife: {
+    biweekly: {
+      stale: 60 * 60 * 24 * 14, // 14 روز
+      revalidate: 60 * 60 * 24, // 1 روز
+      expire: 60 * 60 * 24 * 14, // 14 روز
+    },
+  },
+}
+
+export default nextConfig
+```
+
+```js
+const nextConfig = {
+  cacheComponents: true,
+  cacheLife: {
+    biweekly: {
+      stale: 60 * 60 * 24 * 14, // 14 روز
+      revalidate: 60 * 60 * 24, // 1 روز
+      expire: 60 * 60 * 24 * 14, // 14 روز
+    },
+  },
+}
+
+module.exports = nextConfig
+```
+
+مثال بالا برای 14 روز کش می‌کنه، روزانه برای آپدیت چک می‌کنه و بعد از 14 روز کش رو منقضی می‌کنه. بعد می‌تونی این پروفایل رو توی کل اپ‌ت با اسمش ارجاع بدی:
+
+> **نکته:** هر ویژگی حذف‌شده توی یه پروفایل سفارشی از پروفایل `default` به ارث می‌بره. این برای آبجکت‌های پروفایل inline که مستقیم به `cacheLife()` پاس داده می‌شن هم برقراره.
+
+```tsx
+'use cache'
+import { cacheLife } from 'next/cache'
+
+export default async function Page() {
+  cacheLife('biweekly')
+  return <div>Page</div>
+}
+```
+
+### پروفایل‌های کش inline
+
+برای حالت‌های تک‌موردی، یه آبجکت پروفایل رو مستقیم به `cacheLife` پاس بده:
+
+```tsx
+'use cache'
+import { cacheLife } from 'next/cache'
+
+export default async function Page() {
+  cacheLife({
+    stale: 3600,
+    revalidate: 900,
+    expire: 86400,
+  })
+
+  return <div>Page</div>
+}
+```
+
+پروفایل‌های inline فقط روی همون تابع یا کامپوننت خاص اعمال می‌شن. برای کانفیگ‌های قابل‌استفاده‌ی دوباره، پروفایل‌های سفارشی توی `next.config.ts` تعریف کن.
+
+استفاده از `cacheLife({})` با یه آبجکت خالی، مقدار‌های پروفایل `default` رو اعمال می‌کنه.
+
+### رفتار کش سمت کلاینت [#client-cache-behavior]
+
+ویژگی `stale`، [کش سمت کلاینت](/nextjs/app/glossary#client-cache) رو کنترل می‌کنه، نه هدر `Cache-Control` رو:
+
+- سرور زمان stale رو از طریق هدر ریسپانس `x-nextjs-stale-time` می‌فرسته
+- روتر کلاینت از این مقدار برای مشخص کردن زمان revalidate استفاده می‌کنه
+- **حداقل 30 ثانیه اعمال می‌شه** تا لینک‌های prefetch‌شده قابل استفاده بمونن
+
+این حداقل 30 ثانیه‌ای جلوی منقضی شدن دیتای prefetch‌شده قبل از اینکه کاربرا روشون کلیک کنن رو می‌گیره. فقط روی انقضای مبتنی بر زمان اعمال می‌شه.
+
+صدا زدن یه تابع revalidation از یه Server Action می‌تونه entryهای کش کلاینت رو قبل از رسیدن به زمان `stale` پاک کنه:
+
+- [`revalidatePath`](/nextjs/app/api-reference/functions/revalidatePath)، [`updateTag`](/nextjs/app/api-reference/functions/updateTag) و [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) با یه پروفایل کش که به `expire: 0` حل می‌شه (از جمله inline `{ expire: 0 }`) روت‌های prefetch‌شده و صفحه‌های نگه‌داشته‌شده برای ناوبری back/forward رو پاک می‌کنن.
+- [`refresh`](/nextjs/app/api-reference/functions/refresh) صفحه‌های نگه‌داشته‌شده برای ناوبری back/forward رو پاک می‌کنه و بقیه‌ی روت‌های prefetch‌شده رو نگه می‌داره.
+- `revalidateTag` با یه پروفایل کش که به مقدار `expire` غیرصفر حل می‌شه، مثل `'max'`، کش کلاینت رو دست‌نخورده می‌ذاره.
+
+> **نکته:** ویژگی `stale` توی `cacheLife` با [`staleTimes`](/nextjs/app/api-reference/config/next-config-js/staleTimes) فرق داره. درحالی‌که `staleTimes` یه تنظیم سراسری‌ست که رو همه‌ی روت‌ها اثر می‌ذاره، `cacheLife` کانفیگ per-function یا per-route رو ممکن می‌کنه. آپدیت کردن `staleTimes.static` همچنین مقدار `stale` پروفایل کش `default` رو آپدیت می‌کنه.
+
+### رفتار prerendering [#prerendering-behavior]
+
+یه طول عمر کش کوتاه عوض می‌کنه محتوا از کجا می‌تونه تحویل داده بشه:
+
+- **`revalidate` برابر `0`، یا `expire` زیر 5 دقیقه**: از prerenderها حذف می‌شه و تبدیل به یه «حفره‌ی داینامیک» می‌شه که موقع درخواست حل می‌شه.
+- **`stale` زیر 30 ثانیه**: از prerenderها حذف می‌شه، چون یه prefetch قبل از اینکه کاربر کلیک کنه منقضی می‌شه.
+- **`stale` حداقل 30 ثانیه ولی زیر 5 دقیقه**: توی prerenderها قرار می‌گیره، ولی از [App Shell](/nextjs/app/glossary#app-shell) روت حذف می‌شه.
+
+از بین presetها، فقط `seconds` زیر هرکدوم از این آستانه‌ها قرار می‌گیره: `expire` یک‌دقیقه‌ای‌ش اون رو از prerenderها حذف می‌کنه.
+
+این رفتار می‌ذاره محتوای استاتیک و داینامیک رو توی یه صفحه ترکیب کنی. قسمت‌های استاتیک prerender می‌شن، درحالی‌که کش‌های کوتاه‌عمر مرزهایی می‌سازن که دیتا موقع درخواست fetch می‌شه، نه موقع build. دور کش‌های داینامیک یه باندری `<Suspense>` بذار تا موقع لود شدن محتوا fallback بدی.
+
+## مثال‌ها
+
+### استفاده از پروفایل‌های آماده
+
+ساده‌ترین راه کانفیگ کش استفاده از پروفایل‌های آماده‌ست. یکیش رو انتخاب کن که با الگوی آپدیت محتوای‌ت بخوره:
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export default async function BlogPost() {
+  'use cache'
+  cacheLife('days') // پست‌های وبلاگ روزانه آپدیت می‌شن
+
+  const post = await fetchBlogPost()
+  return <article>{post.content}</article>
+}
+```
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export default async function ProductPage() {
+  'use cache'
+  cacheLife('hours') // دیتای محصول چند بار در روز آپدیت می‌شه
+
+  const product = await fetchProduct()
+  return <div>{product.name}</div>
+}
+```
+
+### پروفایل‌های سفارشی برای نیاز‌های خاص
+
+وقتی گزینه‌های آماده با نیازت نمی‌خورن پروفایل سفارشی تعریف کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  cacheLife: {
+    editorial: {
+      stale: 600, // 10 دقیقه
+      revalidate: 3600, // 1 ساعت
+      expire: 86400, // 1 روز
+    },
+    marketing: {
+      stale: 300, // 5 دقیقه
+      revalidate: 1800, // 30 دقیقه
+      expire: 43200, // 12 ساعت
+    },
+  },
+}
+
+export default nextConfig
+```
+
+بعد این پروفایل‌ها رو توی کل اپ‌ت استفاده کن:
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export default async function EditorialPage() {
+  'use cache'
+  cacheLife('editorial')
+  // ...
+}
+```
+
+### پروفایل‌های inline برای حالت‌های خاص
+
+وقتی یه تابع خاص به رفتار کش تک‌موردی نیاز داره از پروفایل‌های inline استفاده کن:
+
+```tsx
+import { cacheLife } from 'next/cache'
+import { getDb } from '@lib/db'
+
+async function getLimitedOffer() {
+  'use cache'
+
+  cacheLife({
+    stale: 60, // 1 دقیقه
+    revalidate: 300, // 5 دقیقه
+    expire: 3600, // 1 ساعت
+  })
+
+  const offer = await getDb().offer.findFirst({
+    where: { type: 'limited' },
+    orderBy: { created_at: 'desc' },
+  })
+
+  return offer
+}
+
+export async function GET() {
+  const offer = await getLimitedOffer()
+
+  return Response.json(offer)
+}
+```
+
+### کش کردن تابع‌های منفرد
+
+برای کنترل دقیق، روی تابع‌های کمکی کش اعمال کن:
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export async function getSettings() {
+  'use cache'
+  cacheLife('max') // تنظیمات به‌ندرت عوض می‌شن
+
+  return await fetchSettings()
+}
+```
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export async function getRealtimeStats() {
+  'use cache'
+  cacheLife('seconds') // آمارا مدام آپدیت می‌شن
+
+  return await fetchStats()
+}
+```
+
+### رفتار کش تو‌در‌تو [#nested-caching-behavior]
+
+وقتی دایرکتیو‌های `use cache` رو تو‌در‌تو می‌کنی (یه تابع یا کامپوننت کش‌شده از یه تابع یا کامپوننت کش‌شده‌ی دیگه استفاده می‌کنه)، رفتار کش بیرونی بستگی داره به اینکه `cacheLife` صریح داره یا نه.
+
+#### با cacheLife صریح بیرونی
+
+کش بیرونی از طول عمر خودش استفاده می‌کنه، فارغ از طول عمر کش‌های داخلی. وقتی کش بیرونی هیت بشه، کل خروجی رو شامل همه‌ی دیتای تو‌در‌تو برمی‌گردونه. یه `cacheLife` صریح همیشه اولویت داره، خواه بلندتر باشه خواه کوتاه‌تر از طول عمر‌های داخلی.
+
+```tsx
+import { cacheLife } from 'next/cache'
+import { Widget } from './widget'
+
+export default async function Dashboard() {
+  'use cache'
+  cacheLife('hours') // اسکوپ بیرونی طول عمر خودش رو تنظیم می‌کنه
+
+  return (
+    <div>
+      <h1>Dashboard</h1>
+      <Widget /> {/* اسکوپ داخلی طول عمر 'minutes' داره */}
+    </div>
+  )
+}
+```
+
+#### بدون cacheLife صریح بیرونی
+
+اگه توی کش بیرونی `cacheLife` صدا نزنی، از پروفایل `default` استفاده می‌کنه (revalidate برابر 15min). کش‌های داخلی با طول عمر کوتاه‌تر می‌تونن طول عمر `default` کش بیرونی رو کوتاه کنن. کش‌های داخلی با طول عمر بلندتر نمی‌تونن اون رو از default بلندتر کنن. Next.js `stale`، `revalidate` و `expire` رو جداگانه مقایسه می‌کنه، پس یه کش داخلی می‌تونه `expire` رو کوتاه کنه درحالی‌که `revalidate` روی default می‌مونه.
+
+```tsx
+import { Widget } from './widget'
+
+export default async function Dashboard() {
+  'use cache'
+  // هیچ فراخوانی cacheLifeای نیست - default استفاده می‌شه (revalidate برابر 15min، هرگز منقضی نمی‌شه)
+  // اگه Widget از 'minutes' استفاده کنه ← revalidate می‌شه 1min، expire می‌شه 1 ساعت
+  // اگه Widget از 'hours' استفاده کنه ← revalidate روی 15min می‌مونه، expire می‌شه 1 روز
+
+  return (
+    <div>
+      <h1>Dashboard</h1>
+      <Widget />
+    </div>
+  )
+}
+```
+
+**پیشنهاد می‌شه یه `cacheLife` صریح مشخص کنی.** با مقدار‌های صریح طول عمر، می‌تونی یه تابع یا کامپوننت کش‌شده رو ببینی و فوراً رفتارش رو بدونی بدون اینکه کش‌های تو‌در‌تو رو ردیابی کنی. بدون مقدار‌های صریح طول عمر، رفتار وابسته به طول عمر کش‌های داخلی می‌شه و فهمیدنش سخت‌تره.
+
+#### کش‌های کوتاه‌عمر تو‌در‌تو [#nested-short-lived-caches]
+
+همون‌طور که توی [رفتار prerendering](#prerendering-behavior) توضیح داده شد، کش‌های کوتاه‌عمر ( `revalidate` صفر یا `expire` زیر 5 دقیقه) حفره‌های داینامیکی می‌شن که از prerenderها حذف می‌شن.
+
+وقتی یه کش کوتاه‌عمر داخل یه `use cache` دیگه بدون `cacheLife` صریح تو‌در‌تو بشه، طول عمر کش بیرونی به‌صورت بی‌صدا از طریق propagation کوتاه می‌شه. برای جلوگیری از این کانفیگ اشتباه تصادفی، Next.js موقع prerendering خطا می‌ده.
+
+دقت کن کش تو‌در‌تو ممکنه واضح نباشه — می‌تونه توی یه ماژول ایمپورت‌شده یا حتی یه وابستگی شخص ثالث باشه:
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export async function ShortLivedWidget() {
+  'use cache'
+  cacheLife('seconds')
+  const data = await fetchRealtimeData()
+  return <div>{data}</div>
+}
+```
+
+استفاده از این کامپوننت از یه `use cache` دیگه بدون `cacheLife` صریح موقع prerendering خطا می‌ده:
+
+```tsx
+import { ShortLivedWidget } from '@/components/short-lived-widget'
+
+export default async function Page() {
+  'use cache'
+  // خطا: روی کش بیرونی cacheLife صریح نیست
+  return (
+    <div>
+      <h1>Dashboard</h1>
+      <p>Last updated: {new Date().toISOString()}</p>
+      <ShortLivedWidget />
+    </div>
+  )
+}
+```
+
+برای رفع خطا، روی `use cache` بیرونی یه `cacheLife()` صریح اضافه کن:
+
+**اگه می‌خوای کش بیرونی استاتیک بمونه (prerender بشه)**، یه طول عمر کش بلندتر تنظیم کن:
+
+```tsx
+import { cacheLife } from 'next/cache'
+import { ShortLivedWidget } from '@/components/short-lived-widget'
+
+export default async function Page() {
+  'use cache'
+  cacheLife('default') // cacheLife صریح جلوی خطا رو می‌گیره
+  return (
+    <div>
+      <h1>Dashboard</h1>
+      <p>Last updated: {new Date().toISOString()}</p>
+      <ShortLivedWidget />
+    </div>
+  )
+}
+```
+
+**اگه می‌خوای کش بیرونی هم کوتاه‌عمر باشه**، صریحاً یه طول عمر کش کوتاه تنظیم کن تا تأیید بشه عمدیه. کامپوننت رو داخل یه باندری `<Suspense>` بپیچ تا موقع لود شدن محتوا fallback بدی:
+
+```tsx
+import { Suspense } from 'react'
+import { cacheLife } from 'next/cache'
+import { ShortLivedWidget } from '@/components/short-lived-widget'
+
+async function Content() {
+  'use cache: remote'
+  cacheLife('seconds') // cacheLife صریح تأیید می‌کنه عمداً کوتاه‌عمره
+  return (
+    <>
+      <p>Last updated: {new Date().toISOString()}</p>
+      <ShortLivedWidget />
+    </>
+  )
+}
+
+export default function Page() {
+  return (
+    <div>
+      <h1>Dashboard</h1>
+      <Suspense fallback={<p>Loading...</p>}>
+        <Content />
+      </Suspense>
+    </div>
+  )
+}
+```
+
+> **نکته:** این مثال از `"use cache: remote"` استفاده می‌کنه چون کش رانتایم توی دیپلوی‌های سرورلس با کش پیش‌فرض in-memory بین درخواست‌ها پایدار نمی‌مونه. برای محیط‌های self-hosted، `"use cache"` ممکنه کافی باشه. [ملاحظات کش رانتایم](/nextjs/app/api-reference/directives/use-cache#runtime-caching-considerations) رو برای جزئیات بیشتر ببین.
+
+### طول عمر‌های شرطی کش
+
+می‌تونی `cacheLife` رو به‌صورت شرطی توی مسیر‌های مختلف کد صدا بزنی تا بر اساس منطق اپت مدت‌های مختلف کش تنظیم کنی:
+
+```tsx
+import { cacheLife, cacheTag } from 'next/cache'
+
+async function getPostContent(slug: string) {
+  'use cache'
+
+  const post = await fetchPost(slug)
+
+  // entry کش رو برای revalidation هدفمند تگ بزن
+  cacheTag(`post-${slug}`)
+
+  if (!post) {
+    // محتوا ممکنه هنوز منتشر نشده باشه یا درفت باشه
+    // کوتاه کش کن تا بار دیتابیس کم بشه
+    cacheLife('minutes')
+    return null
+  }
+
+  // محتوای منتشرشده رو می‌شه بلندتر کش کرد
+  cacheLife('days')
+
+  // فقط دیتای لازم رو برگردون تا سایز کش حداقل بمونه
+  return post.data
+}
+```
+
+این الگو وقتی مفیده که خروجی‌های مختلف به مدت‌های مختلف کش نیاز داشته باشن، مثلاً وقتی یه آیتم گمشده ولی احتمال داره بعداً در دسترس بشه.
+
+توی این مثال به‌ازای هر فراخوانی فقط یه فراخوانی `cacheLife` اجرا می‌شه. اگه بیشتر از یه فراخوانی اجرا بشه، Next.js کوتاه‌ترین مقدار‌های `stale`، `revalidate` و `expire` رو بین اون فراخوانی‌ها استفاده می‌کنه، فارغ از ترتیب‌شون.
+
+#### استفاده از طول عمر‌های کش داینامیک از دیتا
+
+اگه می‌خوای طول عمر کش رو موقع اجرا حساب کنی، مثلاً با خوندنش از دیتای fetch‌شده، از یه آبجکت [پروفایل کش inline](#inline-cache-profiles) استفاده کن:
+
+```tsx
+import { cacheLife, cacheTag } from 'next/cache'
+
+async function getPostContent(slug: string) {
+  'use cache'
+
+  const post = await fetchPost(slug)
+  cacheTag(`post-${slug}`)
+
+  if (!post) {
+    cacheLife('minutes')
+    return null
+  }
+
+  // زمان‌بندی کش رو مستقیم از دیتای CMS به‌عنوان یه آبجکت استفاده کن
+  cacheLife({
+    // مطمئن شو post.revalidateSeconds یه عدده برحسب ثانیه‌ست
+    // stale و expire از پروفایل 'default' به ارث می‌برن
+    revalidate: post.revalidateSeconds ?? 3600,
+  })
+
+  return post.data
+}
+```
+
+## تاریخچه‌ی نسخه‌ها
+
+| نسخه | تغییرات |
+| --------- | -------------------------------------------------------- |
+| `v16.0.0` | `cacheLife` پایدار شد. `unstable_cacheLife` منسوخ شد. |
+
+برای به‌روزرسانی importها از `unstable_cacheLife` به `cacheLife`، [راهنمای ارتقای Next.js 16](/nextjs/app/guides/upgrading/version-16#cachelife-and-cachetag) رو ببین.

@@ -1,0 +1,237 @@
+---
+title: Next.js توی یه Client Component بیرون Suspense به دادهٔ URL خورد — Next.js encountered URL data in a Client Component outside of Suspense
+description: وقتی موقع پری‌رندر یه Client Component بیرون Suspense هوک ناوبری صدا می‌زنه این خطا میاد و این‌جا راه رفعش رو پیدا می‌کنی.
+---
+
+این خطا بخشی از قابلیت [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) در Next.js 16.3ـه. اگه تازه واردی، اول راهنمای [تضمین ناوبری فوری](/nextjs/app/guides/instant-navigation) رو ببین، بعد برگرد این‌جا برای رفع مشخص.
+
+موقع [پری‌رندرینگ](/nextjs/app/glossary#prerendering)، یه Client Component بیرون [`<Suspense>`](https://react.dev/reference/react/Suspense) یکی از هوک‌های ناوبری [`usePathname`](/nextjs/app/api-reference/functions/use-pathname)، [`useParams`](/nextjs/app/api-reference/functions/use-params)، [`useSearchParams`](/nextjs/app/api-reference/functions/use-search-params#prerendering)، [`useSelectedLayoutSegment`](/nextjs/app/api-reference/functions/use-selected-layout-segment) یا [`useSelectedLayoutSegments`](/nextjs/app/api-reference/functions/use-selected-layout-segments) رو صدا زده. با فعال‌بودن [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، Next.js تا جایی که می‌تونه از روت پری‌رندر می‌کنه، ولی این هوک‌ها دادهٔ URL می‌خونن که موقع پری‌رندر نیست، پس کامپوننتت به یه فال‌بک برای [شل استاتیک](/nextjs/app/glossary#static-shell) نیاز داره.
+
+هوک `useSearchParams` روی هر روت پری‌رندرشده‌ای این خطا رو می‌ده، چون سرچ پارام‌ها از URL درخواست میان. چهارتای دیگه وقتی خطا می‌دن که روت پارام داینامیک داشته باشه و به‌ازای هر درخواست رندر بشه.
+
+خواندن‌های سمت سرورِ وابسته به درخواست ([`cookies()`](/nextjs/app/api-reference/functions/cookies)، [`headers()`](/nextjs/app/api-reference/functions/headers)) رفع دیگه‌ای دارن. ببین [Next.js موقع پری‌رندر به دادهٔ ران‌تایم خورد](/nextjs/messages/blocking-prerender-runtime). برای مقدار‌های ناپایدار مثل [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) توی Client Componentها هم ببین [Next.js توی یه Client Component به مقدار ناپایدار Math.random() خورد](/nextjs/messages/blocking-prerender-random-client).
+
+## راه‌های رفع این خطا
+
+- [بپیچ توی Suspense یا ببرش داخل Suspense](#wrap-in-or-move-into-suspense)
+- [بذار روت بلاکینگ بشه](#allow-blocking-route)
+
+## بپیچ توی Suspense یا ببرش داخل Suspense
+
+این راه رو وقتی انتخاب کن که می‌خوای روت یه فال‌بک پری‌رندر کنه و موقع ران‌تایم با مقدار هوک جاش رو بگیره.
+
+### الگو‌ها
+
+#### کامپوننتی که هوک رو صدا می‌زنه بپیچ
+
+صدای هوک رو ببر توی یه Client Component کوچیک و دورش [`<Suspense>`](https://react.dev/reference/react/Suspense) بذار. Next.js فال‌بک رو پری‌رندر می‌کنه و مقدار واقعی رو وقتی آماده شد استریم می‌کنه.
+
+```jsx
+import { Suspense } from 'react'
+import { Search } from './search'
+
+export default function Page() {
+  return (
+    <main>
+      <h1>Dashboard</h1>
+      <Suspense fallback={<p>Loading search…</p>}>
+        <Search />
+      </Suspense>
+    </main>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import { useSearchParams } from 'next/navigation'
+
+export function Search() {
+  const searchParams = useSearchParams()
+  return <p>Search: {searchParams.get('q')}</p>
+}
+```
+
+بیشتر بدون: [رفتار پری‌رندرینگ `useSearchParams`](/nextjs/app/api-reference/functions/use-search-params#prerendering)
+
+#### خواندن هوک رو ببر پایین تا برگ
+
+وقتی هوک بالای درخت خونده می‌شه ولی فقط یه تکه از UI به مقدارش وابسته‌ست، خواندن رو ببر پایین. پدر پری‌رندرپذیر می‌مونه و فقط برگ به باندری نیاز داره.
+
+```jsx
+import { Nav } from './nav'
+
+export default function Layout({ children }) {
+  return (
+    <div>
+      <Nav />
+      {children}
+    </div>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import Link from 'next/link'
+import { ActiveDot } from './active-dot'
+
+export function Nav() {
+  return (
+    <nav>
+      <Link href="/dashboard">
+        Dashboard
+        <Suspense fallback={null}>
+          <ActiveDot href="/dashboard" />
+        </Suspense>
+      </Link>
+      <Link href="/settings">
+        Settings
+        <Suspense fallback={null}>
+          <ActiveDot href="/settings" />
+        </Suspense>
+      </Link>
+    </nav>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import { usePathname } from 'next/navigation'
+
+export function ActiveDot({ href }) {
+  const pathname = usePathname()
+  const isActive = pathname === href || pathname.startsWith(`${href}/`)
+  return isActive ? <span aria-hidden="true"> •</span> : null
+}
+```
+
+لینک‌های ناوبری با `href` و لیبل نهایی‌شون توی شل استاتیک پری‌رندر می‌شن. فقط نقطهٔ تزئینی اختیاری از [فال‌بک خالی](/nextjs/app/guides/streaming#choosing-a-fallback) استفاده می‌کنه و لینک‌ها بدون اون هم کار می‌کنن. برای نقطه جا رزرو کن تا [جابه‌جایی لی‌اوت](/nextjs/app/guides/streaming#cls-cumulative-layout-shift) نگیر.
+
+برای اینکه خودِ `<Link>` پدر رو استایل بدی (مثلاً لیبل فعال رو بولد کنی)، بذار برگ `data-active` رو ست کنه و از پدر با `has-data-active:font-bold` بخونش.
+
+بیشتر بدون: [`usePathname`](/nextjs/app/api-reference/functions/use-pathname)، [ساخت کامپوننت لینک فعال با `useSelectedLayoutSegment`](/nextjs/app/api-reference/functions/use-selected-layout-segment#creating-an-active-link-component)
+
+#### یه هم‌ردیف که از مقدار هوک استفاده می‌کنه بپیچ
+
+وقتی مقدار هوک یه دغدغهٔ غیربصری رو جلو می‌بره (آنالیتیکس، اتربیوت روی پدر)، جداش کن توی یه کامپوننت هم‌ردیف و همون هم‌ردیف رو بپیچ. UI قابل‌مشاهده توی شل استاتیک می‌مونه.
+
+```jsx
+import { Suspense } from 'react'
+import { Header } from './header'
+import { TrackPageView } from './track-page-view'
+
+export default function Page() {
+  return (
+    <>
+      <Header />
+      <Suspense fallback={null}>
+        <TrackPageView />
+      </Suspense>
+      <DashboardContent />
+    </>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import { useEffect } from 'react'
+import { usePathname } from 'next/navigation'
+
+export function TrackPageView() {
+  const pathname = usePathname()
+  useEffect(() => {
+    track('pageview', { pathname })
+  }, [pathname])
+  return null
+}
+```
+
+کامپوننت آنالیتیکس خروجی رندرشده نداره، پس [فال‌بک خالی‌اش](/nextjs/app/guides/streaming#choosing-a-fallback) بقیهٔ صفحه رو توی شل استاتیک نگه می‌داره.
+
+### بده‌بستان
+
+کاربر توی اولین پینت ناحیهٔ ساسپندشده فال‌بک رو می‌بینه. وقتی بقیهٔ روت پری‌رندر بشه، فال‌بک بعد از هایدریشن هوک با مقدار واقعی عوض می‌شه. اگه هر کامپوننتی روی روت دادهٔ درخواست (مثل [`cookies()`](/nextjs/app/api-reference/functions/cookies)) بخونه، Next.js باندری رو موقع درخواست روی سرور رندر می‌کنه، پس خواندن‌های فقط‌مرورگری مثل `localStorage` رو پشت [`use(browser())`](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) بذار. شکل فال‌بکی رو انتخاب کن که با لی‌اوت نهایی بخونه تا تعویضش لی‌اوت رو جابه‌جا نکنه. ببین [کم‌کردن جابه‌جایی لی‌اوت](/nextjs/app/guides/streaming#cls-cumulative-layout-shift).
+
+### دام‌ها
+
+- باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) رو تا جای ممکن نزدیک صدای هوک بذار. پیچیدن یه زیردرخت بزرگ کل زیردرخت رو می‌فرسته توی فال‌بک و محتوای پری‌رندرشده رو از دست می‌دی.
+- فال‌بک باید همگام و قطعی باشه. توش [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random)، [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now)، [`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID) یا [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch) صدا نزن. هرکدوم موقع پری‌رندرینگ خطای جدا از [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) می‌ده.
+- توی فال‌بک `{children}` رو پاس نده. صفحه‌های فرزند ممکنه خواندن داینامیک داشته باشن (مثلاً `/_not-found` که [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) صدا می‌زنه) و به چیزی که باید فال‌بک استاتیک باشه سرایت کنن. یه پلیس‌هولدر رندر کن که `{children}` رو شامل نشه.
+- یه ناوبری که توی لی‌اوت رندر می‌شه روی هر صفحه‌ای زیرش که دادهٔ URL بخونه که شل استاتیک لی‌اوت نمی‌دونه‌اش، ساسپند می‌شه. خواندن هوک رو ببر پایین تا کوچیک‌ترین برگی که مقدار لازمش داره، تا بقیهٔ ناوبری پری‌رندرشده بمونه.
+- شل استاتیک حالت فعال رو شامل نمی‌شه. فال‌بک اول پینت می‌شه، بعد اندیکاتور هایدریت می‌شه و استایل فعال میاد. برای الگو‌های لینک فعال که فلش‌ش دیده می‌شه، یه [اسکریپت اینلاین که قبل از پینت اجرا می‌شه](/nextjs/app/guides/preventing-flash-before-hydration) اضافه کن تا اتربیوت فعال رو از `location.pathname` ست کنه و لینک درست از همون پینت اول استایل بگیره.
+- [`usePathname`](/nextjs/app/api-reference/functions/use-pathname#avoid-hydration-mismatch-with-rewrites) موقع ری‌رایت در `next.config` یا میدل‌ور، مقصد ری‌رایت رو روی سرور می‌خونه، درحالی‌که مرورگر URL درخواستی رو می‌بینه. حالت فعال روی روت ری‌رایت‌شده روی سرور به لینک اشتباه می‌رسه و بعد از هایدریشن درست می‌شه. اگه اپت ری‌رایت داره، خواندن رو بذار بعد از مانت، همون‌طور که [سند پیشنهاد می‌کنه](/nextjs/app/api-reference/functions/use-pathname#avoid-hydration-mismatch-with-rewrites).
+
+## بذار روت بلاکینگ بشه
+
+این راه رو وقتی انتخاب کن که روت به‌ازای هر درخواست رندر می‌شه و شل استاتیک مفیدی نداره. ست‌کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` سگمنت رو از ولیدیشن ناوبری فوری معاف می‌کنه. صفحه به‌ازای هر درخواست رندر می‌شه و ناوبری تا تموم‌شدن اون رندر بلاک می‌مونه.
+
+### الگو‌ها
+
+#### صفحه رو آپت‌اوت کن
+
+اکسپورت رو به صفحه‌ای که خطا رو داده اضافه کن. فقط همون روت بلاک می‌شه.
+
+```jsx
+export const instant = false
+
+export default function Page() {
+  return <Dashboard />
+}
+```
+
+بیشتر بدون: [تضمین ناوبری‌های فوری](/nextjs/app/guides/instant-navigation).
+
+#### لی‌اوت رو آپت‌اوت کن
+
+وقتی خودِ لی‌اوت مشترک نمی‌تونه فوری شیپ بشه (دادهٔ URL خودش رو می‌خونه که فال‌بک معناداری نداره)، [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو روی `false` توی لی‌اوت ست کن. این می‌ذاره اون سگمنت لی‌اوت بلاک بشه و سگمنت‌های فرزند جدا ولیدیت بشن.
+
+```jsx
+export const instant = false
+
+export default function DashboardLayout({ children }) {
+  return <DashboardShell>{children}</DashboardShell>
+}
+```
+
+بیشتر بدون: [کانفیگ سگمنت روت `instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant).
+
+هرکدوم از این الگو‌ها رو وقتی استفاده کن که:
+
+- روت برای تصمیم‌گیری اینکه چی رندر کنه، بالای درخت به دادهٔ زمان درخواست نیاز داره، پس [شل استاتیک](/nextjs/app/glossary#static-shell) معناداری واسه نشون‌دادن اول کار نیست.
+- داری یه روت رو ذره‌ذره مایگریت می‌کنی و می‌خوای تصمیم لایف‌تایم رو عقب بندازی بدون اینکه نحوهٔ رندر صفحه امروز عوض بشه.
+
+برای خطای هوک کلاینت این به‌ندرت جواب درسته. هوک تکهٔ کوچیکی از دادهٔ URL رو می‌خونه و یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور اون خواندن بقیهٔ روت رو پری‌رندرشده نگه می‌داره. وقتی شدنیه [بپیچ توی Suspense یا ببرش داخل Suspense](#wrap-in-or-move-into-suspense) رو انتخاب کن.
+
+### بده‌بستان
+
+ناوبری به این روت فوری نیست. کاربر برای رسیدن هر HTMLای صبر می‌کنه تا رندر کامل سرور تموم بشه. فقط وقتی ازش استفاده کن که اون تأخیر برای کارکرد روت لازم باشه.
+
+### دام‌ها
+
+- ست‌کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` فقط سگمنتی رو آپت‌اوت می‌کنه که اکسپورتش می‌کنه. سگمنت‌های فرزند هنوز با پیش‌فرض گلوبال ولیدیت می‌شن.
+- این اکسپورت [پری‌رندرینگ](/nextjs/app/glossary#prerendering) رو خاموش نمی‌کنه. روت اگه بتونه هنوز پری‌رندر می‌شه. فقط ولیدیشن ناوبری فوری رو برای روت خاموش می‌کنه.
+
+## چک‌کردن رفع
+
+بعد از اعمال رفع، روت رو ریلود کن و چک کن صفحه فوری UI معنادار رو پینت می‌کنه و فال‌بک‌های `<Suspense>` فقط ناحیه‌هایی رو می‌پوشونن که استریم می‌شن. یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنهٔ صفحه می‌تونه با یه شل خالی از ولیدیشن رد بشه که هدف ناوبری فوری رو خراب می‌کنه.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، اورلی خطا با مسیر فایل و شماره خط به کامپوننت خراب اشاره می‌کنه. اگه از بیلد کار می‌کنی، خروجی پیش‌فرض [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) خلاصه‌تره. `next build --debug-prerender` رو برای استک‌تریس کامل فریم‌های کاربر، و `next build --debug-build-paths /dashboard /settings` رو برای ایتریت روی روت‌های مشخص اجرا کن.
+
+## این ولیدیشن رو نمی‌خوای؟
+
+ولیدیشن ناوبری فوری به‌طور پیش‌فرض توی اپ‌های [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) اجرا می‌شه و همون چیزیه که این خطا رو سطحی می‌کنه.
+
+- **یه سگمنت**: [`export const instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو به فایل صفحه یا لی‌اوت اضافه کن. خودِ سگمنت آپت‌اوت می‌شه. سگمنت‌های فرزند هنوز موقع ناوبری کلاینت ولیدیت می‌شن.
+- **کل اپ**: [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو روی `'manual-warning'` توی `next.config` ست کن. این ولیدیشن رو محدود می‌کنه به سگمنت‌هایی که صریحاً `instant` اکسپورت می‌کنن.
+
+مدل کامل رو توی [تضمین ناوبری‌های فوری](/nextjs/app/guides/instant-navigation) ببین.
+
+## خطا‌های ولیدیشن مرتبط
+
+مرجع کامل رو توی [خطا‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) ببین.

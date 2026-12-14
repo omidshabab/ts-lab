@@ -1,0 +1,274 @@
+---
+title: فایل instrumentation-client.js — instrumentation-client.js
+description: یاد بگیر چطور instrumentation سمت کلاینت اضافه کنی تا پرفورمنس فرانت‌اِند اپ Next.js‌ت رو ترک و مانیتور کنی.
+---
+
+فایل `instrumentation-client.js|ts` بهت اجازه می‌ده مانیتورینگ، کد‌های آنالیتیکس و عوارض جانبی دیگه‌ای اضافه کنی که قبل از تعاملی‌شدن اپ‌ت اجرا می‌شن. برای راه‌اندازی ترکینگ پرفورمنس، مانیتورینگ خطا، پالی‌فیل‌ها یا هر ابزار observability سمت کلاینت به درد می‌خوره.
+
+برای استفاده‌اش، فایل رو بذار توی **روت** اپ‌ت یا داخل پوشهٔ `src`.
+
+## استفاده
+
+برخلاف [instrumentation سمت سرور](/nextjs/app/guides/instrumentation)، لازم نیست تابع خاصی اکسپورت کنی. کد مانیتورینگ‌ت رو مستقیم بنویس توی فایل:
+
+```ts
+// راه‌اندازی مانیتورینگ پرفورمنس
+performance.mark('app-init')
+
+// راه‌اندازی آنالیتیکس
+console.log('Analytics initialized')
+
+// راه‌اندازی ترکینگ خطا
+window.addEventListener('error', (event) => {
+  // بفرست به سرویس ترکینگ خطات
+  reportError(event.error)
+})
+```
+
+```js
+// راه‌اندازی مانیتورینگ پرفورمنس
+performance.mark('app-init')
+
+// راه‌اندازی آنالیتیکس
+console.log('Analytics initialized')
+
+// راه‌اندازی ترکینگ خطا
+window.addEventListener('error', (event) => {
+  // بفرست به سرویس ترکینگ خطات
+  reportError(event.error)
+})
+```
+
+**هندلینگ خطا:** دور کد instrumentation‌ت `try-catch` بذار تا مانیتورینگ محکم بمونه. اینجوری خطای یه فال ترکینگ کامل روی بقیهٔ فیچر‌های instrumentation اثر نمی‌ذاره.
+
+## ردیابی ناوبری روتر [#router-navigation-tracking]
+
+می‌تونی `onRouterTransitionStart` رو اکسپورت کنی تا شروع ناوبری‌های App Router رو ببینی:
+
+```ts
+export function onRouterTransitionStart(
+  url: string,
+  navigationType: 'push' | 'replace' | 'traverse'
+) {
+  console.log(url, navigationType)
+}
+```
+
+اطلاعات اضافهٔ ترنزیشن روتر آزمایشی‌یه. برای گرفتن آرگومان سوم `event` فعالش کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    instrumentationClientRouterTransitionEvents: true,
+  },
+}
+
+export default nextConfig
+```
+
+رویداد شامل متادیتای ترنزیشن و کانتکست سورسیه که موقع دیسپچ ناوبری معلومه:
+
+```ts
+import type { RouterTransitionStartEvent, RouterTransitionType } from 'next'
+
+export function onRouterTransitionStart(
+  url: string,
+  navigationType: RouterTransitionType,
+  { id, timestamp, fromRoutes, prefetchIntent }: RouterTransitionStartEvent
+) {
+  console.log(id, timestamp, url, navigationType, fromRoutes, prefetchIntent)
+}
+```
+
+```js
+export function onRouterTransitionStart(url, navigationType, event) {
+  console.log(
+    event.id,
+    event.timestamp,
+    url,
+    navigationType,
+    event.fromRoutes,
+    event.prefetchIntent
+  )
+}
+```
+
+`onRouterTransitionStart` این‌ها رو می‌گیره:
+
+- `url: string` — URL مقصد ناوبری
+- `navigationType: 'push' | 'replace' | 'traverse'` — نوع ناوبری
+- `event.id` — یه آی‌دی مات که بین رویداد‌های همین ترنزیشن مشترکه
+- `event.timestamp` — یه تایم‌استمپ Unix به میلی‌ثانیه که فریم‌ورک می‌گیره
+- `event.fromRoutes` — پترن‌های روتی که قبل از ناوبری دیده می‌شدن. روت اصلی `children` اوله و بعدش اسلات‌های پارالل به ترتیب قطعی میان
+- `event.prefetchIntent` — برای ناوبری‌های لینکی، اینکه لینک کلیک‌شده فول پری‌فچ خواسته (`full`)، خودکار پری‌فچ کرده (`auto`) یا پری‌فچ نخواسته (`none`). برای ناوبری‌های بدون لینک مرتبط (مثل `router.push()`/`router.replace()` برنامه‌نویسی‌شده یا بک/فوروارد مرورگر) مقدارش `null`ـه، چون قصد پری‌فچ لینکی وجود نداره
+
+ورودی‌های روت به شکل پترن‌های فایل‌سیستمی‌ان، پس یه ناوبری از `/blog/hello` ممکنه `/blog/[slug]` رو ریپورت کنه.
+
+خطا‌های هوک ایزوله‌ان و روی ناوبری یا هوک‌های دیگه اثر نمی‌ذارن.
+
+## ملاحظات پرفورمنس
+
+کد instrumentation رو سبک نگه دار.
+
+Next.js توی دولوپمنت زمان راه‌اندازی رو مانیتور می‌کنه و اگه بیشتر از `16ms` طول بکشه وارن می‌ده، چون ممکنه لود روان صفحه رو خراب کنه.
+
+## زمان‌بندی اجرا
+
+فایل `instrumentation-client.js` توی یه نقطهٔ مشخص از چرخهٔ حیات اپ اجرا می‌شه:
+
+1. **بعد** از لودشدن داکیومنت HTML
+2. **قبل** از شروع هایدریشن ری‌اکت
+3. **قبل** از ممکن‌شدن تعامل‌های کاربر
+
+این زمان‌بندی برای راه‌اندازی ترکینگ خطا، آنالیتیکس و مانیتورینگ پرفورمنسی که باید رویداد‌های اول چرخهٔ حیات رو بگیرن ایده‌آله.
+
+فقط کد سینکِ سطح بالا تضمین می‌شه قبل از هایدریشن تموم بشه. کار آسینکی که اینجا شروع بشه (یه `Promise`،‏ `import()` یا `await` سطح بالا) منتظر نمی‌مونه و ممکنه بعد از شروع هایدریشن resolve بشه، پس مثل fire-and-forget باهاش رفتار کن. وقتی لازمه چیزی قبل از اجرای کامپوننت‌هات سر جاش باشه، از یکی از پترن‌های سینک [پالی‌فیل‌ها](#polyfills) استفاده کن.
+
+## ببین همچنین
+
+پلاگین‌های `next.config.js` (مثلاً رپر‌هایی مثل `withSentry`) می‌تونن ماژول instrumentation کلاینت خودشون رو با آپشن [`instrumentationClientInject`](/nextjs/app/api-reference/config/next-config-js/instrumentationClientInject) ثبت کنن. ماژول‌های تزریق‌شده قبل از این فایل و به ترتیب آرایه اجرا می‌شن و می‌تونن همون هوک شروع ترنزیشن روتر رو اکسپورت کنن. کد اپ‌ت باید همچنان مستقیم از همین کانونشن فایل استفاده کنه.
+
+## مثال‌ها
+
+### ترکینگ خطا
+
+ترکینگ خطا رو قبل از شروع ری‌اکت راه بنداز و برای دیباگ بهتر، برِدکرامب ناوبری اضافه کن.
+
+```ts
+import Monitor from './lib/monitoring'
+
+Monitor.initialize()
+
+export function onRouterTransitionStart(url: string) {
+  Monitor.pushEvent({
+    message: `Navigation to ${url}`,
+    category: 'navigation',
+  })
+}
+```
+
+```js
+import Monitor from './lib/monitoring'
+
+Monitor.initialize()
+
+export function onRouterTransitionStart(url) {
+  Monitor.pushEvent({
+    message: `Navigation to ${url}`,
+    category: 'navigation',
+  })
+}
+```
+
+### ترکینگ آنالیتیکس
+
+آنالیتیکس رو راه بنداز و رویداد‌های ناوبری رو با متادیتای دقیق برای تحلیل رفتار کاربر ترک کن.
+
+```ts
+import { analytics } from './lib/analytics'
+
+analytics.init()
+
+export function onRouterTransitionStart(url: string, navigationType: string) {
+  analytics.track('page_navigation', {
+    url,
+    type: navigationType,
+    timestamp: Date.now(),
+  })
+}
+```
+
+```js
+import { analytics } from './lib/analytics'
+
+analytics.init()
+
+export function onRouterTransitionStart(url, navigationType) {
+  analytics.track('page_navigation', {
+    url,
+    type: navigationType,
+    timestamp: Date.now(),
+  })
+}
+```
+
+### مانیتورینگ پرفورمنس
+
+با Performance Observer API و پرفورمنس مارک‌ها، Time to Interactive و پرفورمنس ناوبری رو ترک کن.
+
+```ts
+const startTime = performance.now()
+
+const observer = new PerformanceObserver(
+  (list: PerformanceObserverEntryList) => {
+    for (const entry of list.getEntries()) {
+      if (entry instanceof PerformanceNavigationTiming) {
+        console.log('Time to Interactive:', entry.loadEventEnd - startTime)
+      }
+    }
+  }
+)
+
+observer.observe({ entryTypes: ['navigation'] })
+
+export function onRouterTransitionStart(url: string) {
+  performance.mark(`nav-start-${url}`)
+}
+```
+
+```js
+const startTime = performance.now()
+
+const observer = new PerformanceObserver((list) => {
+  for (const entry of list.getEntries()) {
+    if (entry instanceof PerformanceNavigationTiming) {
+      console.log('Time to Interactive:', entry.loadEventEnd - startTime)
+    }
+  }
+})
+
+observer.observe({ entryTypes: ['navigation'] })
+
+export function onRouterTransitionStart(url) {
+  performance.mark(`nav-start-${url}`)
+}
+```
+
+### پالی‌فیل‌ها
+
+همون‌طور که توی [زمان‌بندی اجرا](#execution-timing) گفتم، فقط کد سینکِ سطح بالای اینجا قبل از هایدریشن اجرا می‌شه، پس یه `import()` شرطی یا `await` سطح بالا ممکنه بعد از شروع هایدریشن resolve بشه.
+
+برای اینکه مطمئن بشی پالی‌فیل قبل از اجرای کامپوننت‌هات اعمال می‌شه، استاتیک ایمپورتش کن و بعد از فِیچر دتکشن به‌شکل سینک اعمالش کن. چون ایمپورت استاتیکه، پالی‌فیل برای همهٔ بازدیدکننده‌ها می‌ره:
+
+```ts
+import ResizeObserverPolyfill from './lib/polyfills/resize-observer'
+
+if (!window.ResizeObserver) {
+  window.ResizeObserver = ResizeObserverPolyfill
+}
+```
+
+اینجا پالی‌فیل رو با `import()` شرطی لود نکن. ایمپورت fire-and-forgetـه، پس پالی‌فیل ممکنه بعد از شروع هایدریشن اعمال بشه و برای کامپوننت‌هات دیر باشه:
+
+```ts
+// پرهیز کن: ایمپورت داینامیک fire-and-forgetـه، پس ممکنه `ResizeObserver`
+// وقتی کامپوننت‌هات اجرا می‌شن هنوز undefined باشه.
+if (!window.ResizeObserver) {
+  import('./lib/polyfills/resize-observer').then((mod) => {
+    window.ResizeObserver = mod.default
+  })
+}
+```
+
+برای هر چیزی که on-demand لود می‌شه، ترجیح بده فیچر رو توی همون کدی پالی‌فیل کنی که ازش استفاده می‌کنه. برای این و استراتژی‌های دیگه [پالی‌فیل‌های سفارشی](/nextjs/architecture/supported-browsers#custom-polyfills) رو ببین.
+
+Next.js همین حالا یه بیس‌لاین از [پالی‌فیل‌های پراستفاده](/nextjs/architecture/supported-browsers#polyfills) (مثل `fetch`،‏ `URL` و `Object.assign`) برای مرورگر‌هایی که لازم دارن تزریق می‌کنه، پس فقط برای فیچر‌های بیرون این بیس‌لاین پالی‌فیل اضافه کن.
+
+## تاریخچهٔ نسخه‌ها
+
+| نسخه | تغییرات |
+| --- | --- |
+| `v16.3.0` | رویداد آزمایشی شروع ترنزیشن روتر معرفی شد |
+| `v15.3` | `instrumentation-client` معرفی شد |

@@ -1,0 +1,408 @@
+---
+title: بهینه‌سازی prefetching — Optimizing prefetching
+description: دیتای URL رو per-link resolve کن، دیتای سشن رو توی App Shell قرار بده یا کار گران‌قیمت رو به یه استیج بعدی ناوبری عقب بنداز.
+---
+
+## بهینه‌سازی prefetchینگ
+
+Prefetching JavaScript، CSS و RSC payload یه route رو قبل از اینکه کاربر بهش ناوبری کنه دانلود می‌کنه، پس روتر می‌تونه route بعدی رو رندر کنه بدون اینکه منتظر یه راندتریپ بمونه. [راهنمای Prefetching](/nextjs/app/guides/prefetching) کاور می‌کنه App Router به‌صورت پیش‌فرض چی رو prefetch می‌کنه.
+
+با [Cache Components](/nextjs/app/getting-started/caching) و [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching)، Next.js خروجی رندر‌شده‌ی سرور رو توی استیج‌ها لود می‌کنه، قبل و موقع یه ناوبری کلاینت. این‌ها [استیج‌های ناوبری](/nextjs/app/glossary#navigation-stages) route هستن:
+
+1. یه [`<Link>`](/nextjs/app/api-reference/components/link) پیش‌فرض، [**App Shell**](/nextjs/app/glossary#app-shell) route رو لود می‌کنه. خروجی استاتیک route و، برای route‌هایی که [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) می‌خونن، UI مخصوص سشنش رو نگه می‌داره. لینک‌های به همون route به اشتراکش می‌ذارن.
+2. یه [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch)، یا [`router.prefetch(href, { kind: 'full' })`](/nextjs/app/api-reference/functions/use-router)، همچنین محتوای استاتیک یا کش‌شده‌ای رو لود می‌کنه که به [دیتای URL](/nextjs/app/glossary#url-data) لینک وابسته‌ست، مثل [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional) و [`params`](/nextjs/app/api-reference/file-conventions/page#params-optional)، که shell مشترک نمی‌تونه شاملشون بشه.
+3. وقتی کاربر لینک رو دنبال می‌کنه، ناوبری بقیه‌ی route رو رندر می‌کنه.
+
+از [`prefetch()`](/nextjs/app/api-reference/functions/prefetch) و [`navigation()`](/nextjs/app/api-reference/functions/navigation) استفاده کن تا کار گران‌قیمت رو به یه استیج دیرتر ببری. برای اینکه یه استیج توی یه route استاتیک بمونه، [Keeping pages static](/nextjs/app/guides/keeping-pages-static) رو ببین.
+
+## استفاده از اسکیل optimizer (پیشنهادی)
+
+اسکیل [`next-partial-prefetching-optimizer`](/nextjs/app/guides/ai-agents#next-partial-prefetching-optimizer) این راهنما رو با یه ایجنت کدنویسی اعمال می‌کنه. UI‌ای رو تعریف می‌کنه که باید برای یه لینک انتخاب‌شده آماده باشه توی یه [تست `instant()`](/nextjs/app/guides/testing/playwright#testing-instant-navigations)، رفتار فعلی رو ثابت می‌کنه و تست رو به سبز می‌رسونه.
+
+اسکیل رو نصب کن:
+
+```bash
+npx skills add vercel/next.js --skill next-partial-prefetching-optimizer
+```
+
+بعد به ایجنت سورس، مقصد و UI‌ای رو بده که باید فوری در دسترس باشه:
+
+```prompt
+Make the search results instant when navigating from / to /search?q=react. Use the next-partial-prefetching-optimizer Skill.
+```
+
+قبل از اعمال این بهینه‌سازی‌ها، [Cache Components](/nextjs/app/getting-started/caching) و [`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) رو فعال کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+export default nextConfig
+```
+
+اگه route هنوز برای ناوبری فوری ساختاردهی نشده، با [راهنمای Instant navigation](/nextjs/app/guides/instant-navigation) شروع کن تا ساختار کشینگش رو ولیدیت کنی.
+
+## Resolve کردن دیتای URL موقع prefetch [#resolve-url-data-at-prefetch-time]
+
+‏`<Link prefetch={true}>` رو ست کن تا دیتای URL رو برای اون لینک قبل از ناوبری resolve کنه. مقصد باید از [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) استفاده کنه، که سراسری با `partialPrefetching` یا per-segment با [`prefetch = 'partial'`](/nextjs/app/api-reference/file-conventions/route-segment-config/prefetch#partial) فعال می‌شه.
+
+برای یه لینک سفارشی، `router.prefetch(href, { kind: 'full' })` رو صدا بزن تا همون استیج per-link رو درخواست کنی. صدا زدن `router.prefetch(href)` بدون آپشن `kind` فقط App Shell رو درخواست می‌کنه.
+
+یه کاربر روی `/` لینک‌هایی به `/search?q=react` و `/search?q=next` می‌بینه، هرکدوم با `prefetch={true}` آپت‌این کردن:
+
+```tsx
+import Link from 'next/link'
+
+export default function Home() {
+  return (
+    <nav>
+      <Link href="/search?q=react" prefetch={true}>
+        React
+      </Link>
+      <Link href="/search?q=next" prefetch={true}>
+        Next.js
+      </Link>
+    </nav>
+  )
+}
+```
+
+‏`'auto'` معادل حذف کردن `prefetch` یا پاس دادن `undefined` ئه. توی یه عبارت شرطی، برای لینک‌هایی که باید prefetch پیش‌فرض App Shell رو نگه دارن `'auto'` برگردون:
+
+```tsx
+<Link href={href} prefetch={isFeatured ? true : 'auto'} />
+```
+
+فقط وقتی از `prefetch={false}` استفاده کن که می‌خوای prefetch رو برای یه لینک غیرفعال کنی.
+
+صفحه‌ی `/search` یه heading استاتیک و یه لیست `<Results>` بر اساس کوئری رندر می‌کنه. تابع `search()` نتایج رو بر اساس کوئری کش می‌کنه تا ریکوئست‌های بعدی بتونن reuseشون کنن.
+
+```tsx
+import { Suspense } from 'react'
+
+export default function SearchPage({ searchParams }: PageProps<'/search'>) {
+  return (
+    <>
+      <h1>Search</h1>
+      <Suspense fallback={<ResultsSkeleton />}>
+        <Results searchParams={searchParams} />
+      </Suspense>
+    </>
+  )
+}
+
+async function Results({
+  searchParams,
+}: {
+  searchParams: PageProps<'/search'>['searchParams']
+}) {
+  const { q } = await searchParams
+  return <ResultList items={await search(q)} />
+}
+
+async function search(q: string) {
+  'use cache'
+  return db.search(q)
+}
+```
+
+بدون `prefetch={true}`، App Shell، ‏`<h1>` رو رندر می‌کنه و fallback ‏`<Results>` رو نشون می‌ده. کوئری بعد از کلیک resolve می‌شه و نتایج رو استریم می‌کنه.
+
+با `prefetch={true}` روی لینک، روتر یه prefetch per-link رو درخواست می‌کنه که `<Results>` رو قبل از کلیک resolve می‌کنه. مقدار `q` از URL لینک میاد که موقع prefetch معلومه و کال کش‌شده‌ی `search(q)` نتیجه رو می‌ده. وقتی کاربر کلیک می‌کنه، نتایج فوری رندر می‌شن بدون نشون دادن fallback.
+
+Next.js محتوای استاتیک و کش‌شده رو توی prefetch قرار می‌ده تا وقتی به یه خوندن کش‌نشده برسه. بعد fallback از مرز `<Suspense>` دورتادورش رو قرار می‌ده. اون مرز از [ساختاردهی route برای ناوبری فوری](/nextjs/app/guides/instant-navigation) از قبل سر جاش هست.
+
+تولید prefetch per-link هزینه‌ی **یه فراخوانی سرور برای هر لینک قابل prefetch** رو داره، پس per-link آپت‌این ئه. روی صفحه‌هایی که همه‌ی محتوا به‌صورت استاتیک قابل رندره، Next.js prefetch رو به‌جاش از کش استاتیک سرو می‌کنه. یه صفحه که به دیتای غیر-استاتیک دسترسی پیدا می‌کنه برای هر prefetch تولید می‌شه، مگر اینکه اون دسترسی [به ناوبری عقب انداخته بشه](#keep-the-prefetch-static).
+
+> **نکته:** یه کش سرد (اولین بازدید، یا بعد از اکسپایر) یعنی سرور باز هم باید نتیجه‌ی کش‌شده رو محاسبه کنه. کاربر‌ها ممکنه توی اون اولین ناوبری یه اسپینر لودینگ ببینن. ناوبری‌های بعدی فوری‌ان تا وقتی کش گرم باشه.
+
+مثل `searchParams`، ‏`params` هم نیاز به مرز `<Suspense>` داره، حتی وقتی مقادیر توسط [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) از پیش تعریف شدن. یه پارامتر استاتیک-معلوم باز هم به یه URL تعلق داره. یه prefetch per-link با `prefetch={true}` مقادیری رو resolve می‌کنه که `generateStaticParams` پوشش نمی‌ده.
+
+## قرار دادن دیتای سشن توی shell [#include-session-data-in-the-shell]
+
+‏`prefetch={true}` دیتای URL رو resolve می‌کنه. دیتای سشن جدا هندل می‌شه. یه route که `cookies()` یا `headers()` می‌خونه، از جمله از طریق `"use cache: private"`، یه App Shell می‌گیره که شامل دیتای سشنش هست، per-session سمت کلاینت کش می‌شه و موقع ناوبری بدون prefetch per-link آماده‌ست.
+
+یه لوک‌آپ بر اساس دیتای سشن نیاز به یه طول عمر کش داره، همون‌طوری که `search(q)` برای URL داشت. یه ناو داشبورد رو در نظر بگیر که یه cookie می‌خونه، بعد بر اساسش محتوا رو لوک‌آپ می‌کنه:
+
+```tsx
+import { Suspense } from 'react'
+
+export default function DashboardLayout({
+  children,
+}: LayoutProps<'/dashboard'>) {
+  return (
+    <div>
+      <Suspense fallback={<nav>Loading...</nav>}>
+        <UserNav />
+      </Suspense>
+      <main>{children}</main>
+    </div>
+  )
+}
+```
+
+رندر App Shell می‌تونه دیتای سشن بخونه. با این حال، `"use cache"` نمی‌تونه داخل تابع کش‌شده `cookies()` رو صدا بزنه، پس از یکی از این پترن‌ها استفاده کن:
+
+- **اکسترکت و پاس بده** وقتی نتیجه‌ی لوک‌آپ بین سشن‌های زیاد به اشتراک گذاشته می‌شه.
+- **`"use cache: private"`** وقتی به یه سشن گره خورده.
+
+### اکسترکت و پاس بده
+
+Cookie رو بیرون تابع کش‌شده بخون و مقدار رو به‌عنوان آرگومان پاس بده. کال `cookies()` بیرون اسکوپ کش می‌مونه، آرگومان از مرز رد می‌شه و تابع کش‌شده یه سیگنچر قطعی داره. ورودی کش روی اون آرگومان کلید می‌خوره و سشن‌هایی که مقدار رو به اشتراک می‌ذارن ورودی رو به اشتراک می‌ذارن.
+
+```tsx
+import { cookies } from 'next/headers'
+
+async function UserNav() {
+  const team = (await cookies()).get('team')?.value
+  const topics = await getTopics(team)
+  return (
+    <nav>
+      {topics.map((topic) => (
+        <a key={topic.id} href={topic.href}>
+          {topic.label}
+        </a>
+      ))}
+    </nav>
+  )
+}
+
+async function getTopics(team: string | undefined) {
+  'use cache'
+  return db.topics.forTeam(team)
+}
+```
+
+توی یه بازدید مستقیم، `<UserNav>` fallbackش رو نشون می‌ده تا لوک‌آپ resolve بشه. موقع ناوبری، App Shell از قبل resolveش کرده، چون cookie تیم دیتای سشنیه که shell می‌تونه بخونتش. چون سشن‌های روی همون تیم ورودی کش رو به اشتراک می‌ذارن، ترافیک به دیتای زیرین با تعداد تیم اسکیل می‌شه، نه تعداد سشن.
+
+هر چیزی بدون دایرکتیو کشینگ باز هم بعد از ناوبری استریم می‌شه. یه shell فقط چیزی رو نگه می‌داره که می‌تونه جلوتر از ناوبری آماده بشه، نه کل صفحه رو. فقط تا جایی جلو می‌ره که ساختار کشینگ اجازه می‌ده.
+
+### `"use cache: private"`
+
+وقتی لوک‌آپ به یه سشن تکی گره خورده، از [`"use cache: private"`](/nextjs/app/api-reference/directives/use-cache-private) استفاده کن. این به تابعی که cookieها، headerها یا بقیه‌ی دیتای ران‌تایم رو مستقیم می‌خونه یه طول عمر کش اختصاص می‌ده. نتایج فقط توی مرورگر کش می‌شن، محدود به اون سشن.
+
+```tsx
+import { cookies } from 'next/headers'
+
+async function UserNav() {
+  const user = await getUser()
+  return <nav>{user.name}</nav>
+}
+
+async function getUser() {
+  'use cache: private'
+  const session = (await cookies()).get('session')?.value
+  return db.users.findBySession(session)
+}
+```
+
+اینجا `cookies()` داخل تابع کش‌شده زندگی می‌کنه، که فقط زیر `"use cache: private"` کار می‌کنه. وقتی دیتای ران‌تایم رو نمی‌شه توی محل کال اکسترکت کرد از همین پترن استفاده کن. مثلاً یه هلپر احراز هویت ممکنه `Date.now()` رو با اکسپایر توکن مقایسه کنه، یا یه هلپر سشن ممکنه cookieها رو داخل کد خودش بخونه.
+
+همه‌چیز داخل اسکوپ همون طول عمر رو به اشتراک می‌ذاره. ‏`"use cache: private"` رو تا جای ممکن نزدیک به دسترسی دیتای ران‌تایم colocate کن.
+
+## عقب انداختن کار به یه استیج دیرتر [#defer-work-to-a-later-stage]
+
+App Shell بین لینک‌های به یه route به اشتراک گذاشته می‌شه. یه prefetch per-link برای یه `<Link prefetch={true}>` visible یا یه کال دستی `router.prefetch(href, { kind: 'full' })` اجرا می‌شه و ناوبری وقتی اجرا می‌شه که کاربر کلیک می‌کنه. کار گران‌قیمت ممکنه ارزش تولید شدن برای لینک‌هایی رو نداشته باشه که کاربر هیچ‌وقت دنبالشون نمی‌کنه.
+
+کار کش‌نشده از قبل از prefetch‌ها بیرون گذاشته می‌شه. برای کار قابل کش، `next/cache` تابع‌هایی اکسپورت می‌کنه که کد زیر هر کال رو عقب می‌اندازن:
+
+- [`prefetch()`](/nextjs/app/api-reference/functions/prefetch) کد رو تا یه prefetch per-link یا ناوبری عقب می‌اندازه.
+- [`navigation()`](/nextjs/app/api-reference/functions/navigation) کد رو تا ناوبری عقب می‌اندازه.
+
+توی دیاگرام زیر، یه اوت‌لاین نقطه‌چین خاکستری fallback ‏Suspense رو نشون می‌ده، درحالی‌که آبی کار عقب‌افتاده رو وقتی رندر می‌شه نشون می‌ده:
+
+![استیج‌های Shell، Prefetch و Navigation، با نوار‌هایی که نشون می‌دن کار زیر prefetch() از prefetch per-link به بعد رندر می‌شه و کار زیر navigation() فقط موقع ناوبری رندر می‌شه، درحالی‌که استیج‌های زودتر fallback ‏Suspense رو نشون می‌دن](https://nextjs.org/docs/light/navigation-stage-visual.png)
+
+هر دو تابع فقط موقع رندر ران‌تایم اعمال می‌شن، پس یه route کاملاً استاتیک رو عوض نمی‌کنن. هر کال کامپوننتی رو که awaitش می‌کنه و فرزندان اون کامپوننت رو عقب می‌اندازه. استیج‌های زودتر نزدیک‌ترین fallback ‏[`Suspense`](https://react.dev/reference/react/Suspense) رو رندر می‌کنن، که subtree عقب‌افتاده وقتی استیجش اجرا بشه جایگزینش می‌کنه. برخلاف [`connection()`](/nextjs/app/api-reference/functions/connection)، هیچ‌کدوم از این تابع‌ها subtree رو از prerender‌های استاتیک کنار نمی‌ذارن. [How `navigation()` differs from `connection()`](/nextjs/app/api-reference/functions/navigation#how-navigation-differs-from-connection) رو ببین.
+
+### نگه داشتن دیتای گران‌قیمت سشن بیرون از App Shell
+
+داشبورد رو دوباره در نظر بگیر. یه رتبه‌بندی کلید‌خورده بر اساس سشن گران‌قیمته و هر `<Link>` پیش‌فرض به داشبورد اون رو برای shell تولید می‌کنه. بالای رتبه‌بندی `prefetch()` رو await کن تا فقط یه `<Link prefetch={true}>` قبل از کلیک resolveش کنه:
+
+```tsx
+import { cookies } from 'next/headers'
+import { prefetch } from 'next/cache'
+
+async function Recommendations() {
+  const session = (await cookies()).get('session')?.value
+  await prefetch()
+  const items = await rank(session)
+  return <List items={items} />
+}
+
+async function rank(session?: string) {
+  'use cache: private'
+  return db.recommendations.rank({ session })
+}
+```
+
+سشن بالای `prefetch()` خونده می‌شه، پس باز هم توی shell resolve می‌شه. App Shell رتبه‌بندی رو تولید نمی‌کنه. یه `<Link>` پیش‌فرض fallback ‏`<Suspense>` رو شامل می‌شه، که رتبه‌بندی موقع ناوبری جایگزینش می‌کنه. یه `<Link prefetch={true}>` رتبه‌بندی رو قبل از کلیک resolve می‌کنه. ‏`rank` توی هر دو حالت طول عمر کشش رو نگه می‌داره.
+
+هیچ‌کدوم از این تابع‌ها رو نمی‌شه داخل یه اسکوپ کش‌شده await کرد، پس دایرکتیو روی تابعی گذاشته می‌شه که زیرش صدا زده می‌شه، همون‌طوری که `rank` اینجا انجام می‌ده.
+
+### صبر برای ناوبری
+
+یه اینباکس رو در نظر بگیر که هر ترد visible از `<Link prefetch={true}>` استفاده می‌کنه. prefetch باید موضوع ترد رو شامل بشه، ولی fetch کردن بدنه‌ی هر پیام قبل از اینکه کاربر بازش کنه کار رو هدر می‌ده.
+
+آخرین پیام رو توی مرز `<Suspense>` خودش رندر کن و قبل از لودش `navigation()` رو await کن:
+
+```tsx
+import { Suspense } from 'react'
+import { navigation } from 'next/cache'
+import { getLatestMessage, getThreadSummary } from '@/lib/mail'
+
+export async function Thread({ threadId }: { threadId: string }) {
+  const thread = await getThreadSummary(threadId)
+
+  return (
+    <article>
+      <h1>{thread.subject}</h1>
+      <Suspense fallback={<p>Loading message...</p>}>
+        <LatestMessage threadId={threadId} />
+      </Suspense>
+    </article>
+  )
+}
+
+async function LatestMessage({ threadId }: { threadId: string }) {
+  await navigation()
+  const message = await getLatestMessage(threadId)
+  return <p>{message.body}</p>
+}
+```
+
+هر دو کوئری کش‌شده می‌مونن:
+
+```ts
+import { db } from '@/lib/db'
+
+export async function getThreadSummary(threadId: string) {
+  'use cache'
+  return db.thread.findUniqueOrThrow({
+    select: { subject: true },
+    where: { id: threadId },
+  })
+}
+
+export async function getLatestMessage(threadId: string) {
+  'use cache'
+  return db.message.findFirstOrThrow({
+    orderBy: { sentAt: 'desc' },
+    select: { body: true },
+    where: { threadId },
+  })
+}
+```
+
+prefetch ‏per-link موضوع کش‌شده و fallback پیام رو شامل می‌شه. بدنه‌ی کش‌شده‌ی پیام وقتی لود می‌شه که کاربر ترد رو باز کنه، بعد برای بازدید‌های بعدی در دسترس می‌مونه.
+
+برای اینکه بدنه‌ی پیام رو برای تردی که کاربر داره بازش می‌کنه هم لود کنی، لینکش رو با hover با `prefetch={active ? 'navigation' : true}` آپگرید کن، با پیروی از پترن [prefetch تریگرشده با hover](/nextjs/app/guides/prefetching#hover-triggered-prefetch). وقتی ترد به دیتای ریکوئست وابسته‌ست، مثل یه آیدی ترد که prerender نشده، هر prefetch آپگرید‌شده یه رندر سرور برای یه کاربر و یه لینکه. [Prefetching deferred content for a likely navigation](/nextjs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation) رو ببین.
+
+گذاشتن subtree به‌صورت کش‌نشده هم اون رو از prefetch‌ها بیرون نگه می‌داشت، ولی طول عمر کشش موقع ناوبری رو هم از دست می‌داد. برای محتوای `use cache`، یه زمان [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale) پنج دقیقه یا بیشتر اجازه می‌ده روتر سمت کلاینت بعد از اولین ناوبری reuseش کنه. پایین‌تر از اون، هر ناوبری دوباره fetchش می‌کنه.
+
+### استاتیک نگه داشتن prefetch [#keep-the-prefetch-static]
+
+وقتی هر خوندن از `cookies()`، ‏`headers()`، ‏`params` و `searchParams` زیر `navigation()` می‌نشینه، یه prefetch ران‌تایم همون خروجی build رو تولید می‌کنه. پس Next.js می‌تونه prefetch رو از خروجی استاتیک سرو کنه. یه CDN می‌تونه اون خروجی رو کش کنه، پس یه لینک به route نیاز به محاسبه‌ی سرور نداره.
+
+داشبورد نمی‌تونه این شکل رو بگیره، چون `<UserNav>` cookie تیم رو توی shell می‌خونه. یه فید با هدر استاتیک می‌تونه:
+
+```tsx
+import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { navigation } from 'next/cache'
+
+export default function Page() {
+  return (
+    <>
+      <FeedHeader /> {/* استاتیک، و کل prefetch هم همینه */}
+      <Suspense fallback={<p>Loading stories...</p>}>
+        <Stories />
+      </Suspense>
+    </>
+  )
+}
+
+async function Stories() {
+  await navigation()
+  const topic = (await cookies()).get('topic')?.value ?? 'all'
+  return <StoryList items={await getStories(topic)} />
+}
+```
+
+خوندن cookie زیر `navigation()` باعث نمی‌شه prefetch per-link per-request رندر بشه، چون اون خوندن به‌هرحال موقع prefetch resolve نشده بود. همین برای `prefetch()` و App Shell هم صدق می‌کنه. وقتی هر خوندن `cookies()` و `headers()` زیر `prefetch()` می‌نشینه، shell از خروجی استاتیک سرو می‌شه. خوندن `params` یا `searchParams` نیاز به shell ران‌تایم نداره. دیتای URL از shell مشترک کنار گذاشته می‌شه، ولی می‌تونه باعث بشه یه prefetch per-link توی ران‌تایم رندر بشه مگر اینکه زیر `navigation()` بشینه.
+
+هر کال یه subtree رو عقب می‌اندازه. برای اینکه خروجی استاتیک برای کل route رو لازم کنی، تا تغییر بعدی نتونه رندر request-time رو دوباره معرفی کنه، [`ensureStatic`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic) رو ست کن. راهنمای [Keeping pages static](/nextjs/app/guides/keeping-pages-static) هر سطح رو توضیح می‌ده.
+
+## تست محتوای prefetched و عقب‌افتاده
+
+از [`instant()`](/nextjs/app/guides/testing/playwright#testing-instant-navigations) استفاده کن تا UI ‏prefetch‌شده‌ی مقصد رو بررسی کنی. راهنمای Playwright نصب، کانفیگ تست و caveat‌های ناوبری رو کاور می‌کنه.
+
+وقتی [داری Partial Prefetching رو adopt می‌کنی](/nextjs/app/guides/adopting-partial-prefetching#verify-prefetched-ui-with-tests)، قبل از فعال کردن فیچر این تست رو اجرا کن و بعد همون assertion‌ها رو دوباره اجرا کن. این UI انتخاب‌شده از prefetch کامل legacy رو حفظ می‌کنه درحالی‌که پیاده‌سازیش می‌ره به App Shell یا یه prefetch per-link.
+
+داخل کال‌بک، روی لینک کلیک کن، منتظر URL مقصد بمون و assert کن کدوم محتوا در دسترسه. بعد از اینکه کال‌بک ناوبری رو ر‌ها کرد، assert کن محتوای عقب‌افتاده در نهایت رندر می‌شه:
+
+```ts
+import { expect, test } from '@playwright/test'
+import { instant } from '@next/playwright'
+
+test('prefetches the product summary but not reviews', async ({ page }) => {
+  await page.goto('/products')
+
+  await instant(page, async () => {
+    await page.click('a[href="/products/baseball-cap"]')
+    await page.waitForURL((url) => url.pathname === '/products/baseball-cap')
+
+    await expect(
+      page.getByRole('heading', { name: 'Baseball Cap' })
+    ).toBeVisible()
+    await expect(page.getByTestId('product-summary')).toBeVisible()
+    await expect(page.getByTestId('reviews')).toHaveCount(0)
+  })
+
+  await expect(page.getByTestId('reviews')).toBeVisible()
+})
+```
+
+درحالی‌که کال‌بک `instant()` در حال انجامه، محتوای داینامیک pause می‌شه. توی این نمونه، خلاصه‌ی محصول بخشی از UI ‏prefetch‌شده‌ست، درحالی‌که ریویو‌ها منتظر ناوبری می‌مونن. assertion نهایی تایید می‌کنه ریویو‌ها بعد از ر‌ها شدن pause رندر می‌شن.
+
+توی دولوپمنت، یه کال `prefetch()` یا `navigation()` بیرون `<Suspense>` یه [Instant Insight](/nextjs/messages/instant-navigation-stage) رو نشون می‌ده. یه route کاملاً prerender‌شده بی‌تأثیر می‌مونه، ولی insight مشخص می‌کنه اون کال محتوا رو بدون fallback عقب می‌انداخت اگه route بعداً نیاز به رندر ران‌تایم پیدا کنه. کال‌ها توی [`generateMetadata()`](/nextjs/messages/instant-navigation-stage-metadata) و [`generateViewport()`](/nextjs/messages/instant-navigation-stage-viewport) insight‌های جدا دارن.
+
+## تریدآف‌ها
+
+روی route‌هایی از `prefetch={true}` استفاده کن که:
+
+- بخشی از درخت کامپوننت به دیتای URL وابسته‌ست: کل URL، ‏`searchParams` یا `params` که توسط [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) resolve نشده
+- اون بخش از درخت یه طول عمر کش معلوم داره (می‌تونه با `"use cache"` یا `"use cache: private"` بیان بشه)
+- ترافیک فراخوانی سرور per-link رو توجیه می‌کنه
+
+prefetch کردن دیتای کش‌شده رفتار تازگیش رو عوض نمی‌کنه. اگه mutation می‌تونه دیتا رو آپدیت کنه، [نتیجه‌ی کش‌شده رو تگ و invalidate کن](/nextjs/app/getting-started/revalidating).
+
+ردش کن وقتی prefetch نمی‌تونه UI بهتری از App Shell تولید کنه. هر `<Link prefetch={true}>` visible می‌تونه یه سرور رو بیدار کنه و اون هزینه فقط وقتی جواب می‌ده که بیشتر صفحه قبل از کلیک آماده باشه:
+
+- Route وابستگی کمی به دیتای URL داره یا هیچی. App Shell از قبل ناوبری رو فوری می‌کنه.
+- محتوای وابسته باید توی هر ریکوئست تازه باشه. prerender توی همون fallback ‏`<Suspense>` متوقف می‌شه، پس کاربر به‌هرحال همون UI رو می‌بینه.
+- Route به‌ندرت ناوبری می‌شه بهش. برای هر لینک visible پول می‌دی، بدون توجه به click-through.
+
+یه prefetch per-link best-effort ئه. فقط به ناوبری‌هایی کمک می‌کنه که قبل از کلیک کامل بشه. روی یه اتصال کند، روی یه فید پر از لینک یا روی یه بازدید مستقیم، ممکنه وقتی کاربر ناوبری می‌کنه آماده نباشه و ناوبری به App Shell برگرده.
+
+وقتی لینک‌های زیادی به یه route هم‌زمان visible هستن، مثل یه گرید کارت، هر `<Link prefetch={true}>` محتوای اون لینک رو وقتی وارد viewport می‌شه prefetch می‌کنه، پس گرید برای هر کارت یه ریکوئست سرور از این نوع می‌ده. به‌جاش روی قصد prefetch کن. یه [prefetch تریگرشده با hover](/nextjs/app/guides/prefetching#hover-triggered-prefetch) فقط لینک‌هایی رو fetch می‌کنه که احتمالاً کاربر روشون کلیک می‌کنه. ‏`<Link>` پیش‌فرض (بدون `prefetch={true}`) فقط App Shell رو لود می‌کنه، پس این هزینه رو نداره.
+
+| | App Shell | Prefetch per-link با `prefetch={true}` | Navigation |
+| --- | --- | --- | --- |
+| اسکوپ | یه دونه برای هر route | یه دونه برای هر `<Link prefetch={true}>` visible | یه دونه برای هر کلیک |
+| محتوا | خروجی رندر‌شده‌ی route من‌های دیتای per-link و کار زیر `prefetch()` یا `navigation()` | App Shell به‌علاوه‌ی دیتای URL ‏per-link و کار زیر `prefetch()`، بدون کار زیر `navigation()` | همه‌چی باقی‌مونده، از جمله کار زیر `navigation()` |
+| هزینه | محدود به تعداد route | محدود به تعداد لینک visible | محدود به ناوبری‌ها |
+| نقش | prefetch پیش‌فرض | بیشتر رندرشده قبل از کلیک | کامل کردن route |
+
+[عقب انداختن کار](#defer-work-to-a-later-stage) از تولید محتوا برای prefetch‌هایی جلوگیری می‌کنه که شاید هیچ‌وقت استفاده نشن. تریدآف اینه که یه ناوبری ممکنه نزدیک‌ترین fallback ‏`<Suspense>` رو نشون بده درحالی‌که محتوای عقب‌افتاده رندر می‌شه.
+
+## قدم‌های بعدی
+
+- [Adopting Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) برای اینکه `<Link>` زیر مدل جدید چطور رفتار می‌کنه و چطور اپ‌های موجود رو مهاجرت بدی.
+- [`prefetch()`](/nextjs/app/api-reference/functions/prefetch) و [`navigation()`](/nextjs/app/api-reference/functions/navigation) برای رفتار کامل هر API استیج ناوبری.
+- [Keeping pages static](/nextjs/app/guides/keeping-pages-static) برای لازم کردن یه App Shell استاتیک، prefetch یا route کامل با `ensureStatic`.
+- [راهنمای Instant navigation](/nextjs/app/guides/instant-navigation) برای ولیدیت کردن ساختار کشینگ route.

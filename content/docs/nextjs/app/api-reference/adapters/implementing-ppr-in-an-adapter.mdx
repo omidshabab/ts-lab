@@ -1,0 +1,113 @@
+---
+title: پیاده‌سازی PPR توی یه آداپتور — Implementing PPR in an Adapter
+description: پشتیبانی از Partial Prerendering رو توی یه آداپتور با خروجی fallback و هوک‌های کش پیاده‌سازی کن.
+---
+
+برای روت‌های اپی که به‌صورت جزئی prerender شدن، `onBuildComplete` دیتای لازم برای seed کردن و resume کردن PPR رو بهت می‌ده:
+
+- `outputs.prerenders[].fallback.filePath`: مسیر شل fallback ساخته‌شده (مثلاً HTML)
+- `outputs.prerenders[].fallback.postponedState`: state به‌تعویق‌افتاده‌ی سریالایزشده که برای resume کردن رندر استفاده می‌شه
+
+## 1. seed کردن شل + state به‌تعویق‌افتاده موقع build
+
+```ts
+import { readFile } from 'node:fs/promises'
+
+async function seedPprEntries(outputs: AdapterOutputs) {
+  for (const prerender of outputs.prerenders) {
+    const fallback = prerender.fallback
+    if (!fallback?.filePath || !fallback.postponedState) continue
+
+    const shell = await readFile(fallback.filePath, 'utf8')
+    await platformCache.set(prerender.pathname, {
+      shell,
+      postponedState: fallback.postponedState,
+      initialHeaders: fallback.initialHeaders,
+      initialStatus: fallback.initialStatus,
+      initialRevalidate: fallback.initialRevalidate,
+      initialExpiration: fallback.initialExpiration,
+    })
+  }
+}
+```
+
+## 2. جریان رانتایم: سرو کردن شل کش‌شده و resume کردن توی پس‌زمینه
+
+موقع درخواست، می‌تونی یه ریسپانس تکی استریم کنی که الحاق ایناست:
+
+1. استریم HTML شل کش‌شده
+2. استریم رندر resume‌شده (بعد از فراخوانی `handler` با state به‌تعویق‌افتاده ساخته می‌شه)
+
+```text
+Client
+  | GET /ppr-route
+  v
+Adapter Router
+  |
+  |-- read cached shell + postponedState ---> Platform Cache
+  |<------------- cache hit -----------------|
+  |
+  |-- create responseStream = concat(shellStream, resumedStream)
+  |
+  |-- start piping shellStream ------------> Client (first bytes)
+  |
+  |-- invoke handler(req, res, { requestMeta: { postponed } })
+  |   -------------------------------------> Entrypoint (handler)
+  |   <------------------------------------- resumed chunks/cache entry
+  |
+  |-- append resumed chunks to resumedStream
+  |
+  '-- client receives one HTTP response:
+      [shell bytes........][resumed bytes........]
+```
+
+## 3. آپدیت کش با `requestMeta.onCacheEntryV2`
+
+`requestMeta.onCacheEntryV2` وقتی صدا زده می‌شه که یه entry کش ریسپانس lookup یا ساخته بشه. ازش استفاده کن تا دیتای آپدیت‌شده‌ی shell/postponed رو persist کنی.
+
+> **نکته:**
+>
+> - `requestMeta.onCacheEntry` هنوز کار می‌کنه، ولی منسوخ شده.
+> - `requestMeta.onCacheEntryV2` رو ترجیح بده.
+> - اگه آداپتورت از یه انتزاع داخلی `onCacheCallback` استفاده می‌کنه، وایرش کن به `requestMeta.onCacheEntryV2`.
+
+```ts
+await handler(req, res, {
+  waitUntil,
+  requestMeta: {
+    postponed: cachedPprEntry?.postponedState,
+    onCacheEntryV2: async (cacheEntry, meta) => {
+      if (cacheEntry.value?.kind === 'APP_PAGE') {
+        const html =
+          cacheEntry.value.html &&
+          typeof cacheEntry.value.html.toUnchunkedString === 'function'
+            ? cacheEntry.value.html.toUnchunkedString()
+            : null
+
+        await platformCache.set(meta.url || req.url || '/', {
+          shell: html,
+          postponedState: cacheEntry.value.postponed,
+          headers: cacheEntry.value.headers,
+          status: cacheEntry.value.status,
+          cacheControl: cacheEntry.cacheControl,
+        })
+      }
+
+      // فقط وقتی true برگردون که آداپتورت از قبل خودش ریسپانس رو نوشته باشه.
+      return false
+    },
+  },
+})
+```
+
+```text
+Entrypoint (handler)
+  | onCacheEntryV2(cacheEntry, { url })
+  v
+requestMeta.onCacheEntryV2 callback
+  |
+  |-- if APP_PAGE ---> persist html + postponedState + headers ---> Platform Cache
+  |
+  '-- return false: continue normal Next.js response flow
+      return true:  adapter already handled response (short-circuit)
+```

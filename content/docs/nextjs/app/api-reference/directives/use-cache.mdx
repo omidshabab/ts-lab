@@ -1,0 +1,787 @@
+---
+title: استفاده از use cache — use cache
+description: یاد بگیر چطور با دایرکتیو "use cache" داده رو توی اپ Next.jsت کش کنی.
+---
+
+دایرکتیو `use cache` می‌ذاره یه روت، کامپوننت React یا یه تابع رو به‌عنوان کش‌پذیر علامت بزنی. می‌تونی بالای یه فایل استفاده‌ش کنی تا نشون بدی همه‌ی اکسپورت‌های فایل باید کش بشن، یا اینلاین بالای یه تابع یا کامپوننت تا مقدار برگشتیش کش بشه. تابع‌ها و کامپوننت‌هایی که از `use cache` استفاده می‌کنن باید async باشن.
+
+> **نکته:**
+>
+> - برای استفاده از کوکی‌ها یا هدر‌ها، بیرون اسکوپ‌های کش‌شده بخونشون و مقدار‌ها رو به‌عنوان آرگومان پاس بده. این الگوی ترجیح‌داده‌شده‌ست.
+> - اگه کش درون‌حافظه‌ای برای داده‌ی runtime کافی نیست، [`'use cache: remote'`](/nextjs/app/api-reference/directives/use-cache-remote) می‌ذاره پلتفرم‌ها یه cache handler اختصاصی بدن، هرچند برای چک‌کردن کش به یه رفت‌وبرگشت شبکه نیاز داره و معمولاً هزینه‌ی پلتفرم میاره.
+> - برای نیازمندی‌های compliance یا وقتی نمی‌تونی ریفکتور کنی تا داده‌ی runtime رو به‌عنوان آرگومان به یه اسکوپ `use cache` پاس بدی، [`'use cache: private'`](/nextjs/app/api-reference/directives/use-cache-private) رو ببین.
+
+## استفاده
+
+`use cache` یه فیچر Cache Componentsـه. برای روشن‌کردنش، آپشن [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو به فایل `next.config.ts`ـت اضافه کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  cacheComponents: true,
+}
+
+module.exports = nextConfig
+```
+
+بعد، `use cache` رو در سطح تابع، کامپوننت یا فایل اضافه کن. تابع‌ها و کامپوننت‌های کش‌شده باید async باشن:
+
+```tsx
+// در سطح تابع
+export async function getData() {
+  'use cache'
+  const res = await fetch('https://api.example.com/data')
+  const data = await res.json()
+  return data
+}
+
+// در سطح کامپوننت
+export async function MyComponent() {
+  'use cache'
+  return <></>
+}
+```
+
+وقتی در سطح فایل استفاده بشه، هر تابع اکسپورت‌شده یه تابع کش‌شده می‌شه و باید async هم باشه:
+
+```tsx
+// در سطح فایل
+'use cache'
+
+export default async function Page() {
+  // ...
+}
+```
+
+## نحوه‌ی کار `use cache` [#caching-a-components-output-with-use-cache]
+
+### کلید‌های کش [#cache-keys]
+
+کلید یه entry کش با استفاده از نسخه‌ی سریال‌شده‌ی ورودی‌هاش ساخته می‌شه که شامل این‌هاست:
+
+1. **ID تابع**: یه هش امن از لوکیشن و سیگنیچر تابع توی کدبیس
+2. **آرگومان‌های سریال‌پذیر**: propها (برای کامپوننت‌ها) یا آرگومان‌های تابع
+3. **پیاده‌سازی**: یه هش از ماژول تابع کش‌شده و ماژول‌هایی که ایمپورت می‌کنه، به‌همراه نسخه‌ی Next.js. ویرایش اون کد یا آپگرید Next.js entryهای کشش اون تابع رو باطل می‌کنه.
+4. **متغیر‌های محیطی runtime**: یه هش از مقدار‌های متغیر‌های محیطی‌ای که کد کش‌شده موقع اجرا می‌خونه
+5. **هش رفرش HMR** (فقط دولوپمنت): باطل‌کردن کش روی hot module replacement
+
+Next.js هش پیاده‌سازی رو توی بیلد‌های پروداکشن با Turbopack محاسبه می‌کنه. توی دولوپمنت، با webpack، یا وقتی کد کش‌شده `process.env` رو به‌شکلی می‌خونه که نمی‌شه استاتیک تحلیلش کرد (مثلاً `process.env[key]`)، کلید به‌جای هش پیاده‌سازی و متغیر‌های محیطی build ID رو شامل می‌شه، پس یه بیلد جدید همه‌ی entryهای کش رو باطل می‌کنه. اگه [`deploymentId`](/nextjs/app/api-reference/config/next-config-js/deploymentId) کانفیگ شده باشه، برای اهداف کلید کش روی build ID override می‌کنه.
+
+وقتی یه تابع کش‌شده به متغیرهایی از اسکوپ‌های بیرونی رفرنس می‌ده، اون متغیر‌ها خودکار گرفته و به‌عنوان آرگومان بایند می‌شن و بخشی از کلید کش می‌شن.
+
+```tsx
+async function Component({ userId }: { userId: string }) {
+  const getData = async (filter: string) => {
+    'use cache'
+    // کلید کش هم userId (از کلوزر) و هم filter (آرگومان) رو شامل می‌شه
+    const res = await fetch(
+      `https://api.example.com/users/${userId}/data?filter=${filter}`
+    )
+    return res.json()
+  }
+
+  return getData('active')
+}
+```
+
+توی اسنیپت بالا، `userId` از اسکوپ بیرونی گرفته می‌شه و `filter` به‌عنوان آرگومان پاس داده می‌شه، پس هر دو بخشی از کلید کش تابع `getData` می‌شن. یعنی ترکیب‌های مختلف کاربر و فیلتر entryهای کش جدا دارن.
+
+> **نکته:** وقتی یه تابع کش‌شده [پارامتر‌های ریشه](/nextjs/app/api-reference/functions/next-root-params) رو می‌خونه، فقط اون‌هایی که واقعاً می‌خونه بخشی از کلید کشش می‌شن.
+
+### خروجی کش [#cache-output]
+
+یه تابع کش‌شده برای ورودی‌های یکسان همون خروجی رو تولید می‌کنه. اولین کال با یه دسته ورودی مشخص بدنه‌ی تابع رو اجرا می‌کنه و خروجی‌ش رو ذخیره می‌کنه. هر کال بعدی با همون ورودی‌ها اون خروجی رو reuse می‌کنه، داخل یه پاس رندر و بین درخواست‌ها، تا وقتی entry پابرجاست.
+
+خروجی‌ها توسط یه [cache handler](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) ذخیره می‌شن، پیش‌فرض [داخل حافظه](#runtime-caching-considerations)، و تا وقتی [بازاعتبارسنجی](#revalidation) بشن می‌مونن.
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export async function getOrderSummary(accountId: string) {
+  'use cache'
+  cacheLife('hours')
+
+  const orders = await getOrders(accountId)
+  const totals = await getOrderTotals(accountId)
+
+  return { orders, totals }
+}
+
+export async function getOrders(accountId: string) {
+  'use cache'
+  cacheLife('hours')
+
+  return db.orders.findMany({ where: { accountId } })
+}
+
+export async function getOrderTotals(accountId: string) {
+  return db.orders.aggregate({ where: { accountId }, _sum: { amount: true } })
+}
+```
+
+توی مثال بالا، هر `accountId` entry خودش رو برای `getOrderSummary` داره که آبجکت سریال‌شده‌ی `{ orders, totals }` برگشتی‌ش رو نگه می‌داره. کال‌های `getOrders` entryهای خودشون رو دارن که با همون `accountId` کلید خوردن. اگه یه کال قبلی، از طریق سامری یا مستقیم، یه entry رو پر کرده باشه، `db.orders.findMany` اجرا نمی‌شه و اون سفارش‌ها بخشی از خروجی سامری می‌شن. برای اینکه طول عمر داخلی چطور روی entry دوروبرش اثر می‌ذاره [رفتار کش تو در تو](/nextjs/app/api-reference/functions/cacheLife#nested-caching-behavior) رو ببین.
+
+دقت کن `getOrderTotals` کش نمی‌شه. اکسپورت شده تا بقیه‌ی بخش‌های اپ بتونن totalهای تازه رو توی یه اسکوپ بدون کش بخونن. ولی داخل `getOrderSummary`، کوئری totalها فقط وقتی اجرا می‌شه که اون تابع بعد از طول عمر `'hours'` ست‌شده اون‌جا اجرا بشه.
+
+با [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، پری‌رندر entry رو پر می‌کنه و رندر رو ادامه می‌ده، پس این خروجی به [شل استاتیک](/nextjs/app/getting-started/caching#prerendering) روت کمک می‌کنه و می‌تونه به [prefetch](/nextjs/app/getting-started/caching#prefetching)ـش کمک کنه. یه عمر کش خیلی کوتاه برای ذخیره‌ی امن یه حفره می‌ذاره که به‌جاش موقع درخواست resolve می‌شه. برای آستانه‌ها [رفتار پری‌رندر](/nextjs/app/api-reference/functions/cacheLife#prerendering-behavior) رو ببین.
+
+## سریال‌سازی [#serialization]
+
+آرگومان‌های تابع‌های کش‌شده و مقدار‌های برگشتی‌شون باید سریال‌پذیر باشن.
+
+برای مرجع کامل ببین:
+
+- [آرگومان‌های سریال‌پذیر](https://react.dev/reference/rsc/use-server#serializable-parameters-and-return-values) - استفاده از سریال‌سازی **React Server Componentها**
+- [نوع‌های برگشتی سریال‌پذیر](https://react.dev/reference/rsc/use-client#serializable-types) - استفاده از سریال‌سازی **React Client Componentها**
+
+> **نکته:** آرگومان‌ها و مقدار‌های برگشتی از سیستم‌های سریال‌سازی متفاوت استفاده می‌کنن. سریال‌سازی Server Component (برای آرگومان‌ها) محدودکننده‌تر از سریال‌سازی Client Component (برای مقدار‌های برگشتی)ـه. یعنی می‌تونی المنت‌های JSX برگردونی ولی نمی‌تونی به‌عنوان آرگومان قبولشون کنی مگر با الگو‌های pass-through.
+
+### نوع‌های پشتیبانی‌شده
+
+**آرگومان‌ها:**
+
+- Primitiveها: `string`، `number`، `boolean`، `null`، `undefined`
+- آبجکت‌های ساده: `{ key: value }`
+- آرایه‌ها: `[1, 2, 3]`
+- Dateها، Mapها، Setها، TypedArrayها، ArrayBufferها
+- المنت‌های React (فقط به‌عنوان pass-through)
+
+**مقدار‌های برگشتی:**
+
+- همون آرگومان‌ها، به‌علاوه‌ی المنت‌های JSX
+
+### نوع‌های پشتیبانی‌نشده
+
+- instanceهای کلاس
+- تابع‌ها (مگر به‌عنوان pass-through)
+- Symbolها، WeakMapها، WeakSetها
+- instanceهای URL
+
+```tsx
+// معتبر؛ primitiveها و آبجکت‌های ساده
+async function UserCard({
+  id,
+  config,
+}: {
+  id: string
+  config: { theme: string }
+}) {
+  'use cache'
+  return <div>{id}</div>
+}
+
+// نامعتبر؛ instance کلاس
+async function UserProfile({ user }: { user: UserClass }) {
+  'use cache'
+  // خطا: نمی‌شه instance کلاس رو سریال کرد
+  return <div>{user.name}</div>
+}
+```
+
+### Pass-through (آرگومان‌های غیرسریال‌پذیر)
+
+می‌تونی مقدار‌های غیرسریال‌پذیر رو قبول کنی **تا وقتی که inspectشون نکنی**. این الگو‌های ترکیب با `children` و Server Actionها رو فعال می‌کنه:
+
+```tsx
+async function CachedWrapper({ children }: { children: ReactNode }) {
+  'use cache'
+  // children رو نخون و عوض نکن؛ فقط پاسش بده
+  return (
+    <div className="wrapper">
+      <header>Cached Header</header>
+      {children}
+    </div>
+  )
+}
+
+// استفاده: children می‌تونه داینامیک باشه
+export default function Page() {
+  return (
+    <CachedWrapper>
+      <DynamicComponent /> {/* کش نمی‌شه، پاس داده می‌شه */}
+    </CachedWrapper>
+  )
+}
+```
+
+می‌تونی Server Actionها رو هم از کامپوننت‌های کش‌شده پاس بدی:
+
+```tsx
+async function CachedForm({ action }: { action: () => Promise<void> }) {
+  'use cache'
+  // اکشن رو این‌جا صدا نزن؛ فقط پاسش بده
+  return <form action={action}>{/* ... */}</form>
+}
+```
+
+### خطا‌های throw‌شده
+
+خطاهایی که داخل یه تابع کش‌شده throw می‌شن از یه مرز سریال‌سازی رد می‌شن، حتی وقتی تابع دیگه‌ای سمت سرور بگیرتشون. صدازننده یه خطای بازساخته‌شده می‌گیره. کلاس‌های خطا و پراپرتی‌های سفارشی، مثل `code` یا `status`، حفظ نمی‌شن، پس چک‌هایی مثل `error instanceof CustomError` fail می‌شن.
+
+توی دولوپمنت، خطا `name`، `message` و استک اصلیش رو برای دیباگ نگه می‌داره. توی پروداکشن، اسم و پیام اصلی با یه خطای عمومی جایگزین می‌شن و یه `digest` شامل می‌شه تا با خطای اصلی توی لاگ‌های سرور همبسته بشه.
+
+برای [failهای موردانتظار](/nextjs/app/getting-started/error-handling#handling-expected-errors)، یه مقدار سریال‌پذیر برگردون، مثل `{ ok: false, code: 'NOT_FOUND' }`، و توی صدازننده روی مقدار برگشتی شاخه بزن.
+
+## محدودیت‌ها [#constraints]
+
+تابع‌های کش‌شده توی یه محیط جدا اجرا می‌شن. محدودیت‌های زیر مطمئن می‌کنن رفتار کش قابل‌پیش‌بینی و امن می‌مونه.
+
+### APIهای زمان درخواست
+
+تابع‌ها و کامپوننت‌های کش‌شده **نمی‌تونن** به runtime APIهایی مثل `cookies()`، `headers()` یا `searchParams` دسترسی داشته باشن و این محدودیت کال‌استک رو دنبال می‌کنه: یه هلپر که تابع کش‌شده صدا می‌زنه و یکی از این‌ها رو می‌خونه همون‌طور fail می‌شه، با خطای [`next-request-in-use-cache`](/nextjs/messages/next-request-in-use-cache). روی یه روت داینامیک‌رندرشده این موقع اجرای روت سطح می‌شه، پس می‌تونه از `next build` رد بشه و زیر `next start` fail بشه. این مقدار‌ها رو بیرون اسکوپ کش‌شده بخون و به‌عنوان آرگومان پاس بده.
+
+### ملاحظات کش runtime [#runtime-caching-considerations]
+
+درحالی‌که `use cache` عمدتاً طراحی شده تا داده‌ی بدون کش رو توی شل استاتیک بذاره، می‌تونه داده رو موقع اجرا هم با استورج LRU درون‌حافظه‌ای (Least Recently Used) کش کنه.
+
+با هندلر پیش‌فرض درون‌حافظه‌ای، رفتار کش runtime به محیط هاستینگ‌ت بستگی داره:
+
+| محیط     | رفتار کش Runtime                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **سرورلس**  | entryهای کش معمولاً بین درخواست‌ها پایدار نمی‌مونن (هر درخواست می‌تونه یه instance متفاوت باشه)، یا موقع بازاعتبارسنجی. کش‌کردن موقع بیلد عادی کار می‌کنه. |
+| **Self-hosted** | entryهای کش بین درخواست‌ها پایدار می‌مونن. سایز کش رو با [`cacheMaxMemorySize`](/nextjs/app/api-reference/config/next-config-js/cacheMaxMemorySize) کنترل کن.     |
+
+مثلاً توی محیط سرورلس، یه تابع کش‌شده که بین دو صفحه share شده روی هر بازاعتبارسنجی شل استاتیک اجرا می‌شه، درحالی‌که توی self-hosted یا محیط‌هایی با حافظه‌ی پایدار، خروجی کش‌شده اگه هنوز تازه باشه reuse می‌شه.
+
+برای باطل‌سازی تگ بین instanceهای سرور، [هماهنگی تگ توزیع‌شده](/nextjs/app/api-reference/config/next-config-js/cacheHandlers#distributed-tag-coordination) رو ببین.
+
+پروایدر‌های هاستینگ می‌تونن هندلر کش پیش‌فرض رو جایگزین کنن و بعضی‌ها خروجی `use cache` رو موقع اجرا ذخیره نمی‌کنن. مقدار‌های محاسبه‌شده موقع پری‌رندر باز هم توسط درخواست‌های بعدی reuse می‌شن، ولی مقدار‌های محاسبه‌شده موقع درخواست نمی‌شن. داکیومنت پروایدر هاستینگ‌ت رو برای رفتار کش runtime‌اش چک کن.
+
+اگه کش پیش‌فرض درون‌حافظه‌ای کافی نیست، یا پروایدرت خروجی runtime رو ذخیره نمی‌کنه، **[`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote)** رو در نظر بگیر که می‌ذاره پلتفرم‌ها یه cache handler اختصاصی بدن (مثل Redis یا دیتابیس KV). این کمک می‌کنه هیت‌ها روی منابع داده‌ای که با کل ترافیکت اسکیل نشدن کم بشن، هرچند با هزینه میاد (استورج، تأخیر شبکه، هزینه‌ی پلتفرم).
+
+> **نکته:** با هندلر پیش‌فرض درون‌حافظه‌ای، instanceهای سرورلس زودگذرن، پس entryها ممکنه بین درخواست‌ها reuse نشن، برخلاف `use cache: remote`. entryهای درون‌حافظه‌ای روی یه دیپلوی جدید هم از دست می‌رن، درحالی‌که entryهای یه cache handler بادوام می‌تونن reuse بشن. [ماندگاری بین دیپلویمنت‌ها](/nextjs/app/api-reference/directives/use-cache-remote#persistence-across-deploys) رو ببین.
+
+خیلی کم، برای نیازمندی‌های compliance یا وقتی نمی‌تونی کدت رو ریفکتور کنی تا داده‌ی runtime رو به‌عنوان آرگومان به یه اسکوپ `use cache` پاس بدی، ممکنه به [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) نیاز داشته باشی.
+
+### Draft Mode
+
+وقتی [Draft Mode](/nextjs/app/guides/draft-mode) روشنه، همه‌ی تابع‌ها و کامپوننت‌های کش‌شده روی هر درخواست دوباره اجرا می‌شن و نتیجه‌ها توی کش ذخیره نمی‌شن. این مطمئن می‌کنه محتوای درفت همیشه تازه‌ست بدون نیاز به هیچ تغییری توی کد کش‌کردنت.
+
+می‌تونی `isEnabled` رو از [`draftMode()`](/nextjs/app/api-reference/functions/draft-mode) داخل یه اسکوپ `use cache` بخونی، ولی بقیه‌ی runtime APIها مثل `cookies()` و `headers()` مجاز نیستن، حتی وقتی Draft Mode فعاله. برای الگوی پیشنهادی [پاس دادن مقدار‌های runtime به تابع‌های کش‌شده](/nextjs/app/getting-started/caching#passing-runtime-values-to-cached-functions) رو ببین.
+
+```tsx
+import { draftMode } from 'next/headers'
+
+async function Content() {
+  'use cache'
+
+  const { isEnabled } = await draftMode()
+  const url = isEnabled
+    ? 'https://draft.example.com/content'
+    : 'https://production.example.com/content'
+
+  const data = await fetch(url)
+  return <article>{/* ... */}</article>
+}
+```
+
+صدا زدن `enable()` یا `disable()` داخل یه اسکوپ دایرکتیو کش هم خطا throw می‌کنه. Draft Mode فقط می‌تونه توی [Route Handlerها](/nextjs/app/api-reference/file-conventions/route) یا [Server Actionها](/nextjs/app/getting-started/mutating-data) تاگل بشه.
+
+### جدایی React.cache
+
+[`React.cache`](https://react.dev/reference/react/cache) داخل مرز‌های `use cache` توی یه اسکوپ جدا عمل می‌کنه. مقدارهایی که با `React.cache` بیرون یه تابع `use cache` ذخیره می‌شن داخل اون دیده نمی‌شن.
+
+یعنی نمی‌تونی از `React.cache` برای پاس دادن داده به یه اسکوپ `use cache` استفاده کنی:
+
+```tsx
+import { cache } from 'react'
+
+const store = cache(() => ({ current: null as string | null }))
+
+function Parent() {
+  const shared = store()
+  shared.current = 'value from parent'
+  return <Child />
+}
+
+async function Child() {
+  'use cache'
+  const shared = store()
+  // shared.current برابر nullـه، نه «value from parent»
+  // use cache اسکوپ React.cache جدای خودش رو داره
+  return <div>{shared.current}</div>
+}
+```
+
+این جدایی مطمئن می‌کنه تابع‌های کش‌شده رفتار قابل‌پیش‌بینی و خودبسنده دارن. برای پاس دادن داده به یه اسکوپ `use cache`، به‌جاش از آرگومان‌های تابع استفاده کن.
+
+## `use cache` موقع اجرا
+
+روی **سرور**، entryهای کش توی حافظه ذخیره می‌شن و به زمان‌های `revalidate` و `expire` از کانفیگ `cacheLife`‌ت احترام می‌ذارن. می‌تونی استورج کش رو با کانفیگ [`cacheHandlers`](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) توی فایل `next.config.js`‌ت سفارشی کنی.
+
+روی **کلاینت**، محتوای کش سرور توی حافظه‌ی مرورگر برای مدت تعریف‌شده با زمان `stale` ذخیره می‌شه. کلاینت روتر یه **حداقل زمان stale 30 ثانیه‌ای** اعمال می‌کنه، فارغ از کانفیگ.
+
+هدر پاسخ به اسم `x-nextjs-stale-time` عمر کش رو از سرور به کلاینت می‌رسونه و رفتار هماهنگ رو مطمئن می‌کنه.
+
+## بازاعتبارسنجی
+
+تابع‌های کش‌شده بر اساس زمان‌های `revalidate` و `expire` توی پروفایل `cacheLife`‌شون، یا on-demand از طریق تگ‌ها، بازاعتبارسنجی می‌شن. این دو روش منحصر‌به‌فرد نیستن و اغلب جفت می‌شن:
+
+- **[زمانی](#time-based-revalidation)**: بعد از یه مدت مشخص خودکار با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) رفرش می‌شه.
+- **[On-demand](#on-demand-revalidation)**: بعد از یه mutation با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) و [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) یا [`updateTag`](/nextjs/app/api-reference/functions/updateTag) باطل می‌شه.
+
+مثلاً یه پست بلاگ که فقط وقتی نویسنده‌ش ویرایشش کنه عوض می‌شه می‌تونه از یه `cacheLife` طولانی مثل `max` با یه `cacheTag` استفاده کنه، بعد موقع ذخیره‌شدن پست on-demand باطلش کنه. یه لیست از پست‌های اخیر که کل روز آپدیت می‌شه می‌تونه از یه پروفایل کوتاه‌تره مثل `hours` استفاده کنه تا خودش رفرش بشه، بدون باطل‌سازی دستی.
+
+### بازاعتبارسنجی زمانی
+
+توی هر اسکوپ `use cache` یه طول عمر کش صریح با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ست کن. این رفتار کش رو سر سایت کال روشن می‌کنه، به‌جای تکیه روی پروفایل `default` یا کش‌های دوروبر.
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+async function getData() {
+  'use cache'
+  cacheLife('hours') // از پروفایل داخلی «hours» استفاده کن
+  const res = await fetch('https://api.example.com/data')
+  return res.json()
+}
+```
+
+اگه `cacheLife` رو حذف کنی، پروفایل `default` اعمال می‌شه و طول عمر دیگه سر سایت کال صریح نیست:
+
+- **stale**: 5 دقیقه (سمت کلاینت)
+- **revalidate**: 15 دقیقه (سمت سرور)
+- **expire**: هیچ‌وقت با زمان منقضی نمی‌شه
+
+```tsx
+async function getData() {
+  'use cache'
+  // به‌صورت ضمنی از پروفایل «default» استفاده می‌کنه
+  const res = await fetch('https://api.example.com/data')
+  return res.json()
+}
+```
+
+تو در توکردن یه use cache کوتاه‌عمر داخل یکی بدون [cacheLife](/nextjs/app/api-reference/functions/cacheLife) صریح موقع پری‌رندر بیلد رو fail می‌کنه. برای قانون و فیکس [کش‌های کوتاه‌عمر تو در تو](/nextjs/app/api-reference/functions/cacheLife#nested-short-lived-caches) رو ببین.
+
+### بازاعتبارسنجی on-demand
+
+برای باطل‌سازی on-demand کش از [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag)، [`updateTag`](/nextjs/app/api-reference/functions/updateTag) یا [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) استفاده کن:
+
+```tsx
+import { cacheTag } from 'next/cache'
+
+async function getProducts() {
+  'use cache'
+  cacheTag('products')
+  const res = await fetch('https://api.example.com/products')
+  return res.json()
+}
+```
+
+```tsx
+'use server'
+
+import { updateTag } from 'next/cache'
+
+export async function updateProduct() {
+  await db.products.update(...)
+  updateTag('products') // همه‌ی کش‌های «products» رو باطل می‌کنه
+}
+```
+
+هم `cacheLife` و هم `cacheTag` بین لایه‌های کش کلاینت و سرور یکپارچه می‌شن، یعنی معناشناسی کش‌ت رو یه جا کانفیگ می‌کنی و همه‌جا اعمال می‌شن.
+
+## مثال‌ها
+
+### کش‌کردن خروجی تابع با `use cache`
+
+می‌تونی `use cache` رو به هر تابع async اضافه کنی، نه فقط به کامپوننت‌ها و روت‌ها. ممکنه بخوای یه درخواست شبکه، یه کوئری دیتابیس یا یه محاسبه‌ی کند رو کش کنی.
+
+```tsx
+export async function getData() {
+  'use cache'
+
+  const res = await fetch('https://api.example.com/data')
+  const data = await res.json()
+  return data
+}
+```
+
+```jsx
+export async function getData() {
+  'use cache'
+
+  const res = await fetch('https://api.example.com/data')
+  const data = await res.json()
+  return data
+}
+```
+
+[Proxy](/nextjs/app/api-reference/file-conventions/proxy) [ترانسفورم‌های دایرکتیو](/nextjs/app/api-reference/directives) رو اعمال نمی‌کنه، پس `use cache` توی Proxy اثری نداره. تابعی که جای دیگه‌ی اپت کش شده وقتی Proxy ایمپورتش کنه به‌عنوان یه تابع معمولی اجرا می‌شه.
+
+صدا زدن [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) یا [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) توی اون تابع throw می‌کنه چون Proxy اسکوپ کش نمی‌سازه.
+
+### کش‌کردن خروجی یه کامپوننت با `use cache` [#caching-a-components-output-with-use-cache]
+
+می‌تونی `use cache` رو در سطح کامپوننت استفاده کنی تا هر فچ یا محاسبه‌ای که داخل اون کامپوننت انجام می‌شه رو کش کنی. entry کش تا وقتی propهای سریال‌شده توی هر instance یه مقدار بدن reuse می‌شه.
+
+```tsx
+export async function Bookings({ type = 'haircut' }: BookingsProps) {
+  'use cache'
+  async function getBookingsData() {
+    const response = await fetch(
+      `https://api.example.com/bookings?type=${encodeURIComponent(type)}`
+    )
+    const data = await response.json()
+    return data
+  }
+  return //...
+}
+
+interface BookingsProps {
+  type: string
+}
+```
+
+```jsx
+export async function Bookings({ type = 'haircut' }) {
+  'use cache'
+  async function getBookingsData() {
+    const response = await fetch(
+      `https://api.example.com/bookings?type=${encodeURIComponent(type)}`
+    )
+    const data = await response.json()
+    return data
+  }
+  return //...
+}
+```
+
+### اینترلیوینگ
+
+توی React، ترکیب با `children` یا slotها یه الگوی معروف برای ساخت کامپوننت‌های انعطاف‌پذیره. وقتی از `use cache` استفاده می‌کنی، می‌تونی باز هم UI‌ت رو این‌طوری ترکیب کنی. هرچیزی که به‌عنوان `children`، یا بقیه‌ی اسلات‌های ترکیبی، توی JSX برگشتی شامل بشه از کامپوننت کش‌شده بدون اثر روی entry کشش پاس داده می‌شه.
+
+تا وقتی مستقیم به هیچ‌کدوم از اسلات‌های JSX داخل بدنه‌ی خود تابع کش‌پذیر رفرنس ندی، حضورشون توی خروجی برگشتی روی entry کش اثر نمی‌ذاره.
+
+```tsx
+export default async function Page() {
+  const uncachedData = await getData()
+  return (
+    // اسلات‌های ترکیبی رو به‌صورت prop پاس بده، مثلاً header و children
+    <CacheComponent header={<h1>Home</h1>}>
+      {/* DynamicComponent به‌عنوان اسلات children داده شده */}
+      <DynamicComponent data={uncachedData} />
+    </CacheComponent>
+  )
+}
+
+async function CacheComponent({
+  header, // header: یه اسلات ترکیبی، تزریق‌شده به‌صورت prop
+  children, // children: اسلات دیگه برای ترکیب تو در تو
+}: {
+  header: ReactNode
+  children: ReactNode
+}) {
+  'use cache'
+  const res = await fetch('https://api.example.com/cached-data')
+  const cachedData = await res.json()
+  return (
+    <div>
+      {header}
+      <PrerenderedComponent data={cachedData} />
+      {children}
+    </div>
+  )
+}
+```
+
+```jsx
+export default async function Page() {
+  const uncachedData = await getData()
+  return (
+    // اسلات‌های ترکیبی رو به‌صورت prop پاس بده، مثلاً header و children
+    <CacheComponent header={<h1>Home</h1>}>
+      {/* DynamicComponent به‌عنوان اسلات children داده شده */}
+      <DynamicComponent data={uncachedData} />
+    </CacheComponent>
+  )
+}
+
+async function CacheComponent({
+  header, // header: یه اسلات ترکیبی، تزریق‌شده به‌صورت prop
+  children, // children: اسلات دیگه برای ترکیب تو در تو
+}) {
+  'use cache'
+  const res = await fetch('https://api.example.com/cached-data')
+  const cachedData = await res.json()
+  return (
+    <div>
+      {header}
+      <PrerenderedComponent data={cachedData} />
+      {children}
+    </div>
+  )
+}
+```
+
+می‌تونی Server Actionها رو هم بدون صدا زدناشون داخل تابع کش‌پذیر، از کامپوننت‌های کش‌شده به Client Componentها پاس بدی.
+
+```tsx
+import ClientComponent from './ClientComponent'
+
+export default async function Page() {
+  const performUpdate = async () => {
+    'use server'
+    // یه آپدیت سمت سرور انجام بده
+    await db.update(...)
+  }
+
+  return <CachedComponent performUpdate={performUpdate} />
+}
+
+async function CachedComponent({
+  performUpdate,
+}: {
+  performUpdate: () => Promise<void>
+}) {
+  'use cache'
+  // performUpdate رو این‌جا صدا نزن
+  return <ClientComponent action={performUpdate} />
+}
+```
+
+```jsx
+import ClientComponent from './ClientComponent'
+
+export default async function Page() {
+  const performUpdate = async () => {
+    'use server'
+    // یه آپدیت سمت سرور انجام بده
+    await db.update(...)
+  }
+
+  return <CachedComponent performUpdate={performUpdate} />
+}
+
+async function CachedComponent({ performUpdate }) {
+  'use cache'
+  // performUpdate رو این‌جا صدا نزن
+  return <ClientComponent action={performUpdate} />
+}
+```
+
+```tsx
+'use client'
+
+export default function ClientComponent({
+  action,
+}: {
+  action: () => Promise<void>
+}) {
+  return <button onClick={action}>Update</button>
+}
+```
+
+```jsx
+'use client'
+
+export default function ClientComponent({ action }) {
+  return <button onClick={action}>Update</button>
+}
+```
+
+### کش‌کردن اکسپورت‌های یه ماژول با `use cache`
+
+گذاشتن دایرکتیو بالای یه فایل هر اکسپورت رو پوشش می‌ده، به‌جای تکرارش روی هرکدوم. هر تابع اکسپورت‌شده‌ای که پوشش می‌ده باید async باشه.
+
+```tsx
+'use cache'
+
+export async function getMonthlyTotals(accountId: string) {
+  return db.orders.aggregate({ where: { accountId }, _sum: { amount: true } })
+}
+
+export async function getTopProducts() {
+  return db.products.findMany({ orderBy: { sales: 'desc' }, take: 10 })
+}
+```
+
+اکسپورت‌های تابع فریم‌ورک مثل هر اکسپورت دیگه‌ای پوشش داده می‌شن، پس [`generateMetadata`](/nextjs/app/api-reference/functions/generate-metadata) و [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) توی چنین فایلی باید async باشن.
+
+> **نکته:**
+>
+> - وقتی یه دایرکتیو کش‌شده (`use cache`، [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) یا [`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote)) بالای یه فایله، می‌تونی تابع‌های اکسپورت‌شده‌ش رو توی Client Component ایمپورت کنی و مستقیم صداشون بزنی؛ روی سرور اجرا می‌شن و نتیجه رو برمی‌گردونن، شبیه یه [Server Function](/nextjs/app/glossary#server-function). ترجیحاً تابع‌های کش‌شده رو روی سرور صدا بزن و نتیجه‌ها رو به‌صورت prop پاس بده پایین.
+> - فقط تابع‌های اکسپورت‌شده برای Client Componentها در دسترسن. بقیه‌ی اکسپورت‌ها، مثل ثابت‌ها و آبجکت‌ها، از چیزی که کلاینت می‌گیره حذف می‌شن، پس ایمپورت‌کردن یکیشون بیلد رو با خطای «export doesn't exist» fail می‌کنه. مقدار‌های اشتراکی رو ببر توی یه فایل جدا بدون دایرکتیو.
+
+### کش‌کردن خروجی یه سگمنت روت با `use cache`
+
+یه فایل `page` یا `layout` هم یه ماژوله، پس یه دایرکتیو در سطح فایل اون‌جا همون قانون‌ها رو دنبال می‌کنه. هر سگمنت روت یه نقطه‌ی ورود جداست و مستقل کش می‌شه. برای پری‌رندر کل یه روت، `use cache` رو بالای هر فایل سگمنتی که رندر می‌کنه اضافه کن: `page`، ‏`layout` و هر اسلات [روت موازی](/nextjs/app/api-reference/file-conventions/parallel-routes).
+
+```tsx
+'use cache'
+
+export default async function Layout({ children }: { children: ReactNode }) {
+  return <div>{children}</div>
+}
+```
+
+```jsx
+'use cache'
+
+export default async function Layout({ children }) {
+  return <div>{children}</div>
+}
+```
+
+یه `layout` کش‌شده `children`‌ای که رندر می‌کنه رو کش نمی‌کنه، چون اسلات‌ها بدون اثر روی entryـش پاس داده می‌شن. [اینترلیوینگ](#interleaving) رو ببین.
+
+```tsx
+'use cache'
+
+async function Users() {
+  const res = await fetch('https://api.example.com/users')
+  const users = await res.json()
+  // روی کاربرها لوپ بزن
+}
+
+export default async function Page() {
+  return (
+    <main>
+      <Users />
+    </main>
+  )
+}
+```
+
+```jsx
+'use cache'
+
+async function Users() {
+  const res = await fetch('https://api.example.com/users')
+  const users = await res.json()
+  // روی کاربرها لوپ بزن
+}
+
+export default async function Page() {
+  return (
+    <main>
+      <Users />
+    </main>
+  )
+}
+```
+
+## عیب‌یابی
+
+### دیباگ رفتار کش
+
+#### لاگ‌گیری verbose
+
+برای لاگ‌گیری verbose کش، `NEXT_PRIVATE_DEBUG_CACHE=1` رو ست کن:
+
+```bash
+NEXT_PRIVATE_DEBUG_CACHE=1 npm run dev
+# یا برای پروداکشن
+NEXT_PRIVATE_DEBUG_CACHE=1 npm run start
+```
+
+> **نکته:** این متغیر محیطی ISR و مکانیزم‌های کش دیگه رو هم لاگ می‌کنه. جزئیات بیشتر توی [تأیید رفتار درست پروداکشن](/nextjs/app/guides/incremental-static-regeneration#verifying-correct-production-behavior) هست.
+
+#### بازپخش لاگ‌های کنسول
+
+توی دولوپمنت، لاگ‌های کنسول از تابع‌های کش‌شده با یه پیشوند `Cache` ظاهر می‌شن.
+
+### هنگ‌کردن بیلد (تایم‌اوت کش)
+
+اگه بیلدت هنگ کنه، داری به Promiseهایی دسترسی داری که به داده‌ی بدون کش یا runtime resolve می‌شن و بیرون یه مرز `use cache` ساخته شدن. تابع کش‌شده منتظر داده‌ای می‌مونه که موقع بیلد نمی‌تونه resolve بشه و بعد از 54 ثانیه پیش‌فرض تایم‌اوت می‌ده.
+
+وقتی بیلد تایم‌اوت بشه این پیام خطا رو می‌بینی:
+
+> Error: Route "/blog/[slug]": A `"use cache"` function took too long during prerendering. The most common cause is passing unresolved request-specific arguments, such as `params` or `searchParams`, into the cached function. Resolve the data before calling the function and pass only the values you need.
+
+راه‌های رایج این اتفاق: پاس دادن چنین Promiseهایی به‌عنوان prop، دسترسی بهشون از طریق کلوزر، یا گرفتنشون از استورج اشتراکی (Mapها).
+
+> **نکته:** صدا زدن مستقیم `cookies()` یا `headers()` داخل `use cache` فوری با یه [خطای دیگه](/nextjs/messages/next-request-in-use-cache) fail می‌شه، نه تایم‌اوت.
+
+**پاس دادن پرامیس‌های داده‌ی runtime به‌عنوان prop:**
+
+```tsx
+import { cookies } from 'next/headers'
+import { Suspense } from 'react'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <Dynamic />
+    </Suspense>
+  )
+}
+
+async function Dynamic() {
+  const cookieStore = cookies()
+  return <Cached promise={cookieStore} /> // بیلد هنگ می‌کنه
+}
+
+async function Cached({ promise }: { promise: Promise<unknown> }) {
+  'use cache'
+  const data = await promise // موقع بیلد منتظر داده‌ی runtime می‌مونه
+  return <p>..</p>
+}
+```
+
+استور `cookies` رو توی کامپوننت `Dynamic` await کن و یه مقدار کوکی به کامپوننت `Cached` پاس بده.
+
+**استورج deduplicate اشتراکی:**
+
+```tsx
+// مشکل: Map پرامیس‌های داینامیک رو ذخیره می‌کنه، کد کش‌شده بهشون دسترسی داره
+import { Suspense } from 'react'
+
+const cache = new Map<string, Promise<string>>()
+
+export default function Page() {
+  return (
+    <>
+      <Suspense fallback={<div>Loading...</div>}>
+        <Dynamic id="data" />
+      </Suspense>
+      <Cached id="data" />
+    </>
+  )
+}
+
+async function Dynamic({ id }: { id: string }) {
+  // پرامیس داینامیک رو توی Map اشتراکی ذخیره می‌کنه
+  cache.set(
+    id,
+    fetch(`https://api.example.com/${id}`).then((r) => r.text())
+  )
+  return <p>Dynamic</p>
+}
+
+async function Cached({ id }: { id: string }) {
+  'use cache'
+  return <p>{await cache.get(id)}</p> // بیلد هنگ می‌کنه؛ پرامیس داینامیک رو می‌گیره
+}
+```
+
+از deduplicate داخلی `fetch()` توی Next.js استفاده کن یا برای کانتکست‌های کش‌شده و بدون کش از Mapهای جدا استفاده کن.
+
+## پشتیبانی پلتفرم
+
+| آپشن دیپلوی                                                   | پشتیبانی‌شده         |
+| ------------------------------------------------------------------- | ----------------- |
+| [سرور Node.js](/nextjs/app/getting-started/deploying#nodejs-server) | بله               |
+| [کانتینر Docker](/nextjs/app/getting-started/deploying#docker)      | بله               |
+| [خروجی استاتیک](/nextjs/app/getting-started/deploying#static-export)  | نه                |
+| [آداپتور‌ها](/nextjs/app/getting-started/deploying#adapters)            | خاص پلتفرم |
+
+یاد بگیر وقتی Next.js رو self-host می‌کنی چطور [کش‌کردن رو کانفیگ کنی](/nextjs/app/guides/self-hosting#caching-and-isr).
+
+## تاریخچه نسخه‌ها
+
+| نسخه   | تغییرات                                                                    |
+| --------- | -------------------------------------------------------------------------- |
+| `v16.0.0` | `"use cache"` پایدار شده و با فیچر Cache Components روشن می‌شه. |
+| `v15.0.0` | `"use cache"` به‌عنوان یه فیچر آزمایشی معرفی می‌شه.                    |

@@ -1,0 +1,483 @@
+---
+title: چطور کامپوننت‌ها و کتابخونه‌های کلاینت رو lazy لود کنی — How to lazy load Client Components and libraries
+description: کتابخونه‌های ایمپورت‌شده و کامپوننت‌های ری‌اکت رو lazy لود کن تا پرفورمنس لود کلی اپ‌ت بهتر بشه.
+---
+
+## لیزی لودینگ چیه
+
+[Lazy loading](https://developer.mozilla.org/docs/Web/Performance/Lazy_loading) توی Next.js کمک می‌کنه پرفورمنس لود اولیه‌ی اپ بهتر بشه، با کم کردن مقدار JavaScript لازم برای رندر یه route.
+
+بهت اجازه می‌ده لود **Client Component**‌ها و لایبرری‌های ایمپورت‌شده رو عقب بندازی و فقط وقتی لازم شدن توی باندل کلاینت بذاریشون. مثلاً ممکنه بخوای لود یه مودال رو عقب بندازی تا وقتی کاربر کلیک می‌کنه و بازش می‌کنه.
+
+توی Next.js دو راه برای پیاده کردن لیزی لودینگ داری:
+
+1. استفاده از [Dynamic Imports](#nextdynamic) با `next/dynamic`
+2. استفاده از [`React.lazy()`](https://react.dev/reference/react/lazy) با [Suspense](https://react.dev/reference/react/Suspense)
+
+به‌صورت پیش‌فرض، Server Component‌ها خودکار [code split](https://developer.mozilla.org/docs/Glossary/Code_splitting) می‌شن و می‌تونی با [streaming](/nextjs/app/guides/streaming) تیکه‌های UI رو به‌تدریج از سرور به کلاینت بفرستی. لیزی لودینگ برای Client Component‌هاست.
+
+## `next/dynamic`
+
+`next/dynamic` ترکیبی از [`React.lazy()`](https://react.dev/reference/react/lazy) و [Suspense](https://react.dev/reference/react/Suspense) ئه. برای آپشن‌ها و مقدار برگشتیش، [مرجع API `next/dynamic`](/nextjs/app/api-reference/functions/next-dynamic) رو ببین.
+
+## انتخاب اینکه چی رو لیزی لود کنی
+
+Next.js همین حالا کد Client Component‌ها رو بر اساس route split می‌کنه، پس یه route کد کامپوننت‌هایی رو لود می‌کنه که رندر می‌کنه. لیزی لودینگ کد رو داخل یه route split می‌کنه. ازش برای UI استفاده کن که موقع لود اول صفحه روی اسکرین نیست، مثل مودالی که با کلیک باز می‌شه، تا کدش جدا از بقیه‌ی route درخواست بشه.
+
+هر کامپوننت لیزی‌لود‌شده یه درخواست شبکه اضافه می‌کنه و درخواست‌ها حتی وقتی فایل کوچیکه overhead دارن. کد‌های بزرگ یا کد‌هایی که بازدید‌کننده‌های کمی لازم دارن رو لیزی لود کن و کامپوننت‌های کوچیک رو معمولی ایمپورت کن. برای اینکه ببینی Next.js چطور بین تعداد درخواست‌ها و سایز دانلود بالانس برقرار می‌کنه، [How Turbopack chunks your JavaScript](https://nextjs.org/blog/turbopack-chunking) رو ببین.
+
+| کامپوننت این‌طوریه | روش |
+| --- | --- |
+| موقع لود صفحه visible ئه | معمولی ایمپورتش کن، تا با صفحه prerender بشه |
+| موقع لود صفحه visible ئه، ولی فقط توی مرورگر می‌تونه رندر بشه | [`use(browser())`](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) داخل `<Suspense>` |
+| احتمالاً باز می‌شه، مثل یه reply box یا تب بعدی | [قبل از interaction preloadش کن](#preloading-before-interaction) |
+| توسط بازدید‌کننده‌های کمی باز می‌شه، مثل مودال یا chat box | [موقع interaction لودش کن](#loading-on-interaction) |
+| موقع لود صفحه visible ئه و روی ماژولی ساخته شده که موقع ایمپورت `window` یا `document` رو می‌خونه | [`next/dynamic` با `ssr: false`](#skipping-ssr) |
+
+اینکه preload کنی یا نه بستگی داره به اینکه بازدید‌کننده‌ها چقدر کامپوننت رو باز می‌کنن. با آنالیتیکست تصمیم بگیر.
+
+> **نکته:**
+>
+> - کامپوننتی که فقط بعد از یه interaction رندر می‌شه، یا از state‌ای که فقط توی مرورگر وجود داره، جزو prerendering نیست. بدون `use(browser())` یا `ssr: false` هم از رندر سرور بیرون می‌مونه.
+> - ولی برای اینکه مطمئن بشی کامپوننت فقط توی مرورگر رندر می‌شه، هرطوری که gate شده باشه، [Rendering components only in the browser](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) رو ببین.
+> - با `loading` یا `ssr: false`، ‏`next/dynamic` دور کامپوننت یه `<Suspense>` مرزی خودش رندر می‌کنه و از `loading` به‌عنوان fallback استفاده می‌کنه، پس خودت یکی اضافه نکن. React محتوای پشت یه fallback رو با بچ بعدی محتوای suspend‌شده نشون می‌ده، پس این آپشن‌ها رو وقتی بذار که placeholder می‌خوای.
+
+## مثال‌ها
+
+### ایمپورت کردن Client Component‌ها
+
+```jsx
+'use client'
+
+import { useState } from 'react'
+import dynamic from 'next/dynamic'
+
+// Client Component‌ها:
+const ComponentA = dynamic(() => import('../components/A'))
+const ComponentB = dynamic(() => import('../components/B'))
+const ComponentC = dynamic(() => import('../components/C'), { ssr: false })
+
+export default function ClientComponentExample() {
+  const [showMore, setShowMore] = useState(false)
+
+  return (
+    <div>
+      {/* فوراً لود بشه، ولی توی یه باندل کلاینت جداگانه */}
+      <ComponentA />
+
+      {/* در صورت نیاز لود بشه، فقط وقتی شرط برقرار بود */}
+      {showMore && <ComponentB />}
+      <button onClick={() => setShowMore(!showMore)}>Toggle</button>
+
+      {/* فقط سمت کلاینت لود بشه */}
+      <ComponentC />
+    </div>
+  )
+}
+```
+
+> **نکته:** وقتی یه Server Component یه Client Component رو داینامیک ایمپورت می‌کنه، [code splitting](https://developer.mozilla.org/docs/Glossary/Code_splitting) خودکار در حال حاضر **پشتیبانی نمی‌شه**.
+
+### رد کردن SSR
+
+وقتی از `React.lazy()` و Suspense استفاده می‌کنی، Client Component‌ها به‌صورت پیش‌فرض [prerender](https://github.com/reactwg/server-components/discussions/4) (SSR) می‌شن.
+
+> **نکته:** آپشن `ssr: false` فقط برای Client Component‌ها کار می‌کنه؛ ببرش داخل Client Component تا code-splitting کلاینت درست کار کنه.
+
+برای لیزی لود کردن یه Client Component و رد کردن prerenderش، آپشن `ssr` رو `false` بذار. Next.js بعد ماژول کامپوننت رو از رندر سرور جا می‌ذاره، که برای لایبرری‌هایی خوبه که موقع ایمپورت `window` یا `document` رو می‌خونن:
+
+```jsx
+const ComponentC = dynamic(() => import('../components/C'), { ssr: false })
+```
+
+برای رندر کردن کامپوننت فقط توی مرورگر بدون لیزی لود کردن کدش، [Rendering components only in the browser](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) رو ببین.
+
+### ایمپورت کردن Server Component‌ها
+
+اگه یه Server Component رو داینامیک ایمپورت کنی، فقط Client Component‌هایی که فرزند اون Server Component هستن لیزی لود می‌شن، نه خود Server Component. این کار به preload کردن استاتیک اسست‌هایی مثل CSS هم کمک می‌کنه وقتی توی Server Component‌ها ازشون استفاده می‌کنی.
+
+```jsx
+import dynamic from 'next/dynamic'
+
+// Server Component:
+const ServerComponent = dynamic(() => import('../components/ServerComponent'))
+
+export default function ServerComponentExample() {
+  return (
+    <div>
+      <ServerComponent />
+    </div>
+  )
+}
+```
+
+> **نکته:** آپشن `ssr: false` توی Server Component‌ها پشتیبانی نمی‌شه. اگه سعی کنی توی Server Component ازش استفاده کنی یه ارور می‌بینی.
+> `ssr: false` با `next/dynamic` توی Server Component‌ها مجاز نیست. لطفاً ببرش داخل یه Client Component.
+
+### لود کردن لایبرری‌های خارجی
+
+لایبرری‌های خارجی رو می‌تونی در صورت نیاز با تابع [`import()`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Operators/import) لود کنی. این نمونه از لایبرری خارجی `fuse.js` برای fuzzy search استفاده می‌کنه. ماژول فقط سمت کلاینت و بعد از اینکه کاربر توی اینپوت سرچ تایپ می‌کنه لود می‌شه.
+
+```jsx
+'use client'
+
+import { useState } from 'react'
+
+const names = ['Tim', 'Joe', 'Bel', 'Lee']
+
+export default function Page() {
+  const [results, setResults] = useState()
+
+  return (
+    <div>
+      <input
+        type="text"
+        placeholder="Search"
+        onChange={async (e) => {
+          const { value } = e.currentTarget
+          // fuse.js رو داینامیک لود کن
+          const Fuse = (await import('fuse.js')).default
+          const fuse = new Fuse(names)
+
+          setResults(fuse.search(value))
+        }}
+      />
+      <pre>Results: {JSON.stringify(results, null, 2)}</pre>
+    </div>
+  )
+}
+```
+
+### اضافه کردن کامپوننت لودینگ سفارشی
+
+```jsx
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const WithCustomLoading = dynamic(
+  () => import('../components/WithCustomLoading'),
+  {
+    loading: () => <p>Loading...</p>,
+  }
+)
+
+export default function Page() {
+  return (
+    <div>
+      {/* کامپوننت لودینگ تا وقتی <WithCustomLoading/> داره لود می‌شه رندر می‌شه */}
+      <WithCustomLoading />
+    </div>
+  )
+}
+```
+
+### لود کردن موقع interaction
+
+کامپوننتی که به‌صورت شرطی رندر می‌شه کدش رو اولین باری که رندر می‌شه لود می‌کنه، مثلاً وقتی کاربر یه chat box رو باز می‌کنه. با `next/dynamic` لودش کن و state رو با یه [transition](https://react.dev/reference/react/useTransition) آپدیت کن. React UI فعلی رو تا وقتی کامپوننت آماده بشه روی اسکرین نگه می‌داره و `isPending` اجازه می‌ده نشون بدی کلیک ثبت شده:
+
+```jsx
+'use client'
+
+import { useState, useTransition } from 'react'
+import dynamic from 'next/dynamic'
+
+const ChatBox = dynamic(() => import('../components/chat-box'))
+
+export default function Page() {
+  const [open, setOpen] = useState(false)
+  const [isPending, startTransition] = useTransition()
+
+  return (
+    <div>
+      <button
+        disabled={isPending}
+        onClick={() => startTransition(() => setOpen(true))}
+      >
+        {isPending ? 'Opening…' : 'Open chat'}
+      </button>
+      {open && <ChatBox />}
+    </div>
+  )
+}
+```
+
+بدون transition، نزدیک‌ترین مرز `<Suspense>` بالای کامپوننت موقع لود کد fallbackش رو نشون می‌ده.
+
+> **نکته:** حتی وقتی امروز بالای کامپوننت مرزی نیست از transition استفاده کن. بدون transition، یه فایل [`loading.js`](/nextjs/app/api-reference/file-conventions/loading) یا یه مرز `<Suspense>` که بعداً بالاتر توی درخت اضافه بشه وقتی کاربر کامپوننت رو باز می‌کنه UI‌ای رو که wrap کرده با fallbackش جایگزین می‌کنه.
+
+این نمونه نه `loading` داره نه `ssr: false`. با هرکدوم از این آپشن‌ها، `next/dynamic` دور کامپوننت یه مرز `<Suspense>` خودش رندر می‌کنه، با `loading` به‌عنوان fallback. React اون fallback رو فوراً نشون می‌ده و کامپوننت رو با بچ بعدی محتوای suspend‌شده آشکار می‌کنه. React این آشکارسازی‌ها رو از هم فاصله می‌ده تا محتوا تیکه‌تیکه دیده نشه، یعنی کامپوننت ممکنه دیرتر از وقتی کدش لود شده دیده بشه. برای timing، [Suspense caveats](https://react.dev/reference/react/Suspense#caveats) رو ببین.
+
+کامپوننتی که اول بعد از یه interaction رندر می‌شه جزو رندر سرور نیست، پس نیاز به `ssr: false` نداره، حتی اگه به ماژولی وابسته باشه که موقع ایمپورت `window` یا `document` رو می‌خونه. اگه gate بتونه موقع prerendering باز باشه، کامپوننت روی سرور مثل بقیه رندر می‌شه. برای اینکه بدون توجه به gate از رندر سرور بیرونش نگه داری، [Rendering components only in the browser](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) رو ببین.
+
+### Preload کردن قبل از interaction
+
+وقتی احتمال داره کامپوننت باز بشه، کدش رو جلوتر از interaction لود کن تا بدون انتظار ظاهر بشه.
+
+کامپوننت رو داخل یه [`<Activity>`](https://react.dev/reference/react/Activity) مخفی رندر کن. React محتوای مخفی رو توی پس‌زمینه آماده می‌کنه، که کد رو لود می‌کنه، و وقتی `mode` به `visible` تغییر می‌کنه کامپوننت رو نشون می‌ده:
+
+```jsx
+'use client'
+
+import { Activity, useState } from 'react'
+import dynamic from 'next/dynamic'
+
+const ReplyBox = dynamic(() => import('../components/reply-box'))
+
+export default function Page() {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <div>
+      <button onClick={() => setOpen(true)}>Reply</button>
+      <Activity mode={open ? 'visible' : 'hidden'}>
+        <ReplyBox />
+      </Activity>
+    </div>
+  )
+}
+```
+
+کد توی هر بازدید دانلود می‌شه، مدت کوتاهی بعد از اینکه صفحه hydrate می‌شه، چه کاربر کامپوننت رو باز کنه چه نه.
+
+برای اینکه کد فقط وقتی دانلود بشه که کاربر نشون بده قصدش رو داره، وقتی hover یا focus می‌کنه روی تریگر، روی کامپوننت `preload()` رو صدا بزن:
+
+```jsx
+'use client'
+
+import { startTransition, useState } from 'react'
+import dynamic from 'next/dynamic'
+
+const ReplyBox = dynamic(() => import('../components/reply-box'))
+
+function preloadReplyBox() {
+  // یه لود ناموفق هم وقتی <ReplyBox /> رندر بشه دیده می‌شه
+  ReplyBox.preload().catch(() => {})
+}
+
+export default function Page() {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <div>
+      <button
+        onMouseEnter={preloadReplyBox}
+        onFocus={preloadReplyBox}
+        onClick={() => startTransition(() => setOpen(true))}
+      >
+        Reply
+      </button>
+      {open && <ReplyBox />}
+    </div>
+  )
+}
+```
+
+متد `preload()` یه `Promise<void>` برمی‌گردونه که اگه ماژول لود نشه با ارور loader فیل می‌شه. صدا زدنش دوباره، یا رندر کردن کامپوننت، همون لود رو reuse می‌کنه، از جمله لودی که فیل شده. وقتی کامپوننت بعد از یه لود ناموفق رندر می‌شه، ارور به نزدیک‌ترین [error boundary](/nextjs/app/getting-started/error-handling) می‌رسه، پس اونجا هندلش کن یا ریپورتش کن. برای کامپوننتی با `ssr: false`، ‏`preload()` بدون لود ماژول روی سرور resolve می‌شه.
+
+یه کامپوننت preload‌شده هنوز هم ممکنه موقع اولین رندر suspend بشه. اگه کامپوننت `loading` یا `ssr: false` داره، توی یه transition بازش کن، مثل نمونه، تا React وقتی کدش لود شده بدون fallback نشونش بده.
+
+می‌تونی `preload()` رو توی لحظه‌های دیگه‌ای هم صدا بزنی، مثلاً مدت کوتاهی بعد از لود صفحه، از یه `setTimeout`، یا از [`requestIdleCallback`](https://developer.mozilla.org/docs/Web/API/Window/requestIdleCallback) توی مرورگر‌هایی که ساپورتش می‌کنن.
+
+### ایمپورت کردن named export‌ها
+
+برای داینامیک ایمپورت کردن یه named export، می‌تونی اون رو از Promise برگردون که تابع [`import()`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Operators/import) برمی‌گردونه:
+
+```jsx
+'use client'
+
+export function Hello() {
+  return <p>Hello!</p>
+}
+```
+
+```jsx
+import dynamic from 'next/dynamic'
+
+const ClientComponent = dynamic(() =>
+  import('../components/hello').then((mod) => mod.Hello)
+)
+```
+
+## Magic Comment‌ها
+
+Next.js از magic comment‌ها ساپورت می‌کنه تا کنترل کنی داینامیک ایمپورت‌ها چطور توسط bundler هندل می‌شن. این کامنت‌ها با عبارت‌های داینامیک `import()`، ‏`require()`، ‏`require.resolve()`، ‏`new Worker()` و `new URL()` کار می‌کنن.
+
+> **نکته:** Magic comment‌ها با استیتمنت‌های استاتیک `import` (`import x from 'y'`) کار نمی‌کنن. فقط با عبارت‌های داینامیک کار می‌کنن.
+
+### `webpackIgnore` / `turbopackIgnore`
+
+از این کامنت‌ها استفاده کن تا از باندل کردن یه داینامیک ایمپورت رد بشی. عبارت ایمپورت همون‌طوری که هست توی خروجی می‌مونه، که برای ماژول‌های runtime-only مفیده:
+
+```js
+// رد شدن از باندلینگ - ایمپورت موقع runtime رخ می‌ده
+const runtime = await import(/* webpackIgnore: true */ 'runtime-module')
+
+// واریانت مخصوص Turbopack
+const plugin = await import(/* turbopackIgnore: true */ pluginPath)
+
+// با require هم کار می‌کنه
+const mod = require(/* webpackIgnore: true */ 'runtime-module')
+```
+
+### `turbopackOptional` (فقط Turbopack)
+
+از این کامنت استفاده کن تا وقتی ممکنه ماژول وجود نداشته باشه ارور‌های build رو سرکوب کنی. ایمپورت موقع runtime باز هم throw می‌کنه اگه ماژول گم شده باشه:
+
+```js
+// اگه './optional-feature' وجود نداشته باشه ارور build نمی‌ده
+// اگه اجرا بشه موقع runtime ارور MODULE_NOT_FOUND می‌ده
+const feature = await import(/* turbopackOptional: true */ './optional-feature')
+
+// با require هم کار می‌کنه
+const mod = require(/* turbopackOptional: true */ './optional-module')
+```
+
+این کار برای این‌ها مفیده:
+
+- فیچر‌های شرطی که ممکنه نصب نشده باشن
+- سیستم‌های پلاگین که ماژول‌ها توشون آپشنال هستن
+- مهاجرت‌های تدریجی که بعضی فایل‌ها هنوز وجود ندارن
+
+> **نکته:** `webpackOptional` پشتیبانی نمی‌شه. وقتی از Turbopack استفاده می‌کنی به‌جاش از `turbopackOptional` استفاده کن.
+
+### `new URL()` و `new Worker()`
+
+Turbopack عبارت `new URL('./file', import.meta.url)` رو یه رفرنس به یه فایل توی پروژه‌ت در نظر می‌گیره. اون فایل رو توی خروجی build قرار می‌ده و URL رو بازنویسی می‌کنه تا بهش اشاره کنه. برای `new Worker(new URL(...))` اسکریپت worker رو هم باندل می‌کنه.
+
+برای اینکه یه عبارت تکی رو opt out کنی، یه magic comment قبل از اولین آرگومان بذار. با `turbopackIgnore`، Turbopack عبارت رو همون‌طوری که نوشته شده ر‌ها می‌کنه، پس فایل نه توی خروجی قرار می‌گیره و نه موقع build چک می‌شه. با `turbopackOptional`، یه فایلی که resolve نمی‌شه ارور build ایجاد نمی‌کنه. این کار وقتی مفیده که مسیر فقط موقع runtime معلومه، یا فایل جزو سورست نیست:
+
+```js
+// موقع runtime resolve می‌شه، فایل توی خروجی build قرار نمی‌گیره
+const url = new URL(/* turbopackIgnore: true */ './data.txt', import.meta.url)
+
+// اگه './maybe-missing.txt' وجود نداشته باشه ارور build نمی‌ده
+const optional = new URL(
+  /* turbopackOptional: true */ './maybe-missing.txt',
+  import.meta.url
+)
+
+// اسکریپت worker باندل نمی‌شه
+const worker = new Worker(
+  /* turbopackIgnore: true */ new URL('./worker.js', import.meta.url)
+)
+```
+
+یه کامنت روی `new Worker()` فقط برای worker اعمال می‌شه. ‏`new URL()` تودرتو باز هم `./worker.js` رو به‌عنوان یه اسست قرار می‌ده مگر اینکه کامنت خودش رو داشته باشه.
+
+## `next/dynamic` توی Pages Router
+
+تابع `next/dynamic` یه کامپوننت رو لیزی لود می‌کنه و کامپوننت `loading`ش رو، اگه ست شده باشه، موقع لود کد رندر می‌کنه. برای آپشن‌ها و مقدار برگشتیش، [مرجع API `next/dynamic`](/nextjs/pages/api-reference/functions/next-dynamic) رو ببین.
+
+توی نمونه‌ی پایین، با استفاده از `next/dynamic` کامپوننت header توی باندل JavaScript اولیه‌ی صفحه قرار نمی‌گیره. صفحه اول کامپوننت `loading` رو رندر می‌کنه و بعد وقتی کدش لود شد کامپوننت `Header` رو.
+
+```jsx
+import dynamic from 'next/dynamic'
+
+const DynamicHeader = dynamic(() => import('../components/header'), {
+  loading: () => <p>Loading...</p>,
+})
+
+export default function Home() {
+  return <DynamicHeader />
+}
+```
+
+> **نکته:** توی `import('path/to/component')`، مسیر باید صریحاً نوشته بشه. نمی‌تونه template string یا متغیر باشه. علاوه بر این `import()` باید داخل کال `dynamic()` باشه تا Next.js بتونه باندل‌های webpack / آیدی‌های ماژول رو به کال مشخص `dynamic()` مچ کنه و قبل از رندر preloadشون کنه. ‏`dynamic()` رو نمی‌تونی داخل رندر React استفاده کنی چون باید توی سطح بالای ماژول مارک بشه تا preloading کار کنه، مشابه `React.lazy`.
+
+### با named export‌ها
+
+برای داینامیک ایمپورت کردن یه named export، می‌تونی اون رو از [Promise](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Promise) برگردونی که تابع [`import()`](https://github.com/tc39/proposal-dynamic-import#example) برمی‌گردونه:
+
+```jsx
+export function Hello() {
+  return <p>Hello!</p>
+}
+
+// pages/index.js
+import dynamic from 'next/dynamic'
+
+const DynamicComponent = dynamic(() =>
+  import('../components/hello').then((mod) => mod.Hello)
+)
+```
+
+### Preload کردن یه کامپوننت [#preloading-a-component]
+
+روی کامپوننتی که `dynamic()` برمی‌گردونه `preload()` رو صدا بزن تا لودش رو قبل از رندر شروع کنی، مثلاً وقتی کاربر روی دکمه‌ای hover می‌کنه که اون رو آشکار می‌کنه. وقتی Promise برگشتی resolve بشه، رندر کامپوننت فوراً نشونش می‌ده، بدون کامپوننت لودینگ:
+
+```jsx
+import { useState } from 'react'
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('../components/Chart'), {
+  loading: () => <p>Loading...</p>,
+})
+
+export default function Page() {
+  const [showChart, setShowChart] = useState(false)
+
+  return (
+    <div>
+      <button
+        onMouseEnter={() => {
+          // یه لود ناموفق هم وقتی <Chart /> رندر بشه دیده می‌شه
+          Chart.preload().catch(() => {})
+        }}
+        onClick={() => setShowChart(true)}
+      >
+        Show chart
+      </button>
+      {showChart && <Chart />}
+    </div>
+  )
+}
+```
+
+‏`preload()` یه `Promise<void>` برمی‌گردونه که اگه ماژول لود نشه با ارور loader فیل می‌شه. صدا زدنش دوباره، یا رندر کردن کامپوننت، همون لود رو reuse می‌کنه، از جمله لودی که فیل شده. وقتی کامپوننت بعد از یه لود ناموفق رندر می‌شه، کامپوننت `loading`ش `error` رو دریافت می‌کنه، پس اونجا هندلش کن یا ریپورتش کن. برای کامپوننتی با `ssr: false`، ‏`preload()` بدون لود ماژول روی سرور resolve می‌شه.
+
+### بدون SSR [#with-no-ssr]
+
+برای داینامیک لود کردن یه کامپوننت سمت کلاینت، می‌تونی با آپشن `ssr` سرور-رندرینگ رو غیرفعال کنی. این کار مفیده اگه یه وابستگی خارجی یا کامپوننت به API‌های مرورگر مثل `window` وابسته باشه.
+
+```jsx
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const DynamicHeader = dynamic(() => import('../components/header'), {
+  ssr: false,
+})
+```
+
+### با لایبرری‌های خارجی
+
+این نمونه از لایبرری خارجی `fuse.js` برای fuzzy search استفاده می‌کنه. ماژول فقط توی مرورگر و بعد از اینکه کاربر توی اینپوت سرچ تایپ می‌کنه لود می‌شه.
+
+```jsx
+import { useState } from 'react'
+
+const names = ['Tim', 'Joe', 'Bel', 'Lee']
+
+export default function Page() {
+  const [results, setResults] = useState()
+
+  return (
+    <div>
+      <input
+        type="text"
+        placeholder="Search"
+        onChange={async (e) => {
+          const { value } = e.currentTarget
+          // fuse.js رو داینامیک لود کن
+          const Fuse = (await import('fuse.js')).default
+          const fuse = new Fuse(names)
+
+          setResults(fuse.search(value))
+        }}
+      />
+      <pre>Results: {JSON.stringify(results, null, 2)}</pre>
+    </div>
+  )
+}
+```

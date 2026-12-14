@@ -1,0 +1,310 @@
+---
+title: چطور از کتابخانه‌های CSS-in-JS استفاده کنی — How to use CSS-in-JS libraries
+description: با Next.js از کتابخانه‌های CSS-in-JS استفاده کن.
+---
+
+## CSS-in-JS توی Next.js
+
+> **هشدار:** استفاده از CSS-in-JS با فیچر‌های جدید‌تر React مثل Server Component‌ها و Streaming نیاز داره نویسنده‌های لایبرری از آخرین نسخه‌ی React ساپورت کنن، از جمله [concurrent rendering](https://react.dev/blog/2022/03/29/react-v18#what-is-concurrent-react).
+
+لایبرری‌های زیر توی Client Component‌ها توی دایرکتوری `app` ساپورت می‌شن (به ترتیب حروف):
+
+- [`ant-design`](https://ant.design/docs/react/use-with-next#using-app-router)
+- [`chakra-ui`](https://chakra-ui.com/getting-started/nextjs-app-guide)
+- [`@fluentui/react-components`](https://react.fluentui.dev/?path=/docs/concepts-developer-server-side-rendering-next-js-appdir-setup--page)
+- [`kuma-ui`](https://kuma-ui.com)
+- [`@mui/material`](https://mui.com/material-ui/guides/next-js-app-router/)
+- [`@mui/joy`](https://mui.com/joy-ui/integrations/next-js-app-router/)
+- [`pandacss`](https://panda-css.com)
+- [`styled-jsx`](#styled-jsx)
+- [`styled-components`](#styled-components)
+- [`stylex`](https://stylexjs.com)
+- [`tamagui`](https://tamagui.dev/docs/guides/next-js#server-components)
+- [`tss-react`](https://tss-react.dev/)
+- [`vanilla-extract`](https://vanilla-extract.style)
+
+این‌ها دارن روی ساپورت کار می‌کنن:
+
+- [`emotion`](https://github.com/emotion-js/emotion/issues/2928)
+
+> **نکته:** داریم لایبرری‌های مختلف CSS-in-JS رو تست می‌کنیم و مثال‌های بیشتری برای لایبرری‌هایی اضافه می‌کنیم که فیچر‌های React 18 و/یا دایرکتوری `app` رو ساپورت می‌کنن.
+
+## کانفیگ کردن CSS-in-JS توی `app`
+
+کانفیگ کردن CSS-in-JS یه فرایند آپت-این سه‌مرحله‌ایه که شامل این‌ها می‌شه:
+
+1. یه **style registry** برای جمع کردن همه‌ی رول‌های CSS توی یه رندر.
+2. هوک [`useServerInsertedHTML`](/nextjs/app/api-reference/functions/use-server-inserted-html) برای تزریق رول‌ها قبل از هر محتوایی که ممکنه ازشون استفاده کنه.
+3. یه Client Component که اپت رو موقع رندر اولیه‌ی سمت سرور با style registry wrap می‌کنه.
+
+با رجیستری سر جاش، رول‌های CSS جزئی از HTML رندر‌شده‌ی سرور هستن، که از [فلش محتوای بدون استایل (FOUC)](/nextjs/app/guides/preventing-flash-before-hydration#css-in-js) موقع لود صفحه جلوگیری می‌کنه.
+
+### `styled-jsx`
+
+استفاده از `styled-jsx` توی Client Component‌ها نیاز به `v5.1.0` داره. اول یه رجیستری جدید بساز:
+
+```tsx
+'use client'
+
+import React, { useState } from 'react'
+import { useServerInsertedHTML } from 'next/navigation'
+import { StyleRegistry, createStyleRegistry } from 'styled-jsx'
+
+export default function StyledJsxRegistry({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  // استایل‌شیت رو فقط یه بار با lazy initial state بساز
+  // x-ref: https://reactjs.org/docs/hooks-reference.html#lazy-initial-state
+  const [jsxStyleRegistry] = useState(() => createStyleRegistry())
+
+  useServerInsertedHTML(() => {
+    const styles = jsxStyleRegistry.styles()
+    jsxStyleRegistry.flush()
+    return <>{styles}</>
+  })
+
+  return <StyleRegistry registry={jsxStyleRegistry}>{children}</StyleRegistry>
+}
+```
+
+```jsx
+'use client'
+
+import React, { useState } from 'react'
+import { useServerInsertedHTML } from 'next/navigation'
+import { StyleRegistry, createStyleRegistry } from 'styled-jsx'
+
+export default function StyledJsxRegistry({ children }) {
+  // استایل‌شیت رو فقط یه بار با lazy initial state بساز
+  // x-ref: https://reactjs.org/docs/hooks-reference.html#lazy-initial-state
+  const [jsxStyleRegistry] = useState(() => createStyleRegistry())
+
+  useServerInsertedHTML(() => {
+    const styles = jsxStyleRegistry.styles()
+    jsxStyleRegistry.flush()
+    return <>{styles}</>
+  })
+
+  return <StyleRegistry registry={jsxStyleRegistry}>{children}</StyleRegistry>
+}
+```
+
+بعد [root layout](/nextjs/app/api-reference/file-conventions/layout#root-layout)ت رو با رجیستری wrap کن:
+
+```tsx
+import StyledJsxRegistry from './registry'
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  return (
+    <html>
+      <body>
+        <StyledJsxRegistry>{children}</StyledJsxRegistry>
+      </body>
+    </html>
+  )
+}
+```
+
+```jsx
+import StyledJsxRegistry from './registry'
+
+export default function RootLayout({ children }) {
+  return (
+    <html>
+      <body>
+        <StyledJsxRegistry>{children}</StyledJsxRegistry>
+      </body>
+    </html>
+  )
+}
+```
+
+[یه نمونه اینجا ببین](https://github.com/vercel/next.js/tree/canary/examples/with-styled-jsx).
+
+### Styled Components
+
+پایین یه نمونه می‌بینی از اینکه چطور `styled-components@6` یا جدیدتر رو کانفیگ کنی:
+
+اول styled-components رو توی `next.config.js` فعال کن.
+
+```js
+module.exports = {
+  compiler: {
+    styledComponents: true,
+  },
+}
+```
+
+بعد از API توی `styled-components` استفاده کن تا یه کامپوننت رجیستری سراسری بسازی برای جمع کردن همه‌ی رول‌های استایل CSS تولید‌شده موقع یه رندر، و یه تابع برای برگردوندن اون رول‌ها. بعد از هوک `useServerInsertedHTML` استفاده کن تا استایل‌های جمع‌شده توی رجیستری رو توی تگ HTML ‏`<head>` توی root layout تزریق کنی.
+
+```tsx
+'use client'
+
+import React, { useState } from 'react'
+import { useServerInsertedHTML } from 'next/navigation'
+import { ServerStyleSheet, StyleSheetManager } from 'styled-components'
+
+export default function StyledComponentsRegistry({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  // استایل‌شیت رو فقط یه بار با lazy initial state بساز
+  // x-ref: https://reactjs.org/docs/hooks-reference.html#lazy-initial-state
+  const [styledComponentsStyleSheet] = useState(() => new ServerStyleSheet())
+
+  useServerInsertedHTML(() => {
+    const styles = styledComponentsStyleSheet.getStyleElement()
+    styledComponentsStyleSheet.instance.clearTag()
+    return <>{styles}</>
+  })
+
+  if (typeof window !== 'undefined') return <>{children}</>
+
+  return (
+    <StyleSheetManager sheet={styledComponentsStyleSheet.instance}>
+      {children}
+    </StyleSheetManager>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import React, { useState } from 'react'
+import { useServerInsertedHTML } from 'next/navigation'
+import { ServerStyleSheet, StyleSheetManager } from 'styled-components'
+
+export default function StyledComponentsRegistry({ children }) {
+  // استایل‌شیت رو فقط یه بار با lazy initial state بساز
+  // x-ref: https://reactjs.org/docs/hooks-reference.html#lazy-initial-state
+  const [styledComponentsStyleSheet] = useState(() => new ServerStyleSheet())
+
+  useServerInsertedHTML(() => {
+    const styles = styledComponentsStyleSheet.getStyleElement()
+    styledComponentsStyleSheet.instance.clearTag()
+    return <>{styles}</>
+  })
+
+  if (typeof window !== 'undefined') return <>{children}</>
+
+  return (
+    <StyleSheetManager sheet={styledComponentsStyleSheet.instance}>
+      {children}
+    </StyleSheetManager>
+  )
+}
+```
+
+‏`children` توی root layout رو با کامپوننت style registry wrap کن:
+
+```tsx
+import StyledComponentsRegistry from './lib/registry'
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  return (
+    <html>
+      <body>
+        <StyledComponentsRegistry>{children}</StyledComponentsRegistry>
+      </body>
+    </html>
+  )
+}
+```
+
+```jsx
+import StyledComponentsRegistry from './lib/registry'
+
+export default function RootLayout({ children }) {
+  return (
+    <html>
+      <body>
+        <StyledComponentsRegistry>{children}</StyledComponentsRegistry>
+      </body>
+    </html>
+  )
+}
+```
+
+[یه نمونه اینجا ببین](https://github.com/vercel/next.js/tree/canary/examples/with-styled-components).
+
+> **نکته:**
+>
+> - موقع رندر سمت سرور، استایل‌ها به یه رجیستری سراسری اکسترکت و توی `<head>` ‏HTMLت فلاش می‌شن. این کار مطمئن می‌شه رول‌های استایل قبل از هر محتوایی که ممکنه ازشون استفاده کنه قرار بگیرن. توی آینده، ممکنه از یه فیچر آینده‌ی React استفاده کنیم تا تعیین کنیم استایل‌ها کجا تزریق بشن.
+> - موقع استریمینگ، استایل‌های هر chunk جمع و به استایل‌های موجود اضافه می‌شن. بعد از کامل شدن hydration سمت کلاینت، `styled-components` مثل همیشه دست می‌گیره و هر استایل داینامیک دیگه‌ای رو تزریق می‌کنه.
+> - ما مشخصاً یه Client Component رو توی بالای درخت برای style registry استفاده می‌کنیم چون اکسترکت کردن رول‌های CSS این‌طوری کارآمدتره. از تولید دوباره‌ی استایل‌ها توی رندر‌های بعدی سرور جلوگیری می‌کنه و نمی‌ذاره توی Server Component payload فرستاده بشن.
+> - برای use case‌های پیشرفته که لازم داری پراپرتی‌های تکی کامپایل styled-components رو کانفیگ کنی، می‌تونی [مرجع API styled-components توی Next.js](/nextjs/architecture/nextjs-compiler#styled-components) رو بخونی تا بیشتر یاد بگیری.
+
+## CSS-in-JS توی Pages Router
+
+مثال‌ها:
+
+- [Styled JSX](https://github.com/vercel/next.js/tree/canary/examples/with-styled-jsx)
+- [Styled Components](https://github.com/vercel/next.js/tree/canary/examples/with-styled-components)
+- [Emotion](https://github.com/vercel/next.js/tree/canary/examples/with-emotion)
+- [Linaria](https://github.com/vercel/next.js/tree/canary/examples/with-linaria)
+- [Fela](https://github.com/vercel/next.js/tree/canary/examples/with-fela)
+
+می‌تونی از هر راه‌حل CSS-in-JS موجودی استفاده کنی. ساده‌ترینش استایل‌های این‌لاین‌ان:
+
+```jsx
+function HiThere() {
+  return <p style={{ color: 'red' }}>hi there</p>
+}
+
+export default HiThere
+```
+
+ما [styled-jsx](https://github.com/vercel/styled-jsx) رو باندل می‌کنیم تا برای CSS اسکوپ‌شده‌ی ایزوله ساپورت بده. هدف اینه که «shadow CSS» مشابه Web Component‌ها رو ساپورت کنیم، که متأسفانه [سرور-رندرینگ رو ساپورت نمی‌کنن و فقط JS هستن](https://github.com/w3c/webcomponents/issues/71).
+
+برای بقیه‌ی راه‌حل‌های محبوب CSS-in-JS (مثل Styled Components) مثال‌های بالا رو ببین.
+
+یه کامپوننت با استفاده از `styled-jsx` این‌طوری به نظر می‌رسه:
+
+```jsx
+function HelloWorld() {
+  return (
+    <div>
+      Hello world
+      <p>scoped!</p>
+      <style jsx>{`
+        p {
+          color: blue;
+        }
+        div {
+          background: red;
+        }
+        @media (max-width: 600px) {
+          div {
+            background: blue;
+          }
+        }
+      `}</style>
+      <style global jsx>{`
+        body {
+          background: black;
+        }
+      `}</style>
+    </div>
+  )
+}
+
+export default HelloWorld
+```
+
+برای مثال‌های بیشتر، [داکیومنت styled-jsx](https://github.com/vercel/styled-jsx) رو ببین.
+
+### غیرفعال کردن JavaScript
+
+بله، اگه JavaScript رو غیرفعال کنی CSS باز هم توی بیلد پروداکشن (`next start`) لود می‌شه. موقع دولوپمنت، ما نیاز داریم JavaScript فعال باشه تا بهترین developer experience رو با [Fast Refresh](https://nextjs.org/blog/next-9-4#fast-refresh) بدیم.

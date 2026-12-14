@@ -1,0 +1,232 @@
+---
+title: Next.js موقع پری‌رندر به مقدار ناپایدار crypto.randomUUID() خورد — Next.js encountered the unstable value crypto.randomUUID() while prerendering
+description: وقتی موقع پری‌رندر یه API همگام کریپتو مقدار تصادفی تولید می‌کنه این خطا میاد و این‌جا راه رفعش رو پیدا می‌کنی.
+---
+
+این خطا بخشی از قابلیت [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) در Next.js 16.3ـه. اگه تازه واردی، اول راهنمای [تضمین ناوبری فوری](/nextjs/app/guides/instant-navigation) رو ببین، بعد برگرد این‌جا برای رفع مشخص.
+
+موقع [پری‌رندرینگ](/nextjs/app/glossary#prerendering)، یه Server Component یه API همگام [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/Crypto) یا Node [`crypto`](https://nodejs.org/api/crypto.html) صدا زده که مقدار تصادفی تولید می‌کنه ([`crypto.randomUUID()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID)، [`crypto.getRandomValues()`](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues)، [`crypto.randomBytes()`](https://nodejs.org/api/crypto.html#cryptorandombytessize-callback)، [`crypto.generateKeyPairSync()`](https://nodejs.org/api/crypto.html#cryptogeneratekeypairsynctype-options)). با فعال‌بودن [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، مقدار تصادفی‌ای که توی HTML پری‌رندرشده گیر بیفته بین درخواست‌ها به اشتراک گذاشته می‌شه.
+
+API‌های غیرقابل‌پیش‌بینی دیگه ([`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random)، [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now)) صفحه‌های خطای موازی دارن: ببین [`Math.random()`](/nextjs/messages/blocking-prerender-random) و [`Date.now()`](/nextjs/messages/blocking-prerender-current-time). مورد Client Component هست توی [API‌های کریپتو توی یه Client Component](/nextjs/messages/blocking-prerender-crypto-client).
+
+## راه‌های رفع این خطا
+
+- [توی هر درخواست تولید کن](#generate-on-every-request)
+- [مقدار تولیدشده رو کش کن](#cache-the-generated-value)
+- [روی کلاینت رندر کن](#render-on-the-client)
+
+## توی هر درخواست تولید کن [#generate-on-every-request]
+
+این راه رو وقتی انتخاب کن که هر درخواست یه مقدار تازه لازم داره، مثل آی‌دی درخواست یا نانس یک‌بارمصرف.
+
+### الگو‌ها
+
+#### قبل از صدای کریپتو `await io()` کن
+
+قبل از صدای همگام کریپتو [`io()`](/nextjs/app/api-reference/functions/io) رو await کن. کامپوننت رو توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ تا شل دورش پری‌رندرشده بمونه و فقط قسمت داینامیک استریم بشه.
+
+باندری رو دور آی‌دی نگه دار تا لیبل و محتوای کش‌شده دیده بشن. ببین [انتخاب فال‌بک](/nextjs/app/guides/streaming#choosing-a-fallback).
+
+```jsx
+import { Suspense } from 'react'
+
+export default function Page() {
+  return (
+    <DashboardShell>
+      <p>
+        Request ID:{' '}
+        <Suspense fallback="…">
+          <RequestId />
+        </Suspense>
+      </p>
+      <CachedStats />
+    </DashboardShell>
+  )
+}
+```
+
+```jsx
+import { io } from 'next/cache'
+
+export async function RequestId() {
+  await io()
+  return crypto.randomUUID()
+}
+```
+
+#### جایگزین: `await connection()`
+
+از [`await connection()`](/nextjs/app/api-reference/functions/connection) استفاده کن تا زیر همون باندری پدر `<Suspense>` منتظر یه درخواست ورودی بمونی.
+
+```jsx
+import { connection } from 'next/server'
+
+export async function RequestId() {
+  await connection()
+  return crypto.randomUUID()
+}
+```
+
+بیشتر بدون: [فرق `io()` با `connection()`](/nextjs/app/api-reference/functions/io#how-io-differs-from-connection)، [استریمینگ](/nextjs/app/guides/streaming).
+
+#### برو سراغ کریپتوی async
+
+وقتی معادل async هست، مثل فرم کال‌بک `randomBytes`، همون رو توی همون باندری `<Suspense>` استفاده کن. ببین [وقتی به `io()` نیاز نداری](/nextjs/app/api-reference/functions/io#when-you-dont-need-io).
+
+```jsx
+import { randomBytes } from 'node:crypto'
+import { promisify } from 'node:util'
+import { Suspense } from 'react'
+
+const randomBytesAsync = promisify(randomBytes)
+
+export default async function Page() {
+  return (
+    <Suspense fallback={<TokenSkeleton />}>
+      <TokenDisplay />
+    </Suspense>
+  )
+}
+
+async function TokenDisplay() {
+  const buf = await randomBytesAsync(32)
+  return <code>{buf.toString('hex')}</code>
+}
+```
+
+بیشتر بدون: [API کریپتوی Node](https://nodejs.org/docs/latest/api/crypto.html).
+
+### بده‌بستان
+
+روت به‌ازای هر درخواست رندر می‌شه. شل به‌خاطر باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) هنوز فوری شیپ می‌شه، ولی ناحیهٔ داینامیک قبل از پینت روی رندر سرور صبر می‌کنه. وقتی فال‌بک UI قابل‌مشاهده‌ست، طوری طراحیش کن که تقریب لی‌اوت نهایی باشه تا وقتی محتوا می‌رسه لی‌اوت جابه‌جا نشه. ببین [کم‌کردن جابه‌جایی لی‌اوت](/nextjs/app/guides/streaming#cls-cumulative-layout-shift).
+
+### دام‌ها
+
+- برای خطا‌های بعد از await‌کردن دادهٔ درخواست، ببین [IO همگام بعد از دادهٔ درخواست](/nextjs/app/api-reference/functions/io#synchronous-io-after-request-data).
+- هر UIای که بخشی از شل پری‌رندر رندر می‌شه باید قطعی باشه. شامل فال‌بک‌های [`<Suspense>`](https://react.dev/reference/react/Suspense)، [`loading.js`](/nextjs/app/api-reference/file-conventions/loading)، [`error.js`](/nextjs/app/api-reference/file-conventions/error)، [`not-found.js`](/nextjs/app/api-reference/file-conventions/not-found) و [`global-error.js`](/nextjs/app/api-reference/file-conventions/error#global-error) می‌شه. صدای API کریپتو توی هرکدومشون همین خطا رو می‌ده.
+- برای توکن‌های واقعاً حیاتی برای امنیت (آی‌دی سشن، CSRF)، [توی هر درخواست تولید کن](#generate-on-every-request) تنها انتخاب درسته. کش‌کردن توکن CSRF بین بازدیدکننده‌ها هدفش رو خراب می‌کنه.
+- این خطا فقط برای API‌های همگام تولیدکنندهٔ تصادفی فعال می‌شه. عملیات async کریپتو ([`crypto.subtle.digest()`](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/digest)، [`crypto.generateKeyPair()`](https://nodejs.org/api/crypto.html#cryptogeneratekeypairtype-options-callback)) طبیعی با [`<Suspense>`](https://react.dev/reference/react/Suspense) یکپارچه می‌شن و خطا نمی‌دن.
+
+## مقدار تولیدشده رو کش کن [#cache-the-generated-value]
+
+این راه رو وقتی انتخاب کن که مقدار تولیدشده یه _کلید به یه عملیات کش‌شدهٔ دیگه‌ست_. مورد کلاسیک یه سرویسیه که توکن لازم داره: توکن رو یه‌بار تولید کن، کشش کن، و بذار کلید کش برای لوک‌آپ‌های پایین‌دست بشه. مقدار قابل‌مشاهده برای کاربر بین بازدیدکننده‌ها عوض نمی‌شه که اوکیه، چون کاربر توکن رو مستقیم نمی‌بینه.
+
+### الگو‌ها
+
+#### توکن رو کنار کوئری‌ای که مصرفش می‌کنه کش کن
+
+هم تولید توکن و هم صدایی که مصرفش می‌کنه رو توی همون تابع [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچ.
+
+```jsx
+async function getCachedData() {
+  'use cache'
+  const token = crypto.randomUUID()
+  return db.query(token /* … */)
+}
+
+export default async function Page() {
+  const data = await getCachedData()
+  return <View data={data} />
+}
+```
+
+بیشتر بدون: [کش‌کردن با `use cache`](/nextjs/app/api-reference/directives/use-cache).
+
+#### کش رو تگ بزن تا صریحاً بچرخه
+
+وقتی می‌خوای توکن رو طبق برنامه یا در پاسخ به یه ایونت بچرخونی، انتري رو با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) تگ بزن. از یه Server Action با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) باطلش کن (read-your-own-writes: درخواست بعدی منتظر دادهٔ تازه می‌مونه) یا از یه Route Handler با [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) (stale-while-revalidate).
+
+```jsx
+import { cacheTag } from 'next/cache'
+import { randomBytes } from 'node:crypto'
+
+async function getApiToken() {
+  'use cache'
+  cacheTag('api-token')
+  return randomBytes(32).toString('hex')
+}
+```
+
+بیشتر بدون: [بازاعتبارسنجی چطور کار می‌کنه](/nextjs/app/guides/how-revalidation-works).
+
+### بده‌بستان
+
+هر بازدیدکننده توی پنجرهٔ کش از همون مقدار تولیدشده استفاده می‌کنه. این برای کلید‌های کش بالادست و کلید‌های امضایی که خودت کنترلشون می‌کنی جواب درسته، و برای هویت هرکاربری (سشن‌ها، CSRF، نانس‌ها) جواب غلطه.
+
+### دام‌ها
+
+- مقداری که قراره توکن امنیتی برای بازدیدکننده‌ها باشه رو کش نکن. اگه همون UUID «تصادفی» برای هر کاربر به‌عنوان توکن CSRF استفاده بشه، محافظت از بین می‌ره.
+- [`use cache`](/nextjs/app/api-reference/directives/use-cache) نمی‌تونه با [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) توی همون اسکوپ ترکیب بشه، پس نمی‌تونی مقدار کش‌شده رو از داخل تابع کش‌شده با هویت کاربر کلید بزنی.
+- اگه تابعی رو کش می‌کنی و هنوز این خطا رو می‌بینی، [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ممکنه برای پری‌رندر خیلی کوتاه باشه. ببین [کش‌های کوتاه‌مدت](#short-lived-caches).
+
+### کش‌های کوتاه‌مدت
+
+[`use cache`](/nextjs/app/api-reference/directives/use-cache) یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) قبول می‌کنه. یه پروفایل کوتاه (مثل `"seconds"` یا `"minutes"`) که `revalidate`ـش از لایف‌تایم مؤثر پری‌رندر کوتاه‌تره نمی‌ذاره مقدار توی پری‌رندر شامل بشه. سگمنت به‌جاش یه حفرهٔ داینامیک می‌شه. انتري کش هنوز به [Client Cache](/nextjs/app/glossary#client-cache) کمک می‌کنه و از API‌های بالادست محافظت می‌کنه، ولی صفحه برمی‌گرده به استریمینگ.
+
+برای پری‌رندرشده نگه‌داشتن صفحه، از پروفایلی با پنجرهٔ revalidate بلندتر مثل `"default"` (15 دقیقه)، `"hours"` یا `"days"` استفاده کن. اگه پروفایل کوتاه عمدیه، مقدار رو داینامیک در نظر بگیر و به‌جاش از [توی هر درخواست تولید کن](#generate-on-every-request) استفاده کن.
+
+## روی کلاینت رندر کن
+
+این راه رو وقتی انتخاب کن که یه آی‌دی همبستگی سمت کلاینت می‌تونه بعد از یه فال‌بک ظاهر بشه. خواندن رو ببر توی یه [Client Component](/nextjs/app/getting-started/server-and-client-components#using-client-components) و توی یه باندری پدر `<Suspense>` بپیچش.
+
+### الگو‌ها
+
+#### کامپوننت رو ببر سمت کلاینت
+
+اگه `CorrelationId` موقع رندر `crypto.randomUUID()` صدا می‌زنه، `'use client'` رو به فایلش اضافه کن. توی پدر، فقط `<CorrelationId />` رو بپیچ تا بقیهٔ صفحه پری‌رندر بشه:
+
+```jsx
+<Suspense fallback="…">
+  <CorrelationId />
+</Suspense>
+```
+
+بیشتر بدون: [Suspense رو بالای Client Component بذار](/nextjs/messages/blocking-prerender-crypto-client#place-suspense-above-the-client-component).
+
+#### مقدار رو بعد از مانت بخون
+
+اگه آی‌دی فقط بعد از مانت لازم می‌شه، توی `useEffect` تولیدش کن.
+
+```jsx
+'use client'
+
+import { startTransition, useEffect, useState } from 'react'
+
+export function DraftKey() {
+  const [key, setKey] = useState('')
+  useEffect(() => {
+    // اگه این آپدیت ساسپند شد، UI فعلی رو نشون بده.
+    startTransition(() => setKey(crypto.randomUUID()))
+  }, [])
+  return <input type="hidden" value={key} />
+}
+```
+
+بیشتر بدون: [مقدار رو بعد از مانت مقداردهی کن](/nextjs/messages/blocking-prerender-crypto-client#use-useeffect-to-initialize-after-mount) یا [وقتی کاربر پیش‌نویس رو شروع می‌کنه آی‌دی تولید کن](/nextjs/messages/blocking-prerender-crypto-client#generate-on-user-interaction).
+
+### بده‌بستان
+
+صفحهٔ پری‌رندرشده فال‌بک رو نشون می‌ده. اگه مقدار رو توی افکت بخونی، تا وقتی افکت اجرا بشه حالت اولیه رو نشون می‌ده. تکنیک‌های حذف فلش رو توی [جلوگیری از فلش قبل از هایدریشن](/nextjs/app/guides/preventing-flash-before-hydration) ببین.
+
+### دام‌ها
+
+- اگه سرور و مرورگر به یه آی‌دی نیاز دارن، [روی سرور تولیدش کن](#generate-on-every-request) و به‌عنوان پراپ پاس بده.
+- مرورگر فقط [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/Crypto) رو شیپ می‌کنه. API‌های فقط Node (`crypto.randomBytes`، `crypto.generateKeyPairSync`) روی کلاینت در دسترس نیستن.
+
+## وقتی خواندن از یه لایبرری خارجی میاد [#when-the-read-comes-from-an-external-library]
+
+اگه لایبرری برای یه ریسورس مشترک آی‌دی تولید می‌کنه، [تابع سروری که می‌سازتش رو کش کن](#cache-the-generated-value) تا صدازننده‌ها از همون آی‌دی استفاده کنن. برای آی‌دی درخواست یا نانس یک‌بارمصرف، [لایبرری رو موقع درخواست اجرا کن](#generate-on-every-request). برای کار فقط‌مرورگری، ببین [روی کلاینت رندر کن](#render-on-the-client).
+
+## چک‌کردن رفع
+
+بعد از اعمال رفع، روت رو ریلود کن و چک کن صفحه فوری UI معنادار رو پینت می‌کنه و فال‌بک‌های `<Suspense>` فقط ناحیه‌هایی رو می‌پوشونن که استریم می‌شن. یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنهٔ صفحه می‌تونه با یه شل خالی از ولیدیشن رد بشه که هدف ناوبری فوری رو خراب می‌کنه.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، اورلی خطا با مسیر فایل و شماره خط به کامپوننت خراب اشاره می‌کنه. اگه از بیلد کار می‌کنی، خروجی پیش‌فرض [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) خلاصه‌تره. از [`--debug-prerender`](/nextjs/app/guides/building#debug-prerender-errors) برای استک‌تریس دقیق‌تر یا [`--debug-build-paths`](/nextjs/app/guides/building#build-specific-routes) برای بیلد روت‌های مشخص استفاده کن.
+
+## چرا `instant = false` این خطا رو پاک نمی‌کنه
+
+این خطا از پری‌رندر میاد، نه از ولیدیشن ناوبری فوری. `crypto.randomUUID()` و API‌های مرتبط توی هر صدا مقدار متفاوت برمی‌گردونن، پس پری‌رندر نمی‌تونه فارغ از کانفیگ `instant` سگمنت یا [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) اونا رو توی یه شل استاتیک بپزه. یکی از رفع‌های بالا رو استفاده کن.
+
+## خطا‌های ولیدیشن مرتبط
+
+مرجع کامل رو توی [خطا‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) ببین.

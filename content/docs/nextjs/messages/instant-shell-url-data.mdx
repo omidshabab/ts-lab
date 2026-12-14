@@ -1,0 +1,175 @@
+---
+title: برخورد Next.js با دیتای URL خارج از Suspense — Next.js encountered URL data outside of Suspense
+description: یه Server Component موقع نویگیشن کلاینت، `params` یا `searchParams` رو بیرون از Suspense خونده و ببین چطور درستش کنی.
+---
+
+> این اینسایت بخشی از فیچر [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) ئه که توی Next.js 16.3 اومده. اگه تازه‌کاری، اول راهنمای [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) رو ببین تا بفهمی نویگیشن آنی چیه و Next.js چطور ولیدیتش می‌کنه، بعد برگرد اینجا سراغ فیکس مخصوصش.
+
+موقع [نویگیشن سمت کلاینت](/nextjs/app/glossary#client-side-navigation)، یه Server Component بیرون از boundary [`<Suspense>`](https://react.dev/reference/react/Suspense) مقدار [`params`](/nextjs/app/api-reference/file-conventions/page#params-optional) یا [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional) رو خونده. با فعال بودن [Partial Prefetching](/nextjs/app/glossary#partial-prefetching)، Next.js یه [App Shell](/nextjs/app/glossary#app-shell) از روت قبل از کلیک می‌کشه بیرون، پس هر لینک به اون روت همون prefetch رو دوباره استفاده می‌کنه به‌جای اینکه برای هر URL یه prefetch تازه بگیره.
+
+پراپ‌های `params` و `searchParams` جزو [دیتای URL](/nextjs/app/glossary#url-data) هستن؛ مخصوص یه URL خاص‌ان، پس خوندنشون بیرون از boundary `<Suspense>`، App Shell رو به یه لینک گره می‌زنه. Next.js دیگه نمی‌تونه اون رو بین لینک‌ها دوباره استفاده کنه و نویگیشن‌ها به این روت شاید آنی نباشن.
+
+Next.js روت رو هم توی لود اولیه ولیدیت می‌کنه هم توی نویگیشن کلاینت، ولی این اینسایت برای App Shell‌ای اعمال می‌شه که برای نویگیشن سمت کلاینت استفاده می‌شه. موقع لود اولیه، همین خوندن به‌شکل [دیتای ران‌تایم موقع prerendering](/nextjs/messages/blocking-prerender-runtime) می‌یاد بالا، وقتی Next.js [پوسته استاتیک](/nextjs/app/glossary#static-shell) روت رو ولیدیت می‌کنه. برای دیتای URL که با هوک‌های کلاینت مثل [`useSearchParams`](/nextjs/app/api-reference/functions/use-search-params) خونده می‌شه، [دیتای URL توی Client Component خارج از Suspense](/nextjs/messages/blocking-prerender-client-hook) رو ببین.
+
+## راه‌های رفع این مشکل
+
+- [بپیچ توی Suspense یا ببر داخلش](#wrap-in-or-move-into-suspense)
+
+```jsx
+<Suspense fallback={…}>
+  <Details params={params} />
+</Suspense>
+```
+
+- [بذار روت بلاک‌کننده بمونه](#allow-blocking-route)
+
+```jsx
+// page.tsx or layout.tsx
+export const instant = false
+```
+
+## بپیچ توی Suspense یا ببر داخلش [#wrap-in-or-move-into-suspense]
+
+این فیکس رو وقتی انتخاب کن که محتوای مخصوص URL می‌تونه بعد از نویگیشن رندر بشه. boundary [`<Suspense>`](https://react.dev/reference/react/Suspense) خوندن رو بیرون از App Shell نگه می‌داره، پس هر لینک باز همون prefetch رو شیر می‌کنه و فقط ناحیه پیچیده‌شده بعد از نویگیشن [استریم](/nextjs/app/glossary#streaming) می‌شه.
+
+### الگو‌ها
+
+#### `searchParams` رو بده به یه فرزند suspend‌شده
+
+`params` یا `searchParams` رو بالای روت await نکن. پرامیس رو بده به فرزندی که داخل boundary خودش بخوندش، تا بقیه روت توی prefetch اشتراکی بمونه.
+
+```jsx
+import { Suspense } from 'react'
+import { Results } from './results'
+
+export default function Page({ searchParams }) {
+  return (
+    <DashboardShell>
+      <DashboardHeader />
+      <Suspense fallback={<ResultsSkeleton />}>
+        <Results searchParams={searchParams} />
+      </Suspense>
+    </DashboardShell>
+  )
+}
+```
+
+```jsx
+export async function Results({ searchParams }) {
+  const { q } = await searchParams
+  const widgets = await searchWidgets(q)
+  return <WidgetList widgets={widgets} />
+}
+```
+
+بیشتر یاد بگیر: [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional).
+
+#### `params` رو توی برگ لازمش بخون
+
+وقتی فقط یه تکه کوچیک از UI به پارام روت وابسته‌ست، خوندن رو ببر پایین تا همون برگ و بپیچش. هرچیزی که بالاست توی prefetch اشتراکی می‌مونه.
+
+```jsx
+import { Suspense } from 'react'
+import { ProductDetails } from './product-details'
+
+export default function Page({ params }) {
+  return (
+    <ProductLayout>
+      <Suspense fallback={<DetailsSkeleton />}>
+        <ProductDetails params={params} />
+      </Suspense>
+    </ProductLayout>
+  )
+}
+```
+
+```jsx
+export async function ProductDetails({ params }) {
+  const { id } = await params
+  const product = await getProduct(id)
+  return <Details product={product} />
+}
+```
+
+بیشتر یاد بگیر: [Streaming](/nextjs/app/guides/streaming).
+
+### مصالحه
+
+بخش‌های اشتراکی روت prefetch می‌شن و ناحیه وابسته به URL بعد از نویگیشن استریم می‌شه، پس کاربر برای اون ناحیه یه fallback می‌بینه. fallback رو طوری طراحی کن که به لی‌اوت نهایی نزدیک باشه. اسپینر جنریک موقع رسیدن محتوا layout shift می‌ده. [minimizing layout shift](/nextjs/app/guides/streaming#cls-cumulative-layout-shift) رو ببین.
+
+### دام‌ها
+
+- [`cookies()`](/nextjs/app/api-reference/functions/cookies) و [`headers()`](/nextjs/app/api-reference/functions/headers) حتی بیرون از `<Suspense>` هم این ارور رو نمی‌دن. این‌ها به‌ازای هر سشن عوض می‌شن، نه به‌ازای هر لینک، پس App Shell بین لینک‌ها قابل استفاده مجدد می‌مونه. [پوسته استاتیک](/nextjs/app/glossary#static-shell) لود اولیه شاید باز هم پشت `<Suspense>` لازمشون داشته باشه و اون شرط جدا به‌شکل [دیتای ران‌تایم موقع prerendering](/nextjs/messages/blocking-prerender-runtime) می‌یاد بالا.
+- استاتیک کردن روت با [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) این ارور رو حل نمی‌کنه. پارام استاتیک باز هم مخصوص یه URL ئه، پس نمی‌تونه بخشی از prefetch شیرشده بین لینک‌ها باشه.
+- پراپ‌های `params` و `searchParams` پرامیس‌ان. پرامیس رو بدون await پایین دادن، بقیه روت رو توی prefetch اشتراکی نگه می‌داره. await کردنش بالای boundary دیتای URL رو برمی‌گردونه داخل.
+
+## بذار روت بلاک‌کننده بمونه [#allow-blocking-route]
+
+این فیکس رو وقتی انتخاب کن که روت بالای درخت به دیتای URL نیاز داره و نمی‌تونه App Shell اشتراکی بده. نویگیشن‌ها به این روت آنی نمی‌شن. ست کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` به سگمنت اجازه بلاک شدن می‌ده، پس به‌ازای هر نویگیشن رندر می‌شه به‌جای اینکه یه prefetch اشتراکی رو دوباره استفاده کنه.
+
+### الگو‌ها
+
+#### صفحه رو opt-out کن
+
+اکسپورت رو به صفحه‌ای اضافه کن که دیتای URL رو می‌خونه. فقط همون روت بلاک می‌شه.
+
+```jsx
+export const instant = false
+
+export default async function Page({ searchParams }) {
+  const { q } = await searchParams
+  return <Results query={q} />
+}
+```
+
+بیشتر یاد بگیر: [Ensuring instant navigations](/nextjs/app/guides/instant-navigation).
+
+#### layout رو opt-out کن
+
+وقتی یه layout اشتراکی دیتای URL رو می‌خونه، [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو روی layout ست کن روی `false`. این به همون سگمنت layout اجازه بلاک شدن می‌ده در حالی که سگمنت‌های فرزند مستقل ولیدیت می‌شن.
+
+```jsx
+export const instant = false
+
+export default function DashboardLayout({ children }) {
+  return <DashboardShell>{children}</DashboardShell>
+}
+```
+
+بیشتر یاد بگیر: [کانفیگ `instant` سگمنت روت](/nextjs/app/api-reference/file-conventions/route-segment-config/instant).
+
+از هر الگویی استفاده کن وقتی:
+
+- روت واقعاً بالای درخت به دیتای URL نیاز داره تا تصمیم بگیره چی رندر کنه، پس بخش اشتراکی‌ای برای prefetch کردن نیست.
+- داری Partial Prefetching رو کم‌کم امتحان می‌کنی و می‌خوای این روت رو عقب بندازی بدون تغییر نحوه رندرش امروز.
+
+برای این ارور، بلاک‌کننده گذاشتن روت به‌ندرت جواب درسته. روت یه تکه کوچیک دیتای URL می‌خونه و boundary [`<Suspense>`](https://react.dev/reference/react/Suspense) دور اون خوندن، بقیه روت رو توی prefetch اشتراکی نگه می‌داره. وقتی شدنی ئه، [بپیچ توی Suspense یا ببر داخلش](#wrap-in-or-move-into-suspense) رو انتخاب کن.
+
+### مصالحه
+
+نویگیشن‌ها به این روت آنی نیستن. بدون App Shell، به‌ازای هر نویگیشن رندر می‌شه به‌جای اینکه یه prefetch اشتراکی رو دوباره استفاده کنه. فقط وقتی ازش استفاده کن که روت واقعاً نمی‌تونه یکی بده.
+
+### دام‌ها
+
+- ست کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` فقط سگمنتی رو opt-out می‌کنه که اکسپورتش می‌کنه. سگمنت‌های فرزند با دیفالت سراسری باز ولیدیت می‌شن.
+- بلاک‌کننده گذاشتن روت، [Partial Prefetching](/nextjs/app/glossary#partial-prefetching) یا prefetching رو خاموش نمی‌کنه. فقط سگمنت رو از ولیدیشن نویگیشن آنی معاف می‌کنه.
+- `instant = false` به روت اجازه می‌ده برای همه چک‌های نویگیشن آنی بلاک بشه، نه فقط این یکی. این شامل ارور‌های [دیتای ران‌تایم موقع prerendering](/nextjs/messages/blocking-prerender-runtime) و وارنینگ‌های [سگمنت رندرنشده](/nextjs/messages/instant-unrendered-segment) برای روت می‌شه.
+
+## وریفای کردن فیکس
+
+بعد از اعمال فیکس، برو روی روت و مطمئن شو اینسایت دیگه توی آوِرلی دِو نمی‌یاد و صفحه بلافاصله UI معنادار نشون می‌ده، با fallback‌های `<Suspense>` که فقط ناحیه‌های استریم‌شونده رو کاور می‌کنن. boundary [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنه صفحه می‌تونه با یه پوسته خالی ولیدیشن رو رد کنه و هدف نویگیشن آنی رو بی‌اثر کنه. بسته به [سطح ولیدیشن](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults)‌ت، اینسایت شاید فقط توی دِولوپمنت بیاد بالا.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، ارور آوِرلی به کامپوننت خراب با مسیر فایل و شماره خط اشاره می‌کنه. وقتی به‌جاش داری با بیلد کار می‌کنی، خروجی دیفالت [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) خلاصه‌تره. برای استک‌تریس کامل فریم‌های کاربر `next build --debug-prerender` رو اجرا کن و با `next build --debug-build-paths /dashboard /settings` روی روت‌های خاص تکرار کن.
+
+## این ولیدیشن رو نمی‌خوای؟
+
+ولیدیشن نویگیشن آنی توی اپ‌های [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) به‌صورت دیفالت اجرا می‌شه و این ارور رو می‌یاره بالا.
+
+- **یه سگمنت**: [`export const instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو به فایل page یا layout اضافه کن. خود سگمنت opt-out می‌شه. سگمنت‌های فرزند موقع نویگیشن کلاینت باز ولیدیت می‌شن.
+- **کل اپ**: [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو توی `next.config` روی `'manual-warning'` ست کن. این ولیدیشن رو محدود می‌کنه به سگمنت‌هایی که صریحاً `instant` اکسپورت می‌کنن.
+
+برای مدل کامل، [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) رو ببین.
+
+## اینسایت‌های مرتبط
+
+برای رفرنس کامل، [ارور‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) رو ببین.

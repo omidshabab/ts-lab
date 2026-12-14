@@ -1,0 +1,120 @@
+---
+title: فراخوانی Entrypointها — Invoking Entrypoints
+description: هندلر‌های build جاوااسکریپت و entrypointهای آزمایشی سرور HTTP گولنگ رو فراخوانی کن.
+---
+
+entrypointهای Node.js و Edge از یه اینترفیس `handler(..., ctx)` با تایپ‌های درخواست/ریسپانس خاص-رانتایم استفاده می‌کنن. entrypointهای آزمایشی Go سرور‌های HTTP کامپایل‌شده‌ان.
+
+## رانتایم Node.js (`runtime: 'nodejs'`)
+
+entrypointهای Node.js از اینترفیس زیر استفاده می‌کنن:
+
+```typescript
+handler(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: {
+    waitUntil?: (promise: Promise<void>) => void
+    requestMeta?: RequestMeta
+  }
+): Promise<void>
+```
+
+وقتی مستقیم داری entrypointهای Node.js رو فراخوانی می‌کنی، آداپتور‌ها می‌تونن به‌جای تکیه به internalها، helperها رو مستقیم روی `requestMeta` پاس بدن. بعضی از فیلد‌های پشتیبانی‌شده `hostname`، `revalidate` و `render404` هستن:
+
+```ts
+await handler(req, res, {
+  requestMeta: {
+    // مسیر نسبی از process.cwd() تا دایرکتوری پروژه‌ی Next.js.
+    relativeProjectDir: '.',
+    // hostname اختیاری‌ای که Route Handlerها موقع ساختن URLهای مطلق استفاده می‌کنن.
+    hostname: '127.0.0.1',
+    // تابع revalidate داخلی اختیاری برای جلوگیری از revalidate روی شبکه
+    revalidate: async ({ urlPath, headers, opts }) => {
+      // پیاده‌سازی revalidate خاص-پلتفرم
+    },
+    // تابع اختیاری برای رندر کردن صفحه‌ی 404 برای `notFound: true` مربوط به pages router
+    render404: async (req, res, parsedUrl, setHeaders) => {
+      // پیاده‌سازی رندر 404 خاص-پلتفرم
+    },
+  },
+})
+```
+
+فایل‌های مرتبط توی هسته‌ی Next.js:
+
+- [`packages/next/src/build/templates/app-page.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/templates/app-page.ts)
+- [`packages/next/src/build/templates/app-route.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/templates/app-route.ts)
+- و [`packages/next/src/build/templates/pages-api.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/templates/pages-api.ts)
+
+## رانتایم Edge (`runtime: 'edge'`) (منسوخ)
+
+> Edge Runtime [منسوخ شده](/nextjs/messages/edge-runtime-deprecated). روت‌های جدید باید از رانتایم Node.js استفاده کنن.
+
+entrypointهای Edge از اینترفیس زیر استفاده می‌کنن:
+
+```typescript
+handler(
+  request: Request,
+  ctx: {
+    waitUntil?: (prom: Promise<void>) => void
+    signal?: AbortSignal
+    requestMeta?: RequestMeta
+  }
+): Promise<Response>
+```
+
+شکل حول `handler(..., ctx)` هم‌ترازه، ولی رانتایم‌های Node.js و Edge از primitiveهای درخواست/ریسپانس مختلفی استفاده می‌کنن.
+
+برای خروجی‌هایی با `runtime: 'edge'`، Next.js همچنین `output.edgeRuntime` رو می‌ده با متادیتای کانونیکال لازم برای فراخوانی entrypoint:
+
+```typescript
+{
+  modulePath: string // مسیر مطلق ماژولی که توی رانتایم edge ثبت شده
+  entryKey: string // کلید کانونیکال استفاده‌شده توسط رجیستری entry مربوط به edge
+  handlerExport: string // اسم اکسپورتی که باید فراخوانی بشه، در حال حاضر 'handler'
+}
+```
+
+بعد از اینکه رانتایم edge‌ت chunkهای `modulePath` رو لود و ارزیابی کرد، از `entryKey` استفاده کن تا entry ثبت‌شده رو از رجیستری سراسری entry مربوط به edge بخونی (`globalThis._ENTRIES`)، بعد `handlerExport` رو از اون entry فراخوانی کن:
+
+```ts
+const entry = await globalThis._ENTRIES[output.edgeRuntime.entryKey]
+const handler = entry[output.edgeRuntime.handlerExport]
+await handler(request, ctx)
+```
+
+از `edgeRuntime` استفاده کن به‌جای اینکه کلید‌های رجیستری یا اسم‌های هندلر رو از اسم فایل‌ها مشتق کنی.
+
+فایل‌های مرتبط توی هسته‌ی Next.js:
+
+- [`packages/next/src/build/templates/edge-ssr.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/templates/edge-ssr.ts)
+- [`packages/next/src/build/templates/edge-app-route.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/templates/edge-app-route.ts)
+- [`packages/next/src/build/templates/pages-edge-api.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/templates/pages-edge-api.ts)
+- و [`packages/next/src/build/templates/middleware.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/templates/middleware.ts)
+
+## رانتایم Go (`runtime: 'go'`) [#go-runtime-runtime-go]
+
+با هندلر‌های آزمایشی [`route.go`](/nextjs/app/api-reference/file-conventions/route-go)، `output.filePath` یه executable بومی رو مشخص می‌کنه نه یه ماژول جاوااسکریپت. اون رو با `assets` اعلام‌شده برای سیستم‌عامل و معماری تارگت پکیج کن و پرمیشن‌های executable و pathهای مقصد assetها رو حفظ کن.
+
+اون executable سیستم‌عامل و معماری هاست build رو تارگت می‌کنه، با CGO غیرفعال. توی محیطی بیلد بگیر که با رانتایم دیپلوی مچ بشه. cross-compilation برای روت‌های Go پشتیبانی نمی‌شه.
+
+executable رو بدون آرگومان شروع کن، `PORT` رو روی پورت HTTP اختصاص‌یافته‌اش تنظیم کن و از دایرکتوری تابع پکیج‌شده به‌عنوان working directory‌اش استفاده کن. روی هر درخواست، از خروجی انتخاب‌شده `x-matched-path` رو تنظیم کن، حتی وقتی پروسه فقط یه خروجی رو سرو می‌کنه. مقدار، pathname روت مچ‌شده بدون `basePath`ـه، مثل `/users/[id]` برای یه روت داینامیک، `/docs` برای یه روت استاتیک و `/` یا `/index` برای روت ریشه. اون رو به‌صورت بایت‌های UTF-8 یا percent-encoded بفرست: `/café` و `/caf%C3%A9` همون خروجی رو انتخاب می‌کنن. مثل سرور Next.js، `/index` به‌عنوان `/` خونده می‌شه، یه path استاتیک که با `/index/` شروع بشه اون پیشوند رو از دست می‌ده و backslashها به‌عنوان slash خونده می‌شن. یه درخواستی که هدرش گمشده، تکراریه یا هیچ خروجی Goای رو نام نمی‌بره، `404` برمی‌گردونه. executable توی این حالت‌ها با سرور Next.js فرق داره، که هیچ خروجی‌ای رو انتخاب نمی‌کنن:
+
+- مقداری که UTF-8 معتبر نیست. Node بایت‌های نامعتبر رو جایگزین می‌کنه.
+- مقداری که `?` یا `#` داشته باشه. Node همه‌چی از اونجا به بعد رو نادیده می‌گیره. buildهای با آداپتور برای یه روت Go که pathش هرکدوم از این کاراکتر‌ها رو داشته باشه فیل می‌شن.
+- مقداری که یه `/` یا `\` انکودشده (`%2F`، `%5C`) داشته باشه، یا یه escape نامعتبر، مگر اینکه خود مقدار، `id` یه خروجی باشه.
+- مقداری که خوندن خام و دیکودشده‌ش دو تا خروجی متفاوت رو نام ببرن. buildهای با آداپتور برای یه روت Go که pathش املای percent-encoded یه روت Go دیگه‌ست فیل می‌شن.
+- سگمنت‌های `.` و `..` که Node resolveشون می‌کنه و هیچ `id` خروجی‌ای شاملشون نیست.
+
+با `next start`، Next.js هر درخواست رو route می‌کنه و `id` دقیق روت انتخاب‌شده رو توی `x-matched-path` می‌فرسته، بعد از حذف کردن هر مقداری که کلاینت فرستاده، و executableش اون `id` رو بدون این نرمال‌سازی lookup می‌کنه.
+
+> **نکته:** executable به `x-matched-path` اعتماد می‌کنه. پلتفرم باید اون رو از تصمیم routing خودش تنظیم کنه و هر مقداری که کلاینت فرستاده رو، با هر بزرگی و کوچیکی حروفی، قبل از فوروارد کردن یه درخواست حذف کنه، همون‌طوری که Vercel می‌کنه و همون‌طوری که سرور Next.js توی حالت مینیمال فرض می‌کنه. روی پلتفرمی که `x-matched-path` یه کلاینت رو فوروارد می‌کنه، یه کلاینت می‌تونه هر خروجی Go کامپایل‌شده توی executable رو انتخاب کنه و routing و authorization پلتفرم رو دور بزنه.
+
+buildهای آداپتور وقتی فیل می‌شن که `x-matched-path` نتونه یه روت Go رو به‌عنوان خودش انتخاب کنه، مثل `app/index/docs/route.go` که به‌عنوان `/docs` خونده می‌شه. هر build برای یه اسم پوشه‌ای که با یه space تموم بشه یا کاراکتر کنترلی داشته باشه فیل می‌شه، که یه هدر نمی‌تونه حملش کنه. `next dev` برای هر دو هشدار می‌ده. سرور روی `0.0.0.0` گوش می‌ده تا ingress کانتینر و تابع بتونه بهش برسه. آداپتور مالک isolation شبکه‌ست. executable مربوط به build آداپتور مستقل از سرور self-hosted Next.js اجرا می‌شه: نه به یه توکن خصوصی Next.js نیاز داره نه به یه پایپ stdin مالک-والد.
+
+برای روت‌های Go داینامیک، URL مقصد نهایی بعد از rewriteها و پردازش proxy رو فوروارد کن، از جمله query string و هر `basePath`ای. مثلاً یه درخواست برای `/alias?sort=asc` که به `/users/123` rewrite شده باید به‌عنوان `/users/123?sort=asc` به سرور Go برسه تا بتونه `id=123` رو برای `/users/[id]` استخراج کنه. برای روت‌های Go استاتیک، آداپتور همچنین می‌تونه pathname اصلی و کوئری resolve‌شده رو فوروارد کنه. `r.URL` و `r.RequestURI` مربوط به هندلر چیزی رو نشون می‌دن که آداپتور فوروارد کرده. دیپلوی‌های دولوپمنت و self-hosted URL مقصد نهایی رو پاس می‌دن.
+
+همه‌ی خروجی‌های روت Go یه build آداپتور یه `filePath` مشترک دارن. یه آداپتور می‌تونه یه پروسه‌ی مشترک اجرا کنه یا executable رو توی یه پروسه‌ی جدا برای هر خروجی reuse کنه. قبل از فوروارد کردن یه درخواست، خروجی رو انتخاب و authorize کن. پروسه از هندلر انتخاب‌شده استفاده می‌کنه حتی وقتی یه روت Go دیگه با pathname درخواست مچ بشه. برای روت‌های داینامیک، پارامتر‌ها رو فقط برای اون هندلر پارس می‌کنه. slashهای escape‌شده توی سگمنت‌های پارامتر اصلی‌شون می‌مونن. یه pathname با یه escape درصدی بدشکل، `400` برمی‌گردونه. روت‌های داینامیک همچنین برای pathnameای که به UTF-8 نامعتبر دیکود بشه `400` و برای pathnameای که با روت انتخاب‌شده مچ نشه `404` برمی‌گردونن.
+
+پلتفرم درخواست‌ها رو به تابع Go درست route می‌کنه و یکپارچگی rewrite و proxy خودش رو اجرا می‌کنه. خروجی‌های Node.js به استفاده از اینترفیس هندلر موجودشون ادامه می‌دن. callbackهای جاوااسکریپتی مثل `ctx.waitUntil` رو نمی‌شه به پروسه‌ی Go پاس داد؛ قرارداد اولیه‌ی سرور هیچ تضمین تمومی برای کار بعد از ریسپانس نمی‌ده.

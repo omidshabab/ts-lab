@@ -1,0 +1,293 @@
+---
+title: Next.js موقع پری‌رندر یا ناوبری به دادهٔ کش‌نشده خورد — Next.js encountered uncached data during prerendering or a navigation
+description: وقتی موقع پری‌رندر دادهٔ کش‌نشده بیرون Suspense خونده می‌شه این خطا میاد و این‌جا راه رفعش رو پیدا می‌کنی.
+---
+
+این خطا بخشی از قابلیت [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) در Next.js 16.3ـه. اگه تازه واردی، اول راهنمای [تضمین ناوبری فوری](/nextjs/app/guides/instant-navigation) رو ببین، بعد برگرد این‌جا برای رفع مشخص.
+
+موقع [پری‌رندرینگ](/nextjs/app/glossary#prerendering)، یه درخواست [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch)، صدای دیتابیس، [`await connection()`](/nextjs/app/api-reference/functions/connection) یا IO ناهمگام دیگه بیرون [`<Suspense>`](https://react.dev/reference/react/Suspense) اجرا شده. با فعال‌بودن [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، Next.js نمی‌تونه بخشی از درخت که به این داده وابسته‌ست رو پری‌رندر کنه، پس ناوبری به این روت به‌جای [فوری‌بودن](/nextjs/app/guides/instant-navigation) بلاک می‌شه.
+
+موقع `next build`، Next.js ممکنه وقتی نمی‌تونه دادهٔ کش‌نشده رو از دادهٔ ران‌تایم تشخیص بده به این صفحه لینک بده. برای کش کوتاه، [لایف‌تایم کش رو طولانی کن](/nextjs/messages/blocking-prerender-runtime#extend-the-cache-lifetime) یا کار کش‌شده رو ببر داخل `<Suspense>`.
+
+خواندن‌های وابسته به درخواست ([`cookies()`](/nextjs/app/api-reference/functions/cookies)، [`headers()`](/nextjs/app/api-reference/functions/headers)، [`params`](/nextjs/app/api-reference/file-conventions/page#params-optional)، [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional)) رفع دیگه‌ای دارن. ببین [Next.js موقع پری‌رندرینگ به دادهٔ ران‌تایم خورد](/nextjs/messages/blocking-prerender-runtime).
+
+یه باندری جد [`<Suspense>`](https://react.dev/reference/react/Suspense) می‌تونه بذاره روت اولیه پری‌رندر بشه. ولی موقع ناوبری کلاینتی بعدی، دادهٔ کش‌نشده بدون باندری نزدیک‌تر توی روت مقصد آپدیت روت رو عقب می‌ندازه. نزدیک دسترسی به داده یه باندری اضافه کن تا ناوبری بتونه فال‌بک نشون بده تا محتوای کش‌نشده رندر بشه. ببین [انتخاب جای باندری](#choosing-where-to-place-the-boundary).
+
+## راه‌های رفع این خطا
+
+- [بپیچ توی Suspense یا ببرش داخل Suspense](#wrap-in-or-move-into-suspense)
+- [کامپوننت یا داده رو کش کن](#cache-the-component-or-data)
+- [بذار روت بلاکینگ بشه](#allow-blocking-route)
+
+## بپیچ توی Suspense یا ببرش داخل Suspense [#wrap-in-or-move-into-suspense]
+
+این راه رو وقتی انتخاب کن که داده باید توی هر درخواست تازه باشه. باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) می‌ذاره شل استاتیک فوری شیپ بشه و ناحیهٔ داینامیک وقتی داده resolve شد [استریم](/nextjs/app/glossary#streaming) بشه.
+
+### الگو‌ها
+
+#### کامپوننت موجود رو سر جاش بپیچ
+
+کامپوننتی که دسترسی به داده انجام می‌ده رو دست‌نخورده نگه دار و دور استفاده‌اش توی پدر یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) اضافه کن.
+
+```jsx
+import { Suspense } from 'react'
+import { TransactionList } from './transaction-list'
+import { TransactionSkeleton } from './transaction-skeleton'
+
+export default function Page() {
+  return (
+    <Suspense fallback={<TransactionSkeleton />}>
+      <TransactionList />
+    </Suspense>
+  )
+}
+```
+
+بیشتر بدون: [استریمینگ](/nextjs/app/guides/streaming).
+
+#### دسترسی به داده رو ببر پایین تا برگ
+
+وقتی صفحه داده رو بالا می‌خونه و پایین پاس می‌ده، خواندن رو ببر توی کامپوننتی که مصرفش می‌کنه. پدر استاتیک می‌مونه و باندری فقط بخشی رو می‌پیچه که به داده نیاز داره.
+
+```jsx
+import { Suspense } from 'react'
+
+export default function Page() {
+  return (
+    <main>
+      <DashboardHeader />
+      <Suspense fallback={<TransactionSkeleton />}>
+        <LatestTransactions />
+      </Suspense>
+    </main>
+  )
+}
+```
+
+```jsx
+export async function LatestTransactions() {
+  const transactions = await db.transactions.findMany({ take: 20 })
+  return <TransactionList transactions={transactions} />
+}
+```
+
+بیشتر بدون: [استریمینگ](/nextjs/app/guides/streaming).
+
+#### به هر برگ یه باندری بده تا موازی استریم شن
+
+وقتی چند هم‌ردیف هرکدوم مستقل فچ می‌کنن، به هرکدوم باندری خودش رو بده تا ناحیه‌های استریم‌شده موازی برسن به‌جای اینکه روی کندترینشون صبر کنن.
+
+```jsx
+import { Suspense } from 'react'
+
+export default function Page() {
+  return (
+    <main>
+      <Suspense fallback={<MetricsSkeleton />}>
+        <Metrics />
+      </Suspense>
+      <Suspense fallback={<TransactionSkeleton />}>
+        <LatestTransactions />
+      </Suspense>
+    </main>
+  )
+}
+```
+
+بیشتر بدون: [استریمینگ](/nextjs/app/guides/streaming).
+
+#### برای کل سگمنت از `loading.js` استفاده کن
+
+وقتی کل صفحه به دسترسی دادهٔ خراب وابسته‌ست و چیزی استاتیک واسه رندر بالا نیست، یه فایل [`loading.js`](/nextjs/app/api-reference/file-conventions/loading) توی سگمنت راه خلاصه‌ست. Next.js خودش `{children}` لی‌اوت رو توی `<Suspense>` می‌پیچه.
+
+```jsx
+export default function Loading() {
+  return <DashboardSkeleton />
+}
+```
+
+> **نکته:** یه فایل `loading.js`، `{children}` سگمنت رو توی یه باندری Suspense می‌پیچه. لی‌اوت‌های پدر بالای اون هنوز پری‌رندر می‌شن، ولی هرچی داخل سگمنته پشت فال‌بک می‌شینه. اگه محتوای سطح صفحه می‌تونست پری‌رندر بشه (یه اینتروی استاتیک، یه تایتل معلوم)، توی `page.js` دور فقط قسمت‌های داینامیک باندری‌های صریح `<Suspense>` بذار.
+
+بیشتر بدون: [`loading.js` و حالت‌های لودینگ فوری](/nextjs/app/api-reference/file-conventions/loading).
+
+### بده‌بستان
+
+شل فوری شیپ می‌شه، ولی کاربر توی هر درخواست برای ناحیهٔ استریم‌شده حالت لودینگ می‌بینه. فال‌بک رو طوری طراحی کن که تقریب لی‌اوت نهایی باشه. یه اسپینر جنریک وقتی محتوا می‌رسه لی‌اوت رو جابه‌جا می‌کنه. ببین [کم‌کردن جابه‌جایی لی‌اوت](/nextjs/app/guides/streaming#cls-cumulative-layout-shift).
+
+### انتخاب جای باندری
+
+جای باندری کنترل می‌کنه کاربر موقع ناوبری چی می‌بینه:
+
+- باندری بالا (دور کل صفحه) برای همه‌چیز یه حالت لودینگ می‌ده. راه‌اندازیش کمتره، ولی کاربر کانتکست اینکه کجا می‌رفت رو از دست می‌ده.
+- باندری پایین (دور کامپوننت مشخصی که فچ می‌کنه) محتوای دورش رو دیده نگه می‌داره و فقط برای قسمت در پرواز فال‌بک نشون می‌ده. وقتی شل دورش محتوای کش‌شده داره ترجیح داده می‌شه.
+
+یه قانون مفید: **باندری رو تا جای ممکن پایین ببر** ولی فال‌بک رو معنادار نگه دار. محتوای کش‌شده بالای باندری موقع ناوبری بخشی از [شل استاتیک](/nextjs/app/glossary#static-shell) می‌شه. پیچیدن تکه‌های جدا یا پیچیدن کل صفحه توی یه باندری به یه شکل استریم می‌شن، ولی باندری پایین‌تر محتوای پری‌رندرشدهٔ بیشتری رو موقع ناوبری دیده نگه می‌داره. الگوی کانونیکال رو توی [بیشینه‌کردن شل استاتیک](/nextjs/app/getting-started/caching#streaming-uncached-data) ببین.
+
+### دام‌ها
+
+- فال‌بک باید قطعی باشه. صدای [`Math.random()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random) یا [`Date.now()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/now) داخل فال‌بک موقع پری‌رندرینگ خطای جدا از [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) می‌ده.
+- توی فال‌بک `{children}` رو پاس نده. صفحه‌های فرزند ممکنه خواندن داینامیک داشته باشن (مثلاً `/_not-found` که [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا یه [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch) کش‌نشده صدا می‌زنه) و به چیزی که باید فال‌بک استاتیک باشه سرایت کنن. یه پلیس‌هولدر رندر کن که `{children}` رو شامل نشه.
+- اگه روت خراب `/_not-found`ـه و فایل `not-found.tsx` نداری، خواندن توی لی‌اوت روته. `/_not-found` یه روت واقعی پری‌رندرشده‌ست که لی‌اوت روت رو ارث می‌بره، پس خواندن کش‌نشده اون‌جا روی روت سینتتیک هم فیل می‌شه. `next build --debug-prerender` رو اجرا کن تا فایل مبدأ رو تأیید کنی، و توی لی‌اوت درستش کن، نه با اضافه‌کردن `not-found.tsx`.
+- جای باندری روی ناوبری‌های کلاینتی بین روت‌های هم‌ردیف فرق می‌ذاره با لود اولیهٔ صفحه. ولیدیشن این رو توی سرور دولوپمنت و موقع بیلد سطحی می‌کنه. مدل کامل رو توی [تضمین ناوبری‌های فوری](/nextjs/app/guides/instant-navigation) ببین.
+- اتربیوت‌های المنت ریشه (`<html lang>`، `<html dir>`، `<html data-theme>`) رو نمی‌شه توی `<Suspense>` پیچید. نمی‌تونی ریشهٔ سند رو ساسپند کنی، و یه باندری داخل `<html>` هم اتربیوت رو وابسته به کوکی سرور نگه می‌داره. خواندن رو ببر به یه اسکریپت کلاینتی قبل از پینت طبق [جلوگیری از فلش قبل از هایدریشن](/nextjs/app/guides/preventing-flash-before-hydration) و روی `<html>`، `suppressHydrationWarning` اضافه کن تا ری‌اکت جهش اسکریپت رو میسمچ فلگ نکنه.
+
+## کامپوننت یا داده رو کش کن [#cache-the-component-or-data]
+
+این راه رو وقتی انتخاب کن که داده لازم نیست توی هر درخواست دوباره تولید بشه. صدا رو ببر توی یه تابع و دایرکتیو [`use cache`](/nextjs/app/api-reference/directives/use-cache) رو به‌عنوان اولین استیتمنت بدنهٔ تابع اضافه کن. تابع هنوز کوئری زیرین رو اجرا می‌کنه، ولی Next.js نتیجه رو برای لایف‌تایم کانفیگ‌شده کش می‌کنه و روت دورش پری‌رندرپذیر می‌شه.
+
+این رفع برای [`connection()`](/nextjs/app/api-reference/functions/connection) صدق نمی‌کنه. کل هدف `connection()` آپت‌این‌کردنه برای رندر به‌ازای هر درخواست برای زیردرخت پیچیده‌شده‌ست، پس کش‌کردنش هدفش رو خراب می‌کنه. به‌جاش از [بپیچ توی Suspense یا ببرش داخل Suspense](#wrap-in-or-move-into-suspense) استفاده کن.
+
+### الگو‌ها
+
+#### تابع دسترسی به داده رو کش کن
+
+صدای [`fetch()`](/nextjs/app/getting-started/fetching-data) یا دیتابیس رو ببر توی تابع خودش و اون تابع رو با [`use cache`](/nextjs/app/api-reference/directives/use-cache) علامت بزن. آرگومان‌های تابع و متغیر‌های کلوزرشده بخشی از کلید کش می‌شن، پس ترجیح بده مقدار‌هایی که بهشون وابسته‌ای رو به‌عنوان آرگومان پاس بدی تا قرارداد صریح بشه.
+
+```jsx
+async function getRecentTransactions(limit) {
+  'use cache'
+  return db.transactions.findMany({
+    orderBy: { createdAt: 'desc' },
+    take: limit,
+  })
+}
+
+export default async function Page() {
+  const transactions = await getRecentTransactions(10)
+  return <TransactionList transactions={transactions} />
+}
+```
+
+بیشتر بدون: [فچ‌کردن داده](/nextjs/app/getting-started/fetching-data).
+
+#### کل کامپوننت رو کش کن
+
+وقتی کامپوننت کاری جز خواندن داده و رندرش نمی‌کنه، خودِ [کامپوننت](/nextjs/app/api-reference/directives/use-cache#caching-a-components-output-with-use-cache) رو با `use cache` علامت بزن. Next.js JSX رندرشده رو کش می‌کنه که ارزون‌تر از محاسبهٔ دوباره از دادهٔ کش‌شده‌ست.
+
+```jsx
+export async function TransactionList({ limit }) {
+  'use cache'
+  const transactions = await db.transactions.findMany({ take: limit })
+  return (
+    <ul>
+      {transactions.map((transaction) => (
+        <li key={transaction.id}>{transaction.description}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+بیشتر بدون: [کش‌کردن با `use cache`](/nextjs/app/api-reference/directives/use-cache#caching-a-components-output-with-use-cache).
+
+#### کش رو برای اینولیدیشن هدفمند تگ بزن
+
+این رو وقتی انتخاب کن که می‌خوای کنترل کنی مقدار کش‌شده کی رفرش بشه. انتري رو با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) تگ بزن و درخواستی باطلش کن: از یه [Server Action](/nextjs/app/getting-started/mutating-data) با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) صدا بزن وقتی کاربر جهش رو انجام داده و باید توی درخواست بعدی دادهٔ تازه ببینه، یا از یه روت هندلر با [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) برای رفرش‌های stale-while-revalidate. تگ‌ها یه مسیر اینولیدیشن درخواستی روی پنجرهٔ انقضای [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) اضافه می‌کنن. این دوتا مستقلن.
+
+```jsx
+import { cacheTag } from 'next/cache'
+
+async function getRecentTransactions() {
+  'use cache'
+  cacheTag('dashboard-transactions')
+  return db.transactions.findMany({ take: 10 })
+}
+```
+
+بیشتر بدون: [بازاعتبارسنجی چطور کار می‌کنه](/nextjs/app/guides/how-revalidation-works).
+
+#### پروفایل صریح `cacheLife` ست کن
+
+وقتی داده عمر طبیعی شلفی داره (متریک‌های ساعتی، تجمیع‌های روزانه)، یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) هم‌خونش رو انتخاب کن. بدون پروفایل، Next.js از پیش‌فرض پروژه استفاده می‌کنه.
+
+```jsx
+import { cacheLife } from 'next/cache'
+
+async function getDashboard() {
+  'use cache'
+  cacheLife('hours')
+  return db.metrics.summary()
+}
+```
+
+بیشتر بدون: [کانفیگ لایف‌تایم کش](/nextjs/app/api-reference/functions/cacheLife).
+
+### بده‌بستان
+
+تازگی می‌شه خاصیت کانفیگ کش، نه منبع داده. پاسخ کش‌شده تا وقتی [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ری‌ولیدیت یا منقضی بشه، یا تا وقتی [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) باطل بشه، دوباره استفاده می‌شه. اینولیدیشن‌ها رو کنار کدی که داده رو جهش می‌ده پلن کن. از یه [Server Action](/nextjs/app/getting-started/mutating-data) با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) صدا بزن وقتی کاربر جهش رو انجام داده و باید توی درخواست بعدی دادهٔ تازه ببینه، یا از یه روت هندلر، کرون یا وبهوک با [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) برای رفرش‌های stale-while-revalidate.
+
+### دام‌ها
+
+- متغیر‌های گرفته‌شده از اسکوپ دور به‌طور خودکار بخشی از کلید کش بایند می‌شن. این انتري‌های کش‌شده رو به‌ازای مقدار نگه می‌داره، ولی یعنی یه کلوزر پهن می‌تونه سطح کلید رو باد کنه. ترجیح بده وابستگی‌هایی که برات مهمه رو به‌عنوان آرگومان تابع پاس بدی تا قرارداد صریح بشه.
+- دایرکتیو `"use cache"` روی سرور اجرا می‌شه. نمی‌تونه تابعی رو بپیچه که از API‌های ران‌تایمی مثل [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) استفاده می‌کنه. اونا رو بیرون اسکوپ کش‌شده بخون و مقدار‌ها رو به‌عنوان آرگومان پاس بده، یا از [`"use cache: private"`](/nextjs/app/api-reference/directives/use-cache-private) استفاده کن.
+- کش پیش‌فرض درون‌حافظه‌ای به‌ازای هر اینستنس سروره. اگه صدای بالادست گرونه و کش مشترک بین اینستنس‌ها می‌خوای، به‌جاش از [`"use cache: remote"`](/nextjs/app/api-reference/directives/use-cache-remote) استفاده کن. یه راندتریپ شبکه رو با یه کش یگانهٔ مشترک همهٔ سرور‌ها عوض می‌کنه.
+
+## بذار روت بلاکینگ بشه [#allow-blocking-route]
+
+این راه رو وقتی انتخاب کن که روت به‌ازای هر درخواست رندر می‌شه و شل استاتیک مفیدی نداره. ست‌کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` سگمنت رو از ولیدیشن ناوبری فوری معاف می‌کنه. صفحه به‌ازای هر درخواست رندر می‌شه و ناوبری تا تموم‌شدن اون رندر بلاک می‌مونه.
+
+### الگو‌ها
+
+#### صفحه رو آپت‌اوت کن
+
+اکسپورت رو به صفحه‌ای که خطا رو داده اضافه کن. فقط همون روت بلاک می‌شه.
+
+```jsx
+export const instant = false
+
+export default async function Page() {
+  const data = await getDashboard()
+  return <Dashboard data={data} />
+}
+```
+
+بیشتر بدون: [تضمین ناوبری‌های فوری](/nextjs/app/guides/instant-navigation).
+
+#### لی‌اوت رو آپت‌اوت کن
+
+وقتی خودِ لی‌اوت مشترک نمی‌تونه فوری شیپ بشه (دادهٔ ران‌تایم یا دادهٔ کش‌نشدهٔ خودش رو می‌خونه)، [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو روی `false` توی لی‌اوت ست کن. این می‌ذاره اون سگمنت لی‌اوت بلاک بشه و سگمنت‌های فرزند جدا ولیدیت بشن.
+
+```jsx
+export const instant = false
+
+export default function DashboardLayout({ children }) {
+  return <DashboardShell>{children}</DashboardShell>
+}
+```
+
+بیشتر بدون: [کانفیگ سگمنت روت `instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant).
+
+هرکدوم از این الگو‌ها رو وقتی استفاده کن که:
+
+- روت برای تصمیم‌گیری اینکه چی رندر کنه، بالای درخت به دادهٔ زمان درخواست نیاز داره (مثلاً auth، تننت یا گیتینگ دیگه توی لی‌اوت)، پس [شل استاتیک](/nextjs/app/glossary#static-shell) معناداری واسه نشون‌دادن اول کار نیست.
+- داری یه روت رو ذره‌ذره مایگریت می‌کنی و می‌خوای تصمیم لایف‌تایم رو عقب بندازی بدون اینکه نحوهٔ رندر صفحه امروز عوض بشه.
+
+ازش برای ردکردن خطا استفاده نکن. وقتی شدنیه [کامپوننت یا داده رو کش کن](#cache-the-component-or-data) یا [بپیچ توی Suspense یا ببرش داخل Suspense](#wrap-in-or-move-into-suspense) رو انتخاب کن.
+
+### بده‌بستان
+
+ناوبری به این روت فوری نیست. کاربر برای رسیدن هر HTMLای صبر می‌کنه تا رندر کامل سرور تموم بشه. فقط وقتی ازش استفاده کن که اون تأخیر برای کارکرد روت لازم باشه.
+
+### دام‌ها
+
+- ست‌کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` فقط سگمنتی رو آپت‌اوت می‌کنه که اکسپورتش می‌کنه. سگمنت‌های فرزند هنوز با پیش‌فرض گلوبال ولیدیت می‌شن.
+- این اکسپورت [پری‌رندرینگ](/nextjs/app/glossary#prerendering) رو خاموش نمی‌کنه. روت اگه بتونه هنوز پری‌رندر می‌شه. فقط ولیدیشن ناوبری فوری رو برای روت خاموش می‌کنه.
+
+## چک‌کردن رفع
+
+بعد از اعمال رفع، روت رو ریلود کن و چک کن صفحه فوری UI معنادار رو پینت می‌کنه و فال‌بک‌های `<Suspense>` فقط ناحیه‌هایی رو می‌پوشونن که استریم می‌شن. یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنهٔ صفحه می‌تونه با یه شل خالی از ولیدیشن رد بشه که هدف ناوبری فوری رو خراب می‌کنه.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، اورلی خطا با مسیر فایل و شماره خط به کامپوننت خراب اشاره می‌کنه. اگه از بیلد کار می‌کنی، خروجی پیش‌فرض [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) خلاصه‌تره. `next build --debug-prerender` رو برای استک‌تریس کامل فریم‌های کاربر، و `next build --debug-build-paths /dashboard /settings` رو برای ایتریت روی روت‌های مشخص اجرا کن.
+
+## این ولیدیشن رو نمی‌خوای؟
+
+ولیدیشن ناوبری فوری به‌طور پیش‌فرض توی اپ‌های [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) اجرا می‌شه و همون چیزیه که این خطا رو سطحی می‌کنه.
+
+- **یه سگمنت**: [`export const instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو به فایل صفحه یا لی‌اوت اضافه کن. خودِ سگمنت آپت‌اوت می‌شه. سگمنت‌های فرزند هنوز موقع ناوبری کلاینت ولیدیت می‌شن.
+- **کل اپ**: [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو روی `'manual-warning'` توی `next.config` ست کن. این ولیدیشن رو محدود می‌کنه به سگمنت‌هایی که صریحاً `instant` اکسپورت می‌کنن.
+
+مدل کامل رو توی [تضمین ناوبری‌های فوری](/nextjs/app/guides/instant-navigation) ببین.
+
+## خطا‌های ولیدیشن مرتبط
+
+مرجع کامل رو توی [خطا‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) ببین.

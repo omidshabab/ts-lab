@@ -1,0 +1,190 @@
+---
+title: بازاعتبارسنجی کش — Revalidating
+description: یاد بگیر چطور داده‌ی کش‌شده رو با روش زمانی و on-demand بازاعتبارسنجی کنی.
+---
+
+> این صفحه بازاعتبارسنجی با [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو پوشش می‌ده؛ یعنی توی فایل `next.config.ts` گزینه‌ی [`cacheComponents: true`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو روشن کرده باشی. اگه Cache Components نداری، [راهنمای Caching و Revalidating مدل قبلی](/nextjs/app/guides/caching-without-cache-components) رو ببین.
+
+بازاعتبارسنجی یعنی داده‌ی کش‌شده رو آپدیت کنی. می‌ذاره جواب‌های کش‌شده‌ی سریع رو سرو بدی و درعین‌حال محتوا تازه بمونه. دو استراتژی داره:
+
+- **بازاعتبارسنجی زمانی:** داده‌ی کش‌شده بعد از یه مدت مشخص خودکار با [`cacheLife`](#cachelife) تازه می‌شه.
+- **بازاعتبارسنجی on-demand:** بعد از یه mutation، داده‌ی کش‌شده رو دستی با [`revalidateTag`](#revalidatetag)، [`updateTag`](#updatetag) یا [`revalidatePath`](#revalidatepath) باطل کن.
+
+## `cacheLife`
+
+[`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) کنترل می‌کنه داده‌ی کش‌شده چقدر معتبر بمونه. داخل اسکوپ [`use cache`](/nextjs/app/api-reference/directives/use-cache) استفاده‌ش کن تا طول عمر کش رو ست کنی.
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+export async function getProducts() {
+  'use cache'
+  cacheLife('hours')
+  return db.query('SELECT * FROM products')
+}
+```
+
+`cacheLife` یه اسم پروفایل یا یه آبجکت کانفیگ سفارشی می‌گیره:
+
+| پروفایل   | `stale` | `revalidate` | `expire` |
+| --------- | ------- | ------------ | -------- |
+| `default` | 5m      | 15m          | never    |
+| `seconds` | 30s     | 1s           | 60s      |
+| `minutes` | 5m      | 1m           | 1h       |
+| `hours`   | 5m      | 1h           | 1d       |
+| `days`    | 5m      | 1d           | 1w       |
+| `weeks`   | 5m      | 1w           | 30d      |
+| `max`     | 5m      | 30d          | 1y       |
+
+برای کنترل دقیق، آبجکت پاس بده:
+
+```tsx
+'use cache'
+cacheLife({
+  stale: 3600, // 1 ساعت تا کهنه حساب بشه
+  revalidate: 7200, // 2 ساعت تا بازاعتبارسنجی بشه
+  expire: 86400, // 1 روز تا منقضی بشه
+})
+```
+
+> **نکته:** یه کش «کوتاه‌عمر» حساب می‌شه وقتی پروفایل `seconds` داره، `revalidate: 0` داره، یا `expire`ش زیر 5 دقیقه‌ست. کش‌های کوتاه‌عمر خودکار از پری‌رندر حذف می‌شن و به‌جای اون حفره‌ی داینامیک می‌شن. [رفتار پری‌رندر](/nextjs/app/api-reference/functions/cacheLife#prerendering-behavior) رو ببین.
+
+برای همه‌ی پروفایل‌ها و آپشن‌های کانفیگ سفارشی، [مرجع API به اسم `cacheLife`](/nextjs/app/api-reference/functions/cacheLife) رو ببین.
+
+## `cacheTag`
+
+[`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) می‌ذاره داده‌ی کش‌شده رو تگ بزنی تا بشه on-demand باطلش کرد. داخل اسکوپ [`use cache`](/nextjs/app/api-reference/directives/use-cache) استفاده‌ش کن:
+
+```tsx
+import { cacheTag } from 'next/cache'
+
+export async function getProducts() {
+  'use cache'
+  cacheTag('products')
+  return db.query('SELECT * FROM products')
+}
+```
+
+```jsx
+import { cacheTag } from 'next/cache'
+
+export async function getProducts() {
+  'use cache'
+  cacheTag('products')
+  return db.query('SELECT * FROM products')
+}
+```
+
+وقتی تگ زدی، کش رو با [`revalidateTag`](#revalidatetag) یا [`updateTag`](#updatetag) باطل کن.
+
+بیشتر رو توی [مرجع API به اسم `cacheTag`](/nextjs/app/api-reference/functions/cacheTag) ببین.
+
+## `revalidateTag`
+
+`revalidateTag` با پروفایل پیشنهادی `'max'` entry‌های کش رو بر اساس تگ باطل می‌کنه، با معنی stale-while-revalidate. محتوای کهنه فوری سرو می‌شه، درحالی‌که محتوای تازه پس‌زمینه لود می‌شه. این برای محتوایی ایده‌آله که یه تأخیر کوچیک توی آپدیتش اوکیه، مثل پست‌های بلاگ یا کاتالوگ محصول.
+
+```tsx
+import { revalidateTag } from 'next/cache'
+
+export async function updateUser(id: string) {
+  // داده رو تغییر بده
+  revalidateTag('user', 'max') // پیشنهادی: stale-while-revalidate
+}
+```
+
+```jsx
+import { revalidateTag } from 'next/cache'
+
+export async function updateUser(id) {
+  // داده رو تغییر بده
+  revalidateTag('user', 'max') // پیشنهادی: stale-while-revalidate
+}
+```
+
+می‌تونی همون تگ رو توی چند تابع reuse کنی تا همه‌شون رو یه‌جا بازاعتبارسنجی کنی. `revalidateTag` رو توی یه [Server Action](/nextjs/app/getting-started/mutating-data) یا [Route Handler](/nextjs/app/api-reference/file-conventions/route) صدا بزن.
+
+> **نکته:** آرگومان دوم تعیین می‌کنه محتوای کهنه چقدر می‌تونه سرو بشه، درحالی‌که محتوای تازه پس‌زمینه ساخته می‌شه. وقتی منقضی بشه، درخواست‌های بعدی بلاک می‌شن تا محتوای تازه آماده بشه. استفاده از `'max'` طولانی‌ترین پنجره‌ی stale رو می‌ده.
+
+بیشتر رو توی [مرجع API به اسم `revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) ببین.
+
+## `updateTag`
+
+`updateTag` داده‌ی کش‌شده رو برای سناریو‌های read-your-own-writes فوری منقضی می‌کنه؛ یعنی کاربر تغییرش رو همون لحظه می‌بینه، نه محتوای کهنه رو. برخلاف `revalidateTag`، فقط توی [Server Action‌ها](/nextjs/app/guides/server-actions) می‌تونی استفاده‌ش کنی.
+
+> **نکته:** `updateTag` روت صدازننده رو هم رفرش می‌کنه و entry‌های کش کلاینت رو باطل می‌کنه. [رفتار کش کلاینت](/nextjs/app/api-reference/functions/updateTag#client-cache-behavior) رو برای اسکوپ و مقایسه با `revalidateTag` ببین.
+
+```tsx
+import { updateTag } from 'next/cache'
+import { redirect } from 'next/navigation'
+
+export async function createPost(formData: FormData) {
+  const post = await db.post.create({
+    data: {
+      title: formData.get('title'),
+      content: formData.get('content'),
+    },
+  })
+
+  updateTag('posts')
+  redirect(`/posts/${post.id}`)
+}
+```
+
+```jsx
+import { updateTag } from 'next/cache'
+import { redirect } from 'next/navigation'
+
+export async function createPost(formData) {
+  const post = await db.post.create({
+    data: {
+      title: formData.get('title'),
+      content: formData.get('content'),
+    },
+  })
+
+  updateTag('posts')
+  redirect(`/posts/${post.id}`)
+}
+```
+
+|              | `updateTag`                                      | `revalidateTag(tag, 'max')`               |
+| ------------ | ------------------------------------------------ | ----------------------------------------- |
+| **کجا**      | فقط Server Action‌ها                              | Server Action‌ها و Route Handler‌ها         |
+| **رفتار**    | کش رو فوری منقضی می‌کنه                          | stale-while-revalidate                    |
+| **مورد استفاده** | read-your-own-writes (کاربر تغییرش رو می‌بینه) | رفرش پس‌زمینه (یه تأخیر کوچیک اوکیه) |
+
+بیشتر رو توی [مرجع API به اسم `updateTag`](/nextjs/app/api-reference/functions/updateTag) ببین.
+
+## `revalidatePath`
+
+`revalidatePath` همه‌ی داده‌ی کش‌شده‌ی یه مسیر مشخص رو باطل می‌کنه. وقتی می‌خوای یه روت رو بازاعتبارسنجی کنی بدون اینکه بدونی چه تگ‌هایی بهش وصلن، استفاده‌ش کن.
+
+```tsx
+import { revalidatePath } from 'next/cache'
+
+export async function updateUser(id: string) {
+  // داده رو تغییر بده
+  revalidatePath('/profile')
+}
+```
+
+```jsx
+import { revalidatePath } from 'next/cache'
+
+export async function updateUser(id) {
+  // داده رو تغییر بده
+  revalidatePath('/profile')
+}
+```
+
+> **نکته:** هرجا ممکنه بازاعتبارسنجی تگ‌محور (`revalidateTag`/`updateTag`) رو به مسیرمحور ترجیح بده. تگ‌ها داده‌ی کش‌شده‌ی سمت سرور رو دقیق‌تر هدف می‌گیرن و از باطل‌کردن بیش‌ازحد جلوگیری می‌کنن. [باطل‌شدن کش کلاینت](/nextjs/app/api-reference/functions/cacheLife#client-cache-behavior) اسکوپ گسترده‌تری داره.
+
+بیشتر رو توی [مرجع API به اسم `revalidatePath`](/nextjs/app/api-reference/functions/revalidatePath) ببین.
+
+## چی رو باید کش کنم؟
+
+داده‌ای رو کش کن که به [داده‌ی runtime](/nextjs/app/getting-started/caching#working-with-runtime-apis) وابسته نیست و اوکی‌یی یه مدت از کش سرو بشه. با `use cache` و `cacheLife` اون رفتار رو توصیف کن.
+
+وقتی محتوا به بازاعتبارسنجی زمانی نیاز نداره، مثلاً داده‌ی CMS، از [`cacheTag`](#cachetag) و یه [`cacheLife`](#cachelife) طولانی مثل `max` استفاده کن تا توی شل استاتیک بمونه. منبع محتوا رو کانفیگ کن که یه webhook یا نوتیفیکیشن دیگه تریگر کنه که [`revalidateTag`](#revalidatetag) رو موقع تغییر محتوا صدا بزنه. این بازاعتبارسنجی زمانی غیرضروری برای محتوای بدون تغییر رو کم می‌کنه.
+
+> **نکته:** توی محیط‌های سرورلس، entry‌های کش درون‌حافظه‌ای ممکنه بین بازاعتبارسنجی‌ها پایدار نمونن. [ملاحظات کش runtime](/nextjs/app/api-reference/directives/use-cache#runtime-caching-considerations) رو ببین.

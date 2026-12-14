@@ -1,0 +1,157 @@
+---
+title: Next.js توی generateMetadata() به دادهٔ کش‌نشده خورد — Next.js encountered uncached data in generateMetadata()
+description: وقتی generateMetadata() موقع پری‌رندر به دادهٔ کش‌نشده دسترسی پیدا می‌کنه این خطا میاد و این‌جا راه رفعش رو پیدا می‌کنی.
+---
+
+این خطا بخشی از قابلیت [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) در Next.js 16.3ـه. اگه تازه واردی، اول راهنمای [تضمین ناوبری فوری](/nextjs/app/guides/instant-navigation) رو ببین، بعد برگرد این‌جا برای رفع مشخص.
+
+موقع [پری‌رندرینگ](/nextjs/app/glossary#prerendering)، [`generateMetadata()`](/nextjs/app/api-reference/functions/generate-metadata) یه دسترسی دادهٔ کش‌نشده انجام داده ([`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch)، صدای دیتابیس، [`await connection()`](/nextjs/app/api-reference/functions/connection)). با فعال‌بودن [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، Next.js انتظار داره متادیتا وقتی بقیهٔ روت پری‌رندرپذیره خودش هم پری‌رندرپذیر باشه. متادیتای این روت بلاکه، ولی بقیهٔ محتواش می‌تونه پری‌رندر بشه.
+
+موقع `next build`، Next.js ممکنه وقتی نمی‌تونه دادهٔ کش‌نشده رو از دادهٔ ران‌تایم تشخیص بده به این صفحه لینک بده. برای کش کوتاه، [لایف‌تایم کش رو طولانی کن](/nextjs/messages/blocking-prerender-metadata-runtime#extend-the-cache-lifetime).
+
+خواندن‌های وابسته به درخواست ([`cookies()`](/nextjs/app/api-reference/functions/cookies)، [`headers()`](/nextjs/app/api-reference/functions/headers)، [`params`](/nextjs/app/api-reference/file-conventions/page#params-optional)، [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional)) توی `generateMetadata()` رفع دیگه‌ای دارن. ببین [Next.js توی `generateMetadata()` به دادهٔ ران‌تایم خورد](/nextjs/messages/blocking-prerender-metadata-runtime).
+
+معادل ویوپورت هست توی [دادهٔ کش‌نشده توی `generateViewport()`](/nextjs/messages/blocking-prerender-viewport-dynamic).
+
+برای خطا‌های بدنهٔ صفحه به‌جای متادیتا، ببین [Next.js موقع پری‌رندرینگ به دادهٔ کش‌نشده خورد](/nextjs/messages/blocking-prerender-dynamic).
+
+## راه‌های رفع این خطا
+
+- [متادیتا رو کش کن](#cache-the-metadata)
+- [روت رو داینامیک علامت بزن](#mark-the-route-as-dynamic)
+
+## متادیتا رو کش کن
+
+این راه رو وقتی انتخاب کن که متادیتا از یه منبع خارجی (CMS، دیتابیس) میاد ولی لازم نیست توی هر درخواست عوض بشه. دایرکتیو [`use cache`](/nextjs/app/api-reference/directives/use-cache) رو به‌عنوان اولین استیتمنت داخل [`generateMetadata()`](/nextjs/app/api-reference/functions/generate-metadata) اضافه کن. Next.js آبجکت متادیتای برگشتی رو کش می‌کنه و توی پری‌رندر شاملش می‌کنه.
+
+این رفع برای [`connection()`](/nextjs/app/api-reference/functions/connection) صدق نمی‌کنه. هدف `connection()` آپت‌این‌کردنه برای رندر به‌ازای هر درخواسته، پس کش‌کردنش هدفش رو خراب می‌کنه. به‌جاش از [روت رو داینامیک علامت بزن](#mark-the-route-as-dynamic) استفاده کن.
+
+### الگو‌ها
+
+#### `use cache` رو به `generateMetadata` اضافه کن
+
+تابع رو کش‌پذیر علامت بزن. متادیتا به‌ازای هر پنجرهٔ کش یه‌بار ارزیابی می‌شه و دوباره استفاده می‌شه.
+
+```jsx
+import { cms } from './cms'
+
+export async function generateMetadata({ params }) {
+  'use cache'
+  const { slug } = await params
+  const { title } = await cms.getPageData(slug)
+  return { title }
+}
+
+async function getPageText(slug) {
+  'use cache'
+  const { text } = await cms.getPageData(slug)
+  return text
+}
+
+export default async function Page({ params }) {
+  const { slug } = await params
+  const text = await getPageText(slug)
+  return <article>{text}</article>
+}
+```
+
+بیشتر بدون: [کش‌کردن با `use cache`](/nextjs/app/api-reference/directives/use-cache).
+
+#### متادیتا رو برای اینولیدیشن تگ بزن
+
+وقتی محتوای جدید منتشر می‌کنی و می‌خوای متادیتا رفرش بشه، انتري رو با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) تگ بزن. از یه Server Action با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) باطلش کن (read-your-own-writes: درخواست بعدی منتظر دادهٔ تازه می‌مونه) یا از یه Route Handler با [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag).
+
+```jsx
+import { cacheTag } from 'next/cache'
+import { cms } from './cms'
+
+export async function generateMetadata({ params }) {
+  'use cache'
+  const { slug } = await params
+  cacheTag(`meta-${slug}`)
+  const { title } = await cms.getPageData(slug)
+  return { title }
+}
+```
+
+بیشتر بدون: [بازاعتبارسنجی چطور کار می‌کنه](/nextjs/app/guides/how-revalidation-works).
+
+### بده‌بستان
+
+تازگی به کانفیگ کش بستگی داره. متادیتا تا وقتی [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ری‌ولیدیت یا منقضی بشه، یا تا وقتی [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) باطل بشه، همون می‌مونه. اینولیدیشن‌ها رو کنار کدی که محتوا رو جهش می‌ده پلن کن.
+
+### دام‌ها
+
+- [`use cache`](/nextjs/app/api-reference/directives/use-cache) نمی‌تونه با [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا [`headers()`](/nextjs/app/api-reference/functions/headers) توی همون اسکوپ ترکیب بشه. داخل تابع کش‌شده نمی‌تونی API وابسته به درخواست صدا بزنی. اگه متادیتا به مقدار وابسته به درخواست نیاز داره (توکن سشن برای صدای API محافظت‌شده)، اون رو بیرون اسکوپ کش‌شده بخون و به‌عنوان آرگومان پاس بده، یا به‌جاش از [روت رو داینامیک علامت بزن](#mark-the-route-as-dynamic) استفاده کن.
+- اگه تابع متادیتا `params` رو می‌خونه، پارام‌ها به‌طور خودکار بخشی از کلید کش می‌شن. هر ست پارام یکتا انتري متادیتای کش‌شدهٔ خودش رو می‌گیره.
+
+## روت رو داینامیک علامت بزن
+
+این راه رو وقتی انتخاب کن که بقیهٔ صفحه کاملاً استاتیکـه و می‌خوای متادیتا داینامیک بمونه. یه کامپوننت کوچیک اضافه کن که [`await connection()`](/nextjs/app/api-reference/functions/connection) رو صدا بزنه، ازش `null` رندر کن، و توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچش.
+
+این خطا مشخصاً چون فعال می‌شه که متادیتا تنها قسمت داینامیک یه روت کاملاً پری‌رندرپذیره. اضافه‌کردن مارکر داینامیک یه سیگنال صریح به Next.jsـه که صفحه محتوای داینامیک عمدی کنار شل استاتیک استریم‌شده داره، پس متادیتای داینامیک مجازه.
+
+### الگو‌ها
+
+#### کامپوننت مارکر داینامیک اضافه کن
+
+یه کامپوننت کوچیک بساز که [`connection()`](/nextjs/app/api-reference/functions/connection) رو صدا بزنه و هیچی رندر نکنه، پیچیده توی [`<Suspense fallback={null}>`](/nextjs/app/guides/streaming#choosing-a-fallback). محتوای صفحه پری‌رندرپذیر می‌مونه و فقط مارکر از پری‌رندر مستثناست.
+
+```jsx
+import { Suspense } from 'react'
+import { connection } from 'next/server'
+
+export async function generateMetadata() {
+  const response = await fetch('https://api.example.com/meta')
+  const { title } = await response.json()
+  return { title }
+}
+
+async function DynamicMarker() {
+  await connection()
+  return null
+}
+
+export default function Page() {
+  return (
+    <>
+      <article>This article is completely static</article>
+      <Suspense fallback={null}>
+        <DynamicMarker />
+      </Suspense>
+    </>
+  )
+}
+```
+
+بیشتر بدون: [`connection`](/nextjs/app/api-reference/functions/connection).
+
+### بده‌بستان
+
+متادیتا و مارکر داینامیک توی هر درخواست اجرا می‌شن، پس روت نمی‌تونه کاملاً استاتیک باشه. بقیهٔ محتوای صفحه هنوز پری‌رندر می‌شه و فقط متادیتا پینت اولیه رو بلاک می‌کنه.
+
+### دام‌ها
+
+- `DynamicMarker` باید توی [`<Suspense>`](https://react.dev/reference/react/Suspense) پیچیده بشه. بدون باندری، مارکر داینامیک بالا پخش می‌شه و کل صفحه بلاکینگ در نظر گرفته می‌شه و همون خطای روت بلاکینگی رو سطحی می‌کنه که این رفع قرار بود درستش کنه.
+- این الگو عمداً پرحرفه. اگه دیدی داری مارکر داینامیک اضافه می‌کنی، دوباره فکر کن متادیتا رو می‌تونی کش کنی یا نه. بیشتر متادیتا لازم نیست به‌ازای هر درخواست باشه.
+- اگه صفحه از قبل کامپوننت واقعاً داینامیک داره (یکی که [`cookies()`](/nextjs/app/api-reference/functions/cookies) یا دادهٔ کش‌نشده رو داخل باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) می‌خونه)، این خطا رو نمی‌بینی. صفحه از قبل جزئاً داینامیکه.
+- روت‌های سینتزشده توسط فریم‌ورک (`/_not-found`، `/_global-error`)، `generateMetadata` لی‌اوت روت رو ارث می‌برن و باید استاتیک پری‌رندر شن. مارکر داینامیک این‌جا کمکی نمی‌کنه، چون این روت‌ها بدنهٔ صفحه ندارن که توش مارکر ساسپندشده بذاری. اگه `generateMetadata` لی‌اوت روتت به دادهٔ کش‌نشده وابسته‌ست، به‌جاش [متادیتا رو کش کن](#cache-the-metadata) یا برو سراغ [`global-not-found.js`](/nextjs/app/api-reference/file-conventions/not-found#global-not-foundjs-experimental) که لی‌اوت روت رو کاملاً دور می‌زنه و از ارث‌بردن `generateMetadata`ـش اجتناب می‌کنه.
+
+## چک‌کردن رفع
+
+بعد از اعمال رفع، روت رو ریلود کن و چک کن صفحه فوری UI معنادار رو پینت می‌کنه و فال‌بک‌های `<Suspense>` فقط ناحیه‌هایی رو می‌پوشونن که استریم می‌شن. یه باندری [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنهٔ صفحه می‌تونه با یه شل خالی از ولیدیشن رد بشه که هدف ناوبری فوری رو خراب می‌کنه.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، اورلی خطا با مسیر فایل و شماره خط به کامپوننت خراب اشاره می‌کنه. اگه از بیلد کار می‌کنی، خروجی پیش‌فرض [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) خلاصه‌تره. `next build --debug-prerender` رو برای استک‌تریس کامل فریم‌های کاربر، و `next build --debug-build-paths /dashboard /settings` رو برای ایتریت روی روت‌های مشخص اجرا کن.
+
+## این ولیدیشن رو نمی‌خوای؟
+
+ولیدیشن ناوبری فوری به‌طور پیش‌فرض توی اپ‌های [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) اجرا می‌شه و همون چیزیه که این خطا رو سطحی می‌کنه.
+
+- **یه سگمنت**: [`export const instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو به فایل صفحه یا لی‌اوت اضافه کن. خودِ سگمنت آپت‌اوت می‌شه. سگمنت‌های فرزند هنوز موقع ناوبری کلاینت ولیدیت می‌شن.
+- **کل اپ**: [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو روی `'manual-warning'` توی `next.config` ست کن. این ولیدیشن رو محدود می‌کنه به سگمنت‌هایی که صریحاً `instant` اکسپورت می‌کنن.
+
+مدل کامل رو توی [تضمین ناوبری‌های فوری](/nextjs/app/guides/instant-navigation) ببین.
+
+## خطا‌های ولیدیشن مرتبط
+
+مرجع کامل رو توی [خطا‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) ببین.

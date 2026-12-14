@@ -1,0 +1,152 @@
+---
+title: فایل instrumentation.js — instrumentation.js
+description: مرجع API فایل instrumentation.js برای وصل‌کردن ابزار‌های observability به اپ‌ت.
+---
+
+فایل `instrumentation.js|ts` برای وصل‌کردن ابزار‌های observability به اپ‌ته؛ باهاش می‌تونی پرفورمنس و رفتار رو ترک کنی و پروداکشن رو دیباگ کنی.
+
+برای استفاده‌اش، فایل رو بذار توی **روت** اپ‌ت یا داخل [`src`](/nextjs/app/api-reference/file-conventions/src-folder) اگه داری.
+
+## اکسپورت‌ها
+
+### `register` (اختیاری) [#register-optional]
+
+فایل یه تابع `register` اکسپورت می‌کنه که **یه‌بار** وقتی اینستنس تازهٔ سرور Next.js ساخته می‌شه صدا زده می‌شه و باید قبل از آماده‌شدن سرور برای هندل‌کردن ریکوئست‌ها تموم بشه. `register` می‌تونه آسینک باشه.
+
+```ts
+import { registerOTel } from '@vercel/otel'
+
+export function register() {
+  registerOTel('next-app')
+}
+```
+
+```js
+import { registerOTel } from '@vercel/otel'
+
+export function register() {
+  registerOTel('next-app')
+}
+```
+
+### `onRequestError` (اختیاری) [#onrequesterror-optional]
+
+می‌تونی به‌دلخواه یه تابع `onRequestError` اکسپورت کنی تا خطا‌های **سرور** رو به هر پرووایدر observability سفارشی بفرستی.
+
+- اگه توی `onRequestError` تسک آسینک اجرا می‌کنی، مطمئن شو که `await` می‌شن. `onRequestError` وقتی تریگر می‌شه که سرور Next.js خطا رو کپچر کنه.
+- اینستنس `error` ممکنه اینستنس اصلی پرت‌شده نباشه، چون اگه موقع رندر Server Component‌ها باهاش برخورد شده باشه ری‌اکت پردازشش کرده. اگه این اتفاق بیفته، می‌تونی از پراپ `digest` روی خطا برای تشخیص نوع واقعی خطا استفاده کنی.
+
+```ts
+import { type Instrumentation } from 'next'
+
+export const onRequestError: Instrumentation.onRequestError = async (
+  err,
+  request,
+  context
+) => {
+  const message = err instanceof Error ? err.message : String(err)
+  const digest =
+    typeof err === 'object' && err !== null && 'digest' in err
+      ? String(err.digest)
+      : undefined
+
+  await fetch('https://.../report-error', {
+    method: 'POST',
+    body: JSON.stringify({
+      message,
+      digest,
+      request,
+      context,
+    }),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}
+```
+
+```js
+export async function onRequestError(err, request, context) {
+  const message = err instanceof Error ? err.message : String(err)
+  const digest =
+    typeof err === 'object' && err !== null && 'digest' in err
+      ? String(err.digest)
+      : undefined
+
+  await fetch('https://.../report-error', {
+    method: 'POST',
+    body: JSON.stringify({
+      message,
+      digest,
+      request,
+      context,
+    }),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}
+```
+
+#### پارامتر‌ها
+
+تابع سه پارامتر می‌گیره: `error`،‏ `request` و `context`.
+
+```ts
+export function onRequestError(
+  error: unknown,
+  request: {
+    path: string // مسیر ریسورس، مثلاً /blog?name=foo
+    method: string // متد ریکوئست، مثلاً GET، POST و...
+    headers: { [key: string]: string | string[] }
+  },
+  context: {
+    routerKind: 'Pages Router' | 'App Router' // نوع روتر
+    routePath: string // مسیر فایل روت، مثلاً /app/blog/[dynamic]
+    routeType: 'render' | 'route' | 'action' | 'proxy' // کانتکستی که خطا توش اتفاق افتاده
+    renderSource:
+      | 'react-server-components'
+      | 'react-server-components-payload'
+      | 'server-rendering'
+    revalidateReason: 'on-demand' | 'stale' | undefined // undefined یعنی یه ریکوئست عادی بدون revalidation
+  }
+): void | Promise<void>
+```
+
+- `error`: مقدار کپچرشده تایپش `unknown`ـه. قبل از خوندن پراپ‌هایی مثل `message` یا `digest` نرو‌اش کن.
+- `request`: اطلاعات ریکوئستِ رید‌اونلی که به خطا وصله.
+- `context`: کانتکستی که خطا توش اتفاق افتاده. می‌تونه نوع روتر باشه (App یا Pages Router) و/یا کانتکست اجرا (Server Componentها با `'render'`،‏ Route Handlerها با `'route'`،‏ Server Actionها با `'action'`، یا Proxy با `'proxy'`).
+
+### مشخص‌کردن ران‌تایم [#specifying-the-runtime]
+
+فایل `instrumentation.js` توی هر دو ران‌تایم Node.js و Edge کار می‌کنه، ولی می‌تونی با `process.env.NEXT_RUNTIME` یه ران‌تایم خاص رو هدف بگیری.
+
+```js
+export function register() {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    return require('./register.edge')
+  } else {
+    return require('./register.node')
+  }
+}
+
+export function onRequestError() {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    return require('./on-request-error.edge')
+  } else {
+    return require('./on-request-error.node')
+  }
+}
+```
+
+## ببین همچنین
+
+آداپتر‌های دیپلوی و پلاگین‌های `next.config.js` می‌تونن ماژول‌های instrumentation سرور خودشون رو با آپشن [`instrumentationInject`](/nextjs/app/api-reference/config/next-config-js/instrumentationInject) اضافه کنن. اکسپورت‌های `register` ماژول‌های تزریق‌شده قبل از این فایل و به ترتیب آرایه اجرا می‌شن. کد اپ‌ت باید همچنان مستقیم از همین کانونشن فایل استفاده کنه.
+
+## تاریخچهٔ نسخه‌ها
+
+| نسخه | تغییرات |
+| --- | --- |
+| `v15.0.0` | `onRequestError` معرفی شد، `instrumentation` پایدار شد |
+| `v14.0.4` | پشتیبانی Turbopack از `instrumentation` |
+| `v13.2.0` | `instrumentation` به‌عنوان فیچر آزمایشی معرفی شد |

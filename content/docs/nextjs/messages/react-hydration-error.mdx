@@ -1,0 +1,84 @@
+---
+title: متن با HTML رندرشده روی سرور نمی‌خونه — Text content does not match server-rendered HTML
+description: بین درخت React رندرشده روی سرور و اولین رندر توی مرورگر موقع hydration یه تفاوت هست.
+---
+
+## چرا این خطا رخ داد
+
+موقع رندر اپ‌ت، یه تفاوت بین درخت React که روی سرور prerender شده و درخت React که موقع اولین رندر توی مرورگر (hydration) رندر شده وجود داره.
+
+[Hydration](https://react.dev/reference/react-dom/client/hydrateRoot) یعنی React همون HTML از پیش رندرشده روی سرور رو می‌گیره و با وصل کردن event handler‌ها تبدیلش می‌کنه به یه اپ کاملاً تعاملی.
+
+### علت‌های رایج
+
+خطای hydration می‌تونه از اینا بیاد:
+
+1. تو در تو کردن اشتباه تگ‌های HTML
+   1. `<p>` توی یه `<p>` دیگه
+   2. `<div>` توی `<p>`
+   3. `<ul>` یا `<ol>` توی `<p>`
+   4. [محتوای تعاملی](https://html.spec.whatwg.org/#interactive-content-2) رو نمی‌شه تودرتو کرد (`<a>` توی `<a>`، `<button>` توی `<button>` و ...)
+2. استفاده از چک‌هایی مثل `typeof window !== 'undefined'` توی منطق رندر
+3. استفاده از API‌های فقط‌مرورگری مثل `window` یا `localStorage` توی منطق رندر
+4. استفاده از API‌های وابسته به زمان مثل سازنده `Date()` توی منطق رندر
+5. [افزونه‌های مرورگر](https://github.com/react/react/issues/24430) که HTML رو دست‌کاری می‌کنن
+6. تنظیم اشتباه [کتابخونه‌های CSS-in-JS](/nextjs/app/guides/css-in-js)
+   1. مطمئن شو کدت از [مثال‌های رسمی ما](https://github.com/vercel/next.js/tree/canary/examples) پیروی می‌کنه
+7. تنظیم اشتباه Edge/CDN که سعی می‌کنه پاسخ HTML رو عوض کنه، مثل [Auto Minify](https://developers.cloudflare.com/speed/optimization/content/troubleshooting/disable-auto-minify/) توی Cloudflare
+
+## راه‌های رفع مشکل
+
+مطمئن شو کامپوننت روی سرور و موقع اولین رندر کلاینت یه محتوای یکسان رندر می‌کنه. این راه‌ها وقتی کمک می‌کنن که یه مقدار بین این دوتا فرق داشته باشه.
+
+### راه‌حل ۱: رندر مقادیر مخصوص کلاینت با Suspense
+
+اگه مرورگر می‌تونه از یه مقدار ساخته‌شده روی سرور استفاده کنه، اون رو یه بار توی یه Server Component بساز و [به‌عنوان prop بفرست](/nextjs/app/getting-started/server-and-client-components#passing-data-from-server-to-client-components). روی سرور و موقع hydration از یه فرمت یکسان استفاده کن.
+
+وقتی محتوا به API‌ها یا تنظیمات فقط‌مرورگری وابسته‌ست، اون رندر رو بنداز به مرورگر. با React 19.3، توی یه Client Component و داخل یه مرز `<Suspense>` کال `use(browser())` رو بزن. fallback می‌تونه محتوای مفید رندرشده روی سرور یا یه placeholder نشون بده. کال `use(browser())` موقع رندر روی سرور suspend می‌کنه؛ صرفاً گذاشتن یه Client Component داخل `<Suspense>` اون رو فقط‌مرورگری نمی‌کنه.
+
+[انتخاب‌های رندر مخصوص کلاینت و fallback](/nextjs/app/guides/preventing-flash-before-hydration#rendering-client-specific-content) رو ببین.
+
+برای workaround با `useEffect` و tradeoff‌هاش، [چرا نه `useEffect`؟](/nextjs/app/guides/preventing-flash-before-hydration#why-not-useeffect) رو ببین.
+
+### راه‌حل ۲: غیرفعال کردن SSR برای کامپوننت‌های خاص
+
+Next.js اجازه می‌ده [prerender رو غیرفعال کنی](/nextjs/app/guides/lazy-loading#skipping-ssr) برای کامپوننت‌های خاص، که می‌تونه از hydration mismatch جلوگیری کنه.
+
+```jsx
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const NoSSR = dynamic(() => import('../components/no-ssr'), { ssr: false })
+
+export default function Page() {
+  return (
+    <div>
+      <NoSSR />
+    </div>
+  )
+}
+```
+
+### راه‌حل ۳: استفاده از `suppressHydrationWarning`
+
+وقتی عمداً اجازه می‌دی متن یا attribute‌های یه المنت بین سرور و کلاینت فرق داشته باشن — مثلاً تاریخ فرمت‌شده توسط مرورگر — می‌تونی هشدار hydration mismatch رو با اضافه کردن `suppressHydrationWarning={true}` به المنت خفه کنی.
+
+```jsx
+<time dateTime="2016-10-25" suppressHydrationWarning />
+```
+
+این سرکوب فقط یه سطح عمیق اعمال می‌شه و React محتوای متنی نامتناسب روی اون المنت رو patch نمی‌کنه. از این راه فرار کم و با احتیاط استفاده کن.
+
+## مشکل‌های رایج iOS
+
+iOS سعی می‌کنه تلفن، آدرس ایمیل و داده‌های دیگه توی متن رو پیدا کنه و تبدیلشون کنه به لینک، که باعث hydration mismatch می‌شه.
+
+می‌تونی این رو با این تگ `meta` غیرفعال کنی:
+
+```jsx
+<meta
+  name="format-detection"
+  content="telephone=no, date=no, email=no, address=no"
+/>
+```

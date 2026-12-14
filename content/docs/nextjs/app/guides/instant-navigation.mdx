@@ -1,0 +1,488 @@
+---
+title: مطمئن‌شدن از ناوبری‌های فوری — Ensuring instant navigations
+description: یاد بگیر اپت رو چطوری ساختاربندی کنی تا محتوا رو بیشتر prefetch و prerender کنه و لود پیج و ناوبری کلاینتی فوری بده.
+---
+
+این راهنما قدم‌به‌قدم می‌ره: فهمیدن ناوبری‌های فوری، نوشتن یه روت با ناوبری فوری، ویژوالایزکردن این‌که چی توی UI اولیه‌ست و قفل‌کردن رفتار با تست‌های end-to-end.
+
+## «فوری» یعنی چی
+
+یه ناوبری **فوری**ـه وقتی مرورگر می‌تونه رندر پیج جدید رو همون لحظه‌ای شروع کنه که کاربر کلیک می‌کنه، با محتوای استاتیک، کش‌شده و fallback فوراً نشون داده می‌شن، درحالی‌که سرور بقیهٔ محتوا رو توی fallbackهاش استریم می‌کنه.
+
+> **نکته:** این تعریف فرض می‌کنه کش‌ها گرم‌ان. کش‌های سرد همچنان نیاز دارن سرور نتیجهٔ کش‌شده رو یه‌بار محاسبه کنه، پس اولین ناوبری به یه روت شاید هنوز منتظر بمونه.
+
+یه بازدید مستقیم و یه ناوبری کلاینتی به همون روت می‌تونن UI اولیهٔ متفاوتی بدن. **بازدید‌های مستقیم** [**شل استاتیک**](/nextjs/app/glossary#static-shell) رو به‌صورت HTML می‌گیرن، معمولاً از یه CDN. **ناوبری‌های کلاینتی** فقط زیر لیاوتی ری‌رندر می‌کنن که روت فعلی و مقصد به اشتراک می‌ذارن، پس UI fallback تعریف‌شده با یه باندری `<Suspense>` بالای اون نقطه نمی‌تونه موقع transition استفاده بشه.
+
+این‌که پیج جدید فوری ظاهر بشه یا نه بستگی داره به باندری‌های `<Suspense>` و کش‌هایی که زیر لیاوت مشترک حاضرن.
+
+**چرا لود پیج و ناوبری کلاینتی UI اولیهٔ متفاوت می‌دن**
+
+موقع لود پیج، کل پیج از ریشهٔ سند رندر می‌شه. هر کامپوننت روی سرور اجرا می‌شه و هرچیزی که ساسپند بشه با نزدیک‌ترین باندری `<Suspense>` توی کل درخت گرفته می‌شه.
+
+موقع ناوبری کلاینتی بین `/store/shoes` و `/store/hats`، فقط کامپوننت‌های زیر لیاوت `/store` ری‌رندر می‌شن. یه باندری `<Suspense>` توی root layout روی لود پیج همه‌چیز رو پوشش می‌ده، ولی روی این ناوبری، بالای اسکوپ ری‌رندره و تریگر نمی‌شه.
+
+به‌همین دلیله که هوک‌های سمت کلاینت هم متفاوت رفتار می‌کنن. `useSearchParams()` موقع prerendering ساسپند می‌شه چون search params موقع بیلد در دسترس نیست. ولی روی ناوبری کلاینتی، روتر از قبل params رو از URL داره و هوک به‌صورت همگام resolve می‌شه. همون کامپوننت می‌تونه روی ناوبری کلاینتی فوراً رندر بشه ولی روی لود پیج پشت یه fallback بشینه.
+
+با `prefetch={true}`، prefetch برای هر لینک دیتای URL لینک (`searchParams` و `params`) رو قبل از ناوبری resolve می‌کنه. اول روت رو با App Shell‌اش فوری کن. Prefetch برای هر لینک نمی‌تونه یه روت بلاک‌کننده بدون اونو فیکس کنه. الگو‌ها رو توی [بهینه‌سازی prefetching](/nextjs/app/guides/optimizing-prefetching) ببین.
+
+## شروع سریع
+
+بیشترین بهره از Instant Navigation نیاز داره فعال‌کردن [Cache Components](/nextjs/app/guides/migrating-to-cache-components) و [Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching)، بعد دنبال‌کردن [خطا‌های اعتبارسنجی](#validate-instant-navigation) که میان:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+export default nextConfig
+```
+
+برای کمک به خودکارسازی این فرایند با یه ایجنت، برای هر بخش یه Skill هست، [next-cache-components-adoption](https://www.skills.sh/vercel/next.js/next-cache-components-adoption) و [next-partial-prefetching-adoption](https://www.skills.sh/vercel/next.js/next-partial-prefetching-adoption). اگه می‌خوای همه رو فعال کنی، این پرامپت رو به ایجنتت بده:
+
+```prompt
+Adopt Cache Components and Partial Prefetching in this app so its navigations become instant. There is a Skill for each migration.
+
+1. Before you change anything, explain to me in plain terms what Instant Navigation is and what adopting it will change.
+
+2. Install the Skills you need, then verify your changes against a running dev server with next-dev-loop and agent-browser as you go:
+   - next-cache-components-adoption: https://www.skills.sh/vercel/next.js/next-cache-components-adoption
+   - next-partial-prefetching-adoption: https://www.skills.sh/vercel/next.js/next-partial-prefetching-adoption
+   - next-dev-loop: https://www.skills.sh/vercel/next.js/next-dev-loop
+
+3. Each Skill leaves decisions to me, like how much of the work lands in each pull request. Put those questions to me and wait for my answers instead of deciding on my behalf. Adopt Cache Components first, then Partial Prefetching, following the workflow each Skill lays out. Don't rush to a passing build.
+
+4. When you finish a step, show me a table of the routes you touched and what changed on each, and talk me through what it means for the app. Keep it to the outcome, not the implementation details.
+```
+
+بقیهٔ این راهنما ابزار‌هایی رو پوشش می‌ده که این مهاجرت‌ها استفاده می‌کنن، یه ناوبری بلاک‌کننده تا فوری رو قدم‌به‌قدم می‌ره، بازرسی می‌کنه چی توی UI اولیه میاد و نتیجه رو با تست‌های end-to-end قفل می‌کنه.
+
+## ابزار‌ها
+
+### ساختن شل استاتیک
+
+با Cache Components، **دایرکتیو‌های کش** (`"use cache"` و واریانت‌هاش) برای نتیجهٔ یه تابع async یه lifetime تعیین می‌کنن، که همون چیزیه که به Next.js اجازه می‌ده توی شل استاتیک بیارتش.
+
+> **نکته:** [`"use cache: private"`](/nextjs/app/api-reference/directives/use-cache-private) یه واریانته برای کش‌کردن توابع که APIهای runtime مثل `cookies()` و `headers()` رو می‌خونن. نتیجه فقط توی مرورگر کش می‌شه، نه روی سرور. **نمی‌تونه بخشی از شل استاتیک باشه.** ببین [`"use cache: private"`](/nextjs/app/guides/optimizing-prefetching#use-cache-private) توی راهنمای بهینه‌سازی prefetching برای این‌که چطوری با prefetching جفت می‌شه.
+
+**`<Suspense>`** UI fallback رو برای بخش‌هایی از درخت اعلان می‌کنه که دیتای کش‌نشده یا APIهای runtime مثل `cookies()` و `headers()` رو می‌خونن؛ محتوا وقتی resolve شد توی fallback استریم می‌شه.
+
+> **نکته:** یه fallback ممکنه به `cookies()`، `headers()` یا کل URL دسترسی داشته باشه. موقع بیلد، خود fallback ساسپند می‌شه و یه باندری `<Suspense>` بالاتر توی درخت لازم می‌شه. برای یه لینک با `prefetch={true}`، [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) دیتای URL رو قبل از ناوبری در دسترس می‌کنه، پس fallback می‌تونه بخشی از UIی prefetch‌شده بشه. مقادیر کش‌شده مثل timestampها یا فچ‌های دیتا می‌تونن مستقیم داخل fallback بشینن.
+
+Next.js همچنین می‌تونه یه [**App Shell**](/nextjs/app/glossary#app-shell) به‌ازای هر روت تولید کنه که موقع ناوبری‌های کلاینتی رندر می‌شه درحالی‌که محتوای باقی‌مانده استریم می‌شه. Partial Prefetching از App Shell به‌عنوان prefetch پیش‌فرض `<Link>` استفاده می‌کنه. یه لینک با `prefetch={true}` همچنین می‌تونه محتوای کش‌شده‌ای رو resolve کنه که به دیتای URL اون لینک وابسته‌ست.
+
+### Prefetch دیتای URL برای یه لینک
+
+زیر [Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching)، هر `<Link>` قابل‌مشاهده به‌صورت پیش‌فرض App Shell مقصد رو prefetch می‌کنه. لینک‌های به همون روت یه App Shell رو به اشتراک می‌ذارن به‌جای تریگرکردن یه درخواست App Shell جدا برای هر لینک.
+
+برای prefetch محتوای پیج کنار شل برای یه/link خاص، [`prefetch={true}`](/nextjs/app/api-reference/components/link#prefetch) رو ست کن:
+
+```tsx
+<Link href="/checkout" prefetch>
+  Checkout
+</Link>
+```
+
+با فعال بودن Partial Prefetching، `prefetch={true}` همچنین لینک رو وارد [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) می‌کنه، که دیتای URL per-link (`params`، `searchParams`، کل URL) رو قبل از کلیک resolve می‌کنه.
+
+### اعتبارسنجی ناوبری فوری [#validate-instant-navigation]
+
+به‌صورت **پیش‌فرض** (`validationLevel: 'warning'`)، اپ‌های Cache Components هر سگمنت Page و Default رو توی توسعه اعتبارسنجی می‌کنن. اعتبارسنجی نشون می‌ده چی نمی‌ذاره ناوبری‌ها به یه سگمنت فوری باشن — کدوم ناوبری‌ها بلاک می‌کنن، کجا یه باندری `<Suspense>` گم شده و کدوم دیتا داره کش‌نشده به کاربر می‌رسه.
+
+برای انصراف از اعتبارسنجی خودکار و فقط اعتبارسنجی سگمنت‌هایی که صریحاً `instant` اکسپورت می‌کنن، [`validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو روی `'manual-warning'` ست کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  experimental: {
+    instantInsights: {
+      validationLevel: 'manual-warning',
+    },
+  },
+}
+
+export default nextConfig
+```
+
+**اعتبارسنجی چطوری ناوبری‌های مختلف رو شبیه‌سازی می‌کنه**
+
+برای هر روت اعتبارسنجی‌شده، Next.js هم لود اولیهٔ پیج و هم ناوبری‌های کلاینتی رو توی نقاط مختلف سلسله‌مراتب روت چک می‌کنه.
+
+برای روتی مثل `/shop/[slug]`، اعتبارسنجی چک می‌کنه:
+
+- **لود پیج**: کل درخت از ریشه رندر می‌شه. `<Suspense>` توی root layout همه‌چیز رو می‌گیره.
+- **ناوبری کلاینتی** (مثلاً از `/shop/shoes` به `/shop/hats`): لیاوت `/shop` از قبل مونت شده و فقط پیج زیرش ری‌رندر می‌شه. یه باندری `<Suspense>` توی root layout این ناوبری رو پوشش نمی‌ده.
+
+هر حالت جدا اعتبارسنجی می‌شه. یه باندری `<Suspense>` که یه مسیر ناوبری رو پوشش می‌ده شاید مسیر دیگه‌ای رو پوشش نده. به‌همین دلیله که یه پیج می‌تونه چک لود پیج رو پاس کنه ولی برای ناوبری‌های کلاینتی فیل بشه و چرا گرفتن دستی این issueها با رشد تعداد روت‌ها سخته.
+
+### تست توی CI
+
+پکیج `@next/playwright` یه هلپر [`instant()`](/nextjs/app/guides/testing/playwright#testing-instant-navigations) می‌ده که assertionهات رو به UI‌ای که موقع ناوبری فوراً در دسترسه محدود می‌کنه، پس رگرسیون‌ها توی CI میان بالا. الگو رو توی [جلوگیری از رگرسیون با تست‌های e2e](#prevent-regressions-with-e2e-tests) ببین.
+
+### بازرسی استیت‌های لودینگ
+
+**Navigation Inspector** توی Next.js DevTools پیج رو توی استیت لودینگ اولیه‌ش فریز می‌کنه و شل استاتیک رو روی بازدید‌های مستقیم و مقصد prefetch‌شده رو روی ناوبری‌های کلاینتی نشون می‌ده. از اینسپکتور استفاده کن تا ببینی چقدر محتوای معنادار توی شل میاد.
+
+باهاش جفت کن پنل Suspense ری‌اکت DevTools رو تا دقیق ببینی کدوم باندری کدوم بخش پیج رو پوشش می‌ده. برای ورک‌فلو [ویژوالایز استیت‌های لودینگ با Next.js DevTools](#visualize-loading-states-with-the-nextjs-devtools) رو ببین.
+
+برای الگو‌های کاهش پوشش fallback و در دسترس‌کردن UI تکمیل‌شدهٔ بیشتر فوراً، [بهینه‌سازی شل استاتیک](/nextjs/app/guides/optimizing-the-static-shell) رو ببین.
+
+## یه پیج با ناوبری فوری
+
+برای دیدن primitiveها در عمل، یه اپ فروشگاه کوچیک رو در نظر بگیر. هر محصول پیج خودش رو توی `/store/[slug]` داره، قابل‌دسترسی از صفحهٔ اصلی و از صفحه‌های محصول دیگه. هدف اینه که ناوبری به و بین محصول‌ها فوری باشه.
+
+پیج محصول دو قطعه دیتا می‌گیره: جزئیات محصول (نام، قیمت) و موجودی زنده.
+
+- هیچ `generateStaticParams`ـی نیست، یعنی `slug` فقط موقع درخواست شناخته شده
+- هر دو کامپوننت `params` رو await می‌کنن تا `slug` رو بگیرن، که ساسپند می‌شه. هرکدوم باندری `<Suspense>` خودش رو داره
+- **اطلاعات محصول** به‌ندرت عوض می‌شه و از دیتابیس با یه تابع کش‌شده کوئری گرفته می‌شه
+- **موجودی** باید به‌ازای هر درخواست تازه باشه. کوئری دیتابیس داخل یه باندری `<Suspense>`ـه
+
+```tsx
+import { Suspense } from 'react'
+import { db } from '@/lib/db'
+
+export default function ProductPage(props: PageProps<'/store/[slug]'>) {
+  return (
+    <div>
+      <Suspense fallback={<p>Loading product...</p>}>
+        <ProductInfo params={props.params} />
+      </Suspense>
+      <Suspense fallback={<p>Checking availability...</p>}>
+        <Inventory params={props.params} />
+      </Suspense>
+    </div>
+  )
+}
+
+type Params = PageProps<'/store/[slug]'>['params']
+
+async function ProductInfo({ params }: { params: Params }) {
+  const { slug } = await params
+  const product = await getProduct(slug)
+  return (
+    <>
+      <h1>{product.name}</h1>
+      <p>${product.price}</p>
+    </>
+  )
+}
+
+async function getProduct(slug: string) {
+  'use cache'
+  return db.products.findBySlug(slug)
+}
+
+async function Inventory({ params }: { params: Params }) {
+  const { slug } = await params
+  const item = await db.inventory.findBySlug(slug)
+  return <p>{item.count} in stock</p>
+}
+```
+
+Cache Components این روت رو خودکار توی توسعه اعتبارسنجی می‌کنه. اگه چیزی یه ناوبری رو بلاک کنه، overlay توسعه یه بینش **blocking-route** نشون می‌ده که کامپوننت مجرم رو نام می‌بره و به این فیکس‌ها اشاره می‌کنه:
+
+- **کامپوننت یا دیتا رو کش کن** — [جزئیات](/nextjs/messages/blocking-prerender-dynamic#cache-the-component-or-data)
+
+  ```tsx
+  async function Posts() {
+    "use cache"
+    return <List items={…} />
+  }
+  ```
+
+- **توی Suspense بپیچ یا ببر داخلش** — [جزئیات](/nextjs/messages/blocking-prerender-dynamic#wrap-in-or-move-into-suspense)
+
+  ```tsx
+  <Suspense fallback={…}>
+    <DataChild />
+  </Suspense>
+  ```
+
+> **نکته:** هر کارت فیکس به یه واک‌ترو دقیق با الگو‌ها، نمونه‌کد‌ها و ترایدآف‌ها لینک می‌ده. روی یه کارت کلیک کن تا غوص بزنی، یا از **Copy prompt** استفاده کن تا فیکس رو به ایجنتت بسپری. لوپ رو توی [ورک‌فلو هوش مصنوعی](#ai-workflow) ببین.
+
+اعتبارسنجی موقع هر لود پیج با استفاده از درخواست واقعی مرورگرت اجرا می‌شه، پس پارام‌های داینامیک مثل `[slug]` در برابر مقادیر واقعی موقع ناوبری چک می‌شن.
+
+### پیج‌های Client Component
+
+یه ناوبری نرم به پیجی با `"use client"` بالا مثل یه transition اپ تک‌صفحه‌ای رفتار می‌کنه، بدون رندر سرور موقع ناوبری، که فوری‌ش می‌کنه. overlay توسعه اینو توی کارت‌های فیکسش نمیاره چون پیامد‌های بزرگ‌تری از رویکرد‌های توصیه‌شده داره که پیج رو توی مدل server-component نگه می‌دارن. وقتی پیج کاملاً تعاملیه و باید کامپوننت کلاینتی باشه به `"use client"` برو.
+
+> **نکته**: `"use client"` اعتبارسنجی برای شل استاتیک رو رد نمی‌کنه. هوک‌هایی مثل `useSearchParams()` همچنان به یه باندری `<Suspense>` نیاز دارن.
+
+## ویژوالایز استیت‌های لودینگ با Next.js DevTools [#visualize-loading-states-with-the-nextjs-devtools]
+
+از **Navigation Inspector** توی Next.js DevTools استفاده کن تا ببینی موقع لود پیج و ناوبری کلاینتی قبل از استریم‌شدن دیتای داینامیک چی ظاهر می‌شه. استیت‌های لودینگ رو پیش‌نمایش کن تا چک کنی کدوم محتوا فوراً ظاهر می‌شه و باندری‌های `<Suspense>` رو کجا بذاری.
+
+> **نکته:** وقتی `next dev` [کش‌های سرور رو bypass می‌کنه](/nextjs/messages/cache-bypass-in-dev)، اعتبارسنجی Instant Navigation رو رد می‌کنه. برای اون درخواست خطا‌های اعتبارسنجی یا بینش نمی‌بینی. برای تست‌های Playwright، [Request interception in development](/nextjs/app/guides/testing/playwright#request-interception-in-development) رو ببین.
+
+اگه اندیکاتور بخشی از اپت رو پوشش می‌ده، [بج رو جابه‌جا کن](/nextjs/app/guides/devtools#move-the-badge) به یه گوشهٔ دیگه.
+
+[پنل Suspense ری‌اکت DevTools](https://react.dev/learn/react-developer-tools) مکمل اینه: باندری‌های `<Suspense>` توی درخت رو لیست می‌کنه و اجازه می‌ده هرکدوم رو بین استیت fallback و resolve‌شده‌ش تاگل کنی، پس می‌تونی دقیق ببینی کدوم باندری کدوم بخش پیج رو پوشش می‌ده.
+
+Navigation Inspector وقتی در دسترسه که Cache Components فعال باشه:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+Next.js DevTools رو باز کن و **Navigation Inspector** رو انتخاب کن، بعد **Pause on navigations** رو تاگل کن. پنل **Waiting for navigation...** رو نشون می‌ده. با روشن بودن تاگل، رفرش بعدی یا کلیک لینک پیج رو فریز می‌کنه تا بتونی شل رو بازرسی کنی.
+
+پیج محصول رو رفرش کن. Inspector **Loading shell** با لیبل **Page load** و URL هدف رو نشون می‌ده. هر دو fallback میان: «Loading product...» و «Checking availability...». این روت هیچ `generateStaticParams` نداره، پس شل استاتیک جزئیات محصول رو شامل نمی‌شه، حتی روی بازدید تکراری.
+
+![پنل Navigation Inspector که 'Loading shell' با لیبل 'Page load' و URL هدف رو نشون می‌ده](https://nextjs.org/docs/light/inspector-load.png)
+
+بعد از رفرش پیج.
+
+برای دیدن جزئیات محصول و موجودی روی **Resume** کلیک کن.
+
+حالا روی لینکی با `prefetch={true}` از `/store/shoes` به `/store/hats` کلیک کن. نام و قیمت محصول قابل‌مشاهده‌ست درحالی‌که موجودی همچنان «Checking availability...» نشون می‌ده. Inspector یه ناوبری کلاینتی ضبط‌شده رو **Client nav** لیبل می‌کنه و روت‌های سورس و هدفش رو لیست می‌کنه.
+
+![پنل Navigation Inspector که 'Loading shell' با لیبل 'Client nav' و روت‌های سورس و هدف رو نشون می‌ده](https://nextjs.org/docs/light/inspector-client.png)
+
+بعد از یه ناوبری کلاینتی.
+
+اگه کلیک روی لینک پنل رو بست، **Navigation Inspector** رو دوباره باز کن. **Pause on navigations** رو خاموش کن تا موجودی لود بشه و ناوبری‌های بعدی متوقف نشن. این همچنین کار می‌کنه اگه پنل به‌جای **Resume**، **Waiting for navigation...** نشون بده.
+
+> **نکته:** لود پیج و ناوبری کلاینتی می‌تونن شل‌های متفاوتی بدن. هوک‌های سمت کلاینت مثل `useSearchParams` روی لود پیج ساسپند می‌شن (search params موقع بیلد شناخته‌شده نیستن) ولی روی ناوبری‌های کلاینتی به‌صورت همگام resolve می‌شن (روتر از قبل params رو داره).
+
+### بازرسی استیت‌های لودینگ با اتوماسیون مرورگر [#inspect-loading-states-with-browser-automation]
+
+با فعال بودن Cache Components، می‌تونی از [`instant()` از `@next/playwright`](/nextjs/app/guides/testing/playwright#testing-instant-navigations) روی سرور در حال اجرای `next dev` استفاده کنی. همون ناوبری Inspector رو متوقف می‌کنه و وقتی callback تموم شد رزومش می‌کنه.
+
+برای بازرسی ناوبری کلاینتی، اول پیج سورس رو باز کن، بعد لینکش رو داخل `instant()` کلیک کن. Next.js منتظر می‌مونه prefetch اون لینک تموم بشه. توی مثال فروشگاه، لینک Hats از `prefetch={true}` با Partial Prefetching فعال استفاده می‌کنه، پس نام و قیمت محصول قابل‌مشاهده‌ست درحالی‌که موجودی هنوز در حال لوده. یه `<Link>` پیش‌فرض به همون روت هر دو fallback رو نشون می‌ده. صداکردن `page.goto('/store/hats')` داخل callback به‌جاش شل استاتیک روی لود پیج رو چک می‌کنه.
+
+این نشون می‌ده لینک با یه prefetch کامل چه چیزی می‌تونه نشون بده. برای اندازه‌گیری این‌که آیا prefetch واقعاً قبل از کلیک کاربر تموم شده، لینک رو توی یه بیلد تست پروداکشن بدون متوقف‌کردن ناوبری مشاهده کن.
+
+## جلوگیری از رگرسیون با تست‌های e2e [#prevent-regressions-with-e2e-tests]
+
+اعتبارسنجی مشکل‌های ساختاری رو موقع توسعه می‌گیره، ولی با رشد کدبیس، چک‌های ساختاری فقط می‌تونن بگن یه شل وجود داره. نمی‌تونن بگن محتوای درست توش هست یا نه. تست‌های E2E اون خلأ رو می‌بندن: روی اون‌چه کاربر واقعاً وقتی ناوبری کامل شد می‌بینه assert می‌کنن و رگرسیون‌ها رو قبل از شیپ می‌گیرن.
+
+از [`instant()` از `@next/playwright`](/nextjs/app/guides/testing/playwright#testing-instant-navigations) استفاده کن تا روت محصول بالا رو تست کنی.
+
+یه روت می‌تونه به دو راه برسه و یه باندری `<Suspense>` می‌تونه یکی رو پوشش بده بدون این‌که دیگه‌ای رو پوشش بده:
+
+- **لود اولیهٔ پیج**: از `page.goto()` استفاده کن تا UI استاتیک از پاسخ سند رو تست کنی.
+- **ناوبری کلاینتی**: روی یه `<Link>` کلیک کن تا UIی prefetch‌شدهٔ مقصد رو تست کنی. [Prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) می‌تونه محتوای وابسته به درخواست به این UI اضافه کنه.
+
+```typescript
+import { test, expect } from '@playwright/test'
+import { instant } from '@next/playwright'
+
+test.describe('Product page (/store/[slug])', () => {
+  test('is instant on an initial page load', async ({ page, baseURL }) => {
+    await instant(
+      page,
+      async () => {
+        await page.goto('/store/hats')
+        await expect(
+          page.getByText('Loading product...').filter({ visible: true })
+        ).toBeVisible()
+        await expect(
+          page.getByText('In stock').filter({ visible: true })
+        ).toHaveCount(0)
+      },
+      { baseURL }
+    )
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      'Baseball Cap'
+    )
+    await expect(
+      page.getByText('In stock').filter({ visible: true })
+    ).toBeVisible()
+  })
+
+  test('is instant on a client navigation', async ({ page }) => {
+    await page.goto('/store/shoes')
+    await instant(page, async () => {
+      await page
+        .locator('a[href="/store/hats"]')
+        .filter({ visible: true })
+        .click()
+      await page.waitForURL((url) => url.pathname === '/store/hats')
+      await expect(page.getByRole('heading', { level: 1 })).toContainText(
+        'Baseball Cap'
+      )
+      await expect(
+        page.getByText('In stock').filter({ visible: true })
+      ).toHaveCount(0)
+    })
+    await expect(
+      page.getByText('In stock').filter({ visible: true })
+    ).toBeVisible()
+  })
+})
+```
+
+روت مثال هیچ `generateStaticParams` نداره، پس هدینگ محصولش بیرون شل استاتیک اولیه‌ست. fallback محصول رو داخل اسکوپ لود اولیه چک کن و هدینگ رو بعد از تموم‌شدنش. روی ناوبری کلاینتی، prefetch برای هر لینک هدینگ محصول رو داخل اسکوپ در دسترس می‌کنه.
+
+راهنمای Playwright رو برای [نصب](/nextjs/app/guides/testing/playwright#installing-the-helper)، [ستاپ پروداکشن](/nextjs/app/guides/testing/playwright#production-builds) و [آپدیت‌های search-parameter](/nextjs/app/guides/testing/playwright#search-parameter-updates) ببین.
+
+## فیکس‌کردن ناوبری بلاک‌کننده [#fixing-a-navigation-that-blocks]
+
+یه روت دیگه، `/products/[slug]` رو در نظر بگیر، که دیتای محصول رو از یه API عمومی می‌گیره و یه لیست ویژه کنارش نشون می‌ده:
+
+```tsx
+export default async function ProductPage(
+  props: PageProps<'/products/[slug]'>
+) {
+  const featured = await getFeatured()
+  const { slug } = await props.params
+  const res = await fetch(`https://next-recipe-api.vercel.dev/products/${slug}`)
+  const product = await res.json()
+
+  return (
+    <div>
+      <FeaturedSection items={featured} />
+      <h1>{product.name}</h1>
+      <p>${product.price}</p>
+      <p>{product.description}</p>
+    </div>
+  )
+}
+
+async function getFeatured() {
+  const res = await fetch('https://next-recipe-api.vercel.dev/products?limit=3')
+  return res.json()
+}
+```
+
+دو فراخوانی `fetch()` توی سطح بالا بلاک می‌کنن: یه فچ لیست ویژهٔ کش‌نشده و یه فچ محصول per-slug (که همچنین `params` رو await می‌کنه). هر دو به‌عنوان خطای اعتبارسنجی Instant میان بالا، یکی‌یکی.
+
+### قدم ۱: کار وابسته به slug رو ببر توی Suspense
+
+اعتبارسنجی اول فچ محصول per-slug رو نشون می‌ده.
+
+![بینش overlay توسعه برای blocking-route، که دسترسی دیتای کش‌نشده روی app/products/[slug]/page.tsx با کارت‌های فیکس Stream، Cache و Block رو نشون می‌ده](https://nextjs.org/docs/light/instant-insight.png)
+
+کار وابسته به slug رو توی یه زیرکامپوننت استخراج کن و با `<Suspense>` بپیچ:
+
+```tsx
+import { Suspense } from 'react'
+
+async function ProductInfo({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params
+  const res = await fetch(`https://next-recipe-api.vercel.dev/products/${slug}`)
+  const product = await res.json()
+  return (
+    <>
+      <h1>{product.name}</h1>
+      <p>${product.price}</p>
+      <p>{product.description}</p>
+    </>
+  )
+}
+
+export default async function ProductPage(
+  props: PageProps<'/products/[slug]'>
+) {
+  const featured = await getFeatured()
+  return (
+    <div>
+      <FeaturedSection items={featured} />
+      <Suspense fallback={<p>Loading product...</p>}>
+        <ProductInfo params={props.params} />
+      </Suspense>
+    </div>
+  )
+}
+```
+
+حالا `await props.params` و فچ محصول با هم ساسپند می‌شن. خطای فچ محصول پاک می‌شه و اعتبارسنجی می‌ره سراغ بلاکر بعدی.
+
+### قدم ۲: فچ ویژه رو کش کن
+
+اعتبارسنجی حالا روی `getFeatured()` فایر می‌کنه.
+
+![بینش overlay توسعه برای فچ کش‌نشدهٔ getFeatured()، با کارت‌های فیکس Stream، Cache و Block](https://nextjs.org/docs/light/instant-insight-4.png)
+
+یه دایرکتیو `"use cache"` به تابع فچ‌کننده اضافه کن:
+
+```tsx
+async function getFeatured() {
+  'use cache'
+  const res = await fetch('https://next-recipe-api.vercel.dev/products?limit=3')
+  return res.json()
+}
+```
+
+نتیجه در سطح fetch کش می‌شه. لیست ویژه با App Shell میاد.
+
+> **نکته:** توی دیپلوی‌های سرورلس، کش in-memory با `"use cache"` بین اینستنس‌ها persist نمی‌کنه. استفاده از [`"use cache: remote"`](/nextjs/app/api-reference/directives/use-cache-remote) رو برای کش پایدار در نظر بگیر.
+
+اعتبارسنجی پاس می‌شه. DevTools رو باز کن و یه ناوبری کلاینتی امتحان کن. بخش ویژه فوراً ظاهر می‌شه و **«Loading product...»** نشون می‌ده جزئیات محصول کجا استریم می‌شن.
+
+### تکرار روی استیت‌های لودینگ
+
+پاس‌شدن اعتبارسنجی یعنی ناوبری فوریه. یعنی استیت‌های لودینگ خوبن؟ نه. یه باندری `<Suspense>` که بالا توی درخت گذاشته شده (مثلاً دور کل پیج) شاید اعتبارسنجی رو راضی کنه، ولی بیشتر پیج رو موقع هر ناوبری با یه fallback تکی جایگزین می‌کنه.
+
+بهترین استیت‌های لودینگ تا جای ممکن محتوای واقعی و کش‌شده رو قابل‌مشاهده نگه می‌دارن و فقط اونجا fallback نشون می‌دن که دیتا واقعاً در حال پروازه. یه پیج محصول که هدر، عکس و توضیح رو قابل‌مشاهده نگه می‌داره با فقط قیمت و موجودی پشت یه fallback، حتی با همون زمان لود کل، سریع‌تر از یه اسکلتون تمام‌صفحه حس می‌شه.
+
+از [DevTools](#visualize-loading-states-with-the-nextjs-devtools) استفاده کن تا ببینی کاربرات چی می‌بینن، یا [ورک‌فلو هوش مصنوعی](#ai-workflow) رو برای خودکارسازی لوپ با یه ایجنت ببین.
+
+## ورک‌فلو هوش مصنوعی [#ai-workflow]
+
+در سطح بالا، یه ایجنت یه ناوبری تکی رو این‌طوری بهینه می‌کنه:
+
+- **مشاهده**: بینش‌های اعتبارسنجی رو بخون و ناوبری و UI دقیق رو انتخاب کن که باید فوراً ظاهر بشن.
+- **تست**: تأیید کن UI هدف نرمال رندر می‌شه، بعد یه تست `instant()` بنویس و صحت‌سنجی کن قبل از تغییر روت فیل می‌شه.
+- **فیکس**: خطا‌های اعتبارسنجی یه کامپوننت مشخص رو نام می‌برن و یه فیکس پیشنهاد می‌دن (`use cache` یا `<Suspense>`). ایجنت فیکس رو اعمال می‌کنه و اعتبارسنجی رو دوباره اجرا می‌کنه.
+- **صحت‌سنجی**: تست رو علیه یه بیلد شبیه-پروداکشن اجرا کن و تست پاس‌شده رو به‌عنوان گارد رگرسیون نگه دار.
+
+ایجنت لازم نیست مدل کامل کش رو بفهمه، فقط باید بینش‌ها و خطا‌ها رو دنبال کنه تا برن. ولی به قصد خاص اپت نیاز داره. بهش بگو چی باید فوراً ظاهر بشه، چی می‌تونه استریم بشه و چی باید تازه بمونه. وقتی یه تصمیم کش‌گیری مبهمه، دیتا رو تازه پشت `<Suspense>` نگه دار به‌جای حدس‌زدن یه lifetime کش.
+
+برای [تکرار روی استیت‌های لودینگ](#iterate-on-loading-states)، پرامپتی مثل «محتوام رو ماکسیمم کن و مقدار چیزی که باید پشت اسپینر باشه رو کم کن» برای هل‌دادن باندری‌ها به پایین خوب کار می‌کنه.
+
+ایجنت‌هایی که روی یه روت Cache Components کار می‌کنن معمولاً به سه اهرم میرن:
+
+- **هل‌دادن به پایین**: I/O رو توی یه فرزند پیچیده‌شده در Suspense استخراج کن تا والد استاتیک بمونه و siblingهای استاتیک بیان توی شل.
+- **کش**: `'use cache'` رو با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) جفت کن تا یه پروفایل تازگی تعیین کنی.
+- **Prefetch برای هر لینک** (فقط ناوبری): وقتی یه روت دیتای URL می‌خونه (`searchParams` یا `params`)، واردش کن توی [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) تا فریم‌ورک اون دیتا رو موقع prefetch لینک resolve کنه. دیتای سشن از `cookies()` یا `headers()` از قبل بدون اون توی App Shell میاد.
+
+هر ریفکتور باید با یه ضبط قبل/بعد جفت بشه تا صحت‌سنجی کنی تغییر واقعاً جا افتاده. ضبط‌های شبیه-به-هم یعنی ریفکتور اثر نکرده.
+
+برای این‌که ایجنت‌ها ببینن تغییراتشون واقعاً چی رندر می‌کنه، اینو با [agent-browser](https://github.com/vercel-labs/agent-browser) جفت کن. با فعال بودن React DevTools درخت کامپوننت و این‌که کدوم باندری‌های `<Suspense>` هنوز pending‌ان رو گزارش می‌ده، پس یه ایجنت می‌تونه یه تغییر بکنه، اسنپ‌شات شل بگیره، چک کنه چی اومده و تنظیم کنه. ستاپ رو توی [دید runtime](/nextjs/app/guides/ai-agents#runtime-visibility) توی راهنمای ایجنت‌های هوش مصنوعی ببین.
+
+اسکیل [`next-cache-components-optimizer`](/nextjs/app/guides/ai-agents#next-cache-components-optimizer) این لوپ رو پکیج می‌کنه. تأیید می‌کنه UI هدف نرمال رندر می‌شه، یه تست `instant()` می‌نویسه که قبل از فیکس فیل می‌شه، بعد به سمت سبز علیه یه بیلد شبیه-پروداکشن کارش می‌کنه و به‌عنوان گارد رگرسیون شیپش می‌ده. برای لود اولیه (ناوبری سخت)، ناوبری سمت کلاینت (ناوبری نرم) یا هر دو ازش استفاده کن.
+
+## انصراف [#opting-out]
+
+هر لیاوت یا پیجی نمی‌تونه یا نباید فوری باشه. وقتی فیکس ساختاری ارزش کار رو نداره، یا وقتی یه روت برای ناوبری فوری اولویتی نیست، اعتبارسنجی رو توی یکی از دو اسکوپ ریفاین کن.
+
+overlay توسعه اینو به‌عنوان فیکس **Block** کنار هر بینش نشون می‌ده:
+
+- **اجازه بده روت بلاک کنه** — [جزئیات](/nextjs/messages/blocking-prerender-dynamic#allow-blocking-route)
+
+  ```tsx
+  // page.tsx یا layout.tsx
+  export const instant = false
+  ```
+
+`instant = false` رو روی فایل پیج یا لیاوت ست کن. این سگمنت رو از فیدبک اعتبارسنجی خارج می‌کنه. سگمنت شاید همچنان فوری ناوبری کنه اگه ساختارش پشتیبانی کنه؛ فریم‌ورک فقط براش بینش نمیاره. ناوبری‌ها بین سگمنت‌های sibling زیرش همچنان اعتبارسنجی می‌شن.
+
+```tsx
+export const instant = false
+```
+
+با `false` روی `/dashboard/layout.tsx`، اعتبارسنجی دیگه ناوبری‌ها به `/dashboard` از بیرون رو flag نمی‌کنه؛ ناوبری‌ها بین `/dashboard/a` و `/dashboard/b` همچنان چک می‌شن.
+
+پیج‌های فرزند همچنان به‌صورت پیش‌فرض اعتبارسنجی می‌شن. برای انصراف یه پیج فرزند، از اون پیج `instant = false` اکسپورت کن. اگه Client Componentـه، از یه [wrapper پیج Server Component](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages) استفاده کن.
+
+برای سگمنت‌های انصراف‌داده‌شده، ناوبری روی سرور بلاک می‌کنه. اگه محتوا به cookies یا headers وابسته‌ست ولی lifetime کش شناخته‌شده داره، کش‌کردنش با [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) به App Shell اجازه می‌ده قبل از کلیک حملش کنه به‌جای انصراف، تا وقتی زمان [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale)‌ش حداقل 5 دقیقه‌ست.
+
+## قدم‌های بعدی
+
+- [گرفتن Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) برای پیش‌فرض‌های توصیه‌شدهٔ `<Link>` و یه مسیر مهاجرت قدم‌به‌قدم
+- [مرجع API‌ی `instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) برای کانفیگ کامل
+- [بهینه‌سازی prefetching](/nextjs/app/guides/optimizing-prefetching) وقتی بخش‌هایی از روتت به دیتای URL وابسته‌ان (`searchParams` یا `params`) و باید قبل از ناوبری resolve بشن
+- [Caching](/nextjs/app/getting-started/caching) برای پیش‌زمینهٔ `use cache`، Suspense و Partial Prerendering
+- [Revalidating](/nextjs/app/getting-started/revalidating) برای این‌که چطوری دیتای کش‌شده رو با `cacheLife` و `updateTag` منقضی کنی

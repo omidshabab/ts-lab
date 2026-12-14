@@ -1,0 +1,171 @@
+---
+title: برخورد Next.js با `prefetch()` یا `navigation()` خارج از Suspense — Next.js encountered `prefetch()` or `navigation()` outside of Suspense
+description: یه Server Component بیرون از Suspense تابع `prefetch()` یا `navigation()` رو صدا زده و ببین چطور درستش کنی.
+---
+
+> این اینسایت بخشی از فیچر [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) ئه که توی Next.js 16.3 اومده. اگه تازه‌کاری، اول راهنمای [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) رو ببین تا بفهمی نویگیشن آنی چیه و Next.js چطور ولیدیتش می‌کنه، بعد برگرد اینجا سراغ فیکس مخصوصش.
+
+موقع prerender یا یه نویگیشن سمت کلاینت، یه Server Component بیرون از [`<Suspense>`](https://react.dev/reference/react/Suspense) تابع [`prefetch()`](/nextjs/app/api-reference/functions/prefetch) یا [`navigation()`](/nextjs/app/api-reference/functions/navigation) رو صدا زده. این [navigation stage API‌ها](/nextjs/app/glossary#navigation-stages) وقتی یه زیرشجره رو از prefetch حذف می‌کنی، به fallback نیاز دارن.
+
+موقع رندر runtime، `prefetch()` محتوای بعدی رو از [App Shell](/nextjs/app/glossary#app-shell) حذف می‌کنه ولی توی prefetch‌های `<Link prefetch={true}>` و نویگیشن‌ها هست. `navigation()` محتوا رو هم از App Shell حذف می‌کنه هم از prefetch هر لینک، و فقط موقع نویگیشن رندرش می‌کنه؛ مگر اینکه لینک [`prefetch="navigation"`](/nextjs/app/api-reference/functions/navigation#prefetching-deferred-content-for-a-likely-navigation) قبل از کلیک لودش کنه. هیچ‌کدوم روی لود اولیه یا [prerender استاتیک](/nextjs/app/glossary#prerendering) اثر ندارن و محتوای بعدی کش‌پذیر می‌مونه.
+
+برای همین اینسایت توی کد متادیتا یا viewport، [`prefetch()` یا `navigation()` توی `generateMetadata()`](/nextjs/messages/instant-navigation-stage-metadata) یا [`prefetch()` یا `navigation()` توی `generateViewport()`](/nextjs/messages/instant-navigation-stage-viewport) رو ببین.
+
+## راه‌های رفع این مشکل
+
+- [بپیچ توی Suspense یا ببر داخلش](#wrap-in-or-move-into-suspense)
+
+```jsx
+<Suspense fallback={…}>
+  <DataChild />
+</Suspense>
+```
+
+- [بذار روت بلاک‌کننده بمونه](#allow-blocking-route)
+
+```jsx
+// page.tsx or layout.tsx
+export const instant = false
+```
+
+## بپیچ توی Suspense یا ببر داخلش
+
+این فیکس رو وقتی انتخاب کن که روت قبل از محتوای عقب‌افتاده یه UI معنادار داره. [`<Suspense>`](https://react.dev/reference/react/Suspense) رو دور کوچیک‌ترین ناحیه‌ای بذار که navigation stage API رو صدا می‌زنه.
+
+### الگو‌ها
+
+#### محتوا رو توی prefetch هر لینک بذار
+
+وقتی ناحیه باید توی App Shell نباشه ولی برای لینک‌هایی که `prefetch={true}` دارن در دسترس باشه، از `prefetch()` استفاده کن.
+
+```jsx
+import { Suspense } from 'react'
+import { prefetch } from 'next/cache'
+
+async function Recommendations() {
+  await prefetch()
+  return <ProductGrid products={await getRecommendations()} />
+}
+
+export default function Page() {
+  return (
+    <main>
+      <h1>Products</h1>
+      <Suspense fallback={<ProductGridSkeleton />}>
+        <Recommendations />
+      </Suspense>
+    </main>
+  )
+}
+```
+
+بیشتر یاد بگیر: [`prefetch()`](/nextjs/app/api-reference/functions/prefetch).
+
+#### محتوا رو تا نویگیشن عقب بنداز
+
+از `navigation()` وقتی استفاده کن که ناحیه نباید توی prefetch‌ها باشه و فقط بعد از شروع نویگیشن رندر بشه.
+
+```jsx
+import { Suspense } from 'react'
+import { navigation } from 'next/cache'
+
+async function RecentActivity() {
+  await navigation()
+  return <ActivityList activity={await getRecentActivity()} />
+}
+
+export default function Page() {
+  return (
+    <Dashboard>
+      <h1>Overview</h1>
+      <Suspense fallback={<ActivitySkeleton />}>
+        <RecentActivity />
+      </Suspense>
+    </Dashboard>
+  )
+}
+```
+
+بیشتر یاد بگیر: [`navigation()`](/nextjs/app/api-reference/functions/navigation) و [Streaming](/nextjs/app/guides/streaming).
+
+### مصالحه
+
+prefetch قبلی به‌جای محتوای عقب‌افتاده، fallback رو داره. prefetch هر لینک برای محتوای پایین `prefetch()` کار اضافی حدسی روی سرور انجام می‌ده، ولی محتوای پایین `navigation()` تا نویگیشن رندرش شروع نمی‌شه.
+
+### دام‌ها
+
+- boundary باید بالای کامپوننتی باشه که navigation stage API رو await می‌کنه. boundary داخل همون کامپوننت suspend رو نمی‌گیره.
+- Navigation stage API‌ها نمی‌تونن داخل اسکوپ `use cache`، `use cache: private` یا [`unstable_cache`](/nextjs/app/api-reference/functions/unstable_cache) اجرا بشن. دایرکتیو کش رو بذار روی تابعی که بعد از boundary مرحله صدا زده می‌شه.
+- prerender استاتیک هر دو تابع رو resolve می‌کنه چون کار یه بار اجرا و شیر می‌شه. Next.js باز هم boundary می‌خواد تا اگه روت بعداً به App Shell ران‌تایم نیاز پیدا کرد، معتبر بمونه.
+
+## بذار روت بلاک‌کننده بمونه
+
+این فیکس رو وقتی انتخاب کن که روت قبل از محتوای عقب‌افتاده UI معناداری نداره. ست کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` سگمنت رو از ولیدیشن نویگیشن آنی معاف می‌کنه.
+
+### الگو‌ها
+
+#### صفحه رو opt-out کن
+
+اکسپورت رو به صفحه‌ای اضافه کن که navigation stage API رو صدا می‌زنه. فقط همون روت اجازه بلاک شدن داره.
+
+```jsx
+import { navigation } from 'next/cache'
+
+export const instant = false
+
+export default async function Page() {
+  await navigation()
+  return <Dashboard />
+}
+```
+
+بیشتر یاد بگیر: [Ensuring instant navigations](/nextjs/app/guides/instant-navigation).
+
+#### layout رو opt-out کن
+
+وقتی سگمنت اشتراکی حالت قبلی مفیدی نداره، اکسپورت رو به یه layout اضافه کن.
+
+```jsx
+export const instant = false
+
+export default function DashboardLayout({ children }) {
+  return <DashboardShell>{children}</DashboardShell>
+}
+```
+
+بیشتر یاد بگیر: [کانفیگ `instant` سگمنت روت](/nextjs/app/api-reference/file-conventions/route-segment-config/instant).
+
+از هر الگویی استفاده کن وقتی:
+
+- سگمنت عمداً قبل از نقطه‌ای که navigation stage API انتخاب می‌کنه، UI معناداری نداره.
+- داری روت رو کم‌کم مایگریت می‌کنی و باید رفتار بلاک‌کننده فعلیش رو نگه داری.
+
+برای رد کردن اینسایت از این راه استفاده نکن. وقتی fallback مفیدی هست، [بپیچ توی Suspense یا ببر داخلش](#wrap-in-or-move-into-suspense) رو انتخاب کن.
+
+### مصالحه
+
+نویگیشن‌ها به این روت آنی نیستن. مرورگر برای گرفتن HTML صبر می‌کنه تا رندر کامل سرور تموم بشه. فقط وقتی ازش استفاده کن که روت به این تأخیر نیاز داره.
+
+### دام‌ها
+
+- ست کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` فقط سگمنتی رو opt-out می‌کنه که اکسپورتش می‌کنه. سگمنت‌های فرزند با کانفیگ خودشون یا دیفالت سراسری ولیدیت می‌شن.
+- این اکسپورت [prerendering](/nextjs/app/glossary#prerendering) رو خاموش نمی‌کنه. روت اگه بتونه باز prerender می‌شه. فقط ولیدیشن نویگیشن آنی رو برای روت خاموش می‌کنه.
+
+## وریفای کردن فیکس
+
+بعد از اعمال فیکس، برو روی روت و مطمئن شو اینسایت دیگه نمی‌یاد. صفحه باید بلافاصله UI معنادار نشون بده. fallback‌های `<Suspense>` رو محدود نگه دار به ناحیه‌هایی که استریم می‌شن. boundary دور کل صفحه می‌تونه با یه پوسته خالی ولیدیشن رو رد کنه و نویگیشن آنی رو بی‌اثر کنه.
+
+توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options)، ارور آوِرلی کامپوننت خراب رو با مسیر فایل و شماره خط نشون می‌ده. خروجی دیفالت [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) کوتاه‌تره. برای استک‌تریس کامل فریم‌های کاربر `next build --debug-prerender` رو اجرا کن، یا با `next build --debug-build-paths /dashboard /settings` روت‌های خاص رو ببین.
+
+## این ولیدیشن رو نمی‌خوای؟
+
+ولیدیشن نویگیشن آنی توی اپ‌های [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) به‌صورت دیفالت اجرا می‌شه و این اینسایت رو می‌یاره بالا.
+
+- **یه سگمنت**: [`export const instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو به فایل page یا layout اضافه کن. خود سگمنت opt-out می‌شه. سگمنت‌های فرزند موقع نویگیشن کلاینت باز ولیدیت می‌شن.
+- **کل اپ**: [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو توی `next.config` روی `'manual-warning'` ست کن. این ولیدیشن رو محدود می‌کنه به سگمنت‌هایی که صریحاً `instant` اکسپورت می‌کنن.
+
+برای مدل کامل، [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) رو ببین.
+
+## اینسایت‌های مرتبط
+
+برای رفرنس کامل، [ارور‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) رو ببین.

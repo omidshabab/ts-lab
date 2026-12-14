@@ -1,0 +1,580 @@
+---
+title: آپشن cacheHandlers — cacheHandlers
+description: برای دایرکتیو‌های use cache توی Next.js هندلر‌های کش کاستوم کانفیگ کن.
+---
+
+کانفیگ `cacheHandlers` بذارن پیاده‌سازی‌های ذخیره‌سازی کش کاستوم برای [`'use cache'`](/nextjs/app/api-reference/directives/use-cache) و [`'use cache: remote'`](/nextjs/app/api-reference/directives/use-cache-remote) تعریف کنی. این‌طوری می‌تونی کامپوننت‌ها و تابع‌های کش‌شده رو توی سرویس‌های خارجی ذخیره کنی یا رفتار کش‌کردن رو کاستوم کنی. [`'use cache: private'`](/nextjs/app/api-reference/directives/use-cache-private) قابل کانفیگ نیست.
+
+## کی از هندلر‌های کش کاستوم استفاده کنی
+
+**بیشتر اپلیکیشن‌ها به هندلر کش کاستوم لازم ندارن.** کش پیش‌فرض in-memory توی کیس استفادهٔ معمولی خوب کار می‌کنه.
+
+هندلر‌های کش کاستوم برای سناریو‌های پیشرفته‌ان که باید کش رو بین چند نمونه شریک بشی یا جای ذخیره‌سازی کش رو عوض کنی. مثلاً می‌تونی یه هندلر `remote` کاستوم برای ذخیره‌سازی خارجی (مثل یه key-value store) کانفیگ کنی، بعد توی کدت از `'use cache'` برای کش in-memory و از `'use cache: remote'` برای ذخیره‌سازی خارجی استفاده کنی و بذاری استراتژی‌های کش متفاوت توی یه اپلیکیشن داشته باشی.
+
+**شریک‌کردن کش بین نمونه‌ها**
+
+کش پیش‌فرض in-memory به هر پروسهٔ Next.js ایزوله‌ست. اگه چند سرور یا کانتینر اجرا می‌کنی، هر نمونه کش خودش رو داره که با بقیه شریک نمی‌شه و موقع ری‌استارت از دست می‌ره.
+
+هندلر‌های کاستوم بذارن با سیستم‌های ذخیره‌سازی مشترک (مثل Redis، Memcached یا DynamoDB) یکپارچه بشی که همهٔ نمونه‌های Next.js‌ت می‌تونن دسترسی داشته باشن.
+
+**عوض‌کردن تایپ ذخیره‌سازی**
+
+شاید بخوای کش رو متفاوت از رویکرد پیش‌فرض in-memory ذخیره کنی. می‌تونی یه هندلر کاستوم پیاده کنی تا کش رو روی دیسک، توی دیتابیس یا توی سرویس کش خارجی ذخیره کنی. دلیل‌ها شامل موندگاری بین ری‌استارت‌ها، کم‌کردن مصرف حافظه یا یکپارچه‌شدن با زیرساخت موجوده.
+
+## استفاده
+
+برای کانفیگ هندلر‌های کش کاستوم:
+
+1. هندلر کش‌ت رو توی یه فایل جدا تعریف کن، برای جزئیات پیاده‌سازی [مثال‌ها](#examples) رو ببین.
+2. مسیر فایل رو توی فایل کانفیگ Next رفرنس بده
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheHandlers: {
+    default: require.resolve('./cache-handlers/default-handler.js'),
+    remote: require.resolve('./cache-handlers/remote-handler.js'),
+  },
+}
+
+export default nextConfig
+```
+
+```js
+module.exports = {
+  cacheHandlers: {
+    default: require.resolve('./cache-handlers/default-handler.js'),
+    remote: require.resolve('./cache-handlers/remote-handler.js'),
+  },
+}
+```
+
+### تایپ‌های هندلر
+
+- **`default`**: توسط دایرکتیو `'use cache'` استفاده می‌شه
+- **`remote`**: توسط دایرکتیو `'use cache: remote'` استفاده می‌شه
+
+اگه `cacheHandlers` رو کانفیگ نکنی، Next.js برای هر دو `default` و `remote` از یه کش in-memory LRU (Least Recently Used) استفاده می‌کنه. می‌تونی [پیاده‌سازی پیش‌فرض](https://github.com/vercel/next.js/blob/canary/packages/next/src/server/lib/cache-handlers/default.ts) رو به‌عنوان رفرنس ببینی.
+
+می‌تونی هندلر‌های نام‌دار اضافه هم تعریف کنی (مثل `sessions`،‏ `analytics`) و با `'use cache: <name>'` رفرنسشون بدی.
+
+توجه کن `'use cache: private'` از هندلر‌های کش استفاده نمی‌کنه و نمی‌تونه کاستوم بشه.
+
+## تایپ CacheEntry
+
+یه هندلر کش آبجکت‌های `CacheEntry` رو ذخیره و برمی‌گردونه. هم این تایپ و هم `CacheHandler` از `next/cache` اکسپورت می‌شن:
+
+```ts
+import type { CacheHandler, CacheEntry } from 'next/cache'
+```
+
+یه ورودی این ساختار رو داره:
+
+```ts
+interface CacheEntry {
+  value: ReadableStream<Uint8Array>
+  tags: string[]
+  stale: number
+  timestamp: number
+  expire: number
+  revalidate: number
+}
+```
+
+| پراپرتی | تایپ | توضیح |
+| --- | --- | --- |
+| `value` | `ReadableStream<Uint8Array>` | دیتای کش‌شده به‌صورت یه استریم تک‌مصرف. |
+| `tags` | `string[]` | تگ‌های کش (بدون تگ‌های نرم). |
+| `stale` | `number` | مدت زمانی (بر حسب ثانیه) که کلاینت کهنه حساب می‌شه. |
+| `timestamp` | `number` | وقتی ورودی ساخته شد (تایم‌استمپ میلی‌ثانیه). |
+| `expire` | `number` | چقدر ورودی اجازه داره استفاده بشه (بر حسب ثانیه). |
+| `revalidate` | `number` | چقدر طول می‌کشه تا ورودی ری‌ولیدیت بشه (بر حسب ثانیه). |
+
+## استریم مقدار ورودی
+
+هر هندلر ورودی‌ها رو از طریق [`set()`](#set) می‌نویسه و از طریق [`get()`](#get) سرو می‌کنه. هر دو متد با مقدار سریالایز‌شدهٔ ورودی کار می‌کنن که به‌صورت یه [`ReadableStream<Uint8Array>`](https://developer.mozilla.org/docs/Web/API/ReadableStream) می‌رسه. دوتا پراپرتی اون استریم هر پیاده‌سازی رو محدود می‌کنه:
+
+- **فقط یه‌بار می‌تونه خونده بشه.** توی [`set()`](#set) مصرفش کن و توی هر [`get()`](#get) یه استریم جدید روی دیتای ذخیره‌شده‌ت بساز. استریمی که از قبل خونده شده نمی‌تونه به خوانندهٔ دوم سرو بده: یا دیتایی تحویل نمی‌ده، یا اگه اولین خواننده هنوز قفلش رو نگه داشته پرتاب می‌کنه.
+- **مال ریکوئستی هست که ورودی رو تولید کرده.** وقتی `set()` resolve شد نگهش ندار. استریم به اون ریکوئست رفرنس داره، پس نگه‌داشتنش حافظهٔ ریکوئست رو نگه می‌داره تا وقتی ورودی‌ت اویکت بشه. همین برای پرامیس `pendingEntry` هم صدق می‌کنه. Next.js کپی خودش از مقدار رو برای رندر نگه می‌داره، پس هندلرت آزاده استریمی رو که دریافت می‌کنه مصرف کنه.
+
+چطوری دیتا رو ذخیره کنی دست خودته. بافرکردن استریم و پایپ‌کردنش به استورت به‌صورت چانک‌به‌چانک هر دو خوبن، تا وقتی دقیقاً یه‌بار مصرفش کنی. ورودی‌های بزرگ پایپ‌کردنشون می‌ارزه: یه صفحه می‌تونه به بایت‌های زیادی سریالایز بشه و یه بک‌اند شبیه S3 می‌تونه اونا رو بگیره، بدون اینکه هندلرت کپی دوم نگه داره.
+
+دو کیس دیگه هم که باید براشون برنامه داشته باشی:
+
+- **Fan-out.** اگه یه ورودی منفرد باید به دو مقصد برسه، مثل یه استور لوکال و یه استور ریموت، از [`.tee()`](https://developer.mozilla.org/docs/Web/API/ReadableStream/tee) استفاده کن و هر دو برنچ رو قبل از resolve‌شدن `set()` مصرف کن. tee‌کردن راهی نیست مقداری رو دوروبر نگه داری. یه برنچ ذخیره‌شده خوندن بعدی رو سرو می‌کنه، ولی استریم سورس، چانک‌های بافر‌شده‌ش و ریکوئستی که تولیدشون کرده رو نگه می‌داره و هیچ‌کدوم از اینا توی سایزی که استورت حساب می‌کنه نمیان.
+- **مقدار‌های اینتراپت‌شده.** استریم می‌تونه وسط رندر خطا بده که یه مقدار ناقص دستت می‌مونه. تصمیم بگیر نگهش داری یا بندازیش دور. انداختن امن‌تره، چون مقدار ناقص صفحهٔ ناقص تولید می‌کنه. این از یه ورودی ذخیره‌سازی نیمه‌نوشته جداست که [هندل‌کردن خطا](#error-handling) پوششش می‌ده.
+
+## مرجع API
+
+یه هندلر کش باید اینترفیس `CacheHandler` رو با پنج متد زیر پیاده کنی.
+
+### `set()`
+
+برای کلید کش داده‌شده یه ورودی کش ذخیره کن.
+
+```ts
+set(cacheKey: string, pendingEntry: Promise<CacheEntry>): Promise<void>
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `cacheKey` | `string` | کلید یکتایی که ورودی زیرش ذخیره می‌شه. |
+| `pendingEntry` | `Promise<CacheEntry>` | پرامیسی که به ورودی کش resolve می‌شه. |
+
+`Promise<void>` برمی‌گردونه.
+
+ممکنه ورودی وقتی `set()` صدا زده می‌شه هنوز در حال تولید باشه، پس اول `pendingEntry` رو `await` کن. بعد استریم مقدار رو مصرف کن و چیزی رو که تحویل می‌ده ذخیره کن، همون‌طور که توی [استریم مقدار ورودی](#the-entry-value-stream) توضیح داده شده.
+
+مثال زیر بافر می‌کنه که گزینهٔ ساده‌تره و برای یه استور in-memory درسته. یه هندلر ریموت می‌تونه به‌جاش `entry.value` رو توی یه آپلود پایپ کنه.
+
+```js
+const cacheHandler = {
+  async set(cacheKey, pendingEntry) {
+    // منتظر بمون تا ورودی آماده بشه
+    const entry = await pendingEntry
+
+    // استریم رو مصرف کن، بعد دیتا رو نگه دار نه استریم رو
+    const value = new Uint8Array(await new Response(entry.value).arrayBuffer())
+
+    // توی سیستم کش‌ت ذخیره کن
+    cache.set(cacheKey, { ...entry, value })
+  },
+}
+```
+
+### `get()`
+
+برای کلید کش داده‌شده یه ورودی کش رو بازیابی کن.
+
+```ts
+get(cacheKey: string, softTags: string[]): Promise<CacheEntry | undefined>
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `cacheKey` | `string` | کلید یکتای ورودی کش. |
+| `softTags` | `string[]` | تگ‌های ضمنی برگرفته از مسیر روت. برای نحوهٔ استفاده‌شون [تگ‌های نرم](#soft-tags) رو ببین. |
+
+اگه ذخیره باشه یه آبجکت `CacheEntry` برمی‌گردونه، وگرنه `undefined`.
+
+متد `get`ـت باید ورودی کش رو از ذخیره‌سازی بازیابی کنه و وقتی چیزی ذخیره نشده `undefined` برگردونه.
+
+لازم نیست چک کنی ورودی چقدر قدیمیه. Next.js روی هر خوندن، `timestamp` رو با `expire` خود ورودی مقایسه می‌کنه و ورودی خیلی قدیمی رو میس حساب می‌کنه. همین چک رو روی `revalidate` هم وقتی نتیجه قراره توی یه کش سرور دیگه نوشته بشه اعمال می‌کنه و ورودی‌ها رو روی سرور دولوپمنت یه کم طولانی‌تر نگه می‌داره تا ریلود‌ها سریع بمونن. چک سنّ خودت فقط اولین مورد از اینا رو تکرار می‌کنه.
+
+این دوتا تایمینگ برای تو یعنی Next.js با ورودی‌ای که برمی‌گردونی چی کار می‌کنه:
+
+- گذشته از **`expire`**، ورودی دور انداخته می‌شه و مقدار دوباره تولید می‌شه.
+- گذشته از **`revalidate`** ولی داخل `expire`، ورودی سرو می‌شه و یه ورودی تازه توی بک‌گراند تولید می‌شه.
+
+انداختن زودتر ورودی‌ها یه انتخاب سیاستیه، نه یه نیاز. [هندلر توکار](https://github.com/vercel/next.js/blob/canary/packages/next/src/server/lib/cache-handlers/default.ts) روی `revalidate` می‌ندازه چون گرم‌کردن یه جایگزین وقتی یه ورودی in-memory احتمالاً قبل از اینکه چیزی بخونتش اویکت بشه کار هدررفته‌ست. یه استور مشترک چنین مشکلی نداره و می‌تونه تا `expire` سرو کنه.
+
+ولی اویکت‌کردن دست خودته. Next.js هرگز از استورت پاک نمی‌کنه، پس از مکانیزمی استفاده کن که ورودی‌هایی رو که دیگه کسی نمی‌خونه پس بگیره: یه TTL برگرفته از `expire`، یا یه LRU محدود به سایز مثل اون توی هندلر توکار. چک‌کردن سنّ یه ورودی موقع سرو کردنش اویکت‌کردن نیست، چون فقط به کلید‌هایی می‌رسه که هنوز دارن خونده می‌شن.
+
+اینولیدیشن از هر دو تایمینگ جداست. وقتی یه تگ بهت می‌گه یه ورودی از مد افتاده، دوتا گزینه داری:
+
+- `undefined` برگردون. ورودی گمشده حساب می‌شه و Next.js همین حالا بازتولیدش می‌کنه.
+- ورودی رو با `revalidate: -1` برگردون. Next.js سرو می‌کنه و توی بک‌گراند بازتولید می‌کنه، چون `revalidate` منفی همیشه توی گذشته‌ست.
+
+برای اینکه ببینی اون اینولیدیشن‌ها از کجا میان، [تگ‌های نرم](#soft-tags) و [هماهنگیوزیع‌شدهٔ تگ‌ها](#distributed-tag-coordination) رو ببین.
+
+دیتای ذخیره‌شده‌ت رو روی هر هیت توی یه استریم جدید بپیچ، هرگز استریمی که توی `set()` گرفتی رو نه.
+
+```js
+const cacheHandler = {
+  async get(cacheKey, softTags) {
+    const entry = cache.get(cacheKey)
+    if (!entry) return undefined
+
+    // بدون چک سن: Next.js خودش `timestamp` رو با `expire` مقایسه می‌کنه.
+    // `entry.value` بایت‌های ذخیره‌شده رو نگه می‌داره، پس توی یه استریم تازه بپیچشون
+    return {
+      ...entry,
+      value: new ReadableStream({
+        start(controller) {
+          controller.enqueue(entry.value)
+          controller.close()
+        },
+      }),
+    }
+  },
+}
+```
+
+### `refreshTags()`
+
+یه‌بار به‌ازای هر ریکوئست صدا زده می‌شه، قبل از اولین خوندن کش برای نوع این هندلر، تا هندلر بتونه استیت تگ‌ها رو از یه سرویس خارجی سینک کنه.
+
+```ts
+refreshTags(): Promise<void>
+```
+
+`Promise<void>` برمی‌گردونه.
+
+برای کش‌های in-memory می‌تونه ناعملی باشه. برای کش‌های توزیعی، ازش استفاده کن تا استیت تگ‌ها رو از یه سرویس خارجی یا دیتابیس بخونی، پس این نمونه قبل از اینکه چیزی از استور خودش سرو کنه دربارهٔ اینولیدیشن‌های انجام‌شده توسط بقیه بفهمه. ریکوئستی که از این هندلر چیزی نمی‌خونه هرگز صداش نمی‌زنه.
+
+```js
+const cacheHandler = {
+  async refreshTags() {
+    // برای کش in-memory عملی لازم نیست
+    // برای کش توزیعی، استیت تگ‌ها رو از سرویس خارجی سینک کن
+  },
+}
+```
+
+### `getExpiration()`
+
+بیشینهٔ تایم‌استمپ ری‌ولیدیشن رو برای یه مجموعه تگ بگیر.
+
+```ts
+getExpiration(tags: string[]): Promise<number>
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `tags` | `string[]` | آرایهٔ تگ‌هایی که انقضای اونا چک می‌شه. |
+
+برمی‌گردونه:
+
+- `0` اگه هیچ‌کدوم از تگ‌ها هرگز ری‌ولیدیت نشده باشن
+- یه تایم‌استمپ (بر حسب میلی‌ثانیه) که نشون‌دهندهٔ اخیرترین ری‌ولیدیشنه
+- `Infinity` تا نشون بده تگ‌های نرم باید به‌جاش توی متد `get` چک بشن
+
+اگه تایم‌استمپ‌های ری‌ولیدیشن تگ‌ها رو ترک نمی‌کنی، `0` برگردون. وگرنه، اخیرترین تایم‌استمپ ری‌ولیدیشن بین همهٔ تگ‌های داده‌شده رو پیدا کن. اگه ترجیح می‌دی چک‌کردن تگ نرم رو توی متد `get` هندل کنی، `Infinity` برگردون.
+
+```js
+const cacheHandler = {
+  async getExpiration(tags) {
+    // اگه ری‌ولیدیشن تگ رو ترک نمی‌کنی 0 برگردون
+    return 0
+
+    // یا اخیرترین تایم‌استمپ ری‌ولیدیشن رو برگردون
+    // return Math.max(...tags.map(tag => tagTimestamps.get(tag) || 0));
+  },
+}
+```
+
+### `updateTags()`
+
+وقتی تگ‌ها ری‌ولیدیت یا منقضی می‌شن صدا زده می‌شه.
+
+```ts
+updateTags(tags: string[], durations?: { expire?: number }): Promise<void>
+```
+
+| پارامتر | تایپ | توضیح |
+| --- | --- | --- |
+| `tags` | `string[]` | آرایهٔ تگ‌هایی که آپدیت می‌شن. |
+| `durations` | `{ expire?: number }` | برای ری‌ولیدیشن بر اساس پروفایل هست؛ ثانیه‌های `expire` پروفایل رو حمل می‌کنه. |
+
+هندلرت باید استیت داخلیش رو آپدیت کنه تا این تگ‌ها رو اینولیدشده علامت بزنه.
+
+اینکه `durations` هست یا نه بهت می‌گه این چه نوع اینولیدیشنیه:
+
+- **غایب**: فوراً اینولید کن. ورودی‌های حامل این تگ‌ها نباید دیگه سرو بشن. `updateTag()` و `revalidateTag()` تک‌آرگومانی این مسیر رو می‌رن و کالر انتظار داره خوندن بعدی خودش میس بشه.
+- **حاضر**: تگ‌ها همین حالا stale می‌شن، ولی ورودی‌های حامل اونا ممکنه موقع رفرش توی بک‌گراند هنوز سرو بشن، تا وقتی `durations.expire` ثانیه بگذره. `revalidateTag(tag, 'max')` این مسیر رو می‌ره.
+
+`Promise<void>` برمی‌گردونه.
+
+هندلرت باید ثبت کنه هر تگ کی اینولید شده. [`get()`](#get) اون زمان‌ها رو با `timestamp` یه ورودی مقایسه می‌کنه و [`getExpiration()`](#getexpiration) همین کار رو برای [تگ‌های نرم](#soft-tags) می‌کنه. تگ‌های نرم توی `tags` یه ورودی ذخیره نمی‌شن، پس پاک‌کردن ورودی‌های حامل یه تگ [`revalidatePath()`](/nextjs/app/api-reference/functions/revalidatePath) رو پوشش نمی‌ده.
+
+```js
+const cacheHandler = {
+  async updateTags(tags, durations) {
+    const now = Date.now()
+    for (const tag of tags) {
+      const timestamps = tagTimestamps.get(tag) ?? {}
+      if (durations) {
+        // موقع رفرش سرو کن و بعد از `durations.expire` ثانیه منقضی کن
+        timestamps.stale = now
+        if (durations.expire !== undefined) {
+          timestamps.expired = now + durations.expire * 1000
+        }
+      } else {
+        // فوراً منقضی کن
+        timestamps.expired = now
+      }
+      tagTimestamps.set(tag, timestamps)
+    }
+  },
+}
+```
+
+## تگ‌های نرم
+
+تگ‌های نرم تگ‌های ضمنی‌ان که Next.js به‌صورت خودکار بر اساس مسیر روت تولید می‌کنه. هر سگمنت توی مسیر یه تگ لی‌اوت می‌گیره، به‌علاوهٔ خود روت برگ. مثلاً روت `/blog/hello` تگ‌های نرم `/layout`،‏ `/blog/layout`،‏ `/blog/hello/layout` و `/blog/hello` رو تولید می‌کنه. این تگ‌ها داخلی با `_N_T_` پیشوند می‌خورن.
+
+تگ‌های نرم فعال می‌کنن [`revalidatePath()`](/nextjs/app/api-reference/functions/revalidatePath) از طریق همون سیستم کش مبتنی‌بر تگ کار کنه. وقتی `revalidatePath('/blog/hello')` صدا زده می‌شه، همهٔ ورودی‌های کش مرتبط با تگ‌های نرم اون مسیر رو اینولید می‌کنه.
+
+توی API هندلر کش، تگ‌های نرم به‌صورت پارامتر `softTags` به متد [`get()`](#get) پاس داده می‌شن. هندلرت باید چک کنه آیا هیچ تگ نرمی بعد از `timestamp` ورودی کش اینولید شده یا نه (از طریق `getExpiration()` یا مقایسهٔ مستقیم تایم‌استمپ).
+
+اگه یه اینولیدیشن از ورودی تازه‌تره، ورودی رو با یکی از دو گزینه‌ای که توی [`get()`](#get) توضیح داده شده از مد افتاده ریپورت بده. هندلر توکار از هر دو استفاده می‌کنه: برای تگ منقضی‌شده `undefined` برمی‌گردونه و برای تگ stale،‏ `revalidate: -1`.
+
+## هماهنگی توزیعی تگ‌ها [#distributed-tag-coordination]
+
+وقتی چند نمونهٔ Next.js رو اجرا می‌کنی، اینولیدیشن تگ‌ها باید بین نمونه‌ها هماهنگ بشه. هندلر پیش‌فرض in-memory تگ‌ها رو فقط لوکال ترک می‌کنه، پس صدا زدن `revalidateTag()` روی یه نمونه روی بقیه اثری نداره.
+
+برای هماهنگ‌کردن تگ‌ها بین نمونه‌ها:
+
+1. **`updateTags()`** وقتی `revalidateTag()` صدا زده بشه صدا زده می‌شه. هندلرت باید تایم‌استمپ اینولیدیشن رو توی ذخیره‌سازی مشترک بنویسه.
+2. **`refreshTags()`** یه‌بار به‌ازای هر ریکوئست اجرا می‌شه، قبل از اولین خوندن از این هندلر. هندلرت باید ایونت‌های اینولیدیشن اخیر رو از ذخیره‌سازی مشترک بخونه و استیت تگ لوکالش رو آپدیت کنه.
+3. **`getExpiration()`** اخیرترین تایم‌استمپ ری‌ولیدیشن رو بین همه تگ‌های داده‌شده برمی‌گردونه. پیاده‌سازی پیش‌فرض `Math.max(...timestamps, 0)` برمی‌گردونه.
+
+یه مثال با استفاده از Redis برای هماهنگی توزیعی تگ‌ها این‌جاست:
+
+```js
+const { createClient } = require('redis')
+
+const client = createClient({ url: process.env.REDIS_URL })
+client.connect()
+
+// کش لوکال تایم‌استمپ‌های تگ، سینک‌شده از طریق refreshTags
+const localTagTimestamps = new Map()
+
+module.exports = {
+  // ... متد‌های get() و set() ...
+
+  async refreshTags() {
+    // تایم‌استمپ‌های اینولیدیشن تگ رو از Redis سینک کن
+    // استفاده از یه ست اختصاصی برای ترک کلید‌های تگ جلوی اسکن کی‌اسپیس رو می‌گیره
+    const tagKeys = await client.sMembers('revalidated-tags')
+    if (tagKeys.length > 0) {
+      const values = await client.mGet(tagKeys.map((k) => `tag:${k}`))
+      for (let i = 0; i < tagKeys.length; i++) {
+        localTagTimestamps.set(tagKeys[i], Number(values[i]))
+      }
+    }
+  },
+
+  async getExpiration(tags) {
+    const timestamps = tags.map((tag) => localTagTimestamps.get(tag) || 0)
+    return Math.max(...timestamps, 0)
+  },
+
+  async updateTags(tags, durations) {
+    const now = Date.now()
+    const pipeline = client.multi()
+    for (const tag of tags) {
+      pipeline.set(`tag:${tag}`, String(now))
+      pipeline.sAdd('revalidated-tags', tag)
+      localTagTimestamps.set(tag, now)
+    }
+    await pipeline.exec()
+  },
+}
+```
+
+برای توضیح کامل معماری تگ‌ها (شامل تگ‌های نرم و ملاحظه‌های چندنمونه‌ای)، [چطوری ری‌ولیدیشن کار می‌کنه](/nextjs/app/guides/how-revalidation-works) رو ببین.
+
+## هندل‌کردن خطا
+
+عملیات‌های کش باید دفاعی پیاده بشن:
+
+- **فیل‌شدن `set()`**: پاسخ همچنان به کاربر سرو می‌شه چون `set()` به‌صورت آسینک بعد از اینکه استریم پاسخ از قبل در جریانه صدا زده می‌شه. ورودی کش از دست می‌ره و ریکوئست بعدی یه رندر تازه تریگر می‌کنه. با این حال خطا‌های خودت رو بگیر: یه `set()` رد‌شده به کار ری‌ولیدیشن pending ریکوئست می‌پیونده و اون‌جا به‌صورت یه تسک بک‌گراند فیل‌شده معلوم می‌شه، نه خطای رندر.
+- **فیل‌شدن `get()`**: هندلرت باید خطا‌های داخلی رو بگیره و `undefined` برگردونه (سیگنال «cache miss»). فریم‌ورک `get()` رو توی try/catch نمی‌پیچه، پس اکسپشن هندل‌نشده از `get()` به‌صورت خطای رندر پخش می‌شه.
+- **نوشتن‌های ناقص**: اگه یه ورودی کش نیمه‌نوشته بشه و بعد خونده بشه، رفتار نامشخصه. از نوشتن‌های اتمیک یا پترن write-then-rename استفاده کن تا از سروکردن ورودی‌های ناقص پرهیز کنی.
+
+## مثال‌ها
+
+مثال‌های زیر نشون می‌دن یه هندلر چطوری قرارداد API رو برآورده می‌کنه. اونا اویکت‌کردن، هندل‌کردن خطا و هماهنگی چندنمونه‌ای که یه هندلر پروداکشن باید اضافه کنه رو حذف می‌کنن. [مثال `cache-handler-redis`](https://github.com/vercel/next.js/tree/canary/examples/cache-handler-redis) یه پیاده‌سازی کامل‌تر Redis از هر دو API کشه و READMEـش هندلر‌های کامیونیتی رو لیست می‌کنه که کیس‌های بیشتری رو پوشش می‌دن.
+
+### هندلر in-memory برای یادگیری و دیباگ
+
+این هندلر ورودی‌ها رو توی یه `Map` نگه می‌داره که جایی می‌شه برای لاگ‌گرفتن یا دیدن اینکه Next.js چی ذخیره می‌کنه و تگ‌ها چطوری اینولیدش می‌کنن. به‌ازای هر پروسه اجرا می‌شه و اویکت‌کردن نداره. [هندلر توکار](https://github.com/vercel/next.js/blob/canary/packages/next/src/server/lib/cache-handlers/default.ts) هم in-memoryـه و یه LRU محدود به سایز و هندل‌کردن خطا اضافه می‌کنه.
+
+```js
+// ورودی‌ها بایت‌های سریالایز‌شده رو نگه می‌دارن، هرگز استریمی که روش رسیدن رو نه
+const cache = new Map()
+const pendingSets = new Map()
+// زمان‌های اینولیدیشن تگ بر حسب میلی‌ثانیه: { stale, expired }
+const tagTimestamps = new Map()
+
+function streamFromBytes(bytes) {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
+}
+
+module.exports = {
+  async get(cacheKey, softTags) {
+    // منتظر بمون تا هر عملیات set pending تموم بشه
+    const pendingPromise = pendingSets.get(cacheKey)
+    if (pendingPromise) {
+      await pendingPromise
+    }
+
+    const entry = cache.get(cacheKey)
+    if (!entry) {
+      return undefined
+    }
+
+    // بدون چک سن: Next.js خودش `timestamp` رو با `expire` مقایسه می‌کنه.
+    // تگ‌های نرم توسط Next.js از طریق `getExpiration()` چک می‌شن.
+    // این `Map` هم اویکت‌کردن نداره که یه هندلر واقعی لازمش داره.
+    let revalidate = entry.revalidate
+    for (const tag of entry.tags) {
+      const { stale = 0, expired = 0 } = tagTimestamps.get(tag) ?? {}
+      if (expired > entry.timestamp && expired <= Date.now()) {
+        return undefined
+      }
+      if (stale > entry.timestamp) {
+        revalidate = -1
+      }
+    }
+
+    // هر هیت استریم خودش رو روی بایت‌های ذخیره‌شده می‌گیره
+    return { ...entry, revalidate, value: streamFromBytes(entry.value) }
+  },
+
+  async set(cacheKey, pendingEntry) {
+    // یه پرامیس بساز تا این عملیات set رو ترک کنه
+    let resolvePending
+    const pendingPromise = new Promise((resolve) => {
+      resolvePending = resolve
+    })
+    pendingSets.set(cacheKey, pendingPromise)
+
+    try {
+      // منتظر بمون تا ورودی آماده بشه
+      const entry = await pendingEntry
+
+      // یه استور in-memory استریم رو بافر می‌کنه. ذخیره‌کردن خود استریم، یا
+      // یه برنچ از اون، ریکوئستی رو که ورودی رو تولید کرده زنده نگه می‌داره.
+      const value = new Uint8Array(
+        await new Response(entry.value).arrayBuffer()
+      )
+
+      cache.set(cacheKey, { ...entry, value })
+    } finally {
+      resolvePending()
+      pendingSets.delete(cacheKey)
+    }
+  },
+
+  async refreshTags() {
+    // استیت تگ‌ها توی این پروسه زندگی می‌کنه، پس چیزی برای سینک‌کردن نیست
+  },
+
+  async getExpiration(tags) {
+    return Math.max(
+      ...tags.map((tag) => tagTimestamps.get(tag)?.expired ?? 0),
+      0
+    )
+  },
+
+  async updateTags(tags, durations) {
+    const now = Date.now()
+    for (const tag of tags) {
+      const timestamps = tagTimestamps.get(tag) ?? {}
+      if (durations) {
+        // موقع رفرش سرو کن و بعد از `durations.expire` ثانیه منقضی کن
+        timestamps.stale = now
+        if (durations.expire !== undefined) {
+          timestamps.expired = now + durations.expire * 1000
+        }
+      } else {
+        // فوراً منقضی کن
+        timestamps.expired = now
+      }
+      tagTimestamps.set(tag, timestamps)
+    }
+  },
+}
+```
+
+### پترن ذخیره‌سازی خارجی
+
+یه هندلر پشت Redis یا دیتابیس باید هر ورودی رو سریالایز کنه. استریم رو توی `set()` خالی کن و توی `get()` از بایت‌های ذخیره‌شده یه دونه بازسازی کن:
+
+```js
+const { createClient } = require('redis')
+
+const client = createClient({ url: process.env.REDIS_URL })
+client.connect()
+
+module.exports = {
+  async get(cacheKey, softTags) {
+    // از Redis بازیابی کن
+    const stored = await client.get(cacheKey)
+    if (!stored) return undefined
+
+    // ورودی رو دی‌سریالایز کن
+    const data = JSON.parse(stored)
+
+    // ReadableStream رو از دیتای ذخیره‌شده بازسازی کن
+    return {
+      value: new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.from(data.value, 'base64'))
+          controller.close()
+        },
+      }),
+      tags: data.tags,
+      stale: data.stale,
+      timestamp: data.timestamp,
+      expire: data.expire,
+      revalidate: data.revalidate,
+    }
+  },
+
+  async set(cacheKey, pendingEntry) {
+    const entry = await pendingEntry
+
+    // استریم رو بخون تا دیتا رو بگیری
+    const reader = entry.value.getReader()
+    const chunks = []
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+
+    // چانک‌ها رو ترکیب کن و برای ذخیره‌سازی Redis سریالایز کن
+    const data = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+
+    await client.set(
+      cacheKey,
+      JSON.stringify({
+        value: data.toString('base64'),
+        tags: entry.tags,
+        stale: entry.stale,
+        timestamp: entry.timestamp,
+        expire: entry.expire,
+        revalidate: entry.revalidate,
+      }),
+      // `EX` یه عدد صحیح مثبت لازم داره.
+      // به تعریف، `expire: Infinity` ("هرگز منقضی نمی‌شه")
+      // یعنی بدون TTL، پس `EX` رو حذف کن و بذار Redis کلید رو نگه داره.
+      Number.isFinite(entry.expire)
+        ? { EX: Math.max(1, Math.ceil(entry.expire)) }
+        : {}
+    )
+  },
+
+  // refreshTags()،‏ getExpiration() و updateTags() هم استیت مشترک لازم دارن.
+  // برای اون نیمهٔ هندلر، Distributed Tag Coordination رو ببین.
+}
+```
+
+## پشتیبانی پلتفرم
+
+| آپشن دیپلوی | پشتیبانی |
+| --- | --- |
+| [سرور Node.js](/nextjs/app/getting-started/deploying#nodejs-server) | بله |
+| [کانتینر Docker](/nextjs/app/getting-started/deploying#docker) | بله |
+| [اکسپورت استاتیک](/nextjs/app/getting-started/deploying#static-export) | نه |
+| [آداپتر‌ها](/nextjs/app/getting-started/deploying#adapters) | وابسته به پلتفرم |
+
+## تاریخچهٔ نسخه‌ها
+
+| نسخه | تغییر‌ها |
+| --- | --- |
+| `v16.0.0` | `cacheHandlers` پایدار شد و از `experimental.cacheHandlers` به آپشن سطح‌بالای `cacheHandlers` منتقل شد. |

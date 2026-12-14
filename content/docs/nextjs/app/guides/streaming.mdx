@@ -1,0 +1,807 @@
+---
+title: استریمینگ — Streaming
+description: یاد بگیر استریمینگ توی Next.js چطور کار می‌کنه و چطور ازش استفاده کنی تا UI رو به‌تدریج وقتی دیتا در دسترس می‌شه رندر کنی.
+---
+
+## استریمینگ چیه؟ [#what-is-streaming]
+
+توی رندرینگ سنتی سمت سرور، سرور کل داکیومنت HTML رو تولید می‌کنه قبل از این‌که چیزی بفرسته. یه کوئری دیتابیس کند تکی یا صدای API می‌تونه کل صفحه رو بلاک کنه. استریمینگ این رو با استفاده از [chunked transfer encoding](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Transfer-Encoding) عوض می‌کنه تا بخش‌هایی از جواب رو وقتی آماده می‌شن بفرسته. مرورگر شروع می‌کنه به رندر HTML در حالی که سرور هنوز داره بقیه رو تولید می‌کنه.
+
+این مخصوصاً برای صفحه‌هایی اثرگذاره که محتوای استاتیک سریع (هدر‌ها، نویگیشن، لی‌اوت) رو با محتوای داینامیک کندتر (دیتای پرسنالایزشده، آنالیتیکس، ریکامندیشن‌ها) ترکیب می‌کنن. بخش‌های استاتیک می‌تونن پری‌رندر و از CDN سرو بشن و فوری پینت بشن، در حالی که بخش‌های داینامیک از سرور استریم می‌شن وقتی آماده می‌شن.
+
+رندرر سروری ری‌اکت HTML رو توی چانک‌هایی تولید می‌کنه که با باندری‌های `<Suspense>` هم‌ترازن. Next.js این رو توی App Router یکپارچه می‌کنه تا استریمینگ بدون کانفیگ اضافه کار کنه.
+
+## مثال
+
+[دموی استریمینگ](https://streaming-demo.labs.vercel.dev/) همراه ([سورس](https://github.com/nextjs/streaming-demo)) اجازه می‌ده هر مفهومی از این گاید رو در عمل ببینی:
+
+- استریمینگ در سطح صفحه با `loading.tsx` (اسکلت فوری ظاهر می‌شه، محتوا بعد از ~2 ثانیه استریم می‌شه)
+- استریمینگ ریز با باندری‌های خواهر `<Suspense>` که مستقل ریزالو می‌شن
+- مقایسه‌ی هایدریشن: یه پاس بلاک‌کننده‌ی تکی در برابر هایدریشن تقسیم‌شده با باندری‌های Suspense
+- استریمینگ خام HTML توی Route Handler، با کشف زودهنگام CSS
+- اندپوینت API ‏`ReadableStream` قابل‌کانفیگ برای اکسپریمنت با سایز چانک‌ها و بافرینگ مرورگر
+
+## App Router چطور صفحه رو تحویل می‌ده
+
+وقتی مرورگر صفحه‌ای ریکوئست می‌ده، دو استریم موقع لود اولیه‌ی صفحه با هم کار می‌کنن:
+
+### استریم HTML
+
+رندرر سروری ری‌اکت چانک‌های HTML تدریجی تولید می‌کنه. بخش‌های استاتیک صفحه‌ت (لی‌اوت‌ها، نویگیشن، فال‌بک‌های Suspense) اول رندر می‌شن و فوری فرستاده می‌شن. وقتی محتوای باندری `<Suspense>` آماده بشه، مثلاً وقتی [Server Component](/nextjs/app/glossary#server-component) asyncـی ریزالو بشه، ری‌اکت HTML کامل‌شده‌ش رو همراه تگ‌های `<script>` اینلاین استریم می‌کنه: یکی که نود DOM فال‌بک رو با محتوای جدید عوض می‌کنه، و یکی دیگه که [پی‌لود کامپوننت](#the-component-payload) رو حمل می‌کنه تا ری‌اکت بعداً بتونه هایدریتش کنه. مرورگر تعویض رو فوری اجرا می‌کنه، بدون منتظر موندن برای لود باندل JavaScript صفحه یا کامل شدن هایدریشن. این چیزیه که کاربر _می‌بینه_: صفحه که به‌تدریج، بخش‌به‌بخش پینت می‌شه.
+
+### پی‌لود کامپوننت [#the-component-payload]
+
+پی‌لود کامپوننت یه نمایش سریالایزشده از درخت کامپونته که ری‌اکت ازش برای [hydrate](/nextjs/app/glossary#hydration) صفحه و هندل آپدیت‌های کلاینت‌ساید استفاده می‌کنه. توی لود اولیه، توی استریم HTML امبد می‌رسه (همون‌طوری که بالا توضیح داده شد). توی **نویگیشن کلاینت‌ساید**، فقط پی‌لود کامپوننت فچ می‌شه (با هدر ریکوئست `rsc: 1`) و هیچ HTMLـی اصلاً منتقل نمی‌شه. ری‌اکت ازش استفاده می‌کنه تا درخت کامپوننت رو در جا آپدیت کنه.
+
+### شل استاتیک
+
+هر چیزی که قبل از ریزالو شدن هر کار asyncـی رندر بشه بهش می‌گن **شل استاتیک**: لی‌اوت‌هات، نویگیشن‌ت و UI فال‌بکی که باندری‌های `<Suspense>`‌‌ت تعریف کردن. فوری فرستاده می‌شه و به کاربر چیزی می‌ده تا ببینه و باهاش تعامل کنه در حالی که محتوای داینامیک استریم می‌شه. با [Cache Component](/nextjs/app/getting-started/caching)، شل استاتیک موقع بیلد پری‌رندر می‌شه و فوری از edge سرو می‌شه.
+
+![چطور رندرینگ سروری با استریمینگ کار می‌کنه](https://nextjs.org/docs/light/server-rendering-with-streaming.png)
+
+هر باندری `<Suspense>` یه نقطه‌ی استریمینگ مستقلیه. کامپوننت‌های داخل باندری‌های مختلف مستقل ریزالو و استریم می‌شن. همدیگه رو بلاک نمی‌کنن.
+
+## استریمینگ در سطح صفحه با `loading.js`
+
+ساده‌ترین راه برای اضافه کردن استریمینگ با فایل `loading.js`ـه. کنار `page.js`‌ت بذارش و Next.js خودکار محتوای صفحه رو توی باندری `<Suspense>` می‌پیچه، با استفاده از کامپوننت لودینگ‌ت به‌شکل فال‌بک.
+
+![فایل خاص loading.js](https://nextjs.org/docs/light/loading-special-file.png)
+
+```tsx
+export default function Loading() {
+  return (
+    <div className="animate-pulse">
+      <div className="h-8 w-48 bg-gray-200 rounded mb-4" />
+      <div className="h-4 w-full bg-gray-200 rounded mb-2" />
+      <div className="h-4 w-full bg-gray-200 rounded mb-2" />
+      <div className="h-4 w-2/3 bg-gray-200 rounded" />
+    </div>
+  )
+}
+```
+
+```jsx
+export default function Loading() {
+  return (
+    <div className="animate-pulse">
+      <div className="h-8 w-48 bg-gray-200 rounded mb-4" />
+      <div className="h-4 w-full bg-gray-200 rounded mb-2" />
+      <div className="h-4 w-full bg-gray-200 rounded mb-2" />
+      <div className="h-4 w-2/3 bg-gray-200 rounded" />
+    </div>
+  )
+}
+```
+
+پشت صحنه، `loading.js` توی `layout.js` توکار می‌شه و `page.js` رو توی باندری `<Suspense>` می‌پیچه:
+
+![نمای کلی loading.js](https://nextjs.org/docs/light/loading-overview.png)
+
+این یعنی:
+
+- لی‌اوت فوری به‌شکل بخشی از شل استاتیک رندر می‌شه.
+- اسکلت لودینگ فوری به‌شکل فال‌بک Suspense نشون داده می‌شه.
+- وقتی کامپوننت صفحه لودش تموم بشه، HTML‌ش جای اسکلت رو می‌گیره.
+
+`loading.js` وقتی مفیده که چیزی معنادار برای نشون دادن نیست تا وقتی دیتای صفحه ریزالو بشه. اگه صفحه نیاز داره قبل از رندر چیزی دیتا رو await کنه، اسکلت تمام‌صفحه فال‌بک معقوله.
+
+برای جزئیات بیشتر [API Reference مربوط به `loading.js`](/nextjs/app/api-reference/file-conventions/loading) رو ببین.
+
+## استریمینگ ریز با `<Suspense>` [#granular-streaming-with-suspense]
+
+`<Suspense>` بهت اجازه می‌ده کنترل کنی دقیقاً کدوم بخش‌های صفحه مستقل استریم بشن. به‌جای اسکلت تمام‌صفحه، می‌تونی فال‌بک‌ها رو پایین ببری توی بخش‌های خاص تا شل استاتیک محتوای واقعی بیشتری شامل بشه.
+
+### انتخاب فال‌بک [#choosing-a-fallback]
+
+اضافه کردن باندری `<Suspense>` یعنی پذیرفتن این‌که ری‌اکت ممکنه وقتی محتوا آماده نیست فال‌بکش رو نشون بده. یه فال‌بک انتخاب کن که حاضر باشی نشونش بدی، حتی اگه انتظار نداری لازم بشه.
+
+برای محتوای قابل مشاهده، یه `fallback` صریح با پیام لودینگ یا اسکلتی بده که با لی‌اوت نهایی مچ بشه. حذف `fallback` یا ست کردن `fallback={null}` اون ناحیه رو در حالی که داره لود می‌شه خالی می‌ذاره و می‌تونه باعث [layout shift](#cls-cumulative-layout-shift) بشه وقتی محتوا ظاهر می‌شه.
+
+وقتی نشون ندادن هیچی عمدیه از `fallback={null}` استفاده کن. این می‌تونه برای کار غیرویژوال مثل آنالیتیکس، اینپوت‌های مخفی یا مارکر‌های متادیتا مناسب باشه. اندیکاتور تزئینی آپشنال هم می‌تونه از فال‌بک خالی استفاده کنه اگه UI اطرافش قابل استفاده بمونه و هر فضایی که اندیکاتور نیاز داره رو رزرو کنه.
+
+برای باندری دور بادی داکیومنت، فال‌بک خالی یعنی پذیرفتن حالت لود اولیه‌ی خالی. فقط وقتی ازش استفاده کن که کل داکیومنت باید منتظر دیتای زمان ریکوئست بمونه، مثل [ویوپورت داینامیک](/nextjs/app/api-reference/functions/generate-viewport#with-cache-components)، و اون تأخیر قابل قبوله. برای محتوایی که می‌تونه مستقل لود بشه، شل اطرافش رو قابل مشاهده نگه دار و به ناحیه‌ی لودینگ فال‌بک خودش رو بده.
+
+### دیباگ layout shift‌ها
+
+از [ترک Layout shifts توی Chrome Performance](https://developer.chrome.com/docs/devtools/performance/reference#layout-shifts) استفاده کن تا ببینی چی و کی جابه‌جا شد. اگه نیاز داری فال‌بک رو توی درخت ری‌اکت پیدا کنی، [باندری‌های Suspense رو با `agent-browser` لیست کن](/nextjs/app/guides/ai-agents/react-introspection#list-suspense-boundaries).
+
+### وقتی فال‌بک دور محتوای استاتیک نشون داده می‌شه [#when-a-fallback-shows-around-static-content]
+
+محتوای کاملاً استاتیک داخل باندری `<Suspense>` معمولاً بخشی از اولین پینته و فال‌بک رندر نمی‌شه. روی صفحه‌ای با HTML زیاد، ری‌اکت ممکنه به‌جاش فال‌بک رو سر جاش رندر کنه و محتوای باندری رو دیرتر توی همون داکیومنت بذاره، تا مرورگر چیزی برای پینت کردن داشته باشه قبل از این‌که همه‌ی HTML برسه. صفحه‌های پری‌رندرشده هم همین‌طوری رفتار می‌کنن، چون HTML‌شون توسط همون رندرر تولید می‌شه.
+
+فال‌بک فقط وقتی قابل مشاهده می‌شه که مرورگر قبل از این‌که محتوا رو بگیره و پارس کنه پینت کنه، که روی کانکشن کند یا دستگاه کند محتمل‌تره. توی اون کیس، ویزیتور حالت لودینگی که برای باندری طراحی کردی رو می‌بینه در حالی که بقیه‌ی HTML‌اش داره میاد. بعد ری‌اکت محتوا رو نگه می‌داره تا باندری‌هایی که تقریباً هم‌زمان آماده‌ان [با هم ریویل بشن](https://react.dev/reference/react/Suspense#caveats). محتوا رو حداکثر هر 300ms یه بار ریویل می‌کنه، پس فال‌بک حداقل همون‌قدر روی صفحه می‌مونه.
+
+فقط HTML ویزیت مستقیم این‌طوری رفتار می‌کنه. نویگیشن کلاینت‌ساید از [پی‌لود کامپوننت](#the-component-payload) رندر می‌کنه، پس محتوای استاتیک داخل باندری بدون فال‌بک ظاهر می‌شه.
+
+برای چک کردن باندری دور محتوای استاتیک، شبکه رو توی ابزار‌های دولوپر مرورگرت تراتل کن و صفحه رو ری‌لود کن. اگه فال‌بک اون باندری نشون داده شد، ری‌اکت محتواش رو دیرتر توی داکیومنت گذاشته. برای این‌که محتوا کجا باید باشه تا توی اولین پینت باشه، [LCP](#lcp-largest-contentful-paint) رو ببین.
+
+### استریمینگ موازی با باندری‌های خواهر
+
+وقتی چند کامپوننت کار async انجام می‌دن (فچ دیتا، خواندن از دیتابیس)، هر کدوم رو توی باندری `<Suspense>` خودش بپیچ. هر باندری مستقل استریم می‌شه وقتی کار async‌اش کامل بشه، توی هر ترتیبی که اتفاق بیفته، بدون بلاک کردن همدیگه:
+
+```tsx
+import { Suspense } from 'react'
+import { Revenue } from './revenue'
+import { RecentOrders } from './recent-orders'
+import { Recommendations } from './recommendations'
+
+export default function Dashboard() {
+  return (
+    <div>
+      <h1>Dashboard</h1>
+      <div className="grid grid-cols-2 gap-4">
+        <Suspense fallback={<p>Loading revenue...</p>}>
+          <Revenue />
+        </Suspense>
+        <Suspense fallback={<p>Loading orders...</p>}>
+          <RecentOrders />
+        </Suspense>
+      </div>
+      <Suspense fallback={<p>Loading recommendations...</p>}>
+        <Recommendations />
+      </Suspense>
+    </div>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { Revenue } from './revenue'
+import { RecentOrders } from './recent-orders'
+import { Recommendations } from './recommendations'
+
+export default function Dashboard() {
+  return (
+    <div>
+      <h1>Dashboard</h1>
+      <div className="grid grid-cols-2 gap-4">
+        <Suspense fallback={<p>Loading revenue...</p>}>
+          <Revenue />
+        </Suspense>
+        <Suspense fallback={<p>Loading orders...</p>}>
+          <RecentOrders />
+        </Suspense>
+      </div>
+      <Suspense fallback={<p>Loading recommendations...</p>}>
+        <Recommendations />
+      </Suspense>
+    </div>
+  )
+}
+```
+
+توی این مثال، اگه `Revenue` توی 200ms ریزالو بشه، `RecentOrders` توی 1s و `Recommendations` توی 3s، کاربر می‌بینه هر بخش به‌محض آماده شدن دیتاش ظاهر می‌شه.
+
+### باندری‌های توکار برای جزئیات تدریجی
+
+می‌تونی باندری‌های `<Suspense>` رو توکار کنی تا تجربه‌ی لودینگ لایه‌ای بسازی. مثلاً، صفحه‌ی محصول ممکنه هدر رو فوری استریم کنه، جزئیات محصول رو بعد، و ریویو‌ها رو آخر:
+
+```tsx
+import { Suspense } from 'react'
+import { ProductDetails } from './product-details'
+import { Reviews } from './reviews'
+
+export async function generateStaticParams() {
+  const products = await getTopProducts()
+  return products.map((product) => ({ id: product.id }))
+}
+
+export default async function ProductPage({
+  params,
+}: {
+  params: Promise<{ id: string }>
+}) {
+  const { id } = await params
+
+  return (
+    <div>
+      <h1>Product</h1>
+      <Suspense fallback={<p>Loading product details...</p>}>
+        <ProductDetails id={id} />
+        <Suspense fallback={<p>Loading reviews...</p>}>
+          <Reviews productId={id} />
+        </Suspense>
+      </Suspense>
+    </div>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { ProductDetails } from './product-details'
+import { Reviews } from './reviews'
+
+export async function generateStaticParams() {
+  const products = await getTopProducts()
+  return products.map((product) => ({ id: product.id }))
+}
+
+export default async function ProductPage({ params }) {
+  const { id } = await params
+
+  return (
+    <div>
+      <h1>Product</h1>
+      <Suspense fallback={<p>Loading product details...</p>}>
+        <ProductDetails id={id} />
+        <Suspense fallback={<p>Loading reviews...</p>}>
+          <Reviews productId={id} />
+        </Suspense>
+      </Suspense>
+    </div>
+  )
+}
+```
+
+باندری بیرونی "Loading product details..." رو نشون می‌ده تا وقتی `ProductDetails` ریزالو بشه. وقتی اون اتفاق بیفته، باندری داخلی قابل مشاهده می‌شه و "Loading reviews..." رو نشون می‌ده تا وقتی `Reviews` ریزالو بشه. این ریویل تدریجی می‌سازه.
+
+### پایین بردن دسترسی داینامیک [#push-dynamic-access-down]
+
+کلید به حداکثر رسوندن چیزی که فوری استریم می‌شه اینه که دسترسی به دیتای داینامیک رو به تعویق بندازی به کامپوننتی که واقعاً نیازش داره. این روی `params`، `searchParams`، `cookies()`، `headers()` و فچ‌های دیتا اعمال می‌شه. اگه هر کدوم از این‌ها رو بالای لی‌اوت یا صفحه `await` کنی، همه‌چیز زیر اون نقطه داینامیک می‌شه و نمی‌تونه به‌شکل بخشی از شل استاتیک پری‌رندر بشه.
+
+به‌جاش، پرامیس رو پاس بده پایین و بذار کامپوننت کانسوم‌کننده توی باندری `<Suspense>` ریزالوش کنه:
+
+```tsx
+import { Suspense } from 'react'
+import { Nav } from './nav'
+import { UserMenu } from './user-menu'
+import { cookies } from 'next/headers'
+
+export default function DashboardLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  const cookieStore = cookies() // کار رو شروع کن، ولی await نکن
+
+  return (
+    <div>
+      <Nav>
+        <Suspense fallback={<p>Loading user...</p>}>
+          <UserMenu cookiePromise={cookieStore} />
+        </Suspense>
+      </Nav>
+      {children}
+    </div>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { Nav } from './nav'
+import { UserMenu } from './user-menu'
+import { cookies } from 'next/headers'
+
+export default function DashboardLayout({ children }) {
+  const cookieStore = cookies() // کار رو شروع کن، ولی await نکن
+
+  return (
+    <div>
+      <Nav>
+        <Suspense fallback={<p>Loading user...</p>}>
+          <UserMenu cookiePromise={cookieStore} />
+        </Suspense>
+      </Nav>
+      {children}
+    </div>
+  )
+}
+```
+
+توی این مثال، `<Nav>` و `{children}` به‌شکل بخشی از شل استاتیک رندر می‌شن چون هیچی توی لی‌اوت await نمی‌کنه. فقط `<UserMenu>` وقتی پرامیس کوکی رو ریزالو می‌کنه ساسپند می‌کنه. اگه لی‌اوت به‌جاش بالای کار `await cookies()` رو صدا زده بود، کل لی‌اوت و همه‌ی فرزند‌هاش از پری‌رندرینگ بلاک می‌شدن.
+
+همون اصل روی `params` و `searchParams` اعمال می‌شه. به‌جای دی‌استراکچر کردنشون توی سطح صفحه، پرامیس رو پاس بده به کامپوننتی که نیاز به مقدار داره:
+
+```tsx
+import { Suspense } from 'react'
+import { Hero } from './hero'
+import { ProductGrid } from './product-grid'
+
+export async function generateStaticParams() {
+  const categories = await getCategories()
+  return categories.map((c) => ({ category: c.slug }))
+}
+
+export default function ShopPage({
+  params,
+}: {
+  params: Promise<{ category: string }>
+}) {
+  return (
+    <div>
+      <Hero />
+      <Suspense fallback={<p>Loading products...</p>}>
+        <ProductGrid paramsPromise={params} />
+      </Suspense>
+    </div>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { Hero } from './hero'
+import { ProductGrid } from './product-grid'
+
+export async function generateStaticParams() {
+  const categories = await getCategories()
+  return categories.map((c) => ({ category: c.slug }))
+}
+
+export default function ShopPage({ params }) {
+  return (
+    <div>
+      <Hero />
+      <Suspense fallback={<p>Loading products...</p>}>
+        <ProductGrid paramsPromise={params} />
+      </Suspense>
+    </div>
+  )
+}
+```
+
+`<Hero />` به‌شکل بخشی از شل استاتیک پینت می‌شه. `<ProductGrid>` وقتی نیاز به دسته‌بندی داره `params` رو ریزالو می‌کنه و فقط توی باندری خودش ساسپند می‌کنه.
+
+می‌تونی همچنین پرامیس رو اینلاین با `.then()` باز کنی، تا کامپوننت فرزند به‌جای پرامیس مقدار ساده بگیره:
+
+```tsx
+<Suspense fallback={<p>Loading products...</p>}>
+  {params.then(({ category }) => (
+    <ProductGrid category={category} />
+  ))}
+</Suspense>
+```
+
+```jsx
+<Suspense fallback={<p>Loading products...</p>}>
+  {params.then(({ category }) => (
+    <ProductGrid category={category} />
+  ))}
+</Suspense>
+```
+
+این `ProductGrid` رو ساده نگه می‌داره (یه `string` می‌گیره، نه `Promise`) در حالی که باز هم دسترسی `params` رو به داخل باندری Suspense به تعویق می‌ندازه.
+
+### کی از `loading.js` در برابر `<Suspense>` استفاده کنی
+
+| | `loading.js` | `<Suspense>` |
+| -------------- | ---------------------------------------- | -------------------------------- |
+| **اسکوپ** | کل صفحه | هر کامپوننت |
+| **ستاپ** | یه فایل بنداز | کامپوننت‌ها رو صریح بپیچ |
+| **نویگیشن** | به‌شکل فال‌بک فوری پری‌فچ می‌شه | به‌صورت پیش‌فرض پری‌فچ نمی‌شه |
+| **بهترین برای** | صفحه‌هایی که بدون دیتا هیچی رندر نمی‌شه | بیشتر صفحه‌ها، برای کنترل ریز |
+
+باندری‌های `<Suspense>` صریح نزدیک دسترسی داینامیک رو ترجیح بده. وقتی پری‌رندرر با کار داینامیک روبه‌رو می‌شه، توی درخت بالا می‌ره دنبال نزدیک‌ترین باندری Suspense. اگه پیدا نشه، بیلد با [ارور روت بلاک‌کننده](/nextjs/messages/blocking-prerender-dynamic) فیل می‌شه. `loading.js` بالا توی درخت باندری معتبره، پس فریم‌ورک پیداش می‌کنه و متوقف می‌شه، ولی حالا کل صفحه به‌جای استریمینگ ریز به اسکلت تمام‌صفحه برمی‌گرده.
+
+### هندل ارور وسط استریم
+
+اگه کامپوننت بعد از شروع استریمینگ ارور پرت کنه، نزدیک‌ترین باندری [`error.js`](/nextjs/app/api-reference/file-conventions/error) می‌گیرتش و UI ارور رو به‌جای کامپوننت فیل‌شده رندر می‌کنه. بقیه‌ی صفحه سالم می‌مونه، فقط بخشی که ارور داده جایگزین می‌شه.
+
+چون کد وضعیت HTTP ‏(`200 OK`) همین حالا با اولین چانک فرستاده شده، نمی‌تونه به `4xx` یا `5xx` عوض بشه. ارور کاملاً توی HTML استریم‌شده هندل می‌شه. برای بیشتر در مورد این محدودیت [قرارداد HTTP](#the-http-contract) رو ببین.
+
+## استریم کردن دیتا به کلاینت
+
+می‌تونی فچ رو توی [Server Component](/nextjs/app/glossary#server-component) شروع کنی و پرامیس ریزالو‌نشده رو به‌عنوان پراپ به [Client Component](/nextjs/app/glossary#client-component) پاس بدی. پرامیس رو می‌شه از هر تعداد لایه‌ای که لازم باشه رد کرد. فقط کامپوننتی که با API [`use`](https://react.dev/reference/react/use) ری‌اکت صدا می‌زنه تا مقدار رو بخونه نیاز به باندری `<Suspense>` دورش داره:
+
+```tsx
+import { Suspense } from 'react'
+import { StatsChart } from './stats-chart'
+
+type Stats = { revenue: number; orders: number }
+
+async function getStats(): Promise<Stats> {
+  const res = await fetch('https://api.example.com/stats')
+  return res.json()
+}
+
+export default function Dashboard() {
+  // فچ رو موقع رندر سرور شروع کن، awaitش نکن
+  const statsPromise = getStats()
+
+  return (
+    <Suspense fallback={<p>Loading chart...</p>}>
+      <StatsChart dataPromise={statsPromise} />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { StatsChart } from './stats-chart'
+
+async function getStats() {
+  const res = await fetch('https://api.example.com/stats')
+  return res.json()
+}
+
+export default function Dashboard() {
+  // فچ رو موقع رندر سرور شروع کن، awaitش نکن
+  const statsPromise = getStats()
+
+  return (
+    <Suspense fallback={<p>Loading chart...</p>}>
+      <StatsChart dataPromise={statsPromise} />
+    </Suspense>
+  )
+}
+```
+
+```tsx
+'use client'
+
+import { use } from 'react'
+
+type Stats = { revenue: number; orders: number }
+
+export function StatsChart({ dataPromise }: { dataPromise: Promise<Stats> }) {
+  const stats = use(dataPromise)
+
+  return <div>{/* چارت رو با stats رندر کن */}</div>
+}
+```
+
+```jsx
+'use client'
+
+import { use } from 'react'
+
+export function StatsChart({ dataPromise }) {
+  const stats = use(dataPromise)
+
+  return <div>{/* چارت رو با stats رندر کن */}</div>
+}
+```
+
+فال‌بک فوری همراه شل استاتیک فرستاده می‌شه. وقتی پرامیس ریزالو بشه، ری‌اکت HTML کامل‌شده رو توی صفحه استریم می‌کنه.
+
+### شر کردن پرامیس بین درخت
+
+وقتی چند کامپوننت به همون دیتا نیاز دارن، فچ رو یه بار شروع کن و پرامیس رو از طریق پرووایدر کانتکست پاس بده تا هر کامپوننت توی زیردرخت بتونه با `use()` ریزالوش کنه:
+
+```tsx
+import { getUser } from '@/lib/data'
+// پرامیس رو توی کانتکست ری‌اکت برای زیردرخت نگه می‌داره
+import { UserProvider } from './user-provider'
+
+export default function Layout({ children }: { children: React.ReactNode }) {
+  const userPromise = getUser()
+
+  return <UserProvider userPromise={userPromise}>{children}</UserProvider>
+}
+```
+
+برای الگوی کامل، [Using React's `use` within a Context Provider](/nextjs/app/guides/single-page-applications#using-reacts-use-within-a-context-provider) رو ببین.
+
+## استریمینگ توی Route Handler‌ها
+
+الگو‌های بالا به ری‌اکت و Suspense تکیه دارن تا UI استریم کنن. بیرون از رندرینگ ری‌اکت، [Route Handler](/nextjs/app/api-reference/file-conventions/route)‌ها می‌تونن جواب‌های خام رو با Web Streams API استریم کنن. این برای Server-Sent Event‌ها، ساخت فایل بزرگ، یا هر جوابی که می‌خوای دیتا تدریجی برسه مفیده:
+
+```ts
+export async function GET() {
+  const encoder = new TextEncoder()
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      for (let i = 0; i < 10; i++) {
+        controller.enqueue(encoder.encode(`Chunk ${i + 1}\n`))
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      controller.close()
+    },
+  })
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+```
+
+```js
+export async function GET() {
+  const encoder = new TextEncoder()
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      for (let i = 0; i < 10; i++) {
+        controller.enqueue(encoder.encode(`Chunk ${i + 1}\n`))
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      controller.close()
+    },
+  })
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+```
+
+این روت رو مستقیم توی مرورگر یا با `curl` ببین تا چانک‌ها رو یکی‌یکی ببینی برسن:
+
+```bash
+curl http://localhost:3000/api/stream
+```
+
+می‌تونی همچنین فایل‌ها رو بدون لود کامل‌شون توی حافظه استریم کنی. از `FileHandle.readableWebStream()` استفاده کن تا Web ‏`ReadableStream` رو مستقیم از فایل بگیری:
+
+```ts
+import { open } from 'node:fs/promises'
+
+export async function GET() {
+  const file = await open('/path/to/large-file.csv')
+
+  return new Response(file.readableWebStream(), {
+    headers: {
+      'Content-Type': 'text/csv',
+      'Content-Disposition': 'attachment; filename="data.csv"',
+    },
+  })
+}
+```
+
+```js
+import { open } from 'node:fs/promises'
+
+export async function GET() {
+  const file = await open('/path/to/large-file.csv')
+
+  return new Response(file.readableWebStream(), {
+    headers: {
+      'Content-Type': 'text/csv',
+      'Content-Disposition': 'attachment; filename="data.csv"',
+    },
+  })
+}
+```
+
+برای جزئیات بیشتر در مورد ساخت اندپوینت‌های استریمینی، [API Reference مربوط به Route Handler](/nextjs/app/api-reference/file-conventions/route) رو ببین.
+
+## استریمینگ و Web Vital‌ها
+
+[Web Vital](https://web.dev/articles/vitals)‌ها متریک‌هایی‌ان که گوگل برای سنجش تجربه‌ی کاربر استفاده می‌کنه. استریمینگ مستقیم روی چندتاشون اثر می‌ذاره.
+
+### TTFB و FCP
+
+بدون استریمینگ، سرور منتظر همه‌ی دیتا می‌مونه قبل از فرستادن هر HTMLـی، پس TTFB برابر کندترین کوئریه. با استریمینگ، سرور شل استاتیک رو به‌محض آماده شدن می‌فرسته. TTFB می‌افته به زمانی که طول می‌کشه لی‌اوت‌ها و فال‌بک‌هات رندر بشن. مرورگر شل استاتیک رو فوری پینت می‌کنه، پس FCP از زمان فچ دیتات جدا می‌شه.
+
+### LCP (Largest Contentful Paint)
+
+اگه المان LCP‌ت (عکس هیرو، تیتر اصلی، عکس محصول) داخل باندری Suspense باشه، نمی‌تونه پینت بشه تا وقتی محتوای اون باندری سواپ بشه توش. المان بعد وابسته می‌شه به کاری که سرور برای رندر کردنش انجام می‌ده، نه زمان جواب اولیه‌ی سرورت. ریویل کردنش روی کلاینت هم هزینه داره، چون ری‌اکت اسکریپت اینلاین کوچیکی کنار HTML باندری استریم می‌کنه و محتوا فقط وقتی ظاهر می‌شه که اون اسکریپت اجرا بشه.
+
+فچ دیتا تنها دلیلی نیست که باندری المان LCP‌ت رو عقب بندازه. روی صفحه‌ای با HTML زیاد، فال‌بک ممکنه همچنین [دور محتوای استاتیک نشون داده بشه](#when-a-fallback-shows-around-static-content). ببین [چی باندری Suspense رو اکتیو می‌کنه](https://react.dev/reference/react/Suspense#what-activates-a-suspense-boundary) توی داک‌های ری‌اکت.
+
+> **نکته:** به‌عنوان قاعده‌ی سرانگشتی، اگه باندری Suspense هست، ری‌اکت ممکنه ازش استفاده کنه. زیر شبکه‌ی کند یا CPU شلوغ، رندرینگ هم‌روند می‌تونه حتی وقتی انتظار نداشتی بهش برگرده. اضافه کردن باندری یعنی پذیرفتن این، پس اونی رو اضافه نکن که لازم نداری.
+
+برای سریع نگه داشتن LCP:
+
+- المان‌های LCP رو **بیرون** یا **بالای** باندری‌های Suspense نگه دار تا به‌شکل بخشی از شل استاتیک رندر بشن.
+- از پراپ [`preload`](/nextjs/app/api-reference/components/image#preload) روی `next/image` برای عکس LCP شناخته‌شده‌ای استفاده کن که نیاز داره قبل از این‌که مرورگر المان `<img>`‌اش رو کشف کنه شروع به لود کنه. برای انتخاب بین پری‌لودینگ، لود eager و اولویت فچ، [راهنمای لود عکس](/nextjs/app/api-reference/components/image#preload) رو ببین. پری‌لودینگ کنترل می‌کنه عکس کی فچ بشه، نه کی پینت بشه. عکس داخل باندری باز هم منتظر سواپ می‌مونه.
+- برای المان‌های LCP غیرعکسی (متن، تیتر‌ها)، بیرون از باندری‌های Suspense رندرشون کن.
+
+### CLS (Cumulative Layout Shift)
+
+وقتی فال‌بک Suspense با محتوای ریزالوشده جایگزین می‌شه، مرورگر صفحه رو ری‌فلو می‌کنه. اگه فال‌بک و محتوای ریزالوشده سایز‌های متفاوتی داشته باشن، لی‌اوت اطرافش شیفت می‌کنه. برای کم کردن CLS:
+
+- اسکلت فال‌بک‌هایی طراحی کن که با **ابعاد** محتوایی که نشون می‌دن مچ بشن. اسکلتی با همون ارتفاع و عرض گرید کارت نهایی از شیفت‌ها جلوگیری می‌کنه.
+- دور باندری‌های Suspense از کانتینر‌های فیکس یا min-height استفاده کن تا فضا قبل از رسیدن محتوا رزرو بشه.
+
+### INP (Interaction to Next Paint)
+
+استریمینگ [selective hydration](https://react.dev/reference/react-dom/client/hydrateRoot) رو فعال می‌کنه: ری‌اکت کامپوننت‌ها رو مستقل هایدریت می‌کنه وقتی استریم می‌شن، و هایدریت کردن چیزی رو که کاربر باهاش تعامل می‌کنه اولویت می‌ده. هر باندری `<Suspense>` یه واحد هایدریشنه. بدون این‌ها، ری‌اکت کل صفحه رو توی یه پاس بلاک‌کننده هایدریت می‌کنه. با این‌ها، هایدریشن به تسک‌های کوچیک‌تری شکسته می‌شه که به مرورگر ییلد می‌دن و ترد اصلی رو ریسپانسیو نگه می‌دارن. [دموی همراه](https://streaming-demo.labs.vercel.dev/hydration-single) اجازه می‌ده پاس هایدریشن بلاک‌کننده‌ی تکی رو با [split hydration](https://streaming-demo.labs.vercel.dev/hydration-split) با باندری‌های Suspense مقایسه کنی.
+
+### کشف زودهنگام ریسورس
+
+شل استاتیک تگ‌های `<link>` و `<script>` رو توی اولین چانک HTML شامل می‌کنه. مرورگر CSS، JavaScript و فونت‌ها رو فوری کشف و شروع به فچ می‌کنه، در حالی که سرور هنوز داره محتوا می‌سازه. ریسورس‌ها موقع زمان فکر سرور فچ می‌شن به‌جای بعد از اون.
+
+توی [مثال داشبورد](#parallel-streaming-with-sibling-boundaries) بالا، ‏`<h1>` توی شل رندر می‌شه (خوب برای LCP)، هر بخش دیتا مستقل پشت باندری Suspense خودش استریم می‌شه (خوب برای INP چون هایدریشن تقسیم‌شده)، و فال‌بک‌های اسکلت فضا رزرو می‌کنن (خوب برای CLS).
+
+## قرارداد HTTP
+
+وقتی استریمینگ شروع بشه، هدر‌های جواب HTTP (از جمله کد وضعیت) همین حالا به کلاینت فرستاده شدن. **نمی‌تونی بعد از شروع استریمینگ کد وضعیت یا هدر‌ها رو عوض کنی.** همه‌چیز توی این بخش از همین محدودیت بنیادی جریان می‌گیره.
+
+### کد‌های وضعیت
+
+وقتی فال‌بک `<Suspense>` رندر می‌شه یا کامپوننت ساسپند می‌کنه، سرور باید به `200 OK` کامیت کنه تا شروع به فرستادن استریم HTML کنه. اگه [`notFound()`](/nextjs/app/api-reference/functions/not-found) وسط استریم شلیک بشه، Next.js نمی‌تونه برگرده و وضعیت رو به `404` عوض کنه. به‌جاش، `<meta name="robots" content="noindex">` رو توی HTML استریم‌شده اینجکت می‌کنه تا موتور‌های سرچ صفحه رو ایندکس نکنن. به همین ترتیب، [`redirect()`](/nextjs/app/api-reference/functions/redirect) وسط استریم به ریدایرکت کلاینت‌ساید تبدیل می‌شه به‌جای هدر ریدایرکت HTTP.
+
+### استریمینگ کی شروع می‌شه؟
+
+بادی جواب وقتی شروع به استریم می‌کنه که فال‌بک Suspense رندر بشه (مثلاً `loading.tsx`) یا وقتی کامپوننت زیر باندری `<Suspense>` ساسپند کنه. برای برگردوندن `404`، ‏`notFound()` رو قبل از باندری بذار:
+
+```tsx
+import { Suspense } from 'react'
+import { notFound } from 'next/navigation'
+import { PostContent } from './post-content'
+
+export async function generateStaticParams() {
+  const posts = await getPublishedPosts()
+  return posts.map((post) => ({ slug: post.slug }))
+}
+
+export default async function PostPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>
+}) {
+  const { slug } = await params
+  const exists = await checkSlugExists(slug) // چک سریع وجود
+  if (!exists) notFound() // قبل از شروع استریمینگ 404 برمی‌گردونه
+
+  return (
+    <Suspense fallback={<p>Loading post...</p>}>
+      <PostContent slug={slug} />
+    </Suspense>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { notFound } from 'next/navigation'
+import { PostContent } from './post-content'
+
+export async function generateStaticParams() {
+  const posts = await getPublishedPosts()
+  return posts.map((post) => ({ slug: post.slug }))
+}
+
+export default async function PostPage({ params }) {
+  const { slug } = await params
+  const exists = await checkSlugExists(slug) // چک سریع وجود
+  if (!exists) notFound() // قبل از شروع استریمینگ 404 برمی‌گردونه
+
+  return (
+    <Suspense fallback={<p>Loading post...</p>}>
+      <PostContent slug={slug} />
+    </Suspense>
+  )
+}
+```
+
+> **نکته:** با [Cache Component](/nextjs/app/getting-started/caching)، Next.js شل پری‌رندرشده و هدر‌هایی که CSS، فونت‌ها و عکس‌ها رو پری‌لود می‌کنن رو می‌فرسته در حالی که چک زمان ریکوئست داره اجرا می‌شه. این جواب `200` رو استارت می‌کنه حتی وقتی شل UI قابل مشاهده نداره یا روت `instant = false` ست کرده. ‏`notFound()` بعدی باز هم UI نات‌فاند رو رندر می‌کنه و `noindex` اضافه می‌کنه.
+>
+> برای برگردوندن `404` زمان ریکوئست، قبل از رندر صفحه از [Proxy](/nextjs/app/api-reference/file-conventions/proxy) استفاده کن. Proxy می‌تونه همچنین قبل از شروع رندرینگ ریدایرکت، ری‌رایت کنه یا جواب برگردونه. ریدایرکت‌های کانفیگ‌شده توی [`next.config.js`](/nextjs/app/api-reference/config/next-config-js/redirects) هم قبل از رندر صفحه اجرا می‌شن.
+
+### بات‌ها و کراولر‌ها [#bots-and-crawlers]
+
+بات‌ها و کراولر‌های محدود-به-HTML نیاز دارن متادیتا توی `<head>` HTML اولیه در دسترس باشه. Next.js اون‌ها رو با یوزر ایجنت‌شون تشخیص می‌ده و منتظر می‌مونه تا [`generateMetadata`](/nextjs/app/api-reference/functions/generate-metadata) ریزالو بشه قبل از استریم محتوای صفحه. مرورگر‌های کامل و کراولر‌های قادر-به-DOM می‌تونن به‌جاش [متادیتای استریمینی](/nextjs/app/api-reference/functions/generate-metadata#streaming-metadata) رو کنار محتوای صفحه بگیرن.
+
+می‌تونی با آپشن کانفیگ [`htmlLimitedBots`](/nextjs/app/api-reference/config/next-config-js/htmlLimitedBots) کاستومایز کنی کدوم بات‌ها متادیتای بلاک‌کننده بگیرن. برای جزئیات بیشتر بخش [SEO در `loading.js`](/nextjs/app/api-reference/file-conventions/loading#seo) رو ببین.
+
+#### Cache Component‌ها
+
+با [Cache Component](/nextjs/app/getting-started/caching)، ویزیتور‌ها و کراولر‌های قادر-به-DOM شل پری‌رندرشده رو فوری می‌گیرن و محتوای داینامیک وقتی ریزالو می‌شه استریم می‌شه. بات‌های محدود-به-HTML شل پری‌رندرشده رو رد می‌کنن و صفحه رو داینامیک رندر می‌کنن تا متادیتا بتونه توی `<head>` گذاشته بشه. وقتی متادیتا ریزالو بشه، بقیه‌ی محتوای صفحه باز هم می‌تونه استریم بشه.
+
+این رو وقتی در نظر داشته باش که شل پری‌رندرشده‌ات به ورودی‌هایی وابسته باشه که فقط موقع پری‌رندرینگ وجود دارن، مثل دیتای زمان بیلد یا مقادیری که توی محیط زمان ریکوئست در دسترس نیستن. ویزیتور‌ها و کراولر‌های قادر-به-DOM شل رو بدون دوباره اجرا کردن اون کد می‌گیرن، ولی بات محدود-به-HTML داینامیک دوباره رندرش می‌کنه، پس صفحه‌ای که برای آدم لود می‌شه می‌تونه برای کراولر توی رندر فیل بشه. مطمئن شو هر دیتایی که شل بهش تکیه داره موقع ریکوئست هم در دسترسه.
+
+## چی می‌تونه استریمینگ رو تحت تأثیر بذاره
+
+هر لایه‌ای بین سرور و کلاینت‌ت که جواب رو بافر می‌کنه می‌تونه مزیت‌های استریمینگ رو کم‌رنگ کنه. HTML ممکنه کاملاً به‌تدریج روی سرور ساخته شده باشه، ولی اگه پروکسی، CDN یا حتی خود کلاینت همه‌ی چانک‌ها رو قبل از رندر کردنشون جمع کنه، کاربر به‌جای رندرینگ تدریجی یه جواب تأخیری تکی می‌بینه.
+
+### ریورس پروکسی‌ها
+
+Nginx و ریورس پروکسی‌های مشابه به‌صورت پیش‌فرض جواب‌ها رو بافر می‌کنن. با ست کردن هدر `X-Accel-Buffering` روی `no` بافرینگ رو غیرفعال کن:
+
+```js
+module.exports = {
+  async headers() {
+    return [
+      {
+        source: '/:path*{/}?',
+        headers: [
+          {
+            key: 'X-Accel-Buffering',
+            value: 'no',
+          },
+        ],
+      },
+    ]
+  },
+}
+```
+
+### CDN‌ها
+
+شبکه‌های تحویل محتوا ممکنه کل جواب‌ها رو قبل از فوروارد کردنشون به کلاینت بافر کنن. داکیومنت پرووایدر CDN‌ت رو برای پشتیبانی از استریمینگ چک کن. بعضی‌ها نیاز به کانفیگ خاص یا تایر‌های پلن دارن تا جواب‌های چانک‌شده رو رد کنن.
+
+### پلتفرم‌های سرورلس
+
+همه‌ی محیط‌های سرورلس از استریمینگ پشتیبانی نمی‌کنن. AWS Lambda، مثلاً، نیاز داره [مد استریمینگ جواب](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html) صریحاً فعال بشه (پیش‌فرض نیست). Vercel به‌صورت نیتیو از استریمینگ پشتیبانی می‌کنه.
+
+### کامپرشن
+
+کامپرشن Gzip و Brotli می‌تونن چانک‌ها رو داخلی بافر کنن قبل از فلش کردن، چون الگوریتم کامپرشن نیاز به دیتای کافی داره تا کارآمد کامپرس کنه. این می‌تونه به اولین چانک قابل مشاهده لتانسی اضافه کنه. اگه متوجه تأخیر‌های استریمینگ شدی، چک کن آیا لایه‌ی کامپرشن‌ت به‌اندازه‌ی کافی تهاجمی فلش می‌کنه یا نه.
+
+### کلاینت‌ها
+
+بافرینگ توی کلاینت هم اتفاق می‌فته. [Safari/WebKit](https://bugs.webkit.org/show_bug.cgi?id=252413) جواب‌های استریمینی رو تا وقتی 1024 بایت گرفته نشده بافر می‌کنه، پس جواب‌های خیلی کوچیک به‌جای تدریجی یه‌جا پینت می‌شن. اپلیکیشن‌های واقعی به‌راحتی از این آستانه رد می‌شن (لی‌اوت‌ها، استایل‌ها، اسکریپت‌ها)، پس فقط روی دمو‌های مینیمال یا جواب‌های کوچیک Route Handler اثر می‌ذاره.
+
+ابزار‌های خط فرمان مثل `curl` هم به‌صورت پیش‌فرض بافر می‌کنن. فلگ `-N` بافرینگ خروجی رو غیرفعال می‌کنه، ولی `curl` باز هم به کاراکتر‌های نیولاین تکیه می‌کنه تا خط‌ها رو به ترمینال فلش کنه. استریمی که چانک‌ها رو بدون نیولاین می‌فرسته ممکنه حتی با `-N` استال‌شده به نظر برسه.
+
+### وریفای این‌که استریمینگ کار می‌کنه
+
+این بخش در مورد تأیید اینه که جواب HTTP واقعاً داره از زیرساخت‌ت به‌صورت چانکی می‌رسه. برای راهنما در مورد طراحی حالت‌های لودینگ معنادار و گذاشتن باندری‌های Suspense به‌صورت مؤثر، [استریمینگ ریز با `<Suspense>`](#granular-streaming-with-suspense) و گاید [Cache Component](/nextjs/app/getting-started/caching) رو ببین.
+
+**تب Network رو چک کن.** توی Chrome DevTools، ریکوئست داکیومنت رو انتخاب کن و breakdown ‏"Timing" رو ببین. فاز طولانی "Content Download" با "Time to First Byte" زودهنگام تأیید می‌کنه جواب داره استریم می‌شه به‌جای این‌که یه‌جا برسه.
+
+**چانک‌های خام رو مشاهده کن.** برای دیدن دقیق این‌که سرور چی و کی می‌فرسته، از اسکریپت کوچیکی استفاده کن که جواب رو به‌شکل استریم می‌خونه. این برای مشاهده‌ی چانک‌های زمان‌دار قابل‌اعتمادتر از `curl`ـه، چون `curl` رفتار بافرینگ خودش رو داره:
+
+```js
+const res = await fetch(
+  'https://streaming-demo.labs.vercel.dev/suspense-demo',
+  {
+    headers: { 'Accept-Encoding': 'identity' },
+  }
+)
+
+const reader = res.body.getReader()
+const decoder = new TextDecoder()
+let i = 0
+const start = Date.now()
+
+while (true) {
+  const { done, value } = await reader.read()
+  if (done) break
+  console.log(`\nchunk ${i++} (+${Date.now() - start}ms)\n`)
+  console.log(decoder.decode(value))
+}
+```
+
+با `node stream-observer.mjs` اجرا کن. برای صفحه‌ای با دو باندری خواهر Suspense (مثل [صفحه‌ی Suspense دمو‌ی همراه](https://streaming-demo.labs.vercel.dev/suspense-demo))، خروجی مشابه این می‌بینی:
+
+```text
+chunk 0 (+0ms)    # Static shell: <head>, CSS, nav, fallback skeletons,
+                  # <template id="B:0"> and <template id="B:1"> placeholders,
+                  # bootstrap scripts
+chunk 1 (+170ms)  # Component payload (self.__next_f.push) for hydration
+chunk 2 (+1000ms) # Weather widget: payload + <div hidden id="S:0"> (swaps B:0)
+chunk 3 (+3000ms) # Analytics dashboard: payload + <div hidden id="S:1"> (swaps B:1)
+```
+
+مارکر‌های `<template id="B:0">` پلیس‌هولدر‌های فال‌بک Suspense‌ان. وقتی باندری ریزالو بشه، ری‌اکت `<div hidden id="S:0">`ـی استریم می‌کنه که HTML کامل‌شده رو داره و اسکریپتی که سواپش می‌کنه توی صفحه. تایم‌استمپ‌ها نشون می‌دن هر باندری مستقل ریزالو می‌شه.
+
+> **نکته:** هدر `Accept-Encoding: identity` کامپرشن رو غیرفعال می‌کنه تا چانک‌ها توسط لایه‌ی کامپرشن بافر نشن.
+
+**ریکوئست بات رو مقایسه کن.** به همون اسکریپت یوزر ایجنت بات اضافه کن با `headers: { 'User-Agent': 'Twitterbot/1.0', 'Accept-Encoding': 'identity' }`. حالا خود `await fetch()` بلاک می‌کنه تا وقتی رندر کامل بشه (حدود 3 ثانیه برای این صفحه)، چون سرور جواب رو تا وقتی داکیومنت تموم‌شده رو داره نگه می‌داره. بعد بادی همه‌جا می‌رسه، بدون هیچ تایم‌استمپ پلکانی `+1000ms` و `+3000ms`:
+
+```text
+chunk 0 (+0ms) # Entire document in a single burst, after fetch() already waited
+```
+
+این رفتار [بات‌ها و کراولر‌ها](#bots-and-crawlers)ـه: سرور منتظر رندر کامل می‌مونه و یه داکیومنت HTML کاملاً ساخته‌شده می‌فرسته به‌جای استریمینگ.
+
+### پشتیبانی پلتفرم
+
+| گزینه‌ی دیپلوی | پشتیبانی می‌شه |
+| ------------------------------------------------------------------- | ----------------- |
+| [سرور Node.js](/nextjs/app/getting-started/deploying#nodejs-server) | بله |
+| [کانتینر Docker](/nextjs/app/getting-started/deploying#docker) | بله |
+| [اکسپورت استاتیک](/nextjs/app/getting-started/deploying#static-export) | نه |
+| [اداپتر‌ها](/nextjs/app/getting-started/deploying#adapters) | خاص‌پلتفرمیم |
+
+برای دستورالعمل‌های دقیق کانفیگ، [گاید Self-Hosting](/nextjs/app/guides/self-hosting#streaming-and-suspense) رو ببین.
+
+## خلاصه
+
+تریگر **کد توئه**: کار async، خروجی غیرقطعی یا دیتای ران‌تایم. وقتی فریم‌ورک با این‌ها روبه‌رو می‌شه، توی درخت بالا می‌ره دنبال باندری `<Suspense>` تا به‌عنوان فال‌بک ازش استفاده کنه. همه‌چیز بالای اون باندری‌ها [شل استاتیک](#the-static-shell) رو می‌سازه، که فوری فرستاده می‌شه. وقتی هر باندری ریزالو بشه، ری‌اکت نتیجه رو توی صفحه استریم می‌کنه.
+
+تصمیم‌های کلیدی **چی رو کش کنی** و **کجا باندری‌های Suspense بذاری**ـان. با [`"use cache"`](/nextjs/app/api-reference/directives/use-cache) هر چی می‌تونی کش کن تا شل استاتیک رو بزرگ کنی. دسترسی داینامیک رو پایین ببر به کامپوننت‌هایی که نیازش دارن، و اون‌ها رو توی `<Suspense>` بپیچ. بقیه‌اش بخشی از شل می‌شه.
+
+برای ورک‌فلوی قدم‌به‌قدم که این الگو‌ها رو روی روت موجود اعمال می‌کنه، [Optimizing the static shell](/nextjs/app/guides/optimizing-the-static-shell) رو ببین.
+
+## مطالعه‌ی بیشتر
+
+- [RSC Explorer](https://rscexplorer.dev/) - ابزار تعاملی برای اکسپلور فرمت پی‌لود کامپوننت و دیدن این‌که ری‌اکت چطور درخت رو از چانک‌های استریم‌شده بازسازی می‌کنه
+- [Streams API on web.dev](https://web.dev/articles/streams) - مقدمه‌ای بر Web Streams API که زیربنای استریمینگ توی Route Handler‌هاست
+- [Chunked transfer encoding (MDN)](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Transfer-Encoding) - مکانیزم HTTP/1.1 که جواب‌های استریمینی رو فعال می‌کنه
+- [browser.engineering](https://browser.engineering/) - غوص عمیق توی این‌که مرورگر‌ها چطور به جواب‌های شبکه‌ای، رندرینگ و نمایش تدریجی هندل می‌کنن
+- [Preventing flash before hydration](/nextjs/app/guides/preventing-flash-before-hydration) - چطور HTML سرور-رندرشده رو با مقادیر مخصوص کلاینت (لوکال، تم، state ماندگار) قبل از پینت مرورگر آپدیت کنی

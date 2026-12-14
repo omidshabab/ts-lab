@@ -1,0 +1,125 @@
+---
+title: داده runtime روی route کاملاً استاتیک — Next.js encountered runtime data on a route that must be fully static
+description: Next.js روی route‌ای که باید کاملاً استاتیک باشه به داده runtime رسیده.
+---
+
+## چرا این خطا رخ داد
+
+این خطا جزئی از قابلیت [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) هست که توی Next.js 16.3 معرفی شده. اگه باهاش تازه آشنایی، از راهنمای [تضمین instant navigation‌ها](/nextjs/app/guides/instant-navigation) شروع کن.
+
+یه page یا layout روی این route داره [`ensureStatic`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic) رو با مقدار `'navigation'` اکسپورت می‌کنه، یعنی همه کار‌های رندرشده روی سرور برای route باید موقع prerendering تموم بشن.
+
+موقع [prerendering](/nextjs/app/glossary#prerendering)، page یا layout داده مخصوص request رو از [`cookies()`](/nextjs/app/api-reference/functions/cookies)، [`headers()`](/nextjs/app/api-reference/functions/headers)، [`params`](/nextjs/app/api-reference/file-conventions/page#params-optional) یا [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional) خونده. خوندن این مقدار‌ها رندر موقع request رو لازم داره و با الزام استاتیک route درگیر می‌شه.
+
+یه scope از [`use cache`](/nextjs/app/api-reference/directives/use-cache) هم این خطا رو می‌ده وقتی [`expire`](/nextjs/app/api-reference/functions/cacheLife#expire) زیر پنج دقیقه‌ست، [`stale`](/nextjs/app/api-reference/functions/cacheLife#stale) زیر 30 ثانیه‌ست، یا [`revalidate`](/nextjs/app/api-reference/functions/cacheLife#revalidate) برابر `0` هست.
+
+درخواست‌های [`fetch()`](https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch) بدون کش، کال‌های دیتابیس و [`connection()`](/nextjs/app/api-reference/functions/connection) راه‌حل‌های دیگه‌ای دارن. [داده بدون کش روی route کاملاً استاتیک](/nextjs/messages/static-route-dynamic) رو ببین.
+
+## راه‌های رفع این مشکل
+
+- [دسترسی به داده رو حذف کن](#remove-the-data-access): `async function Page() {`، `- const store = await cookies()`، `return <Content />`
+- [داده رو روی کلاینت بخون](#read-the-data-on-the-client): `'use client'`، `use(browser())`، `const value = readBrowserData()`
+
+## دسترسی به داده رو حذف کن [#remove-the-data-access]
+
+وقتی این راه رو انتخاب کن که محتوا لازم نیست با هر request عوض بشه. مقدار مخصوص request رو با یه مقدار قابل دسترس موقع prerendering جایگزین کن.
+
+### الگو‌ها
+
+#### حذف خواندن مخصوص request
+
+کال API مربوط به runtime رو حذف کن و از مقداری استفاده کن که موقع prerendering مشخص می‌شه.
+
+```jsx filename="app/page.jsx"
+export const ensureStatic = 'navigation'
+
+export default function Page() {
+  return <h1>My page</h1>
+}
+```
+
+### مبادله
+
+همه بازدیدکننده‌ها یه مقدار یکسان می‌گیرن چون route دیگه داده مخصوص request نمی‌خونه.
+
+### دام‌ها
+
+- این راه برای `cookies()`، `headers()` و بقیه خواندن‌های قابل حذف اعمال می‌شه. وقتی محتوا باید با هر request عوض بشه، مقدار جایگزین نمی‌ده.
+
+## داده رو روی کلاینت بخون [#read-the-data-on-the-client]
+
+وقتی این راه رو انتخاب کن که مرورگر می‌تونه مقدار رو بخونه و سرور برای ساخت خروجی استاتیک لازمش نداره.
+
+### الگو‌ها
+
+#### خواندن داده URL توی یه Client Component
+
+برای query string از [`useSearchParams()`](/nextjs/app/api-reference/functions/use-search-params) و برای پارامتر‌های route از [`useParams()`](/nextjs/app/api-reference/functions/use-params) استفاده کن. اگه hook موقع prerendering suspend کرد، Client Component رو داخل [`Suspense`](https://react.dev/reference/react/Suspense) رندر کن تا prerender بتونه fallback‌ش رو شامل کنه.
+
+```jsx filename="app/search/query.jsx"
+'use client'
+
+import { useSearchParams } from 'next/navigation'
+
+export default function Query() {
+  const searchParams = useSearchParams()
+  return <p>Query: {searchParams.get('q')}</p>
+}
+```
+
+بیشتر یاد بگیر: [`useSearchParams`](/nextjs/app/api-reference/functions/use-search-params).
+
+#### خواندن داده مرورگر
+
+برای داده‌ای که از طریق API‌های مرورگر در دسترسه، مثل cookie غیر `HttpOnly`، قبل از خوندن مقدار [`use(browser())`](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) رو صدا بزن. موقع prerendering، کامپوننت suspend می‌کنه و نزدیک‌ترین مرز `<Suspense>` یه fallback رندر می‌کنه.
+
+```jsx filename="app/cart-count.jsx"
+'use client'
+
+import { use } from 'react'
+import { browser } from 'react-dom'
+
+export default function CartCount() {
+  use(browser('The cart count is stored in a cookie.'))
+  const match = document.cookie.match(/(?:^|; )cart-count=(\d+)/)
+  return <p>Cart ({Number(match?.[1] ?? 0)})</p>
+}
+```
+
+بیشتر یاد بگیر: [رندر کامپوننت‌ها فقط توی مرورگر](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser).
+
+### مبادله
+
+prerender نزدیک‌ترین fallback رو شامل می‌کنه. UI مخصوص request بعد از اینکه مرورگر Client Component رو لود و رندر کرد ظاهر می‌شه.
+
+### دام‌ها
+
+- صرفاً اضافه کردن `'use client'` این خطا رو رفع نمی‌کنه چون Client Component‌ها هم prerender می‌شن. از یه client hook که suspend می‌کنه استفاده کن یا قبل از خوندن API مرورگر `use(browser())` رو صدا بزن.
+- Promise مربوط به `params` یا `searchParams` سمت سرور رو به Client Component نده. داده URL رو با hook‌های کلاینت بخون.
+- مرورگر نمی‌تونه cookie‌های `HttpOnly` یا header‌های دلخواه request رو بخونه. داده حساس رو توی cookie‌های `HttpOnly` نگه دار و وقتی مرورگر نمی‌تونه مقدار رو به‌صورت امن بخونه، یه راه دیگه انتخاب کن.
+
+## گزینه‌های دیگه
+
+### زیاد کردن عمر کش [#extend-the-cache-lifetime]
+
+`expire` رو حداقل پنج دقیقه، `stale` رو حداقل 30 ثانیه و `revalidate` رو بالای `0` بذار. عمر رو فقط وقتی زیاد کن که سرو کردن محتوای قدیمی‌تر و مشترک برات قابل قبوله.
+
+بیشتر یاد بگیر: [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife).
+
+## تأیید رفع مشکل
+
+بعد از اعمال یه راه‌حل، [`next build`](/nextjs/app/api-reference/cli/next#next-build-options) رو دوباره اجرا کن و مطمئن شو route کار prerender رو تموم می‌کنه. اگه خطا توی [`next dev`](/nextjs/app/api-reference/cli/next#next-dev-options) هم اومده، route رو reload کن و مطمئن شو overlay پاک می‌شه. پیچیدن دسترسی توی Suspense یا گذاشتن `instant = false` این الزام استاتیک رو شل نمی‌کنه.
+
+توی `next dev`، overlay خطا به کامپوننت مشکل‌دار با مسیر فایل و خط مربوطه اشاره می‌کنه. [`next build --debug-prerender`](/nextjs/app/guides/building#debug-prerender-errors) رو اجرا کن برای stack trace کامل user-frame‌ها و `next build --debug-build-paths /dashboard /settings` رو برای تکرار روی route‌های خاص اجرا کن.
+
+## حذف الزام استاتیک
+
+مقدار `'navigation'` معمولاً عمداً گذاشته شده تا خروجی استاتیک برای کل route رندرشده روی سرور تضمین بشه. حذفش این الزام رو برای همه segment‌ها شل می‌کنه، نه فقط کدی که این خطا رو راه انداخته.
+
+اگه رندر موقع request برای این route عمدیه، `ensureStatic = 'navigation'` رو از همه page‌ها و layout‌هایی که می‌ذارنش حذف کن. اون‌وقت route از قانون‌های معمول رندر [Cache Components](/nextjs/app/getting-started/caching) پیروی می‌کنه.
+
+بیشتر یاد بگیر: [ترکیب سطح‌های `ensureStatic` بین layout‌ها و page‌ها](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic#combining-levels-across-layouts-and-pages).
+
+## خطا‌های اعتبارسنجی مرتبط
+
+برای مرجع کامل، [خطا‌های اعتبارسنجی Instant Navigation](/nextjs/messages/instant-navigation-validation) رو ببین.

@@ -1,0 +1,180 @@
+---
+title: چطور با Draft Mode توی Next.js محتوا رو پیش‌نمایش بگیری — How to preview content with Draft Mode in Next.js
+description: Next.js یه حالت درفت داره تا بین صفحه‌های استاتیک و داینامیک سوییچ کنی. یاد بگیر با Pages Router چطور کار می‌کنه.
+---
+
+توی [مستندات Pages](/nextjs/pages/building-your-application/routing/pages-and-layouts) و [مستندات واکشی داده](/nextjs/pages/building-your-application/data-fetching)، دربارهٔ اینکه چطور یه صفحه رو موقع بیلد پری‌رندر کنی (**Static Generation**) با `getStaticProps` و `getStaticPaths` صحبت کردیم.
+
+Static Generation وقتی مفیده که صفحه‌هات داده رو از یه CMS هدلس واکشی کنن. اما ایده‌آل نیست وقتی داری توی CMS هدلس‌ت یه درفت می‌نویسی و می‌خوای درفت رو فوری روی صفحه‌ت ببینی. می‌خوای Next.js این صفحه‌ها رو به‌جای زمان بیلد، موقع **زمان درخواست** رندر کنه و محتوای درفت رو واکشی کنه به‌جای محتوای منتشرشده. می‌خوای Next.js Static Generation رو فقط برای این کیس خاص بایپس کنه.
+
+Next.js یه قابلیت به اسم **Draft Mode** داره که این مشکل رو حل می‌کنه. اینجا دستورالعمل‌های استفاده‌ش هست.
+
+## قدم 1: ساخت و دسترسی به API Route
+
+> اگه با API Routeهای Next.js آشنا نیستی، اول [مستندات API Routes](/nextjs/pages/building-your-application/routing/api-routes) رو نگاه کن.
+
+اول، **API Route** رو بساز. می‌تونه هر اسمی داشته باشه - مثلاً `pages/api/draft.ts`
+
+توی این API Route، باید روی آبجکت پاسخ `setDraftMode` رو صدا بزنی.
+
+```js
+export default function handler(req, res) {
+  // ...
+  res.setDraftMode({ enable: true })
+  // ...
+}
+```
+
+این یه **کوکی** ست می‌کنه تا حالت درفت فعال بشه. درخواست‌های بعدی‌ای که این کوکی رو دارن **Draft Mode** رو تریگر می‌کنن و رفتار صفحه‌های استاتیک‌جنریت‌شده رو عوض می‌کنن (بعداً بیشتر).
+
+می‌تونی این رو دستی تست کنی با ساخت یه API Route مثل زیر و دسترسی دستی از مرورگرت:
+
+```ts
+// مثال ساده برای تست دستی از مرورگرت.
+export default function handler(req, res) {
+  res.setDraftMode({ enable: true })
+  res.end('Draft mode is enabled')
+}
+```
+
+اگه دولوپر تولز مرورگرت رو باز کنی و به `/api/draft` بری، متوجه می‌شی یه هدر پاسخ `Set-Cookie` با یه کوکی به اسم `__prerender_bypass` هست.
+
+### دسترسی امن از CMS هدلس‌ت
+
+عملاً، می‌خوای این API Route رو _به‌صورت امن_ از CMS هدلس‌ت صدا بزنی. قدم‌های خاص بسته به CMS هدلس‌ت متفاوت می‌شن، ولی اینا چند قدم رایجن که می‌تونی برداری.
+
+این قدم‌ها فرض می‌کنن CMS هدلس‌ت از ست‌کردن **URLهای درفت کاستوم** پشتیبانی می‌کنه. اگه پشتیبانی نمی‌کنه، باز هم می‌تونی از این روش برای امن‌کردن URLهای درفت‌ت استفاده کنی، ولی باید URL درفت رو دستی بسازی و بهش دسترسی پیدا کنی.
+
+**اول**، باید یه **رشتهٔ توکن سکرت** با یه توکن جنریتور به انتخاب خودت بسازی. این سکرت فقط توسط اپ Next.jsـت و CMS هدلس‌ت شناخته می‌شه. این سکرت جلوی دسترسی آدم‌هایی رو می‌گیره که به CMSـت دسترسی ندارن ولی به URLهای درفت دسترسی دارن.
+
+**دوم**، اگه CMS هدلس‌ت از ست‌کردن URLهای درفت کاستوم پشتیبانی می‌کنه، این رو به‌عنوان URL درفت مشخص کن. این فرض می‌کنه API Route درفت‌ت توی `pages/api/draft.ts`ـه.
+
+```bash
+https://<your-site>/api/draft?secret=<token>&slug=<path>
+```
+
+- ‏`<your-site>` باید دامنهٔ دیپلوی‌ت باشه.
+- ‏`<token>` باید با توکن سکرتی که جنریت کردی جایگزین بشه.
+- ‏`<path>` باید پث صفحه‌ای باشه که می‌خوای ببینیش. اگه می‌خوای `/posts/foo` رو ببینی، باید از `&slug=/posts/foo` استفاده کنی.
+
+CMS هدلس‌ت ممکنه اجازه بده یه متغیر توی URL درفت شامل کنی تا `<path>` بتونه بر اساس دادهٔ CMS به‌صورت داینامیک ست بشه، این‌طوری: ‏`&slug=/posts/{entry.fields.slug}`
+
+**در نهایت**، توی API Route درفت:
+
+- چک کن سکرت مچ بشه و پارامتر `slug` وجود داشته باشه (اگه نه، درخواست باید فیل بشه).
+- ‏`res.setDraftMode` رو صدا بزن.
+- بعد مرورگر رو به پث مشخص‌شده توسط `slug` ریدایرکت کن. (مثال زیر از یه [ریدایرکت 307](https://developer.mozilla.org/docs/Web/HTTP/Status/307) استفاده می‌کنه).
+
+```js
+export default async (req, res) => {
+  // سکرت و پارامترهای بعدی رو چک کن
+  // این سکرت باید فقط توسط این API Route و CMS شناخته بشه
+  if (req.query.secret !== 'MY_SECRET_TOKEN' || !req.query.slug) {
+    return res.status(401).json({ message: 'Invalid token' })
+  }
+
+  // واکشی کن از CMS هدلس تا چک کنی `slug` ارائه‌شده وجود داره
+  // getPostBySlug منطق واکشی لازم به CMS هدلس رو پیاده می‌کنه
+  const post = await getPostBySlug(req.query.slug)
+
+  // اگه slug وجود نداره جلوی فعال‌شدن حالت درفت رو بگیر
+  if (!post) {
+    return res.status(401).json({ message: 'Invalid slug' })
+  }
+
+  // با ست‌کردن کوکی Draft Mode رو فعال کن
+  res.setDraftMode({ enable: true })
+
+  // به پثی که از پست واکشی‌شده اومده ریدایرکت کن
+  // ما به req.query.slug ریدایرکت نمی‌کنیم چون ممکنه به آسیب‌پذیری‌های open redirect منجر بشه
+  res.redirect(post.slug)
+}
+```
+
+اگه موفق بشه، مرورگر به پثی که می‌خوای ببینیش با کوکی حالت درفت ریدایرکت می‌شه.
+
+## قدم 2: آپدیت `getStaticProps`
+
+قدم بعدی اینه که `getStaticProps` رو آپدیت کنی تا از حالت درفت پشتیبانی کنه.
+
+اگه یه صفحه‌ای که `getStaticProps` داره رو با کوکی ست‌شده (از طریق `res.setDraftMode`) درخواست کنی، ‏`getStaticProps` موقع **زمان درخواست** صدا زده می‌شه (به‌جای زمان بیلد).
+
+علاوه بر این، با یه آبجکت `context` صدا زده می‌شه که توش `context.draftMode` برابر `true`ـه.
+
+```js
+export async function getStaticProps(context) {
+  if (context.draftMode) {
+    // دادهٔ داینامیک
+  }
+}
+```
+
+ما توی API Route درفت از `res.setDraftMode` استفاده کردیم، پس `context.draftMode` برابر `true` می‌شه.
+
+اگه داری از `getStaticPaths` هم استفاده می‌کنی، اون‌وقت `context.params` هم در دسترس می‌شه.
+
+### واکشی دادهٔ درفت
+
+می‌تونی `getStaticProps` رو آپدیت کنی تا بر اساس `context.draftMode` دادهٔ مختلفی واکشی کنه.
+
+مثلاً، CMS هدلس‌ت ممکنه یه اندپوینت API متفاوت برای پست‌های درفت داشته باشه. اگه این‌طوره، می‌تونی URL اندپوینت API رو این‌طوری تغییر بدی:
+
+```js
+export async function getStaticProps(context) {
+  const url = context.draftMode
+    ? 'https://draft.example.com'
+    : 'https://production.example.com'
+  const res = await fetch(url)
+  // ...
+}
+```
+
+همینه! اگه از CMS هدلس‌ت یا دستی به API Route درفت (با `secret` و `slug`) دسترسی پیدا کنی، حالا باید بتونی محتوای درفت رو ببینی. و اگه درفت‌ت رو بدون منتشرکردن آپدیت کنی، باید بتونی درفت رو ببینی.
+
+این رو به‌عنوان URL درفت روی CMS هدلس‌ت ست کن یا دستی بهش دسترسی پیدا کن و باید بتونی درفت رو ببینی.
+
+```bash
+https://<your-site>/api/draft?secret=<token>&slug=<path>
+```
+
+## جزئیات بیشتر
+
+### پاک‌کردن کوکی Draft Mode
+
+به‌صورت پیش‌فرض، سشن Draft Mode وقتی مرورگر بسته بشه تموم می‌شه.
+
+برای پاک‌کردن دستی کوکی Draft Mode، یه API Route بساز که ‏`setDraftMode({ enable: false })` رو صدا بزنه:
+
+```ts
+export default function handler(req, res) {
+  res.setDraftMode({ enable: false })
+}
+```
+
+بعد، یه درخواست به `/api/disable-draft` بفرست تا API Route صدا زده بشه. اگه داری این روت رو با استفاده از [`next/link`](/nextjs/pages/api-reference/components/link) صدا می‌زنی، باید ‏`prefetch={false}` پاس بدی تا جلوی حذف اتفاقی کوکی روی prefetch رو بگیری.
+
+### کار با `getServerSideProps`
+
+Draft Mode با `getServerSideProps` کار می‌کنه و به‌عنوان یه کلید `draftMode` توی آبجکت [`context`](/nextjs/pages/api-reference/functions/get-server-side-props#context-parameter) در دسترسه.
+
+> **خوبه بدونی**: نباید موقع استفاده از Draft Mode هدر `Cache-Control` رو ست کنی چون نمی‌شه بایپسش کرد. به‌جاش، توصیه می‌کنیم از [ISR](/nextjs/pages/guides/incremental-static-regeneration) استفاده کنی.
+
+### کار با API Routeها
+
+API Routeها به `draftMode` روی آبجکت درخواست دسترسی دارن. مثلاً:
+
+```js
+export default function myApiRoute(req, res) {
+  if (req.draftMode) {
+    // دادهٔ درفت رو بگیر
+  }
+}
+```
+
+### یکتا به‌ازای هر `next build`
+
+هر بار که `next build` اجرا کنی یه مقدار کوکی بایپس جدید جنریت می‌شه.
+
+این مطمئن می‌کنه کوکی بایپس قابل حدس نیست.
+
+> **خوبه بدونی**: برای تست محلی Draft Mode روی HTTP، مرورگرت باید اجازهٔ کوکی‌های شخص ثالث و دسترسی به لوکال استوریج رو بده.

@@ -1,0 +1,186 @@
+---
+title: Next.js نتونست ولیدیت کنه یه سگمنت توی UI‌ت نویگیشن آنی داره — Next.js could not validate that a segment in your UI has instant navigation
+description: Next.js موقع ولیدیشن به یه سگمنت نرسیده و ببین چطور کاری کنی همیشه رندر بشه یا ولیدیش رو اسکیپ کنی.
+---
+
+> این اینسایت بخشی از فیچر [Instant Navigations](https://nextjs.org/blog/next-16-3-instant-navigations) ئه که توی Next.js 16.3 اومده. اگه تازه‌کاری، اول راهنمای [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) رو ببین تا بفهمی نویگیشن آنی چیه و Next.js چطور ولیدیتش می‌کنه، بعد برگرد اینجا سراغ فیکس مخصوصش.
+
+با فعال بودن [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، Next.js روتت رو روی سرور رندر می‌کنه تا چک کنه نویگیشن به یه سگمنت [آنی](/nextjs/app/guides/instant-navigation) می‌شه یا نه. اگه این رندر ولیدیشن به یه page، layout یا اسلات parallel route نرسه، Next.js نمی‌تونه چک کنه نویگیشن به اون سگمنت بلاک می‌شه یا نه. روت باز هم توی مرورگر می‌تونه عادی رندر بشه.
+
+یه علت رایج، layout‌ای ئه که `{children}` یا اسلات parallel route رو فقط توی بعضی شاخه‌ها رندر می‌کنه. رندر ولیدیشن می‌تونه یه سگمنت رو هم از دست بده وقتی layout `{children}` یا یه اسلات رو کلاً جا می‌ندازه، یا هرکدوم رو می‌پیچه توی یه کامپوننت فقط‌مرورگری.
+
+## راه‌های رفع این مشکل
+
+- [سگمنت رو رندر کن](#render-the-segment)
+
+```jsx
+function Layout({ children }) {
+  return <><Nav />{children}</>
+}
+```
+
+- [ولیدیشن سگمنت رو اسکیپ کن](#skip-validation-on-the-segment)
+
+```jsx
+// page.tsx or layout.tsx
+export const instant = false
+```
+
+<span id="render-the-dropped-segment" />
+
+## سگمنت رو رندر کن
+
+این فیکس رو وقتی انتخاب کن که سگمنت باید بخشی از درخت رندر باشه. layout‌ای که مالک سگمنت ئه باید `{children}` (یا پراپ اسلات parallel route) رو رندر کنه تا Next.js بتونه زیرشجره رو برای نویگیشن آنی ولیدیت کنه.
+
+### الگو‌ها
+
+#### `{children}` رو توی layout رندر کن
+
+مطمئن شو layout همیشه توی خروجی خودش `{children}` رو داره. اگه layout به‌صورت شرطی محتوای مختلف نشون می‌ده (صفحه لاگین وقتی لاگین نکردی، داشبورد وقتی لاگین کردی)، `{children}` رو توی هر دو شاخه رندر کن و شرط رو داخل سگمنت فرزند هندل کن.
+
+```jsx
+export default function DashboardLayout({ children }) {
+  return (
+    <>
+      <Nav />
+      {children}
+    </>
+  )
+}
+```
+
+اگه یه Client Component دور `{children}` تابع `use(browser())` رو صدا می‌زنه، سرور fallback Suspense رو رندر می‌کنه و هیچ‌وقت به سگمنت‌های فرزند نمی‌رسه. `{children}` رو بیرون از boundary نگه دار و فقط کامپوننتی رو بپیچ که به API مرورگری نیاز داره. برای نمونه layout، [Rendering components only in the browser](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) رو ببین.
+
+#### اسلات parallel route رو رندر کن
+
+وقتی سگمنت خراب یه parallel route ئه (مثلاً `@modal`)، layout باید پراپ اسلات رو رندر کنه. اگه اسلات باید توی بعضی حالت‌ها پنهان بشه، به‌جای حذف پراپ از layout، توی page خود اسلات شرطی رندرش کن.
+
+```jsx
+export default function DashboardLayout({ children, modal }) {
+  return (
+    <>
+      {children}
+      {modal}
+    </>
+  )
+}
+```
+
+بیشتر یاد بگیر: [Parallel Routes](/nextjs/app/api-reference/file-conventions/parallel-routes).
+
+#### چک‌های auth یا guard رو ببر توی page
+
+اگه layout قبل از رندر `{children}` صفحه ساین‌این نشون می‌ده یا ریدایرکت می‌کنه، چک رو ببر توی page یا اسلات تا layout بتونه `{children}` رو رندر کنه. برای چک سشن موقع ریکوئست، یه کامپوننت async رو داخل `<Suspense>` رندر کن و چک رو اونجا انجام بده. محتوای محافظت‌شده رو داخل همون کامپوننت نگه دار.
+
+```jsx
+export default function DashboardLayout({ children }) {
+  return (
+    <>
+      <Nav />
+      {children}
+    </>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { redirect } from 'next/navigation'
+import { getSession } from '@/lib/session'
+import Dashboard from './dashboard'
+
+export default function DashboardPage() {
+  return (
+    <>
+      <h1>Dashboard</h1>
+      <Suspense fallback={<p>Checking your session…</p>}>
+        <AuthenticatedDashboard />
+      </Suspense>
+    </>
+  )
+}
+
+async function AuthenticatedDashboard() {
+  const session = await getSession()
+  if (!session) redirect('/login')
+  return <Dashboard session={session} />
+}
+```
+
+بیشتر یاد بگیر: [Authentication](/nextjs/app/guides/authentication).
+
+### مصالحه
+
+سگمنت همیشه توی درخت رندر ئه، یعنی Next.js توی هر رندر دِو ولیدیتش می‌کنه. اگه سگمنت دیتای داینامیک داره، برای prerenderable موندن به boundary [`<Suspense>`](https://react.dev/reference/react/Suspense) خودش یا استراتژی کش نیاز داره.
+
+### دام‌ها
+
+- layout‌ای که زود برمی‌گرده بدون رندر `{children}` (مثلاً guard ریدایرکت) جلوی رسیدن ولیدیشن به هر سگمنت توی اون زیرشجره رو می‌گیره. به‌جاش guard رو ببر توی یه کامپوننت wrapper داخل `{children}`.
+- Client Component‌ای که روی سرور `null` برمی‌گردونه جلوی رسیدن ولیدیشن به فرزندهاش رو می‌گیره. اضافه کردن boundary `<Suspense>` کاری نمی‌کنه کامپوننت فرزندهاش رو رندر کنه. سگمنت رو بیرون از Client Component رندر کن، یا guard رو ببر داخل خود سگمنت.
+
+## ولیدیشن سگمنت رو اسکیپ کن [#skip-validation-on-the-segment]
+
+این فیکس رو وقتی انتخاب کن که سگمنت عمداً از رندر سرور حذف شده، مثل modal‌ای که فقط با اینتراکشن می‌یاد بالا یا page‌ای زیر layout‌ای که فقط توی مرورگر فرزندهاش رو رندر می‌کنه. ست کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false` روی سگمنت خراب به Next.js می‌گه ولیدیشن اون رو اسکیپ کنه.
+
+### الگو‌ها
+
+<span id="opt-the-dropped-segment-out" />
+
+#### سگمنت خراب رو opt-out کن
+
+اکسپورت رو به فایل page یا layout‌ای اضافه کن که توی ارور اسمش اومده. مثلاً اگه ارور `app/dashboard/page.tsx` رو نام می‌بره، همونجا اضافه‌ش کن، حتی وقتی `app/dashboard/layout.tsx` هر حال `instant = false` اکسپورت می‌کنه.
+
+```jsx
+export const instant = false
+
+export default function ModalPage() {
+  return <Modal />
+}
+```
+
+اکسپورت `instant` به یه ماژول Server Component نیاز داره. اگه page خراب از `'use client'` استفاده می‌کنه، UI کلاینتش رو ببر توی فایل جدا و از page سروری که `instant = false` اکسپورت می‌کنه رندرش کن. [نمونه page Client Component](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#client-component-pages) رو ببین.
+
+#### ولیدیشن page فرزند رو زیر layout opt-out‌شده نگه دار
+
+`instant = false` رو روی layout اشتراکی ست کن وقتی ورود بهش می‌تونه صبر کنه تا کار موقع ریکوئست. `instant = true` رو روی page فرزند ست کن تا اون page رو صریحاً وارد ولیدیشن کنی.
+
+```tsx
+export const instant = false
+```
+
+```tsx
+export const instant = true
+```
+
+نویگیشن از بیرون `/dashboard` به `/dashboard/settings` می‌تونه برای layout صبر کنه. نویگیشن از `/dashboard/overview` به `/dashboard/settings` layout رو دوباره استفاده می‌کنه، پس Next.js page مقصد رو ولیدیت می‌کنه.
+
+برای بیشتر درباره اینکه layout‌ها و page‌ها چطور opt-in و opt-out می‌کنن، [رفرنس API `instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant) رو ببین.
+
+### مصالحه
+
+سگمنت از ولیدیشن نویگیشن آنی معاف ئه. اگه مشکلی داره که نویگیشن رو بلاک می‌کنه (دیتای کش‌نشده بیرون از Suspense، API‌های ران‌تایم)، اون مشکل‌ها موقع دِولوپمنت گرفته نمی‌شن.
+
+### دام‌ها
+
+- اکسپورت `instant` یه layout برای خود layout اعمال می‌شه. page‌های فرزند از اکسپورت خودشون یا [دیفالت ولیدیشن](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) پیروی می‌کنن.
+- برای [چک پوسته استاتیک](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#disabling-static-shell-validation) جدا، بالاترین ستینگ صریح `instant` توی درخت روت اولویت داره. `false` روی یه ancestor می‌تونه اون چک رو برای روتی که page‌اش `true` اکسپورت می‌کنه اسکیپ کنه.
+- ست کردن [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) روی `false`، [prerendering](/nextjs/app/glossary#prerendering) رو خاموش نمی‌کنه. سگمنت اگه بتونه باز prerender می‌شه. فقط ارور ولیدیشن رو خاموش می‌کنه.
+
+## وریفای کردن فیکس
+
+بعد از اعمال فیکس، برو روی روت و مطمئن شو اینسایت دیگه توی آوِرلی دِو نمی‌یاد و صفحه بلافاصله UI معنادار نشون می‌ده، با fallback‌های `<Suspense>` که فقط ناحیه‌های استریم‌شونده رو کاور می‌کنن. boundary [`<Suspense>`](https://react.dev/reference/react/Suspense) دور کل بدنه صفحه می‌تونه با یه پوسته خالی ولیدیشن رو رد کنه و هدف نویگیشن آنی رو بی‌اثر کنه.
+
+بسته به [سطح ولیدیشن](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults)‌ت، این شاید فقط توی دِولوپمنت بیاد بالا.
+
+## این ولیدیشن رو نمی‌خوای؟
+
+ولیدیشن نویگیشن آنی توی اپ‌های [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) به‌صورت دیفالت اجرا می‌شه و این ارور رو می‌یاره بالا.
+
+- **یه سگمنت**: [`export const instant = false`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو به فایل page یا layout اضافه کن. خود سگمنت opt-out می‌شه. سگمنت‌های فرزند موقع نویگیشن کلاینت باز ولیدیت می‌شن.
+- **کل اپ**: [`experimental.instantInsights.validationLevel`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) رو توی `next.config` روی `'manual-warning'` ست کن. این ولیدیشن رو محدود می‌کنه به سگمنت‌هایی که صریحاً `instant` اکسپورت می‌کنن.
+
+برای مدل کامل، [Ensuring instant navigations](/nextjs/app/guides/instant-navigation) رو ببین.
+
+## اینسایت‌های مرتبط
+
+برای رفرنس کامل، [ارور‌های ولیدیشن Instant Navigation](/nextjs/messages/instant-navigation-validation) رو ببین.
