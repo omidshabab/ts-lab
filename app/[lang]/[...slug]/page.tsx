@@ -11,6 +11,7 @@ import type { Metadata } from "next";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import { PageFooter } from "@/components/author-card";
 import type * as PageTree from "fumadocs-core/page-tree";
+import { isolateEnglishPart } from "@/lib/bidi";
 
 /** First page inside a product tab, in sidebar order. */
 function firstPageUrl(nodes: PageTree.Node[], prefix: string): string | undefined {
@@ -47,7 +48,7 @@ export default async function Page(props: PageProps<"/[lang]/[...slug]">) {
 
   return (
     <DocsPage toc={page.data.toc} full={page.data.full}>
-      <DocsTitle>{page.data.title}</DocsTitle>
+      <DocsTitle>{isolateEnglishPart(page.data.title)}</DocsTitle>
       <DocsDescription className="mb-0">
         {page.data.description}
       </DocsDescription>

@@ -6,6 +6,7 @@ import type { Metadata } from "next";
 import { source } from "@/lib/source";
 import { baseOptions, translations } from "@/lib/layout.shared";
 import { AuthorCard } from "@/components/author-card";
+import { isolateTreeNames } from "@/lib/bidi";
 
 export const metadata: Metadata = {
   title: {
@@ -28,7 +29,7 @@ export default async function Layout({
       <body className="flex flex-col min-h-screen">
         <RootProvider i18n={i18nProvider(translations, lang)}>
           <DocsLayout
-            tree={source.getPageTree(lang)}
+            tree={isolateTreeNames(source.getPageTree(lang))}
             tabMode="auto"
             sidebar={{ footer: <AuthorCard /> }}
             {...baseOptions()}
