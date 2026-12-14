@@ -9,20 +9,29 @@ const FSI = "\u2066";
 const PDI = "\u2069";
 const LATIN = /[A-Za-z]/;
 
+// Latin runs inside the Persian half ("Date.now()", "Next.js") get isolated
+// one by one, so their brackets and dots stay on the run itself.
+const LATIN_RUN = /[A-Za-z][A-Za-z0-9_$]*(?:\.[A-Za-z0-9_$]+)*(?:\(\))?/g;
+
+const isolateRuns = (text: string): string =>
+  text.replaceAll(LATIN_RUN, (run) => `${FSI}${run}${PDI}`);
+
 export function isolateEnglishPart(title: string): string {
   if (!LATIN.test(title) || title.includes(FSI)) return title;
 
   const dash = title.indexOf(" — ");
   if (dash !== -1) {
-    const head = title.slice(0, dash + 3); // keep the " — " outside the isolate
+    const persian = title.slice(0, dash);
     const tail = title.slice(dash + 3);
     if (!LATIN.test(tail)) return title;
-    return `${head}${FSI}${tail}${PDI}`;
+    return `${isolateRuns(persian)} — ${FSI}${tail}${PDI}`;
   }
 
   // Latin-first (or pure Latin) titles: isolate the whole string so it
   // renders LTR inside the RTL sidebar/footer.
-  return LATIN.test(title) ? `${FSI}${title}${PDI}` : title;
+  if (title.trimStart().match(/^[A-Za-z]/)) return `${FSI}${title}${PDI}`;
+
+  return isolateRuns(title);
 }
 
 /** Apply isolateEnglishPart to every name in a page tree (sidebar, tabs, prev/next footer, breadcrumbs). */

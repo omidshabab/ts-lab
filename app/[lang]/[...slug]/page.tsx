@@ -10,6 +10,7 @@ import { getMDXComponents } from "@/components/mdx";
 import type { Metadata } from "next";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import { PageFooter } from "@/components/author-card";
+import { SectionLinks, sectionLinks } from "@/components/section-links";
 import type * as PageTree from "fumadocs-core/page-tree";
 import { isolateEnglishPart } from "@/lib/bidi";
 
@@ -24,6 +25,24 @@ function firstPageUrl(nodes: PageTree.Node[], prefix: string): string | undefine
       const nested: string | undefined = firstPageUrl(node.children, prefix);
       if (nested) return nested;
     }
+  }
+
+  return undefined;
+}
+
+/** The folder whose own page is `url`, so its children can be listed on it. */
+function folderAt(
+  nodes: PageTree.Node[],
+  url: string,
+): PageTree.Folder | undefined {
+  for (const node of nodes) {
+    if (node.type !== "folder") continue;
+    // The folder's own URL: its index page, whether fumadocs attached it as
+    // `index` or kept it as a normal child because meta.json lists "index".
+    if (node.index?.url === url) return node;
+    if (node.$ref?.folder && `/${node.$ref.folder}` === url) return node;
+    const nested = folderAt(node.children, url);
+    if (nested) return nested;
   }
 
   return undefined;
@@ -45,6 +64,20 @@ export default async function Page(props: PageProps<"/[lang]/[...slug]">) {
   }
 
   const MDX = page.data.body;
+  const tree = source.getPageTree(params.lang);
+  const folder = folderAt(tree.children, page.url);
+  const children = folder
+    ? sectionLinks(folder.children)
+        .filter((item) => item.url !== page.url)
+        .map((item) => {
+          if (item.description) return item;
+          const kindPage = source.getPage(
+            item.url.split("/").filter(Boolean),
+            params.lang,
+          );
+          return { ...item, description: kindPage?.data.description };
+        })
+    : [];
 
   return (
     <DocsPage toc={page.data.toc} full={page.data.full}>
@@ -60,6 +93,7 @@ export default async function Page(props: PageProps<"/[lang]/[...slug]">) {
           })}
         />
       </DocsBody>
+      <SectionLinks items={children} />
       <PageFooter />
     </DocsPage>
   );
