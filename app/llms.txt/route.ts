@@ -1,6 +1,8 @@
 import { docsLlms } from "@/lib/source";
 
-export const revalidate = false;
+// Dynamic on purpose: rendering the index for every page at build time was
+// one of the things pushing the Vercel build over its memory limit.
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   return new Response(await docsLlms.index());
