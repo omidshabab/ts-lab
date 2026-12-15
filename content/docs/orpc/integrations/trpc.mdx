@@ -1,0 +1,90 @@
+---
+title: "اینتگریشن tRPC — tRPC Integration"
+description: "یاد بگیر چطور tRPC رو با oRPC یکپارچه کنی، با تبدیل روترهای tRPC به روترهای oRPC و پل زدن متادیتا بین این دو."
+---
+
+## نصب
+
+```bash
+npm install @orpc/trpc@beta
+```
+
+## تبدیل روتر
+
+`toORPCRouter` یه [روتر tRPC](https://trpc.io/docs/server/routers) رو به یه [روتر oRPC](/orpc/router) تبدیل می‌کنه:
+
+```ts
+import { toORPCRouter } from '@orpc/trpc'
+
+const orpcRouter = toORPCRouter(trpcRouter)
+```
+
+نتیجه یه روتر oRPC عادیه که با هر قابلیت oRPC کار می‌کنه. مثلاً می‌تونی از طریق یه [هندلر RPC](/orpc/rpc/handler) یا [هندلر OpenAPI](/orpc/openapi/handler) در معرض دیدش بذاری، یا با [کلاینت‌های سمت سرور](/orpc/client/server-side) مستقیم صداش بزنی.
+
+### فرمت خطا
+
+`toORPCRouter` از [فرمت خطای tRPC](https://trpc.io/docs/server/error-formatting) پشتیبانی نمی‌کنه. به‌جاش خطاهایی که tRPC پرتاب می‌کنه توی `ORPCError` پیچیده می‌شن.
+
+```ts
+const handler = new OpenAPIHandler(orpcRouter, {
+  interceptors: [
+    async ({ next }) => {
+      try {
+        return await next()
+      }
+      catch (error) {
+        if (
+          error instanceof ORPCError
+          && error.cause instanceof TRPCError
+          && error.cause.cause instanceof z.ZodError
+        ) {
+          throw new ORPCError('UNPROCESSABLE_CONTENT', {
+            message: z.prettifyError(error.cause.cause),
+            data: z.flattenError(error.cause.cause),
+            cause: error.cause.cause,
+          })
+        }
+
+        throw error
+      }
+    },
+  ],
+})
+```
+
+## متادیتا
+
+`toTRPCMeta` [متادیتای oRPC](/orpc/metadata) رو با متای tRPC پل می‌زنه. یه آبجکت ساده برمی‌گردونه که می‌تونی به فراخوانی‌های `.meta` tRPC پاس بدی.
+
+```ts
+import { openapi } from '@orpc/openapi'
+import { toTRPCMeta } from '@orpc/trpc'
+
+export const t = initTRPC.context<Context>().create()
+
+const example = t.procedure
+  .meta(toTRPCMeta(openapi({ path: '/hello', summary: 'Hello procedure' }))) // [!code highlight]
+  .input(z.object({ name: z.string() }))
+  .query(({ input }) => {
+    return `Hello, ${input.name}!`
+  })
+
+const merged = t.procedure
+  .meta({
+    ...toTRPCMeta( // [!code highlight]
+      openapi({ path: '/hello' }), // [!code highlight]
+      openapi({ method: 'POST' }), // [!code highlight]
+    ), // [!code highlight]
+    other: 'value',
+  })
+  .input(z.object({ name: z.string() }))
+  .mutation(({ input }) => {
+    return `Hello, ${input.name}!`
+  })
+```
+
+<Callout type="warn">
+
+فراخوانی‌های زنجیره‌ای `.meta()` در tRPC سطحی ادغام می‌شن، پس منطق ادغام متادیتای oRPC (مثلاً انباشتن `openapi.tags`) فقط داخل یه فراخوانی `toTRPCMeta` کار می‌کنه.
+
+</Callout>

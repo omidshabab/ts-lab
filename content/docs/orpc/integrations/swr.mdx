@@ -1,0 +1,167 @@
+---
+title: "اینتگریشن SWR — SWR Integration"
+description: "oRPC رو با SWR از طریق هلپرهای سبک کلید، fetcher، subscriber و mutator برای واکشی داده، اشتراک و میوتیشن توی React استفاده کن."
+---
+
+<Callout type="warn">
+
+این راهنما فرض می‌کنه از قبل با [SWR](https://swr.vercel.app/) آشنا هستی. اگه لازمه یادآوری، قبل از ادامه مستندات رسمی SWR رو ببین.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/swr@beta
+```
+
+## ستاپ
+
+قبل از شروع، یا یه [کلاینت سمت سرور](/orpc/client/server-side) یا یه [کلاینت سمت کلاینت](/orpc/client/client-side) ستاپ کن.
+
+```ts
+import { createSWRUtils } from '@orpc/swr'
+
+export const orpc = createSWRUtils(client)
+
+orpc.planet.find.key({ input: { id: 123 } })
+```
+
+<Accordions>
+<Accordion title="جلوگیری از تداخل کلیدها؟">
+
+
+با پاس دادن یه prefix یکتا موقع ساختن ابزارهات می‌تونی از تداخل کلیدها دوری کنی:
+
+```ts
+const userORPC = createSWRUtils(userClient, {
+  prefix: 'user'
+})
+
+const postORPC = createSWRUtils(postClient, {
+  prefix: 'post'
+})
+```
+
+
+</Accordion>
+</Accordions>
+
+## واکشی داده
+
+از متدهای `.key` و `.fetcher` استفاده کن تا `useSWR` رو برای واکشی داده کانفیگ کنی:
+
+```ts
+import useSWR from 'swr'
+
+const { data, error, isLoading } = useSWR(
+  orpc.planet.find.key({ input: { id: 123 } }),
+  orpc.planet.find.fetcher({ context: { cache: true } }), // Provide client context if needed
+)
+```
+
+## کوئری‌های بی‌نهایت
+
+از متدهای `.key` و `.fetcher` استفاده کن تا `useSWRInfinite` رو برای کوئری‌های بی‌نهایت کانفیگ کنی:
+
+```ts
+import useSWRInfinite from 'swr/infinite'
+
+const { data, error, isLoading, size, setSize } = useSWRInfinite(
+  (index, previousPageData) => {
+    if (previousPageData && !previousPageData.nextCursor) {
+      return null // reached the end
+    }
+
+    return orpc.planet.list.key({ input: { cursor: previousPageData?.nextCursor } })
+  },
+  orpc.planet.list.fetcher({ context: { cache: true } }), // Provide client context if needed
+)
+```
+
+## اشتراک‌ها
+
+از متدهای `.key` و `.subscriber` استفاده کن تا `useSWRSubscription` رو برای اشتراک به یه [AsyncIteratorObject](/orpc/async-iterator-object) کانفیگ کنی:
+
+```ts
+import useSWRSubscription from 'swr/subscription'
+
+const { data, error } = useSWRSubscription(
+  orpc.streamed.key({ input: { id: 3 } }),
+  orpc.streamed.subscriber({ context: { cache: true }, maxChunks: 10 }), // Provide client context if needed
+)
+```
+
+از `.liveSubscriber` استفاده کن تا بدون چانک کردن به آخرین رخدادها اشتراک کنی:
+
+```ts
+import useSWRSubscription from 'swr/subscription'
+
+const { data, error } = useSWRSubscription(
+  orpc.streamed.key({ input: { id: 3 } }),
+  orpc.streamed.liveSubscriber({ context: { cache: true } }), // Provide client context if needed
+)
+```
+
+## میوتیشن‌ها
+
+از متدهای `.key` و `.mutator` استفاده کن تا `useSWRMutation` رو برای میوتیشن‌ها با ولیدیشن مجدد خودکار موقع موفقیت کانفیگ کنی:
+
+```ts
+import useSWRMutation from 'swr/mutation'
+
+const { trigger, isMutating } = useSWRMutation(
+  orpc.planet.list.key(),
+  orpc.planet.create.mutator({ context: { cache: true } }), // Provide client context if needed
+)
+
+trigger({ name: 'New Planet' }) // auto revalidate orpc.planet.list.key() on success
+```
+
+## ولیدیشن مجدد دستی
+
+از `.matcher` استفاده کن تا داده رو دستی باطل کنی:
+
+```ts
+import { mutate } from 'swr'
+
+mutate(orpc.matcher()) // invalidate all orpc data
+mutate(orpc.planet.matcher()) // invalidate all planet data
+mutate(orpc.planet.find.matcher({ input: { id: 123 }, strategy: 'exact' })) // invalidate specific planet data
+```
+
+## صدا زدن کلاینت‌ها
+
+از `.call` استفاده کن تا یه کلاینت پروسیجر رو مستقیم صدا بزنی. یه alias برای کلاینت پروسیجر متناظره.
+
+```ts
+const planet = await orpc.planet.find.call({ id: 123 })
+```
+
+## کانتکست عملیات
+
+وقتی کلاینت‌ها از طریق اینتگریشن SWR صدا زده می‌شن، یه **کانتکست عملیات** خودکار به [کانتکست کلاینت](/orpc/rpc/link#client-context) اضافه می‌شه. این کانتکست رو می‌شه برای کانفیگ رفتار درخواست استفاده کرد، مثل ست کردن متد HTTP.
+
+```ts
+import {
+  SWR_OPERATION_CONTEXT_SYMBOL,
+  SWROperationContext,
+} from '@orpc/swr'
+
+interface ClientContext extends SWROperationContext {
+}
+
+const GET_OPERATION_TYPE = new Set(['fetcher', 'subscriber', 'liveSubscriber'])
+
+const link = new RPCLink<ClientContext>({
+  method: ({ context }, path) => {
+    const operationType = context[SWR_OPERATION_CONTEXT_SYMBOL]?.type
+
+    if (operationType && GET_OPERATION_TYPE.has(operationType)) {
+      return 'GET'
+    }
+
+    return 'POST'
+  },
+})
+```

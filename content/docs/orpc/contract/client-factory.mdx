@@ -1,0 +1,167 @@
+---
+title: "کارخانهٔ کلاینت قرارداد — Contract Client Factory"
+description: "از قراردادهای پروسیجر تک‌تک کلاینت بساز، نه از یه قرارداد ریشهٔ واحد، تا کدبیس‌های بزرگ oRPC سریع و جدا از هم بمونن."
+---
+
+یه [کلاینت](/orpc/client/client-side) ریشهٔ واحد راه خوبی برای شروعـه. ولی هر چی پروژه‌ت بزرگ‌تر می‌شه، ممکنه به مشکل کارایی تایپ و وابستگی‌های درهم بربخوره. شکستن کلاینت به کلاینت‌های کوچیک‌تر در سطح سرویس یه مدت کمک می‌کنه، ولی کدبیس‌های خیلی بزرگ باز هم می‌تونن از این روش جلو بزنن.
+
+## پیش‌نیازها
+
+این الگو به یه قاعدهٔ سازگاری وابسته‌ست: هر [قرارداد پروسیجر](/orpc/contract/procedure) باید `meta.path` تعریف کنه و اون مسیر باید دقیقاً با محل پروسیجر توی قرارداد ریشه یکی باشه.
+
+```ts
+import { meta, oc } from '@orpc/contract'
+
+export const procedure = oc
+  .meta(meta.path(['real', 'path', 'to', 'procedure']))
+  .input(z.object({ name: z.string() }))
+  .output(z.object({ message: z.string() }))
+```
+
+اگه `['real', 'path', 'to', 'procedure']` رو مسیر بذاری، پروسیجر باید توی قرارداد ریشه روی `real.path.to.procedure` سوار شده باشه. این برای درست کار کردن الگو لازمه:
+
+```ts
+import { procedure } from './path/to/procedure'
+
+const router = {
+  real: {
+    path: {
+      to: {
+        procedure,
+      },
+    },
+  }
+}
+```
+
+## کارخانهٔ کلاینت قرارداد [#contract-client-factory]
+
+این الگو کلاینت ریشهٔ واحد لازم نداره. به‌جاش یه کارخانهٔ کلاینت کانفیگ می‌کنی که با سرور حرف می‌زنه. `createContractClientFactory` یه [لینک RPC](/orpc/rpc/link)، [لینک OpenAPI](/orpc/openapi/link) یا لینک سفارشی قبول می‌کنه. آپشن‌هایی شبیه [`createORPCClient`](/orpc/client/client-side) هم قبول می‌کنه، ولی با تایپ‌سیفی کمتر، چون کل قرارداد از اول معلوم نیست:
+
+```ts
+import { createContractClientFactory } from '@orpc/contract'
+
+export const createClient = createContractClientFactory(link, { /** options */})
+```
+
+<Callout type="warn">
+
+اگه از [لینک OpenAPI](/orpc/openapi/link) یا هر لینکی استفاده می‌کنی که کلاینت باید توی `JsonifiedClient` پیچیده بشه، به‌جای `createContractClientFactory` از `createContractJsonifiedClientFactory` توی `@orpc/openapi` استفاده کن.
+
+</Callout>
+
+بعد می‌تونی با ایمپورت مستقیم یه قرارداد پروسیجر توی کلاینت، کلاینت بسازی:
+
+```ts
+import { procedure } from './path/to/procedure'
+
+const client = createClient(procedure)
+const output = await client(input, {/** options */})
+```
+
+کارخانه [قرارداد روتر](/orpc/contract/router) هم قبول می‌کنه و کلاینتی برمی‌گردونه که شکلش رو آینه می‌کنه. مسیرهای پروسیجر از شکل روتر پیروی می‌کنن، با پیشوند مسیر پایه‌ای که از اولین پروسیجری که `meta.path` تعریف کرده مشتق می‌شه، پس دادن زیرروتری از قرارداد ریشه هم کار می‌کنه:
+
+```ts
+import { router } from './path/to/router'
+
+const client = createClient(router)
+const output = await client.path.to.procedure(input, {/** options */})
+```
+
+### `contractRef`
+
+بعضی اینتگریشن‌ها هنوز قرارداد ریشه لازم دارن. مثلاً [لینک OpenAPI](/orpc/openapi/link) و بعضی پلاگین‌ها بهش وابسته‌ن. توی این موارد `contractRef` کمک می‌کنه:
+
+```ts
+import { RouterContract } from '@orpc/contract'
+
+const contractRef: RouterContract = {}
+
+const link = new OpenAPILink(contractRef, {
+  plugins: [
+    new PluginRequireContract(contractRef)
+  ]
+})
+
+export const createClient = createContractJsonifiedClientFactory(link, { contractRef })
+```
+
+ایدهٔ پشت `contractRef` ساده‌ست: هر بار که `createClient` استفاده می‌شه، کارخانه خودکار هر قرارداد پروسیجر داخل قرارداد پاس‌داده‌شده رو توی `contractRef` و روی مسیر حل‌شده‌اش ثبت می‌کنه.
+
+<Callout type="info">
+
+بعضی قابلیت‌ها ممکنه از `contractRef` خوب پشتیبانی نکنن. توی این موارد به‌جاش قرارداد ریشه رو ایمپورت کن و وقتی لازم شد با `as any` کستش کن.
+
+</Callout>
+
+## اینتگریشن TanStack Query
+
+[اینتگریشن TanStack Query](/orpc/integrations/tanstack-query) هم این الگو رو پشتیبانی می‌کنه. اول یه کارخانه بساز که [کارخانهٔ کلاینت قرارداد](#contract-client-factory) و آپشن‌هایی شبیه [آپشن‌های اینترسپتور TanStack Query](/orpc/integrations/tanstack-query#interceptors) قبول کنه، ولی با تایپ‌سیفی کمتر، چون کل قرارداد از اول معلوم نیست:
+
+```ts
+import { createContractUtilsFactory } from '@orpc/tanstack-query'
+
+export const createUtils = createContractUtilsFactory(createClient, { /** options */})
+```
+
+<Callout type="warn">
+
+اگه از [لینک OpenAPI](/orpc/openapi/link) یا هر لینکی استفاده می‌کنی که کلاینت باید توی `JsonifiedClient` پیچیده بشه، به‌جای `createContractUtilsFactory` از `createContractJsonifiedUtilsFactory` توی `@orpc/tanstack-query` استفاده کن و کارخانهٔ کلاینتی که با [`createContractJsonifiedClientFactory`](#contract-client-factory) ساخته شده بهش بده.
+
+</Callout>
+
+بعد می‌تونی برای هر قرارداد پروسیجر ابزار بسازی:
+
+```ts
+import { procedure } from './path/to/procedure'
+
+const utils = createUtils(procedure)
+
+const query = useQuery(utils.queryOptions({/** options */}))
+```
+
+مثل [کارخانهٔ کلاینت قرارداد](#contract-client-factory)، [قرارداد روتر](/orpc/contract/router) هم قبول می‌کنه و ابزارهایی برمی‌گردونه که شکلش رو آینه می‌کنن:
+
+```ts
+import { router } from './path/to/router'
+
+const utils = createUtils(router)
+
+const query = useQuery(utils.path.to.procedure.queryOptions({/** options */}))
+```
+
+## اینتگریشن Pinia Colada
+
+[اینتگریشن Pinia Colada](/orpc/integrations/pinia-colada) هم این الگو رو پشتیبانی می‌کنه. اول یه کارخانه بساز که [کارخانهٔ کلاینت قرارداد](#contract-client-factory) و آپشن‌هایی شبیه [آپشن‌های اینترسپتور Pinia Colada](/orpc/integrations/pinia-colada#interceptors) قبول کنه، ولی با تایپ‌سیفی کمتر، چون کل قرارداد از اول معلوم نیست:
+
+```ts
+import { createContractUtilsFactory } from '@orpc/pinia-colada'
+
+export const createUtils = createContractUtilsFactory(createClient, { /** options */})
+```
+
+<Callout type="warn">
+
+اگه از [لینک OpenAPI](/orpc/openapi/link) یا هر لینکی استفاده می‌کنی که کلاینت باید توی `JsonifiedClient` پیچیده بشه، به‌جای `createContractUtilsFactory` از `createContractJsonifiedUtilsFactory` توی `@orpc/pinia-colada` استفاده کن و کارخانهٔ کلاینتی که با [`createContractJsonifiedClientFactory`](#contract-client-factory) ساخته شده بهش بده.
+
+</Callout>
+
+بعد می‌تونی برای هر قرارداد پروسیجر ابزار بسازی:
+
+```ts
+import { procedure } from './path/to/procedure'
+
+const utils = createUtils(procedure)
+
+const query = useQuery(utils.queryOptions({/** options */}))
+```
+
+مثل [کارخانهٔ کلاینت قرارداد](#contract-client-factory)، [قرارداد روتر](/orpc/contract/router) هم قبول می‌کنه و ابزارهایی برمی‌گردونه که شکلش رو آینه می‌کنن:
+
+```ts
+import { router } from './path/to/router'
+
+const utils = createUtils(router)
+
+const query = useQuery(utils.path.to.procedure.queryOptions({/** options */}))
+```

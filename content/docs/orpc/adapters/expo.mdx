@@ -1,0 +1,167 @@
+---
+title: "آداپتور Expo — Expo Adapter"
+description: "oRPC رو توی یه اپ Expo روی fetch یا WebSocket استفاده کن، با پشتیبانی استریم، دادهٔ باینری و نسخه‌های SDKای که هر قابلیت لازم داره."
+---
+
+[Expo](https://expo.dev/) راه پشتیبانی‌شدهٔ اجرای oRPC توی یه اپ React Native‌ه. APIهای مرورگری‌ای که oRPC بهشون وابسته‌ست رو نصب می‌کنه، که React Native خالی فراهمشون نمی‌کنه، پس فراخوانی‌های JSON، [AsyncIteratorObject](/orpc/async-iterator-object) و دانلودهای استریمی توی یه پروژهٔ Expo ساده بدون پالی‌فیل و بدون کانفیگ Metro کار می‌کنن. [بعضی موارد `File` و `Blob`](#feature-support) یه پکیج اضافه لازم دارن.
+
+دو تاشون از همه مهم‌ترن:
+
+- **Web Streamها.** oRPC برای هر فراخوانی پروسیجر به `ReadableStream` و برای [AsyncIteratorObject](/orpc/async-iterator-object) به `TransformStream` نیاز داره؛ بدونشون هر فراخوانی `ReferenceError: ReadableStream is not defined` پرتاب می‌کنه. Expo از [SDK 53](https://github.com/expo/expo/pull/36407) `ReadableStream`، `WritableStream` و `TransformStream` رو به‌عنوان گلوبال‌های بومی نصب می‌کنه.
+- **یه `fetch` استریم‌دار.** `fetch` داخلی React Native یه پالی‌فیل `XMLHttpRequest`‌ه که `response.body` نداره، که [AsyncIteratorObject](/orpc/async-iterator-object) و دانلودهای استریمی رو غیرممکن می‌کنه. [`expo/fetch`](https://docs.expo.dev/versions/latest/sdk/expo/#fetch) پشتوانهٔ بومی داره و درست استریم می‌کنه. از **SDK 56** به بعد جای `fetch` گلوبال روی اندروید و iOS رو می‌گیره، پس چیزی برای وصل کردن نیست.
+
+<Callout type="idea">
+
+برای اینکه همه‌چیز آماده کار کنه از **SDK 56 یا بالاتر** استفاده کن. SDK 53 تا 55 هم کار می‌کنن، ولی باید خودت `expo/fetch` رو به لینک بدی، همون‌طور که [پایین](#expo-sdk-53-to-55) نشون داده شده.
+
+</Callout>
+
+## لینک Fetch
+
+```ts title="utils/orpc.ts"
+import { RPCLink } from '@orpc/client/fetch'
+
+export const link = new RPCLink({
+  origin: process.env.EXPO_PUBLIC_SERVER_URL,
+  url: '/rpc',
+  headers: async ({ context }) => ({
+    'x-api-key': context?.something ?? '',
+  }),
+})
+```
+
+<Callout type="info">
+
+`link` می‌تونه هر لینک پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCLink](/orpc/rpc/link)، [OpenAPILink](/orpc/openapi/link) یا یه لینک سفارشی. برای نمونهٔ ساختن کلاینت تایپ‌سیف، [لینک RPC](/orpc/rpc/link#typesafe-clients) رو ببین.
+
+</Callout>
+
+### SDK 53 تا 55 در Expo [#expo-sdk-53-to-55]
+
+روی این نسخه‌ها `fetch` گلوبال هنوز پالی‌فیل غیراستریمی React Native‌ه، پس `expo/fetch` رو صریح به لینک بده. بقیهٔ چیزها همون‌طور می‌مونه.
+
+```ts
+import { fetch as expoFetch } from 'expo/fetch'
+import { RPCLink } from '@orpc/client/fetch'
+
+const link = new RPCLink({
+  origin: process.env.EXPO_PUBLIC_SERVER_URL,
+  url: '/rpc',
+  fetch: (url, init) => expoFetch(url, init),
+})
+```
+
+<Callout type="warn">
+
+روی SDK 56 و بالاتر می‌تونی با ست کردن `EXPO_PUBLIC_USE_RN_FETCH=1` از `expo/fetch` دوباره بیرون بیای. این کار پالی‌فیل `XMLHttpRequest` React Native رو برمی‌گردونه و استریم رو بی‌صدا خاموش می‌کنه، پس `AsyncIteratorObject` و پاسخ‌های استریمی دیگه کار نمی‌کنن.
+
+</Callout>
+
+## لینک WebSocket
+
+Expo `WebSocket` React Native رو به ارث می‌بره، که روی اندروید پشتش OkHttp و روی iOS پشتش SocketRocket‌ه و فریم‌های باینری رو در هر دو جهت هندل می‌کنه.
+
+```ts
+import { RPCLink } from '@orpc/client/websocket'
+
+const link = new RPCLink({
+  connect: () => {
+    const ws = new WebSocket('ws://localhost:3000')
+    ws.binaryType = 'arraybuffer'
+    return ws
+  },
+})
+```
+
+<Callout type="warn">
+
+`binaryType` رو `'arraybuffer'` بذار و هیچ‌وقت `'blob'` نه. `Blob` توی React Native متد `arrayBuffer()`، `text()` یا `stream()` نداره، پس oRPC نمی‌تونه بایت‌ها رو از یه پیام blob بیرون بکشه. هر فریم باینری هم برای رد شدن از بریج بومی base64 انکود می‌شه، پس خیلی پیام کوچیک رو به یه پیلود بزرگ ترجیح بده.
+
+فرستادن یا گرفتن `File` یا `Blob` از این لینک علاوه بر این به [پلی‌فیل Blob](#blob-polyfill) نیاز داره.
+
+</Callout>
+
+## پشتیبانی قابلیت‌ها [#feature-support]
+
+oRPC دادهٔ باینری رو به دو شکل مختلف می‌بینه و این تفاوت تعیین می‌کنه چی روی Expo کار می‌کنه:
+
+- **سطح ریشه**، جایی که یه `File` یا `Blob` کل ورودی یا خروجی‌ه. oRPC اون رو به‌صورت بدنهٔ خام می‌فرسته، بدون هیچ multipartای.
+- **تودرتو**، جایی که یه `File` یا `Blob` داخل یه آبجکت یا آرایه می‌شینه. oRPC توی یه `FormData` بسته‌بندی‌اش می‌کنه، که به‌صورت `multipart/form-data` سفر می‌کنه.
+
+Expo هیچ‌وقت multipart رو پارس نمی‌کنه و لینک WebSocket حتی نمی‌تونه تولیدش کنه، به همین خاطر هر ردیف تودرتوی پایین یه جایی شکست می‌خوره.
+
+| قابلیت                                                                             | Fetch                                      | WebSocket                                  |
+| ----------------------------------------------------------------------------------- | ------------------------------------------ | ------------------------------------------ |
+| دانلود [AsyncIteratorObject](/orpc/async-iterator-object)                            | ✅                                          | ✅                                          |
+| آپلود `AsyncIteratorObject`                                                         | 🟡 بافر می‌شه                               | ✅                                          |
+| دانلود [`ReadableStream<Uint8Array>`](/orpc/binary-data#readablestreamuint8array)    | ✅                                          | ✅                                          |
+| آپلود `ReadableStream`                                                              | 🟡 بافر می‌شه                               | ✅                                          |
+| دانلود [`File` یا `Blob`](/orpc/binary-data#file-and-blob) در سطح ریشه              | 🟡 با [پلی‌فیل Blob](#blob-polyfill)        | 🟡 با [پلی‌فیل Blob](#blob-polyfill)        |
+| آپلود `File` یا `Blob` در سطح ریشه                                                 | ✅                                          | 🟡 با [پلی‌فیل Blob](#blob-polyfill)        |
+| دانلود `File` یا `Blob` تودرتو                                                      | ❌                                          | ❌                                          |
+| آپلود `File` یا `Blob` تودرتو                                                       | 🟡 با [پلی‌فیل Blob](#blob-polyfill)        | ❌                                          |
+
+دو چیز بیرون از جدول ارزش دونستنه:
+
+- **`expo/fetch` آپلودهای استریمی رو بافر می‌کنه.** بدنهٔ درخواست استریمی رو قبول می‌کنه، چه `AsyncIteratorObject` باشه چه `ReadableStream`، ولی قبل از شروع درخواست کلش رو توی یه بافر می‌کشه. هیچی به سرور نمی‌رسه تا استریم تموم بشه و تا اون موقع کل پیلود توی حافظه می‌شینه. دانلودها درست استریم می‌شن. لینک WebSocket این محدودیت رو نداره: هر چانک فریم خودشه که فوری فرستاده می‌شه، پس آپلودها واقعاً استریم می‌شن. این تنها جاییه که لینک WebSocket از fetch جلو می‌زنه.
+- **لینک WebSocket باینری تودرتو رو بدتر هندل می‌کنه.** `FormData` رو در هر دو جهت از `Response` گلوبال رد می‌کنه، و Expo اون رو پیاده‌سازی React Native نگه می‌داره، که نه می‌تونه بدنهٔ `FormData` رو به‌صورت blob بخونه نه multipart رو پارس کنه. لینک fetch فقط نیمهٔ دیکود این مشکل رو داره، به همین خاطر آپلودهای تودرتو اونجا هنوز کار می‌کنن.
+
+### پلی‌فیل Blob [#blob-polyfill]
+
+`Blob` توی React Native متد `arrayBuffer()`، `text()`، `bytes()` یا `stream()` نداره و `new Blob([arrayBuffer])` پرتاب می‌کنه، پس oRPC نمی‌تونه بایت‌ها رو از یه blob دانلودشده بیرون بکشه. [`expo-blob`](https://www.npmjs.com/package/expo-blob) پیاده‌سازی سازگار با استاندارد Expo‌ه. همهٔ موارد سطح ریشهٔ جدول بالا رو درست می‌کنه، به‌علاوهٔ آپلودهای تودرتو روی لینک fetch.
+
+```bash
+npx expo install expo-blob
+```
+
+فقط `Blob` اکسپورت می‌کنه، پس `File` رو خودت تعریف کن و هر دو رو از فایل ورودیت به‌عنوان گلوبال نصب کن:
+
+```ts title="polyfill.ts"
+import { Blob, type BlobPart } from 'expo-blob'
+
+class File extends Blob {
+  name: string
+  lastModified: number
+  webkitRelativePath = ''
+
+  constructor(fileBits: BlobPart[] | Iterable<BlobPart>, fileName: string, options?: FilePropertyBag) {
+    super(fileBits, options)
+
+    this.name = String(fileName)
+    this.lastModified = options?.lastModified ?? Date.now()
+  }
+
+  override toString(): string {
+    return '[object File]'
+  }
+}
+
+Object.assign(globalThis, { Blob, File })
+```
+
+<Callout type="warn">
+
+`File` باید از همون کلاسی ارث ببره که به‌عنوان `globalThis.Blob` نصب می‌کنی، چون oRPC مقدارهای باینری رو با `instanceof Blob` دسته‌بندی می‌کنه. `name` رو مثل بالا یه پراپرتی writable خودی نگه دار تا `FormData` توی Expo بتونه اسم فایل روش بذاره.
+
+جایگزین کردن `Blob` گلوبال روی کدهای بیرون oRPC هم اثر می‌ذاره. `xhr.responseType = 'blob'` و `WebSocket` با `binaryType = 'blob'` هنوز blobهای React Native تولید می‌کنن که دیگه `instanceof Blob` نیستن. `URL.createObjectURL` و `FileReader` برعکسن: دادهٔ blob داخلی React Native رو می‌خونن، پس وقتی یه نمونهٔ پالی‌فیل‌شده بهشون بدی پرتاب می‌کنن.
+
+</Callout>
+
+### چرا باینری تودرتو شکست می‌خوره
+
+یه `File` یا `Blob` تودرتو توی یه `FormData` بسته‌بندی و به‌صورت `multipart/form-data` فرستاده می‌شه. خوندنش به `Response.formData()` نیاز داره و هیچ `Response`ی روی Expo نمی‌تونه این کار رو بکنه. هم `expo/fetch` هم React Native فقط قالب ساده‌تر `application/x-www-form-urlencoded` رو هندل می‌کنن.
+
+نوشتن multipart کار می‌کنه، ولی فقط روی لینک fetch، جایی که `expo/fetch` انکود رو انجام می‌ده. لینک WebSocket برای نوشتن هم از `Response` استفاده می‌کنه، پس اون لینک در هر دو جهت شکست می‌خوره.
+
+| لینک      | آپلود تودرتو                               | دانلود تودرتو    |
+| --------- | ------------------------------------------ | --------------- |
+| Fetch     | 🟡 با [پلی‌فیل Blob](#blob-polyfill)        | ❌               |
+| WebSocket | ❌                                          | ❌               |
+
+**راه‌حل راحت پرهیز از multipartـه.** فایل‌ها رو توی سطح ریشهٔ ورودی یا خروجی پروسیجر نگه دار نه داخل یه آبجکت. یا [سریالایزر JSON مربوط به RPC](/orpc/rpc/serializer) رو گسترش بده تا باینری رو به‌صورت `base64` حمل کنه.
+
+**راه‌حل کامل یه `Response`‌ه که multipart رو هندل کنه.** برای لینک WebSocket، `globalThis.Response` رو با یکی عوض کن که هم می‌تونه بنویسه هم بخونه. برای لینک fetch فقط خوندن کمه، پس پاسخی که `expo/fetch` برمی‌گردونه رو گسترش بده.
+
+## React Native خالی
+
+oRPC از React Native خالی پشتیبانی نمی‌کنه. بدون Expo نه گلوبال‌های Web Stream که oRPC لازم داره رو داری نه `fetch` استریم‌دار. با اضافه کردن [web-streams-polyfill](https://github.com/MattiasBuelens/web-streams-polyfill) و لود کردنش از فایل ورودیت می‌تونی نزدیک بشی، ولی `AsyncIteratorObject` و دانلودهای استریمی روی `fetch` داخلی باز هم کار نمی‌کنن. React Native 0.78 هم یه کف سخته: oRPC از بلوک مقداردهی استاتیک کلاس استفاده می‌کنه، Metro ترنسفورمی براش نداره و Hermes قدیمی‌تر نمی‌تونه پارسش کنه. برای لیست کامل APIهایی که oRPC لازم داره [پیش‌نیازها](/orpc/requirements#react-native) رو ببین.

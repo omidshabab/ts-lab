@@ -1,0 +1,275 @@
+---
+title: "مشخصات OpenAPI — OpenAPI Specification"
+description: "یاد بگیر چطور متادیتای openapi رو کانفیگ کنی و اسناد OpenAPI نسخهٔ 3.2، 3.1 یا 3.0 رو از قراردادها و روترهای oRPCت با OpenAPIGenerator تولید کنی."
+---
+
+## متادیتا [#metadata]
+
+از متادیتای `openapi` استفاده کن تا کنترل کنی یه پروسیجر چطور توی سند OpenAPI تولیدشده ظاهر می‌شه:
+
+```ts
+import { oc } from '@orpc/contract'
+import { openapi } from '@orpc/openapi'
+import { z } from 'zod'
+
+const getPlanet = oc
+  .meta(openapi({
+    method: 'GET',
+    path: '/planets/{id}',
+    operationId: 'getPlanet',
+    summary: 'Get a planet',
+    description: 'Returns a single planet.',
+    tags: ['planets'],
+    successStatus: 200,
+    successDescription: 'Planet payload',
+  }))
+  .input(z.object({
+    id: z.string(),
+  }))
+  .output(z.object({
+    id: z.string(),
+    name: z.string(),
+  }))
+```
+
+<Callout type="info">
+
+برای متادیتای روتینگ، می‌تونی توی [روتینگ OpenAPI](/orpc/openapi/routing) بیشتر بخونی. برای متادیتای مپینگ ورودی و خروجی، [مپینگ ورودی و خروجی OpenAPI](/orpc/openapi/input-and-output-mapping) رو ببین.
+
+</Callout>
+
+### سفارشی کردن آبجکت Operation [#customizing-the-operation-object]
+
+از `spec` استفاده کن تا آبجکت operation تولیدشده رو سفارشی کنی. اگه `spec` یه آبجکت باشه، آبجکت operation تولیدشده رو کامل جایگزین می‌کنه. اگه `spec` یه کالبک باشه، آبجکت operation نهایی رو می‌گیره و نسخهٔ گسترش‌یافته رو برمی‌گردونه. آبجکت operation همیشه از OpenAPI 3.2 پیروی می‌کنه، هر [نسخه‌ای](#openapi-version) که تولید کنی.
+
+```ts
+const getPlanet = oc
+  .meta(openapi({
+    method: 'GET',
+    path: '/planets/{id}',
+    spec: current => ({
+      ...current,
+      security: [{ bearerAuth: [] }],
+    }),
+  }))
+  .input(z.object({ id: z.string() }))
+```
+
+### ادغام متادیتا [#metadata-merging]
+
+وقتی `openapi` چند بار اعمال می‌شه، بیشتر فیلدها مثل `method`، `path`، `operationId`، `summary` و `description` با آخرین فراخوانی بازنویسی می‌شن. فقط این فیلدها ادغام می‌شن:
+
+- مقدارهای `tags` و `prefix` به ترتیب تعریف به هم چسبیده می‌شن.
+- `paramsStyles` و `queryStyles` برای هر پارامتر ادغام می‌شن. جدیدترین استایلی که برای یه پارامتر تعریف شده برنده‌ست.
+- مقدارهای `spec` ترکیب می‌شن: دو تابع زنجیره می‌شن تا جدیدترین نتیجهٔ قبلی رو بگیره، یه تابع با یه آبجکت روی همون آبجکت اعمال می‌شه، و بین دو آبجکت جدیدترین برنده‌ست.
+
+برای جزئیات پیاده‌سازی، [سورس کد](https://github.com/middleapi/orpc/blob/main/packages/openapi/src/meta.ts) رو ببین.
+
+```ts
+const router = os
+  .meta(openapi({
+    tags: ['planets'],
+    spec: current => ({
+      ...current,
+      security: [{ bearerAuth: [] }],
+    }),
+  }))
+  .router({
+    list: os
+      .meta(openapi({ method: 'GET', summary: 'List planets', tags: ['list'] }))
+      .meta(openapi({
+        spec: {
+          operationId: 'getPlanet',
+          summary: 'List planets',
+          responses: {
+            200: {
+              description: 'List of planets',
+            },
+          }
+        }
+      }))
+      .input(z.object({ q: z.string().optional() }))
+      .handler(async () => ([])),
+  })
+```
+
+این‌ها معادل این‌ان:
+
+```ts
+const router = {
+  list: os
+    .meta(openapi({
+      method: 'GET',
+      tags: ['planets', 'list'],
+      summary: 'List planets',
+      spec: {
+        operationId: 'getPlanet',
+        summary: 'List planets',
+        responses: {
+          200: {
+            description: 'List of planets',
+          },
+        },
+        security: [{ bearerAuth: [] }],
+      },
+    }))
+    .input(z.object({ q: z.string().optional() }))
+    .handler(async () => ([])),
+}
+```
+
+<Callout type="info">
+
+متادیتا وقتی توی فراخوانی‌های بعدی `undefined` ست بشه به رفتار پیش‌فرضش برمی‌گرده:
+
+```ts
+const example = os
+  .meta(openapi({ tags: ['planets'] }))
+  .meta(openapi({ tags: undefined }))
+```
+
+توی این مثال، `tags` نهایی `undefined`‌ه، پس هیچ تگی روی `example` اعمال نمی‌شه.
+
+
+</Callout>
+
+## جنریتور OpenAPI [#openapi-generator]
+
+`OpenAPIGenerator` یه [قرارداد](/orpc/contract/router) یا یه [روتر](/orpc/router) رو به یه سند OpenAPI تبدیل می‌کنه.
+
+```ts
+import { OpenAPIGenerator } from '@orpc/openapi'
+
+const generator = new OpenAPIGenerator({
+  converters: [new ZodToJsonSchemaConverter()],
+})
+
+const spec = await generator.generate(router, {
+  version: '3.2.0',
+  base: {
+    info: {
+      title: 'Planet API',
+      version: '1.0.0',
+    },
+    servers: [
+      { url: 'https://example.com/api' },
+    ],
+  },
+})
+```
+
+`base` فیلدهای سند OpenAPI 3.2 رو فراهم می‌کنه که ازشون شروع کنی، مثل `info`، `servers` یا `components`. فیلد `openapi` از `version` میاد.
+
+### نسخهٔ OpenAPI [#openapi-version]
+
+`version` نسخهٔ OpenAPI رو انتخاب می‌کنه، به‌صورت پیش‌فرض `3.2.0`. هر مقدار `3.0.x`، `3.1.x` یا `3.2.x` کار می‌کنه.
+
+```ts
+const spec = await generator.generate(router, {
+  version: '3.0.4',
+})
+```
+
+سند همیشه به‌صورت OpenAPI 3.2 ساخته می‌شه، پس `base`، [`openapi({ spec })`](#customizing-the-operation-object) و هر JSON schema از 3.2 پیروی می‌کنن. نسخه‌های قدیمی‌تر از downgrade کردن کل سند با [`@openapi-spec/downgrader`](https://github.com/middleapi/openapi-spec/blob/main/packages/downgrader/README.md) میان، که چیزی رو که نسخهٔ قدیمی هنوز می‌تونه بیان کنه تبدیل می‌کنه و بقیه رو حذف می‌کنه.
+
+<Callout type="warn">
+
+operationهای `QUERY` به OpenAPI 3.2 نیاز دارن. تولید یه نسخهٔ قدیمی‌تر از روتری که پروسیجر `QUERY` داره خطا می‌ده.
+
+</Callout>
+
+### مبدل‌های Json Schema [#json-schema-converters]
+
+`OpenAPIGenerator` برای تبدیل اسکیماهای ورودی، خروجی و خطات به JSON Schema به مبدل‌های JSON Schema تکیه می‌کنه. oRPC مبدل‌های اختصاصی رو از طریق اینتگریشن‌های [Zod](/orpc/integrations/zod)، [Valibot](/orpc/integrations/valibot) و [ArkType](/orpc/integrations/arktype) فراهم می‌کنه:
+
+```ts
+import { ZodToJsonSchemaConverter } from '@orpc/zod'
+import { ValibotToJsonSchemaConverter } from '@orpc/valibot'
+import { ArkTypeToJsonSchemaConverter } from '@orpc/arktype'
+
+const generator = new OpenAPIGenerator({
+  converters: [
+    new ZodToJsonSchemaConverter(),
+    new ValibotToJsonSchemaConverter(),
+    new ArkTypeToJsonSchemaConverter(),
+  ],
+})
+```
+
+<Callout type="info">
+
+وقتی هیچ مبدل منطبقی کانفیگ نشده باشه، `OpenAPIGenerator` به تبدیل [Standard Json Schema](https://standardschema.dev/json-schema) برمی‌گرده. برای جزئیات، شامل ساختن مبدل خودت، [اینتگریشن Standard Schema](/orpc/integrations/standard-schema) رو ببین.
+
+</Callout>
+
+### سریالایزر سفارشی
+
+اگه [هندلر OpenAPI](/orpc/openapi/handler#custom-serializer)ت از یه سریالایزر سفارشی استفاده می‌کنه، `OpenAPIGenerator` رو با همون سریالایزر کانفیگ کن تا سند تولیدشده با فرمت‌های واقعی جور باشه. برای جزئیات، [سریالایزر OpenAPI](/orpc/openapi/serializer) رو ببین.
+
+```ts
+const handler = new OpenAPIGenerator({
+  serializer: new OpenAPISerializer({
+    handlers: {
+      // ...custom handlers
+    },
+  }),
+})
+```
+
+### فیلتر کردن پروسیجرها
+
+از `filter` استفاده کن تا پروسیجرها رو از سند تولیدشده کنار بذاری:
+
+```ts
+const spec = await generator.generate(router, {
+  filter: (_procedure, path) => !path.includes('internal'),
+})
+```
+
+### بالا کشیدن `$defs` [#hoisting-defs]
+
+`$defs` ریشه‌ای که مبدل‌هات تولید می‌کنن به `components.schemas` منتقل می‌شن. با `componentName` اسمشون رو عوض کن:
+
+```ts
+const spec = await generator.generate(router, {
+  componentName: (defName, defSchema) => `Api${defName}`,
+})
+```
+
+#### اسکیماهای پاسخ خطای سفارشی [#custom-error-response-schemas]
+
+اگه [هندلر OpenAPI](/orpc/openapi/handler#custom-error-response)ت از فرمت‌های پاسخ خطای سفارشی استفاده می‌کنه، `OpenAPIGenerator` رو با همون منطق کانفیگ کن تا سند تولیدشده با فرمت‌های واقعی پاسخ خطا جور باشه.
+
+```ts
+import { COMMON_ERROR_STATUS_MAP } from '@orpc/openapi'
+
+const spec = await generator.generate(router, {
+  errorStatusMap: {
+    ...COMMON_ERROR_STATUS_MAP,
+    PLANET_GONE: 410,
+  },
+  errorResponseBodySchema: (definedErrors, status) => {
+    if (status === 410) {
+      return {
+        type: 'object',
+        properties: {
+          code: { type: 'string' },
+          message: { type: 'string' },
+        },
+        required: ['code', 'message'],
+      }
+    }
+
+    // fallback to default by returning null or undefined
+    return null
+  },
+})
+```
+
+اگه هندلر [`errorResponseContentType`](/orpc/openapi/handler#custom-error-response) رو ست می‌کنه، همون مقدار رو به جنریتور پاس بده تا پاسخ‌های خطا زیر همون نوع مدیا مستند بشن:
+
+```ts
+const spec = await generator.generate(router, {
+  errorResponseContentType: 'application/problem+json',
+})
+```

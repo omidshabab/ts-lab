@@ -1,0 +1,450 @@
+---
+title: "مهاجرت از tRPC"
+description: "یه اپ tRPC موجود رو قدم به قدم به oRPC منتقل کن. بیشتر مفاهیم tRPC مستقیم مپ می‌شن، پس روترها، پروسیجرها و میدل‌ور آشنا به نظر می‌رسن."
+---
+
+<Callout type="info">
+
+اگه می‌خوای بدون مهاجرت کامل، قابلیت‌های oRPC رو به یه اپ tRPC موجود اضافه کنی، [اینتگریشن tRPC](/orpc/integrations/trpc) رو ببین.
+
+</Callout>
+
+## مقایسهٔ مفاهیم اصلی
+
+| مفهوم                  | tRPC                             | oRPC                |
+| --------------------- | -------------------------------- | ------------------- |
+| **روتر**               | `t.router()`                     | آبجکت ساده          |
+| **پروسیجر**            | `t.procedure`                    | `os`                |
+| **کانتکست**            | `initTRPC.context<T>()`          | `os.$context<T>()`  |
+| **ساخت میدل‌ور**       | `t.middleware()`                 | `os.middleware()`   |
+| **استفاده از میدل‌ور** | `t.procedure.use()`              | `os.use()`          |
+| **ولیدیشن ورودی**      | `t.procedure.input(schema)`      | `os.input(schema)`  |
+| **ولیدیشن خروجی**      | `t.procedure.output(schema)`     | `os.output(schema)` |
+| **هندلینگ خطا**        | `TRPCError`                      | `ORPCError`         |
+| **سریالایزر**          | `transformer` (مثلاً `superjson`) | داخلی              |
+
+<Callout type="info">
+
+برای مقایسهٔ گسترده‌تر [مقایسهٔ oRPC و tRPC](/orpc/comparison) رو ببین.
+
+</Callout>
+
+## مهاجرت قدم به قدم
+
+### ۱. نصب
+
+پکیج‌های tRPC رو حذف کن و جایگزین‌های oRPC رو نصب کن:
+
+
+```sh tab="npm"
+npm uninstall @trpc/server @trpc/client @trpc/tanstack-react-query
+npm install @orpc/server@beta @orpc/client@beta @orpc/tanstack-query@beta
+```
+
+```sh tab="yarn"
+yarn remove @trpc/server @trpc/client @trpc/tanstack-react-query
+yarn add @orpc/server@beta @orpc/client@beta @orpc/tanstack-query@beta
+```
+
+```sh tab="pnpm"
+pnpm remove @trpc/server @trpc/client @trpc/tanstack-react-query
+pnpm add @orpc/server@beta @orpc/client@beta @orpc/tanstack-query@beta
+```
+
+```sh tab="bun"
+bun remove @trpc/server @trpc/client @trpc/tanstack-react-query
+bun add @orpc/server@beta @orpc/client@beta @orpc/tanstack-query@beta
+```
+
+```sh tab="deno"
+deno remove npm:@trpc/server npm:@trpc/client npm:@trpc/tanstack-react-query
+deno add npm:@orpc/server@beta npm:@orpc/client@beta npm:@orpc/tanstack-query@beta
+```
+
+
+### ۲. مقداردهی اولیه
+
+مقداردهی اولیه توی oRPC اختیاری‌ه. می‌تونی مستقیم از `os` استفاده کنی، ولی ساختن پروسیجرهای پایهٔ مشترک استفادهٔ مجدد از کانتکست و میدل‌ور رو راحت‌تر می‌کنه.
+
+
+```ts tab="orpc/base.ts"
+import { ORPCError, os } from '@orpc/server'
+
+export async function createORPCContext(opts: { headers: Headers }) {
+  const session = await auth()
+
+  return {
+    headers: opts.headers,
+    session,
+  }
+}
+
+const o = os.$context<Awaited<ReturnType<typeof createORPCContext>>>()
+
+const timingMiddleware = o.middleware(async ({ next, path }) => {
+  const start = Date.now()
+
+  try {
+    return await next()
+  }
+  finally {
+    console.log(`[oRPC] ${path} took ${Date.now() - start}ms to execute`)
+  }
+})
+
+export const publicProcedure = o.use(timingMiddleware)
+
+export const protectedProcedure = publicProcedure.use(({ context, next }) => {
+  if (!context.session?.user) {
+    throw new ORPCError('UNAUTHORIZED')
+  }
+
+  return next({
+    context: {
+      session: { ...context.session, user: context.session.user }
+    }
+  })
+})
+```
+
+```ts tab="trpc/base.ts"
+import { initTRPC, TRPCError } from '@trpc/server'
+import superjson from 'superjson'
+
+export async function createTRPCContext(opts: { headers: Headers }) {
+  const session = await auth()
+
+  return {
+    headers: opts.headers,
+    session,
+  }
+}
+
+const t = initTRPC.context<typeof createTRPCContext>().create({
+  transformer: superjson,
+})
+
+export const createTRPCRouter = t.router
+
+const timingMiddleware = t.middleware(async ({ next, path }) => {
+  const start = Date.now()
+
+  const result = await next()
+
+  const end = Date.now()
+  console.log(`[tRPC] ${path} took ${end - start}ms to execute`)
+
+  return result
+})
+
+export const publicProcedure = t.procedure.use(timingMiddleware)
+
+export const protectedProcedure = t.procedure
+  .use(timingMiddleware)
+  .use(({ ctx, next }) => {
+    if (!ctx.session?.user) {
+      throw new TRPCError({ code: 'UNAUTHORIZED' })
+    }
+
+    return next({
+      ctx: {
+        session: { ...ctx.session, user: ctx.session.user },
+      },
+    })
+  })
+```
+
+
+<Callout type="info">
+
+دربارهٔ [کانتکست](/orpc/context) و [میدل‌ور](/orpc/middleware) oRPC بیشتر بخون.
+
+</Callout>
+
+### ۳. پروسیجرها
+
+oRPC پروسیجرها رو به `.query`، `.mutation` و `.subscription` تقسیم نمی‌کنه. برای همهٔ انواع پروسیجر از `.handler` استفاده کن.
+
+
+```ts tab="orpc/routers/planet.ts"
+export const planetRouter = {
+  list: publicProcedure
+    .input(z.object({ cursor: z.number().int().default(0) }))
+    .handler(({ input }) => {
+      // Logic here
+
+      return {
+        planets: [
+          {
+            name: 'Earth',
+            distanceFromSun: 149.6,
+          }
+        ],
+        nextCursor: input.cursor + 1,
+      }
+    }),
+
+  create: protectedProcedure
+    .input(z.object({
+      name: z.string().min(1),
+      distanceFromSun: z.number().positive()
+    }))
+    .handler(async ({ context, input }) => {
+      // Logic here
+    }),
+}
+```
+
+```ts tab="trpc/routers/planet.ts"
+export const planetRouter = createTRPCRouter({
+  list: publicProcedure
+    .input(z.object({ cursor: z.number().int().default(0) }))
+    .query(({ input }) => {
+      // Logic here
+
+      return {
+        planets: [
+          {
+            name: 'Earth',
+            distanceFromSun: 149.6,
+          }
+        ],
+        nextCursor: input.cursor + 1,
+      }
+    }),
+
+  create: protectedProcedure
+    .input(z.object({
+      name: z.string().min(1),
+      distanceFromSun: z.number().positive()
+    }))
+    .mutation(async ({ ctx, input }) => {
+      // Logic here
+    }),
+})
+```
+
+
+<Callout type="info">
+
+دربارهٔ [پروسیجرها](/orpc/procedure)ی oRPC بیشتر بخون.
+
+</Callout>
+
+### ۴. روتر اپ
+
+ساختار کلی روتر شبیه می‌مونه. توی oRPC روترها رو توی یه فراخوانی `.router` نمی‌پیچی. یه آبجکت ساده کافیه.
+
+
+```ts tab="orpc/routers/index.ts"
+import { planetRouter } from './planet'
+
+export const appRouter = {
+  planet: planetRouter,
+}
+```
+
+```ts tab="trpc/routers/index.ts"
+import { planetRouter } from './planet'
+
+export const appRouter = createTRPCRouter({
+  planet: planetRouter,
+})
+```
+
+
+<Callout type="info">
+
+دربارهٔ [روتر](/orpc/router) oRPC بیشتر بخون.
+
+</Callout>
+
+### ۵. هندلینگ خطا
+
+هندلینگ خطا شبیه‌ه، ولی `ORPCError` کد خطا رو به‌عنوان آرگومان اول می‌گیره و آپشن `data` رو مستقیم قبول می‌کنه.
+
+
+```ts tab="orpc"
+throw new ORPCError('BAD_REQUEST', {
+  message: 'Invalid input',
+  data: 'some data',
+  cause: validationError
+})
+```
+
+```ts tab="trpc"
+throw new TRPCError({
+  code: 'BAD_REQUEST',
+  message: 'Invalid input',
+  cause: validationError
+})
+```
+
+
+<Callout type="info">
+
+دربارهٔ [هندلینگ خطا](/orpc/error-handling)ی oRPC بیشتر بخون.
+
+</Callout>
+
+### ۶. ستاپ سرور
+
+این مثال از [Next.js](https://nextjs.org/) استفاده می‌کنه. اگه فریم‌ورک دیگه‌ای داری، [آداپتورهای HTTP در oRPC](/orpc/adapters/fetch-api) رو ببین.
+
+
+```ts tab="title=&quot;app/api/orpc/[[...rest]]/route.ts&quot;"
+import { RPCHandler } from '@orpc/server/fetch'
+
+const handler = new RPCHandler(appRouter, {
+  interceptors: [
+    async ({ next, path }) => {
+      try {
+        return await next()
+      }
+      catch (error) {
+        console.error(`❌ oRPC failed on ${path.join('.')}: `, error)
+        throw error
+      }
+    }
+  ]
+})
+
+async function handleRequest(request: Request) {
+  const { response } = await handler.handle(request, {
+    prefix: '/api/orpc',
+    context: await createORPCContext({ headers: request.headers })
+  })
+
+  return response ?? new Response('Not found', { status: 404 })
+}
+
+export const GET = handleRequest
+export const POST = handleRequest
+```
+
+```ts tab="title=&quot;app/api/trpc/[trpc]/route.ts&quot;"
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch'
+
+function handler(req: Request) {
+  return fetchRequestHandler({
+    endpoint: '/api/trpc',
+    req,
+    router: appRouter,
+    createContext: () => createTRPCContext({ headers: req.headers }),
+    onError: ({ path, error }) => {
+      console.error(
+        `❌ tRPC failed on ${path ?? '<no-path>'}: ${error.message}`
+      )
+    }
+  })
+}
+
+export { handler as GET, handler as POST }
+```
+
+
+### ۷. ستاپ کلاینت
+
+یه لینک ترنسپورت بساز، بعد با اون یه کلاینت تایپ‌شده بساز.
+
+
+```ts tab="orpc/client.ts"
+import { createORPCClient, onError } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+import { RouterClient } from '@orpc/server'
+
+const link = new RPCLink({
+  origin: 'http://localhost:3000',
+  url: '/api/orpc',
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    })
+  ],
+})
+
+export const client: RouterClient<typeof appRouter> = createORPCClient(link)
+
+// ---------------- Usage ----------------
+
+const { planets } = await client.planet.list({ cursor: 0 })
+```
+
+```ts tab="trpc/client.ts"
+import { createTRPCClient, httpLink } from '@trpc/client'
+import superjson from 'superjson'
+
+export const client = createTRPCClient<typeof appRouter>({
+  links: [
+    httpLink({
+      url: 'http://localhost:3000/api/trpc',
+      transformer: superjson,
+    })
+  ]
+})
+
+// ---------------- Usage ----------------
+
+const { planets } = await client.planet.list.query({ cursor: 0 })
+```
+
+
+<Callout type="info">
+
+دربارهٔ [کلاینت‌های سمت کلاینت](/orpc/client/client-side)، [پلاگین بچ](/orpc/plugins/batch) و [پلاگین Dedupe](/orpc/plugins/dedupe)ی oRPC بیشتر بخون.
+
+</Callout>
+
+### ۸. اینتگریشن TanStack Query (React)
+
+اینتگریشن TanStack Query شبیه tRPC حس می‌شه، ولی سبک‌تره. می‌تونی مستقیم از ابزارهای تولیدشدهٔ `orpc` استفاده کنی، بدون پرووایدر React یا هوک سفارشی.
+
+
+```ts tab="orpc/tanstack-query.ts"
+import { createTanstackQueryUtils } from '@orpc/tanstack-query'
+
+export const orpc = createTanstackQueryUtils(client)
+
+// ---------------- Usage in React Components ----------------
+
+const query = useQuery(orpc.planet.list.queryOptions({
+  input: { cursor: 0 },
+}))
+
+const infinite = useInfiniteQuery(orpc.planet.list.infiniteOptions({
+  input: (page: number) => ({ cursor: page }),
+  initialPageParam: 0,
+  getNextPageParam: lastPage => lastPage.nextCursor,
+}))
+
+const mutation = useMutation(orpc.planet.create.mutationOptions())
+```
+
+```ts tab="trpc/tanstack-query.ts"
+import { createTRPCContext } from '@trpc/tanstack-react-query'
+
+export const { TRPCProvider, useTRPC, useTRPCClient } = createTRPCContext<typeof appRouter>()
+
+// ---------------- Usage in React Components ----------------
+
+const trpc = useTRPC()
+
+const query = useQuery(trpc.planet.list.queryOptions({ cursor: 0 }))
+
+const infinite = useInfiniteQuery(trpc.planet.list.infiniteQueryOptions(
+  {},
+  {
+    initialCursor: 0,
+    getNextPageParam: lastPage => lastPage.nextCursor,
+  }
+))
+
+const mutation = useMutation(trpc.planet.create.mutationOptions())
+```
+
+
+<Callout type="info">
+
+دربارهٔ [اینتگریشن TanStack Query](/orpc/integrations/tanstack-query)ی oRPC بیشتر بخون.
+
+</Callout>

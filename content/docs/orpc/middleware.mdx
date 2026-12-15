@@ -1,0 +1,195 @@
+---
+title: "میدل‌ور — Middleware"
+description: "با میدل‌ورهای ترکیب‌شدنی کد رو قبل و بعد از هندلرهای oRPC اجرا کن؛ میدل‌ور می‌تونه کانتکست تزریق کنه، دسترسی رو گارد کنه و ورودی یا خروجی رو تغییر بده."
+---
+
+## مرور کلی
+
+```ts
+import type { AnyMetaPlugin } from '@orpc/server'
+import { os } from '@orpc/server'
+
+const example = os
+  .$context<{ something?: string }>() // <- define initial context
+  .meta(someMeta) // <- attach metadata
+  .errors({ RATE_LIMITED: {} }) // <- attach errors
+  .middleware(async ({ context, next, errors }) => { // <- middleware logic
+    try {
+      // `await` is required to catch async errors
+      return await next({
+        context: { // <- Inject additional context
+          user: { id: 1, name: 'John' }
+        }
+      })
+    }
+    catch (error) {
+      console.error(error)
+      throw error
+    }
+    finally {
+      // Cleanup logic after execution
+    }
+  })
+```
+
+## کانتکست اولیه [#initial-context]
+
+از `.$context` استفاده کن تا کانتکست اولیه‌ای که موقع اعمال میدل‌ور لازمه رو اعلام کنی.
+توی [مستندات کانتکست](/orpc/context) بیشتر بخون.
+
+## متادیتا
+
+با `.meta` متادیتا به میدل‌ور بچسبون. این متادیتا روی هر پروسیجری که از میدل‌ور استفاده می‌کنه اعمال می‌شه. توی [مستندات متادیتا](/orpc/metadata) بیشتر بخون.
+
+## خطاهای تایپ‌سیف
+
+با `.errors` تعریف خطاها رو به میدل‌ور بچسبون. این خطاها توی میدل‌ور و هر پروسیجری که ازش استفاده می‌کنه در دسترسن. توی [مستندات هندلینگ خطای تایپ‌سیف](/orpc/error-handling#typesafe-errors) بیشتر بخون.
+
+## کانتکست میدل‌ور [#middleware-context]
+
+از میدل‌ور می‌شه برای تزریق یا گارد کردن [کانتکست](/orpc/context) استفاده کرد.
+
+```ts
+import { ORPCError, os } from '@orpc/server'
+
+const setting = os
+  .use(async ({ context, next }) => {
+    return next({
+      context: {
+        auth: await auth() // <- inject auth
+      }
+    })
+  })
+  .use(async ({ context, next }) => {
+    if (!context.auth) { // <- guard auth
+      throw new ORPCError('UNAUTHORIZED')
+    }
+
+    return next({
+      context: {
+        auth: context.auth // <- override auth (now guaranteed to be non-null)
+      }
+    })
+  })
+  .handler(async ({ context }) => {
+    console.log(context.auth) // <- auth is guaranteed to be non-null here
+  })
+```
+
+<Callout type="warn">
+
+کانتکستی که به `next` پاس می‌دی نباید با کانتکست موجود تضاد داشته باشه؛ موقع اجرا ادغام می‌شه.
+
+</Callout>
+
+## ورودی میدل‌ور [#middleware-input]
+
+میدل‌ور می‌تونه به‌صورت تایپ‌سیف به ورودی دسترسی داشته باشه، که کارهایی مثل چک دسترسی رو ممکن می‌کنه.
+
+```ts
+const canUpdate = os.middleware(async ({ context, next }, input: number) => {
+  // Perform permission check
+  return next()
+})
+
+const ping = os
+  .input(z.number())
+  .use(canUpdate) // <- input already matches middleware's expected shape
+  .handler(async ({ input }) => {
+    // Handler logic
+  })
+
+const pong = os
+  .input(z.object({ id: z.number() }))
+  .use(canUpdate.adaptInput(input => input.id)) // <- adapt input to match middleware's expected shape
+  .handler(async ({ input }) => {
+    // Handler logic
+  })
+```
+
+<Callout type="info">
+
+با استفاده از `.adaptInput` می‌تونی میدل‌ور رو طوری تنظیم کنی که شکل ورودی متفاوتی بپذیره.
+
+```ts
+const canUpdate = os.middleware(async ({ context, next }, input: number) => {
+  return next()
+})
+
+// Transform middleware to accept a new input shape
+const adaptedCanUpdate = canUpdate.adaptInput((input: { id: number }) => input.id)
+```
+
+
+</Callout>
+
+<Callout type="error">
+
+میدل‌وری که بین [چند اسکیمای ورودی](/orpc/procedure#multiple-schemas) قرار می‌گیره، فیلدهای خامی رو هم می‌گیره که بقیهٔ اسکیماها هنوز ولیدیتشون نکردن. فقط به فیلدهایی که قبل از میدل‌ور ولیدیت شدن اعتماد کن؛ بقیه رو ورودی نامطمئن کلاینت حساب کن.
+
+</Callout>
+
+## خروجی میدل‌ور
+
+میدل‌ور می‌تونه خروجی هندلر رو هم تغییر بده، مثلاً برای پیاده‌سازی کش.
+
+```ts
+const cache = os.middleware(async ({ context, next, path }, input, done) => {
+  const cacheKey = path.join('/') + JSON.stringify(input)
+
+  if (db.has(cacheKey)) {
+    return done({ output: db.get(cacheKey) })
+  }
+
+  const result = await next({})
+
+  db.set(cacheKey, result.output)
+
+  return result
+})
+```
+
+## سیگنال میدل‌ور
+
+`signal` رو به `next` پاس بده تا سیگنال میدل‌ورهای بعدی و هندلر رو عوض کنی، مثلاً بعد از تایم‌اوت لغوشون کنی.
+
+```ts
+const timeout = os.middleware(async ({ signal, next }) => {
+  const timeoutSignal = AbortSignal.timeout(5000)
+
+  return next({
+    signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal, // <- received by downstream middleware and the handler
+  })
+})
+```
+
+## میدل‌ور اینلاین
+
+میدل‌ور فقط یه تابعه که می‌شه با `.use` اینلاین تعریفش کرد؛ برای موارد ساده خوبه.
+
+```ts
+const example = os
+  .use(async ({ context, next }) => {
+    // Execute logic before the handler
+    return next()
+  })
+  .handler(async ({ context }) => {
+    // Handler logic
+  })
+```
+
+## ترکیب میدل‌ور
+
+می‌شه چند میدل‌ور رو با `.use` ترکیب کرد.
+
+```ts
+const mergedMiddleware = aMiddleware
+  .use(async ({ next }) => next())
+  .use(anotherMiddleware)
+```
+
+<Callout type="info">
+
+برای به‌هم‌چسبوندن دو میدل‌ور با تایپ‌های ورودی متفاوت، اول با `.adaptInput` ورودی‌هاشون رو هم‌تراز کن.
+
+</Callout>

@@ -1,0 +1,86 @@
+---
+title: "آداپتور Hono — Hono Adapter"
+description: "oRPC رو توی یه پروژهٔ Hono با سوار کردن هندلر به‌عنوان میدل‌ور از طریق آداپتور Fetch API استفاده کن، با راه‌حلی برای میدل‌وری که اول بدنه رو می‌خونه."
+---
+
+[Hono](https://hono.dev/) یه فریم‌ورک وب پرکارایی‌ه که روی [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) ساخته شده، پس oRPC از طریق [آداپتور Fetch API](/orpc/adapters/fetch-api) یکپارچه می‌شه.
+
+## پایه
+
+```ts
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/fetch'
+import { Hono } from 'hono'
+
+const app = new Hono()
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+app.use('/rpc/*', async (c, next) => {
+  const { matched, response } = await handler.handle(c.req.raw, {
+    prefix: '/rpc',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  if (matched) {
+    return c.newResponse(response.body, response)
+  }
+
+  await next()
+})
+
+export default app
+```
+
+<Accordions>
+<Accordion title="خطای Body Already Used؟">
+
+
+اگه میدل‌ور Hono قبل از پردازش هندلر oRPC بدنهٔ درخواست رو بخونه، خطا پیش میاد. با استفاده از یه پراکسی می‌تونی پارسرهای بدنهٔ درخواست رو با پارسرهای Hono رهگیری کنی و حلش کنی.
+
+```ts
+const BODY_PARSER_METHODS = new Set(['arrayBuffer', 'blob', 'formData', 'json', 'text'] as const)
+
+type BodyParserMethod = typeof BODY_PARSER_METHODS extends Set<infer T> ? T : never
+
+app.use('/rpc/*', async (c, next) => {
+  const request = new Proxy(c.req.raw, {
+    get(target, prop) {
+      if (prop === 'bodyUsed') {
+        return false // Hono can still provide the body from its parser cache
+      }
+      if (BODY_PARSER_METHODS.has(prop as BodyParserMethod)) {
+        return () => c.req[prop as BodyParserMethod]()
+      }
+      return Reflect.get(target, prop, target)
+    }
+  })
+
+  const { matched, response } = await handler.handle(request, {
+    prefix: '/rpc',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  if (matched) {
+    return c.newResponse(response.body, response)
+  }
+
+  await next()
+})
+```
+
+
+</Accordion>
+</Accordions>
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی دیگه.
+
+</Callout>

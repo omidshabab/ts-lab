@@ -1,0 +1,156 @@
+---
+title: "بهینه‌سازی رندر سمت سرور (SSR) برای فریم‌ورک‌های فول‌استک"
+description: "رندر سمت سرور رو با oRPC توی Next.js، Nuxt و SvelteKit با فراخوانی مستقیم منطق API و پرهیز از درخواست‌های HTTP اضافه بهینه کن."
+---
+
+## مشکل واکشی دادهٔ SSR استاندارد
+
+توی خیلی از فریم‌ورک‌های فول‌استک، SSR هنوز داده رو با فرستادن یه درخواست HTTP از سرور به روت API خودش واکشی می‌کنه.
+
+![SSR استاندارد: سرور API خودش رو از طریق HTTP صدا می‌زنه.](/orpc/images/standard-ssr-diagram.svg)
+
+این کار می‌کنه، ولی سربار قابل‌اجتنابی اضافه می‌کنه. سرور باید از لایهٔ HTTP رد بشه تا به کدی برسه که از قبل توی همون پروسه اجرا می‌شه. این یه هاپ اضافه می‌تونه تأخیر رو زیاد کنه و منابع رو هدر بده.
+
+بهتره SSR داده رو با فراخوانی مستقیم منطق API مربوطه توی همون پروسه واکشی کنه.
+
+![SSR بهینه‌شده: سرور منطق API رو مستقیم صدا می‌زنه.](/orpc/images/optimized-ssr-diagram.svg)
+
+با پشتیبانی [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API)، می‌تونی راحت یه لینک داخلی بسازی که بدون درخواست شبکه‌ای واقعی به منطق APIت می‌رسه. برای سربار کمتر هم می‌تونی مستقیم از [کلاینت سمت سرور](#using-server-side-client-directly) استفاده کنی.
+
+## رویکرد مفهومی
+
+```ts
+// During SSR, use an internal link
+const orpc: RouterClient<typeof router> = createORPCClient(internalLink)
+
+// In the browser, use a normal remote link
+const orpc: RouterClient<typeof router> = createORPCClient(remoteLink)
+```
+
+ولی چطور؟ یه چک سادهٔ زمان اجرا با ایمپورت استاتیک روترت رو به باندل کلاینت می‌کشه. ترفند اینه که از یه ایمپورت شرطی استفاده کنی که با فلگی محافظت می‌شه که باندلرت موقع بیلد حلش می‌کنه، تا کد مخصوص سرور هیچ‌وقت به مرورگر نرسه.
+
+## پیاده‌سازی [#implementation]
+
+از `globalThis` استفاده می‌کنیم تا کلاینت SSR رو به اشتراک بذاریم بدون اینکه کد مخصوص سرور توی مرورگر باندل بشه.
+
+<Callout type="info">
+
+این ستاپ به [لینک RPC](/orpc/rpc/link) یا [Next.js](https://nextjs.org/) محدود نیست. می‌تونی [لینک OpenAPI](/orpc/openapi/link) یا یه لینک سفارشی استفاده کنی، و همین الگو توی SvelteKit، Nuxt و بقیهٔ فریم‌ورک‌های فول‌استک کار می‌کنه.
+
+</Callout>
+
+
+```ts tab="lib/orpc.ts"
+import type { RouterClient } from '@orpc/server'
+import { RPCLink } from '@orpc/client/fetch'
+import { createORPCClient } from '@orpc/client'
+
+if (import.meta.env.SSR) {
+  await import('./orpc.server')
+}
+
+declare global {
+  var $client: RouterClient<typeof router> | undefined
+}
+
+const link = new RPCLink({
+  origin: () => {
+    if (typeof window === 'undefined') {
+      throw new Error('This link is not allowed on the server side.')
+    }
+
+    return window.location.origin
+  },
+})
+
+/**
+ * Fall back to a browser client when no SSR client is registered.
+ */
+export const client: RouterClient<typeof router> = globalThis.$client ?? createORPCClient(link)
+```
+
+```ts tab="lib/orpc.server.ts"
+import { createORPCClient } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+import type { RouterClient } from '@orpc/server'
+import { headers } from 'next/headers'
+
+const internalLink = new RPCLink({
+  origin: 'http://localhost',
+  fetch: async (url, init) => {
+    const request = new Request(url, init)
+
+    // Use a fetch handler here
+    const { response } = await handler.handle(request, {
+      context: { // provide initial context if needed
+        headers: await headers(),
+      },
+    })
+
+    return response ?? new Response('Not Found', { status: 404 })
+  },
+})
+
+globalThis.$client = createORPCClient(internalLink)
+```
+
+
+گارد `import.meta.env.SSR` موقع بیلد حل می‌شه، پس باندل کلاینت هیچ‌وقت `orpc.server.ts` رو نداره. روی بیلدهای webpack به‌جاش با `typeof window === 'undefined'` گارد کن، که Next.js اون رو هم موقع بیلد جایگزین می‌کنه. با این ستاپ، ایمپورت `client` از `lib/orpc.ts` موقع SSR از کلاینت لینک داخلی و توی مرورگر از کلاینت راه دور استفاده می‌کنه.
+
+<Callout type="idea">
+
+برای ستاپ‌های مخصوص هر فریم‌ورک صفحه‌های آداپتور [Next.js](/orpc/adapters/next#optimize-ssr)، [Nuxt](/orpc/adapters/nuxt#optimize-ssr)، [SolidStart](/orpc/adapters/solid-start#optimize-ssr)، [SvelteKit](/orpc/adapters/svelte-kit#optimize-ssr) و [TanStack Start](/orpc/adapters/tanstack-start#optimize-ssr) رو ببین.
+
+</Callout>
+
+## استفادهٔ مستقیم از کلاینت سمت سرور [#using-server-side-client-directly]
+
+به‌جاش می‌تونی مستقیم از [کلاینت سمت سرور](/orpc/client/server-side) برای SSR استفاده کنی. این رویکرد کارآمدتر و سرراست‌تره، چون سربار سریال‌سازی و دی‌سریال‌سازی رو کامل حذف می‌کنه.
+
+<Callout type="info">
+
+هم [لینک داخلی مبتنی بر fetch](#implementation) هم [کلاینت سمت سرور](/orpc/client/server-side) هر دو استراتژی معتبری برای بهینه‌سازی SSR هستن. رویکرد مبتنی بر fetch انعطاف و سازگاری پلاگین بیشتری داره، در حالی که کلاینت سمت سرور کارآمدتر و راحت‌تر ستاپ می‌شه. هر کدوم که بهتر به نیازت می‌خوره رو انتخاب کن.
+
+</Callout>
+
+```ts
+import { createRouterClient } from '@orpc/server'
+import { headers } from 'next/headers'
+
+globalThis.$client = createRouterClient(router, {
+  /**
+   * Provide initial context if needed.
+   *
+   * Because this client instance is shared across all requests,
+   * only include context that's safe to reuse globally.
+   * For per-request context, use middleware context or pass a function as the initial context.
+   */
+  context: async () => ({
+    headers: await headers(), // provide headers if initial context required
+  }),
+})
+```
+
+## استفاده از کلاینت
+
+`client` هیچ رفتار خاصی لازم نداره. مثل هر کلاینت oRPC دیگه‌ای استفاده‌اش کن.
+
+```tsx
+export default async function PlanetListPage() {
+  const planets = await client.planet.list({ limit: 10 })
+
+  return (
+    <div>
+      {planets.map(planet => (
+        <div key={planet.id}>{planet.name}</div>
+      ))}
+    </div>
+  )
+}
+```
+
+<Callout type="info">
+
+این مثال‌ها از Next.js استفاده می‌کنن، ولی همین الگو توی SvelteKit، Nuxt و بقیهٔ فریم‌ورک‌های فول‌استک هم کار می‌کنه.
+
+</Callout>

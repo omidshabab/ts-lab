@@ -1,0 +1,65 @@
+---
+title: "میدل‌ور Dedupe"
+description: "یاد بگیر چطور با کانتکست جلوی تکرار کار سنگین توسط یه میدل‌ور رو بگیری، وقتی توی یه فراخوانی چند بار اجرا می‌شه."
+---
+
+## مشکل
+
+یه میدل‌ور می‌تونه توی یه فراخوانی بیش از یه بار اجرا بشه. این معمولاً وقتی پیش میاد که:
+
+- یه پروسیجر [پروسیجر دیگه‌ای رو صدا می‌زنه](/orpc/client/server-side#one-off-calls) که هر دو از همون میدل‌ور استفاده می‌کنن
+- از `.use(authProvider).router(router)` استفاده می‌کنی و بعضی پروسیجرهای `router` از قبل از `authProvider` استفاده می‌کنن
+
+<Callout type="warn">
+
+کار تکراری میدل‌ور می‌تونه کارایی رو خراب کنه، مخصوصاً برای عملیات سنگینی مثل باز کردن اتصال دیتابیس.
+
+</Callout>
+
+## راه‌حل
+
+مقدار محاسبه‌شده رو توی [`context`](/orpc/context) ذخیره کن و وقتی [میدل‌ور](/orpc/middleware) دوباره اجرا شد ازش استفادهٔ مجدد کن.
+
+مثلاً این میدل‌ور احراز هویت رو حداکثر یه بار در هر فراخوانی لود می‌کنه:
+
+```ts
+import { os } from '@orpc/server'
+
+const authProvider = os
+  .$context<{ headers: Headers, auth?: { id: string } | undefined, authLoaded?: boolean | undefined }>()
+  .middleware(async ({ context, next }) => {
+    // reuse the loaded auth value if it was already loaded
+    const auth = context.authLoaded
+      ? context.auth
+      : await loadAuth(context.headers)
+
+    return next({ context: { auth, authLoaded: true } })
+  })
+```
+
+حالا می‌تونی `authProvider` رو چند بار اعمال کنی بدون اینکه احراز هویت دوباره لود بشه:
+
+```ts
+import { call, os } from '@orpc/server'
+
+const base = os.$context<{ headers: Headers }>()
+
+const foo = base.use(authProvider).handler(({ context }) => 'Hello World')
+
+const bar = base.use(authProvider).handler(({ context }) => {
+  // Reuse the auth value that is already stored in context.
+  return call(foo, undefined, { context }) // [!code highlight]
+})
+
+// Applying authProvider again does not load auth a second time.
+const router = base
+  .use(authProvider) // [!code highlight]
+  .use(({ next }) => {
+    // Additional middleware logic
+    return next()
+  })
+  .router({
+    foo,
+    bar,
+  })
+```

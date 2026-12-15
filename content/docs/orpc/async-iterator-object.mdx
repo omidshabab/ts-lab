@@ -1,0 +1,153 @@
+---
+title: "آبجکت ایتریتور async (SSE) — AsyncIteratorObject"
+description: "دادهٔ تایپ‌سیف بلادرنگ رو با async generatorها، ولیدیشن رخداد، پشتیبانی از resume و پاکسازی موقع قطع اتصال، از پروسیجرهای oRPC استریم کن."
+---
+
+## مرور کلی
+
+یه `AsyncIteratorObject` به‌صورت [تابع async generator](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/async_function*) پیاده می‌شه (یا یه پیاده‌سازی سازگار). توی مثال زیر، هندلر هر ثانیه یه رخداد جدید می‌فرسته:
+
+```ts
+const example = os
+  .handler(async function* ({ input, signal, lastEventId }) {
+    while (true) {
+      signal?.throwIfAborted()
+      yield { message: 'Hello, world!' }
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+  })
+```
+
+<Callout type="info">
+
+مصرف `AsyncIteratorObject` از سمت کلاینت رو توی [راهنمای کلاینت](/orpc/client/async-iterator-object) یاد بگیر.
+
+</Callout>
+
+## ولیدیشن رخدادها
+
+از اسکیمای داخلی `asyncIteratorObject` استفاده کن که با هر کتابخانهٔ [Standard Schema](https://standardschema.dev/schema#what-schema-libraries-implement-the-spec) کار می‌کنه تا رخدادها رو ولیدیت کنی.
+
+```ts
+import { asyncIteratorObject } from '@orpc/server'
+
+const example = os
+  .output(asyncIteratorObject(z.object({ message: z.string() })))
+  .handler(async function* ({ input, signal, lastEventId }) {
+    while (true) {
+      signal?.throwIfAborted()
+      yield { message: 'Hello, world!' }
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+  })
+```
+
+## شناسهٔ آخرین رخداد و متادیتای رخداد
+
+با هلپر `withEventMeta` می‌تونی [متادیتای اضافه به هر رخداد](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events#event_stream_format) (مثل شناسهٔ رخداد یا بازهٔ retry) بچسبونی. وقتی کلاینت درست دوباره وصل می‌شه، شناسهٔ آخرین رخداد دریافتی توی `lastEventId` به سرور برمی‌گرده و استریم از همون‌جا ادامه پیدا می‌کنه.
+
+<Callout type="info">
+
+وقتی با [پلاگین Retry](/orpc/plugins/retry) یا [EventSource](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) استفاده می‌شه، اتصال مجدد با شناسهٔ آخرین رخداد خودکار انجام می‌شه.
+
+</Callout>
+
+```ts
+import { withEventMeta } from '@orpc/server'
+
+const example = os
+  .handler(async function* ({ input, signal, lastEventId }) {
+    if (lastEventId) {
+      // Resume streaming from lastEventId
+    }
+    else {
+      while (true) {
+        signal?.throwIfAborted()
+        yield withEventMeta(
+          { message: 'Hello, world!' },
+          { id: 'some-id', retry: 10_000 }
+        )
+        await new Promise(resolve => setTimeout(resolve, 1000))
+      }
+    }
+  })
+```
+
+## توقف AsyncIteratorObject
+
+برای تموم کردن استریم، از `return` یا `throw` استفاده کن. وقتی هندلر برمی‌گرده، oRPC استریم رو تمام‌شده علامت می‌زنه.
+
+<Callout type="warn">
+
+این رفتار مخصوص oRPC‌ه. کلاینت‌های استاندارد [SSE](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)، مثل [EventSource](https://developer.mozilla.org/en-US/docs/Web/API/EventSource)، این سیگنال اتمام رو نمی‌شناسن و خودکار تلاش می‌کنن دوباره وصل بشن. برای جزئیات، [مستندات Standard Server](https://github.com/middleapi/standard-server#event-stream-body) رو ببین.
+
+</Callout>
+
+```ts
+const example = os
+  .handler(async function* ({ input, signal, lastEventId }) {
+    while (true) {
+      signal?.throwIfAborted()
+
+      if (done) {
+        return
+      }
+
+      yield { message: 'Hello, world!' }
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+  })
+```
+
+## سیگنال و عوارض جانبی [#signal-and-side-effects]
+
+وقتی کلاینت اتصال رو می‌بنده یا خطای غیرمنتظره‌ای پیش میاد، oRPC `signal`ی که داده شده رو لغو می‌کنه. ازش استفاده کن تا از حلقه‌ها بیرون بیای و نشتی منابع نداشته باشی. منطق پاکسازی رو توی بلوک `finally` بذار تا چه استریم عادی تموم بشه، چه خطا بده، چه لغو بشه، اجرا بشه.
+
+```ts
+const example = os
+  .handler(async function* ({ input, signal, lastEventId }) {
+    try {
+      while (true) {
+        signal?.throwIfAborted()
+        yield { message: 'Hello, world!' }
+        await new Promise(resolve => setTimeout(resolve, 1000))
+      }
+    }
+    finally {
+      console.log('Cleanup logic here')
+    }
+  })
+```
+
+<Callout type="info">
+
+فراخوانی‌های `fetch` درون‌پروسسی و بعضی رانتایم‌ها پشت [آداپتور Fetch](/orpc/adapters/fetch-api) فقط بدنهٔ پاسخ رو لغو می‌کنن بدون اینکه `signal` رو لغو کنن. برای لغو کردنش از [پلاگین همگام‌سازی سیگنال](/orpc/plugins/signal-sync) استفاده کن.
+
+</Callout>
+
+## هلپر پابلیشر
+
+می‌تونی [AsyncIteratorObject](/orpc/async-iterator-object) رو با [هلپر پابلیشر](/orpc/helpers/publisher) ترکیب کنی تا فیچرهای بلادرنگ مثل چت، اعلان یا آپدیت زنده با پشتیبانی از resume بسازی.
+
+```ts
+const publisher = new MemoryPublisher<{
+  'something-updated': {
+    id: string
+  }
+}>()
+
+const live = os
+  .handler(async function* ({ input, signal, lastEventId }) {
+    const iterator = publisher.subscribe('something-updated', { signal, lastEventId })
+    for await (const payload of iterator) {
+      // Handle payload here or yield directly to client
+      yield payload
+    }
+  })
+
+const publish = os
+  .input(z.object({ id: z.string() }))
+  .handler(async ({ input }) => {
+    await publisher.publish('something-updated', { id: input.id })
+  })
+```

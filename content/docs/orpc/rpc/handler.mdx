@@ -1,0 +1,401 @@
+---
+title: "هندلر RPC — RPC Handler"
+description: "با RPCHandler پروسیجرها رو روی پروتکل RPC سرو کن، با کنترل متد HTTP، اینترسپتورها، پلاگین‌ها، سریالایزرهای سفارشی و پاسخ‌های خطا."
+---
+
+## مرور کلی
+
+`RPCHandler` کلاینت‌های [لینک RPC](/orpc/rpc/link) یا هر کلاینتی که [پروتکل RPC](/orpc/rpc/protocol) رو پیاده می‌کنه سرو می‌کنه:
+
+```ts
+const handler = new RPCHandler(router, {
+  interceptors: [
+    async ({ next, path }) => {
+      console.time(path.join('.'))
+
+      try {
+        return await next()
+      }
+      catch (err) {
+        console.error(`${path.join('.')}:`, err)
+        throw err
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    }
+  ],
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+})
+```
+
+<Callout type="info">
+
+استفادهٔ واقعی از `RPCHandler` به آداپتوری که استفاده می‌کنی بستگی داره. مثلاً با آداپتور fetch، هندلر این‌طور استفاده می‌شه:
+
+```ts
+export async function fetch(request: Request) {
+  const { matched, response } = await handler.handle(request, {
+    prefix: '/rpc',
+    context: {} // <- provide initial context if needed
+  })
+
+  if (matched) {
+    return response
+  }
+
+  return new Response('Not Found', { status: 404 })
+}
+```
+
+
+</Callout>
+
+<Callout type="idea">
+
+`context` یه تابع sync یا async هم قبول می‌کنه که درخواست استاندارد رو می‌گیره. هندلر فقط وقتی درخواست با `prefix` جور دربیاد صداش می‌زنه، پس کارهایی مثل لود کردن سشن برای درخواست‌هایی که روترهای دیگه سرو می‌کنن رد می‌شه:
+
+```ts
+const { matched, response } = await handler.handle(request, {
+  prefix: '/rpc',
+  context: async () => ({ session: await getSession(request) }),
+})
+```
+
+
+</Callout>
+
+<Callout type="warn">
+
+برای پشتیبانی بهتر از `Blob`، `File` و `ReadableStream<Uint8Array>` در سطح ریشه توی سناریوهای cross-origin،
+[لیست مجاز CORS](https://developer.mozilla.org/en-US/docs/Glossary/CORS-safelisted_response_header)ت رو گسترش بده تا کلاینت‌ها بتونن هدرهای پاسخ `Content-Disposition` و `Standard-Server` رو بخونن. توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون. اگه از [پلاگین CORS](/orpc/plugins/cors) استفاده می‌کنی، این‌ها رو توی `exposeHeaders` بذار:
+
+```ts
+const cors = new CORSHandlerPlugin({
+  exposeHeaders: ['Content-Disposition', 'Standard-Server'],
+})
+```
+
+
+</Callout>
+
+## متدهای HTTP پشتیبانی‌شده [#supported-http-methods]
+
+به‌صورت پیش‌فرض `RPCHandler` فقط به درخواست‌های `POST`، `PUT`، `PATCH` و `DELETE` جواب می‌ده. هر متد دیگه، مثل `GET` یا `HEAD`، غیرمنطبق حساب می‌شه، انگار هیچ پروسیجری توی اون مسیر نیست.
+
+این یه پیش‌فرض امنیتی‌ه: مرورگرها cross-site فقط از طریق [CORS preflight](https://developer.mozilla.org/en-US/docs/Glossary/Preflight_request) یا یه فرم HTML می‌تونن این متدها رو بفرستن، هیچ‌وقت از یه لینک ساده. متدهای امن مثل `GET` یا `HEAD` حذف شدن چون فراخوانی پروسیجر می‌تونه داده رو تغییر بده.
+
+با `allowMethods` لیست مجاز رو عوض کن: فقط `POST` رو نگه دار، یا [`QUERY`](https://datatracker.ietf.org/doc/draft-ietf-httpbis-safe-method-w-body/) رو هم قبول کن، که ورودی رو از بدنهٔ درخواست می‌خونه و همچنان پشت preflight محفوظه:
+
+```ts
+const handler = new RPCHandler(router, {
+  allowMethods: ['POST', 'PUT', 'PATCH', 'DELETE', 'QUERY'],
+})
+```
+
+### فعال‌کردن متد GET [#enabling-the-get-method]
+
+<Callout type="error" title="خطرناک با احراز هویت مبتنی بر کوکی">
+
+فعال کردن `GET` وقتی اپت توکن‌ها رو توی کوکی‌هایی نگه می‌داره که `SameSite=Strict` ندارن خطرناکه. این کوکی‌ها **موقع ناوبری سطح بالای cross-site باز هم فرستاده می‌شن**، پس مهاجم فقط باید کاری کنه کاربر واردشده روی لینکی مثل `https://example.com/rpc/planet/delete?data=...` کلیک کنه تا پروسیجر با کوکی‌های قربانی اجرا بشه. نه JavaScript، نه دور زدن CORS.
+
+برای فعال کردن امن `GET`، یکی از این کارها رو بکن:
+
+- کوکی‌های احراز هویت رو `SameSite=Strict` بذار، که مرورگرها هیچ‌وقت cross-site نمی‌فرستن
+- از یه محافظ مستقل استفاده کن، مثل [پلاگین محافظت CSRF متد GET](/orpc/plugins/get-method-csrf-protection)
+- `GET` رو فقط برای پروسیجرهای امنی مجاز کن که هیچ‌وقت داده رو تغییر نمی‌دن، مثل نمونهٔ زیر
+
+دربارهٔ این حمله توی [MDN](https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF) و [چیت‌شیت پیشگیری از CSRF سایت OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) بیشتر بخون.
+
+</Callout>
+
+`GET` رو به `allowMethods` اضافه کن تا برای هر پروسیجر فعال بشه:
+
+```ts
+import { GetMethodCsrfProtectionHandlerPlugin } from '@orpc/server/plugins'
+import { RPC_DEFAULT_ALLOW_METHODS } from '@orpc/server/standard'
+
+const handler = new RPCHandler(router, {
+  allowMethods: ['GET', ...RPC_DEFAULT_ALLOW_METHODS],
+  plugins: [
+    new GetMethodCsrfProtectionHandlerPlugin(), // reject GET navigations that may carry SameSite=Lax cookies
+  ],
+})
+```
+
+پلاگین ناوبری‌هایی رو رد می‌کنه که سایت دیگه می‌تونه با کوکی‌های `SameSite=Lax` بفرسته، مثل کلیک روی لینک و ریدایرکت، در حالی که درخواست‌های بدون کوکی مثل `fetch` کار می‌کنن. برای پیش‌نیازهای کوکی‌اش صفحهٔ [پلاگین محافظت CSRF متد GET](/orpc/plugins/get-method-csrf-protection) رو ببین.
+
+یا یه تابع بده تا برای هر درخواست تصمیم بگیره. مثلاً `GET` رو فقط برای پروسیجرهایی مجاز کن که از طریق [متادیتای OpenAPI](/orpc/openapi/routing) اعلامش می‌کنن:
+
+```ts
+import { getOpenAPIMeta, openapi } from '@orpc/openapi'
+import { RPC_DEFAULT_ALLOW_METHODS } from '@orpc/server/standard'
+
+const listPlanets = os
+  .meta(openapi({ method: 'GET', path: '/planets' }))
+  .handler(() => ['Earth', 'Mars'])
+
+const handler = new RPCHandler({ listPlanets }, {
+  allowMethods: (method, procedure, path) => {
+    if (method === 'GET' && getOpenAPIMeta(procedure)?.method === 'GET') {
+      return true
+    }
+
+    return RPC_DEFAULT_ALLOW_METHODS.includes(method)
+  },
+})
+```
+
+## اینترسپتورها [#interceptors]
+
+اینترسپتورها اجازه می‌دن مراحل مختلف یه درخواست RPC رو ببینی یا تغییر بدی. موارد پرکاربردش لاگ، هندلینگ خطا و متریکه.
+
+### اینترسپتورهای روتینگ [#routing-interceptors]
+
+اینترسپتورهای روتینگ روی هر درخواست، قبل از روتینگ، اجرا می‌شن. وقتی لازمه همهٔ درخواست‌ها رو هندل کنی، از جمله درخواست‌هایی که با هیچ پروسیجری جور درنمیان، ازشون استفاده کن.
+
+```ts
+const handler = new RPCHandler(router, {
+  routingInterceptors: [
+    async ({ next, request, context }) => {
+      if (condition) {
+        return { matched: false }
+      }
+
+      const { matched, response } = await next()
+      return { matched, response }
+    },
+  ],
+})
+```
+
+### اینترسپتورها [#interceptors]
+
+این اینترسپتورها فقط برای درخواست‌های منطبق اجرا می‌شن، بعد از روتینگ و قبل از هندلینگ خطا (ولی نمی‌تونن از `ORPCError` برای [خطاهای تایپ‌سیف](/orpc/error-handling#orpcerror-compatibility) استفاده کنن). وقتی به پروسیجر منطبق دسترسی لازم داری ازشون استفاده کن.
+
+<Callout type="idea">
+
+توی بیشتر موارد `interceptors` بهترین گزینه‌ست. کانتکست بیشتری می‌دن، کار باهاشون راحت‌تره و قبل از هندلینگ خطا اجرا می‌شن.
+
+</Callout>
+
+```ts
+const handler = new RPCHandler(router, {
+  interceptors: [
+    async ({ next, request, procedure, context }) => {
+      try {
+        const response = await next()
+        return response
+      }
+      catch (err) {
+        if (err instanceof CustomError) {
+          throw new ORPCError('CUSTOM_ERROR', { message: err.message, cause: err })
+        }
+
+        throw err
+      }
+    },
+    async ({ next, path }) => {
+      console.time(path.join('.'))
+
+      try {
+        const response = await next()
+        return response
+      }
+      catch (err) {
+        console.error(`${path.join('.')}:`, err)
+        throw err
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    },
+  ],
+})
+```
+
+### اینترسپتورهای کلاینت [#client-interceptors]
+
+اینترسپتورهای کلاینت فقط برای درخواست‌های منطبق اجرا می‌شن، بعد از دیکود ورودی و قبل از انکود خروجی، و می‌تونن از `ORPCError` برای [خطاهای تایپ‌سیف](/orpc/error-handling#orpcerror-compatibility) استفاده کنن. وقتی به پروسیجر، ورودی و خروجی دسترسی لازم داری ازشون استفاده کن.
+
+```ts
+const handler = new RPCHandler(router, {
+  clientInterceptors: [
+    async ({ next, input, context, procedure }) => {
+      const output = await next()
+      return output
+    },
+  ],
+})
+```
+
+## پلاگین‌ها
+
+پلاگین‌ها اینترسپتورهای قابل‌استفادهٔ مجدد رو بسته‌بندی می‌کنن. مثلاً [پلاگین CORS](/orpc/plugins/cors) یه [اینترسپتور روتینگ](#routing-interceptors) اضافه می‌کنه تا درخواست‌های preflight رو هندل کنه و به هر پاسخ هدرهای CORS می‌چسبونه.
+
+```ts
+const handler = new RPCHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+})
+```
+
+## سریالایزر سفارشی
+
+`RPCHandler` از یه سریالایزر داخلی استفاده می‌کنه که تایپ‌های بومی زیادی رو پشتیبانی می‌کنه. وقتی تایپ اضافه لازم داری یا رفتار انکود دیگه‌ای می‌خوای، سریالایزر سفارشی بده. برای جزئیات بیشتر [سریالایزر RPC](/orpc/rpc/serializer) رو ببین.
+
+```ts
+const handler = new RPCHandler(router, {
+  serializer: new RPCSerializer({
+    handlers: {
+      // ...custom handlers
+    },
+  }),
+})
+```
+
+## فیلتر کردن پروسیجرها
+
+با آپشن `filter` پروسیجرها رو از منطبق شدن کنار بذار:
+
+```ts
+const handler = new RPCHandler(router, {
+  filter: (contract, path) => getIsInternalMeta(contract) !== true,
+})
+```
+
+## پاسخ خطای سفارشی
+
+به‌صورت پیش‌فرض `RPCHandler` از `COMMON_ERROR_STATUS_MAP` برای تعیین کد وضعیت پاسخ استفاده می‌کنه و کدهایی که توی مپ نیستن به `400` برمی‌گردن. با `errorStatusMap` سفارشی‌شون کن:
+
+```ts
+import { COMMON_ERROR_STATUS_MAP } from '@orpc/server'
+
+const handler = new RPCHandler(router, {
+  /**
+   * The status code should be in the `4xx` or `5xx` range (must be greater than or equal to `400`).
+   */
+  errorStatusMap: {
+    ...COMMON_ERROR_STATUS_MAP,
+    CUSTOM_ERROR: 599,
+  },
+})
+```
+
+<Accordions>
+<Accordion title="مپ کد وضعیت خطاهای رایج">
+
+
+| کد خطا                | کد وضعیت HTTP |
+| ---------------------- | ---------------: |
+| BAD_REQUEST            |              400 |
+| UNAUTHORIZED           |              401 |
+| PAYMENT_REQUIRED       |              402 |
+| FORBIDDEN              |              403 |
+| NOT_FOUND              |              404 |
+| METHOD_NOT_SUPPORTED   |              405 |
+| NOT_ACCEPTABLE         |              406 |
+| TIMEOUT                |              408 |
+| CONFLICT               |              409 |
+| GONE                   |              410 |
+| LENGTH_REQUIRED        |              411 |
+| PRECONDITION_FAILED    |              412 |
+| PAYLOAD_TOO_LARGE      |              413 |
+| UNSUPPORTED_MEDIA_TYPE |              415 |
+| UNPROCESSABLE_CONTENT  |              422 |
+| PRECONDITION_REQUIRED  |              428 |
+| TOO_MANY_REQUESTS      |              429 |
+| CLIENT_CLOSED_REQUEST  |              499 |
+| INTERNAL_SERVER_ERROR  |              500 |
+| NOT_IMPLEMENTED        |              501 |
+| BAD_GATEWAY            |              502 |
+| SERVICE_UNAVAILABLE    |              503 |
+| GATEWAY_TIMEOUT        |              504 |
+
+
+</Accordion>
+</Accordions>
+
+## آپشن‌های استریم رخداد
+
+کانفیگ کن [AsyncIteratorObject](/orpc/async-iterator-object) چطور به کلاینت استریم بشه. آپشن‌های موجود به آداپتور بستگی دارن. مثلاً آداپتور fetch این‌ها رو پشتیبانی می‌کنه:
+
+```ts
+const handler = new RPCHandler(router, {
+  toFetchResponse: {
+    eventStream: {
+      initialComment: {
+        /**
+         * If true, an initial comment is sent immediately upon stream start to flush headers.
+         * This allows the receiving side to establish the connection without waiting for the first event.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * The content of the initial comment sent upon stream start. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+      keepAlive: {
+        /**
+         * If true, a ping comment is sent periodically to keep the connection alive.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * Interval (in milliseconds) between ping comments sent after the last event.
+         *
+         * @default 15000
+         */
+        interval: 15000,
+        /**
+         * The content of the ping comment. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+    },
+  },
+})
+```
+
+## چرخهٔ عمر
+
+دیاگرام زیر نشون می‌ده یه درخواست چطور از `RPCHandler` رد می‌شه و هر نوع اینترسپتور کجا اجرا می‌شه:
+
+```mermaid
+sequenceDiagram
+  actor Client
+  participant Adapter as Adapter (Fetch, Node, ...)
+  participant Handler as RPCHandler
+  participant Procedure as Server-Side Procedure Client
+
+  Client ->> Adapter: request
+  Adapter ->> Handler: standard request
+  Note over Handler: routingInterceptors
+  Handler ->> Handler: find matching procedure
+  Handler -->> Adapter: if not matched
+  Note over Handler: interceptors
+  Handler ->> Handler: decode input
+  Handler ->> Procedure: input, signal, lastEventId, ...
+  Note over Procedure: clientInterceptors
+  Procedure ->> Procedure: execute procedure
+  Procedure ->> Handler: output or error
+  Handler ->> Handler: encode output or error
+  Handler ->> Adapter: standard response
+  Adapter ->> Client: response
+```
+
+<Callout type="info">
+
+کلاینت سمت سرور پروسیجر از [چرخهٔ عمر کلاینت سمت سرور](/orpc/client/server-side#lifecycle) پیروی می‌کنه و `clientInterceptors` مثل `interceptors` کلاینت سمت سرور رفتار می‌کنن.
+
+</Callout>

@@ -1,0 +1,256 @@
+---
+title: "سریالایزر RPC — RPC Serializer"
+description: "یاد بگیر سریالایزرهای RPC چطور داده رو بین کلاینت و سرور انکود می‌کنن، با پشتیبانی از تایپ‌هایی فراتر از JSON ساده مثل Date، BigInt، Set، Map و کلاس‌های سفارشی."
+---
+
+## تایپ‌های دادهٔ پشتیبانی‌شده [#supported-data-types]
+
+`RPCSerializer` به‌صورت پیش‌فرض این تایپ‌ها رو پشتیبانی می‌کنه:
+
+| تایپ                             | کلید هندلر  | نکته‌ها                             |
+| -------------------------------- | ----------- | ------------------------------------ |
+| **string**                       |             |                                      |
+| **number**                       |             |                                      |
+| **NaN**                          | `nan`       |                                      |
+| **Infinity**, **-Infinity**      | `infinity`  |                                      |
+| **boolean**                      |             |                                      |
+| **null**                         |             |                                      |
+| **undefined**                    | `undefined` | پراپرتی‌های `undefined` نادیده گرفته می‌شن |
+| **Date**                         | `date`      | شامل `Invalid Date`.               |
+| **BigInt**                       | `bigint`    | [محدودیت رقم](#bigint-digit-limit)   |
+| **URL**                          | `url`       |                                      |
+| **Record (object)**              |             | متدهای `toJSON` نادیده گرفته می‌شن  |
+| **Array**                        |             |                                      |
+| **Set**                          | `set`       |                                      |
+| **Map**                          | `map`       |                                      |
+| **Blob**                         |             | توی `AsyncIteratorObject` پشتیبانی نمی‌شه |
+| **File**                         |             | توی `AsyncIteratorObject` پشتیبانی نمی‌شه |
+| **AsyncIteratorObject**          |             | فقط در سطح ریشه                    |
+| **`ReadableStream<Uint8Array>`** |             | فقط در سطح ریشه                    |
+
+<Callout type="warn">
+
+برای پشتیبانی بهتر از `Blob`، `File` و `ReadableStream<Uint8Array>` در سطح ریشه توی سناریوهای cross-origin،
+[لیست مجاز CORS](https://developer.mozilla.org/en-US/docs/Glossary/CORS-safelisted_response_header)ت رو گسترش بده تا کلاینت‌ها بتونن هدرهای پاسخ `Content-Disposition` و `Standard-Server` رو بخونن. توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون. اگه از [پلاگین CORS](/orpc/plugins/cors) استفاده می‌کنی، این‌ها رو توی `exposeHeaders` بذار:
+
+```ts
+const cors = new CORSHandlerPlugin({
+  exposeHeaders: ['Content-Disposition', 'Standard-Server'],
+})
+```
+
+
+</Callout>
+
+## سریالایزرهای سفارشی [#custom-serializers]
+
+با کلیدهای یکتا هندلر سفارشی اضافه کن تا تایپ‌های بیشتری پشتیبانی بشن، یا از یه کلید داخلی استفاده کن تا رفتار پیش‌فرض بازنویسی بشه.
+
+```ts
+import * as z from 'zod'
+import { RPCSerializer } from '@orpc/client'
+
+const PersonSchema = z.object({ name: z.string(), age: z.number() })
+
+const serializer = new RPCSerializer({
+  handlers: {
+    person: { // <- add support for Person
+      condition: v => v instanceof Person,
+      serialize: (v: Person) => ({ name: v.name, age: v.age }),
+      deserialize: (v) => {
+        const { name, age } = PersonSchema.parse(v)
+        return new Person(name, age)
+      },
+    },
+    date: { // <- replace the default Date handler
+      condition: v => v instanceof Date,
+      serialize: (v: Date) => v.getTime(),
+      deserialize: v => new Date(z.number().parse(v)),
+    },
+  },
+})
+```
+
+<Callout type="warn">
+
+`deserialize` ورودی غیرقابل‌اعتماد می‌گیره. یه کلاینت مخرب `meta` رو کنترل می‌کنه و می‌تونه هر هندلری رو به هر مقدار JSON اشاره بده، پس هیچ‌وقت فرض نکن `deserialize` همون چیزی رو می‌گیره که `serialize` تولید کرده. مقدار رو ولیدیت کن و وقتی جور درنیومد پرتاب کن. هندلرهای داخلی هم همین کار رو می‌کنن و [هندلر RPC](/orpc/rpc/handler) این خطاها رو به پاسخ `BAD_REQUEST` تبدیل می‌کنه.
+
+</Callout>
+
+<Callout type="info" title="استفاده از سریالایزر سفارشی با RPCHandler و RPCLink">
+
+
+```ts
+const handler = new RPCHandler(router, {
+  serializer,
+})
+
+const link = new RPCLink({
+  serializer,
+})
+```
+
+
+</Callout>
+
+## محدودیت رقم BigInt [#bigint-digit-limit]
+
+هندلر داخلی `bigint` فقط رشته‌های دهدهی تا ۴۳۰۰ رقم رو قبول می‌کنه، چون پارس کردن بیشتر از اون می‌تونه event loop رو بلاک کنه. برای مجاز کردن مقدارهای بلندتر، توی هر دو طرف بازنویسی‌اش کن:
+
+```ts
+import { RPCSerializer } from '@orpc/client'
+
+const serializer = new RPCSerializer({
+  handlers: {
+    bigint: {
+      condition: v => typeof v === 'bigint',
+      serialize: (v: bigint) => v.toString(),
+      deserialize: v => BigInt(z.string().max(10_000).regex(/^-?\d+$/).parse(v)),
+    },
+  },
+})
+```
+
+## سریالایزر JSON مربوط به RPC [#rpc-json-serializer]
+
+`RPCJsonSerializer` لایهٔ JSON پشت `RPCSerializer`‌ه. هر جا فقط JSON قبول می‌شه مستقیم ازش استفاده کن.
+
+```ts
+import { RPCJsonSerializer } from '@orpc/client'
+
+const serializer = new RPCJsonSerializer({
+  handlers: {
+    // same handlers as RPCSerializer
+  },
+})
+
+const { json, meta } = serializer.serializeJson({
+  name: 'John',
+  createdAt: new Date('2024-01-01'),
+})
+// json: { name: 'John', createdAt: '2024-01-01T00:00:00.000Z' }
+// meta: [['date', 'createdAt']]
+
+const data = serializer.deserializeJson({ json, meta })
+// data: { name: 'John', createdAt: Date }
+```
+
+<Callout type="info" title="استفادهٔ مجدد از سریالایزر RPC">
+
+`RPCSerializer` از `RPCJsonSerializer` ارث می‌بره، پس یه نمونهٔ `RPCSerializer` هر جا `RPCJsonSerializer` قبول می‌شه هم کار می‌کنه؛ مثل [آداپتورهای پابلیشر](/orpc/helpers/publisher#adapters)، [کلیدهای TanStack Query](/orpc/integrations/tanstack-query#key-serializer) و [هیدریشن](/orpc/integrations/tanstack-query#custom-serializers)، یا [کلیدهای Pinia Colada](/orpc/integrations/pinia-colada#key-serializer). هندلرهات رو یه بار کانفیگ کن و همون نمونه رو به اشتراک بذار.
+
+</Callout>
+
+## قالب سریال‌سازی [#serialization-format]
+
+توی بیشتر موارد، دادهٔ سریال‌شده دو فیلد اختیاری داره: `json` و `meta`. `json` دادهٔ قابل‌سریال‌سازی با JSON رو داره. `meta` متادیتای لازم برای دی‌سریال کردن مقدارها رو داره.
+
+<Callout type="info">
+
+`meta` به قالب `[handler: string, ...path: (string | number)[]]` ذخیره می‌شه.
+
+- **handler**: کلید هندلری که برای سریال‌سازی استفاده شده (ببین [تایپ‌های دادهٔ پشتیبانی‌شده](#supported-data-types)).
+- **path**: مسیر مقدار داخل `json`.
+
+
+</Callout>
+
+```json
+{
+  "json": {
+    "name": "John",
+    "age": 30,
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  },
+  "meta": [
+    ["date", "createdAt"]
+  ]
+}
+```
+
+### همراه با فایل‌ها
+
+اگه داده شامل `Blob` یا `File` باشه، سریالایزر یه آبجکت `FormData` برمی‌گردونه. فیلد `data` یه رشتهٔ JSON با `json`، `meta` و `maps` داره و فیلدهای باقی‌مونده بخش‌های فایل رو دارن.
+
+<Callout type="info">
+
+`maps` به قالب `[...path: (string | number)[]]` ذخیره می‌شه و ترتیبش با بخش‌های فایل توی `FormData` یکی‌ه.
+
+مثلاً `[['thumbnail'], ['images', 0]]` یعنی بخش فایل اول به `json.thumbnail` توی `form.get('0')` مربوطه و بخش فایل دوم به `json.images[0]` توی `form.get('1')`.
+
+</Callout>
+
+```ts
+const form = new FormData()
+
+form.set('data', JSON.stringify({
+  json: {
+    name: 'Earth',
+    thumbnail: {},
+    images: [{}],
+    createdAt: '2022-01-01T00:00:00.000Z'
+  },
+  meta: [['date', 'createdAt']],
+  maps: [['thumbnail'], ['images', 0]]
+}))
+
+form.set('0', new Blob([''], { type: 'image/png' }))
+form.set('1', new Blob([''], { type: 'image/png' }))
+```
+
+### فایل مستقیم
+
+اگه کل داده یه `Blob` یا `File` تنها باشه، می‌شه همون‌طور که هست فرستادش، بدون پیچیدن توی `FormData`.
+
+```http
+HTTP/1.1 200 OK
+Content-Type: image/png
+Content-Disposition: attachment; filename="earth.png"
+Content-Length: 12345
+Standard-Server: file
+
+<binary data>
+```
+
+<Callout type="info">
+
+اگه گیرنده به‌اشتباه این پیلود رو بدنهٔ عادی (غیرفایل) حساب کنه، هدر `standard-server` رو بذار تا گیرنده تایپ واقعی داده رو تشخیص بده و درست هندلش کنه. دربارهٔ این هدر توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون.
+
+</Callout>
+
+### AsyncIteratorObject
+
+وقتی خروجی یه `AsyncIteratorObject` باشه، به‌صورت استریم [Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) فرستاده می‌شه. هر رخداد یه چانک سریال‌شده از داده رو داره.
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+
+data: {"json":{"name":"John","createdAt":"2024-01-01T00:00:00.000Z"},"meta":[["date","createdAt"]]}
+
+data: {"json":{"name":"Jane","createdAt":"2024-01-02T00:00:00.000Z"},"meta":[["date","createdAt"]]}
+```
+
+### `ReadableStream<Uint8Array>`
+
+`ReadableStream<Uint8Array>` همون‌طور که هست رد می‌شه و به‌صورت دادهٔ باینری استریم می‌شه.
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/octet-stream
+Standard-Server: octet-stream
+
+<binary chunk 1>
+<binary chunk 2>
+```
+
+<Callout type="info">
+
+اگه گیرنده به‌اشتباه این پیلود رو بدنهٔ عادی (غیراستریم) حساب کنه، هدر `standard-server` رو بذار تا گیرنده تایپ واقعی داده رو تشخیص بده و درست هندلش کنه. دربارهٔ این هدر توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون.
+
+</Callout>
+
+## یادگیری بیشتر
+
+سریالایزرها ماژول‌های کوچیک و خودکفان، پس فهمیدنشون راحته.
+برای کاویدن دقیق رفتارشون، سورس کد [`RPCSerializer`](https://github.com/middleapi/orpc/blob/main/packages/client/src/rpc-serializer.ts) و [`RPCJsonSerializer`](https://github.com/middleapi/orpc/blob/main/packages/client/src/rpc-json-serializer.ts) رو ببین.

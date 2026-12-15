@@ -1,0 +1,428 @@
+---
+title: "اینتگریشن Effect — Effect Integration"
+description: "هندلرهای اثر‌دار oRPC رو با جنریتورهای Effect بنویس، کلاینت‌های oRPC رو به‌عنوان effect صدا بزن، سرویس‌ها رو از طریق کانتکست فراهم کن و با Effect Schema ولیدیت کن."
+---
+
+<Callout type="warn">
+
+این راهنما آشنایی با [Effect](https://effect.website/) رو فرض می‌کنه. اگه لازمه مستندات رسمی رو ببین.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/effect@beta effect
+```
+
+## هندلرهای اثر‌دار
+
+`handlerGen` بهت اجازه می‌ده هندلرهای اثر‌دار با توابع جنریتور بنویسی. داخل جنریتور می‌تونی عملیات‌های Effect رو yield کنی، و `handlerGen` اجرا و هندلینگ خطا رو برات انجام می‌ده.
+
+```ts
+import { os } from '@orpc/server'
+import { handlerGen } from '@orpc/effect'
+import { Effect } from 'effect'
+
+const procedure = os.handler(handlerGen(function* ({ input, context }) {
+  // You can use Effect's features here, such as concurrency, error handling, etc.
+  const result = yield* Effect.promise(() => Promise.resolve(5))
+  return result
+}))
+```
+
+### افزونهٔ `.effect`
+
+`@orpc/effect/extensions/effect` رو از یه ماژولی ایمپورت کن که همیشه موقع مقداردهی اولیه اجرا می‌شه، مثل فایلی که بیلدر پایه‌ات رو تعریف می‌کنی یا سرورت رو می‌سازی. این یه متد `.effect` به بیلدر اضافه می‌کنه تا هندلرهای اثر‌دار رو مستقیم بنویسی.
+
+
+```ts tab="usage"
+const procedure = base.effect(function* ({ input, context }) {
+  // You can use Effect's features here, such as concurrency, error handling, etc.
+  const result = yield* Effect.promise(() => Promise.resolve(5))
+  return result
+})
+```
+
+```ts tab="setup"
+import '@orpc/effect/extensions/effect'
+
+import { os } from '@orpc/server'
+
+export const base = os
+```
+
+
+`.effect` موقع [پیاده‌سازی یه قرارداد](/orpc/contract/implementation) هم کار می‌کنه:
+
+```ts
+const findPlanet = implement(contract).planet.find.effect(function* ({ input }) {
+  return yield* Effect.promise(() => db.planet.find(input.id))
+})
+```
+
+### سرویس‌های Effect
+
+می‌تونی سرویس‌های Effect رو از طریق کانتکست oRPC به‌صورت تایپ‌سیف با `WithEffectContext` و `effect/context` فراهم کنی:
+
+```ts
+import { call, os } from '@orpc/server'
+import { handlerGen, WithEffectContext } from '@orpc/effect'
+import { Context, Effect } from 'effect'
+
+class Random extends Context.Service<
+  Random,
+  {
+    readonly next: Effect.Effect<number>
+  }
+>()('app/Random') {}
+
+interface ServerContext extends WithEffectContext<Random> {}
+
+const procedure = os
+  .$context<ServerContext>()
+  .handler(handlerGen(function* ({ input, context }) {
+    const random = yield* Random
+    const result = yield* random.next
+    return result
+  }))
+
+const random = await call(procedure, undefined, {
+  context: {
+    'effect/context': Context.empty().pipe(
+      Context.add(Random, {
+        next: Effect.sync(() => Math.random()),
+      }),
+    )
+  }
+})
+```
+
+<Callout type="info">
+
+می‌تونی کانتکست Effect رو با [میدل‌ور](/orpc/middleware) هم گسترش بدی:
+
+```ts
+const procedure = os
+  .$context<ServerContext>()
+  .use(({ context, next }) => {
+    return next({
+      context: {
+        'effect/context': context['effect/context'].pipe(
+          Context.add(AdditionService, {}),
+        )
+      }
+    })
+  })
+  .handler(handlerGen(function* ({ input, context }) {
+    const additionService = yield* AdditionService
+  }))
+```
+
+
+</Callout>
+
+<Callout type="warn">
+
+توی `effect/wrap` لایه‌ها رو `Effect.provide` نکن: برای هر `middlewareGen` و `handlerGen` اجرا می‌شه، پس لایه چند بار در هر درخواست دوباره ساخته می‌شه.
+
+</Callout>
+
+### هندلینگ خطا
+
+این اینتگریشن تا جایی که ممکنه خطای اصلی رو حفظ می‌کنه. اگه `Effect.fail(error)` صدا بزنی، خطا دقیقاً مثل یه خطای پرتاب‌شدهٔ عادی به [میدل‌ور](/orpc/middleware) و اینترسپتورها منتقل می‌شه.
+
+برای سفارشی کردن این رفتار، قبل از اجرا با `effect/wrap` توی کانتکست افکت رو بپیچ:
+
+```ts
+import type { WithEffectContext } from '@orpc/effect'
+import { RPCHandler } from '@orpc/server/fetch'
+import { ORPCError } from '@orpc/server'
+import { Cause, Context, Data, Effect } from 'effect'
+
+class NotFoundError extends Data.TaggedError('NotFoundError')<{
+  readonly resource: string
+}> {}
+
+export async function fetch(request: Request) {
+  const { matched, response } = await handler.handle(request, {
+    context: {
+      'effect/context': Context.empty(),
+      'effect/wrap': effect => effect.pipe(
+        Effect.catchCause((cause) => {
+          const error = Cause.squash(cause)
+
+          if (error instanceof NotFoundError) {
+            return Effect.fail(new ORPCError('NOT_FOUND', {
+              message: `${error.resource} not found`,
+              cause: error,
+            }))
+          }
+
+          return Effect.failCause(cause)
+        }),
+      ),
+    },
+  })
+
+  if (matched) {
+    return response
+  }
+
+  return new Response('Not Found', { status: 404 })
+}
+```
+
+این wrap با `effect/context`، یه بار برای هر `handlerGen` و `middlewareGen` اجرا می‌شه (به `opts.kind` نگاه کن). ایدمپوتنتش نگه دار، چون شکست‌های لایه‌های داخلی دوباره ازش رد می‌شن.
+
+<Callout type="info">
+
+برای هندلینگ خطا در سطح اپ، [میدل‌ور](/orpc/middleware) یا اینترسپتورها رو پیشنهاد می‌کنیم.
+
+</Callout>
+
+### خطاهای تایپ‌سیف
+
+یه `ORPCError` که افکت رو شکست می‌ده، مثل `return yield* Effect.fail(new ORPCError(...))`، از هندلر دقیقاً مثل یه `ORPCError` پرتاب‌شده توی یه هندلر عادی پرتاب می‌شه. خطاهات رو با `.errors` تعریف کن و با `errors.X(...)` بشکن تا روی کلاینت [تایپ‌سیف](/orpc/error-handling#typesafe-errors) بشن:
+
+```ts
+const procedure = os
+  .errors({
+    NOT_FOUND: {
+      message: 'The resource you are looking for does not exist',
+    },
+  })
+  .handler(handlerGen(function* ({ errors }) {
+    if (resourceNotFound) {
+      return yield* Effect.fail(errors.NOT_FOUND())
+    }
+
+    return 'Success'
+  }))
+
+const [error, result] = await safe(call(procedure))
+
+if (isDefinedError(error)) {
+  // typesafe error handling
+}
+```
+
+### گرفتن ORPCErrorها
+
+از `catchORPCError` استفاده کن تا از هر شکست `ORPCError` توی کانال خطای یه افکت بازیابی کنی، یا از `catchORPCErrorCode` و `catchORPCErrorCodes` تا فقط از کدهای خاص بازیابی کنی. خطاهای بازیابی‌شده از افکت حاصل حذف می‌شن، و شکست‌های دیگه با علت اصلی‌شون دوباره شکست می‌خورن:
+
+```ts
+import { catchORPCError, catchORPCErrorCode, catchORPCErrorCodes } from '@orpc/effect'
+import { Effect } from 'effect'
+
+const recovered = program.pipe(
+  catchORPCError(error => Effect.succeed(`caught ${error.code}`)),
+)
+
+const fallback = program.pipe(
+  catchORPCErrorCode('NOT_FOUND', error => Effect.succeed(null)),
+)
+
+const handled = program.pipe(
+  catchORPCErrorCodes({
+    NOT_FOUND: error => Effect.succeed(null),
+    CONFLICT: error => Effect.succeed(error.message),
+  }),
+)
+```
+
+`error.data` فقط وقتی تایپ می‌شه که کانال خطا چیزی جز `ORPCError`های اعلام‌شده نداشته باشه. وگرنه، مثل [فراخوانی‌های کلاینت](#client-calls)، `unknown`‌ه.
+
+<Callout type="info">
+
+همهٔ ابزارها از سبک داده-اول `catchORPCError(program, handler)` و داده-آخر `program.pipe(catchORPCError(handler))` پشتیبانی می‌کنن.
+
+</Callout>
+
+### وقفه
+
+وقتی یه درخواست لغو می‌شه، فایبرهای `handlerGen` و `middlewareGen` وقفه می‌خورن، پس فاینالایزرهایی مثل `Effect.ensuring` و `Effect.onInterrupt` اجرا می‌شن. هندلرها `Scope` ندارن، پس `Effect.acquireRelease` رو توی `Effect.scoped` بپیچ.
+
+## میدل‌ور اثر‌دار
+
+`middlewareGen` بهت اجازه می‌ده میدل‌ور اثر‌دار با توابع جنریتور بنویسی. داخل جنریتور می‌تونی عملیات‌های Effect رو yield کنی و با `yield* next()` زنجیره رو ادامه بدی. شکست‌های پایین‌دستی توی کانال خطای `next` می‌شن، پس با Effect می‌تونی ازشون بازیابی کنی.
+
+```ts
+import { os } from '@orpc/server'
+import { middlewareGen } from '@orpc/effect'
+import { Clock } from 'effect'
+
+const procedure = os
+  .$context<{ auth: boolean }>()
+  .use(middlewareGen(function* ({ context, next }) {
+    const startedAt = yield* Clock.currentTimeMillis
+    return yield* next({ context: { startedAt } })
+  }))
+  .handler(({ context }) => context.startedAt)
+```
+
+## فراخوانی‌های کلاینت [#client-calls]
+
+`createEffectClient` هر کلاینت oRPC رو می‌پیچه، چه [سمت سرور](/orpc/client/server-side) چه [سمت کلاینت](/orpc/client/client-side)، تا هر پروسیجر یه Effect تنبل به‌جای پرامیس برگردونه، آماده برای `yield*` توی جنریتورهای Effect. خروجی مقدار موفقیت می‌شه، و خطاها با تایپ‌های اصلی‌شون توی کانال خطا می‌شن، آماده برای ابزارهایی مثل `catchORPCErrorCodes`:
+
+```ts
+import { catchORPCErrorCodes, createEffectClient } from '@orpc/effect'
+import { Effect } from 'effect'
+
+const effectClient = createEffectClient(client)
+
+const program = Effect.gen(function* () {
+  const planet = yield* effectClient.planet.find({ id: 1 })
+  return planet.name
+}).pipe(
+  catchORPCErrorCodes({
+    NOT_FOUND: error => Effect.succeed('unknown'),
+  }),
+)
+```
+
+برای `error.data` تایپ‌شده، `Effect.catchIf` رو با [isDefinedError](/orpc/client/error-handling#using-safe-and-isdefinederror) ترکیب کن:
+
+```ts
+import { isDefinedError } from '@orpc/client'
+import { Effect } from 'effect'
+
+const recovered = effectClient.planet.find({ id: 1 }).pipe(
+  Effect.catchIf(isDefinedError, (error) => {
+    // error and error.data are fully typed here
+    return Effect.succeed(null)
+  }),
+)
+```
+
+<Callout type="info">
+
+افکت‌ها تنبلن: هر بار که افکت اجرا می‌شه کلاینت صدا زده می‌شه، پس طبیعتاً با `Effect.retry` کار می‌کنن. وقفه دادن به افکت فراخوانی زیرین رو لغو می‌کنه.
+
+</Callout>
+
+## Effect Schema
+
+oRPC به‌صورت بومی از [Standard Schema](https://standardschema.dev/schema#what-schema-libraries-implement-the-spec) پشتیبانی می‌کنه، و [Effect Schema](https://effect.website/docs/schema/introduction/) این مشخصات رو از طریق [Schema.toStandardSchemaV1](https://effect.website/docs/schema/standard-schema/) پیاده‌سازی می‌کنه:
+
+```ts
+import { Schema } from 'effect'
+
+const procedure = os
+  .input(Schema.toStandardSchemaV1(Schema.Struct({ name: Schema.String })))
+  .handler(handlerGen(function* ({ input, context }) {
+    return `Hello ${input.name}!`
+  }))
+```
+
+### افزونهٔ اسکیما
+
+`@orpc/effect/extensions/schema` رو از یه ماژولی ایمپورت کن که همیشه موقع مقداردهی اولیه اجرا می‌شه، مثل فایلی که بیلدر پایه‌ات رو تعریف می‌کنی یا سرورت رو می‌سازی. این اجازه می‌ده Effect Schema رو مستقیم توی `.input`، `.output` و به‌عنوان `data` خطا توی `.errors` استفاده کنی:
+
+
+```ts tab="usage"
+const procedure = base
+  .errors({
+    FORBIDDEN: {
+      data: Schema.Struct({ reason: Schema.String }),
+    },
+  })
+  .input(Schema.Struct({ name: Schema.String }))
+  .output(Schema.Struct({ greeting: Schema.String }))
+  .handler(handlerGen(function* ({ input, errors }) {
+    if (input.name === 'admin') {
+      return yield* Effect.fail(errors.FORBIDDEN({ data: { reason: 'Reserved name' } }))
+    }
+
+    return { greeting: `Hello ${input.name}!` }
+  }))
+```
+
+```ts tab="setup"
+import '@orpc/effect/extensions/schema'
+
+import { os } from '@orpc/server'
+
+export const base = os
+```
+
+
+<Callout type="info">
+
+می‌تونی این افزونه رو با [بیلدر قرارداد](/orpc/contract/procedure) هم استفاده کنی. `.errors` روی [میدل‌ور](/orpc/middleware) مستقل رو پوشش نمی‌ده، پس اونجا Effect Schemaها رو با `Schema.toStandardSchemaV1` بپیچ.
+
+</Callout>
+
+### مبدل JSON Schema
+
+این اینتگریشن `EffectSchemaToJsonSchemaConverter` رو هم فراهم می‌کنه، که دور [Schema.toJsonSchemaDocument](https://effect.website/docs/schema/json-schema/) داخلی Effect می‌پیچه. با ابزارهایی مثل [جنریتور OpenAPI](/orpc/openapi/specification#openapi-generator) استفاده‌اش کن. همون آپشن‌های `Schema.toJsonSchemaDocument` رو قبول می‌کنه، مثل `onExcessProperty`، `generateDescriptions`، `includeAnnotationKey` و `referencePolicy`:
+
+```ts
+import { EffectSchemaToJsonSchemaConverter } from '@orpc/effect'
+
+const generator = new OpenAPIGenerator({
+  converters: [
+    new EffectSchemaToJsonSchemaConverter({
+      generateDescriptions: true,
+    }),
+  ],
+})
+```
+
+اسکیماهایی با انوتیشن `identifier`، شامل `Schema.Class` و اسکیماهای بازگشتی، توی `$defs` حفظ می‌شن، که بعد `OpenAPIGenerator` می‌تونه [بالا بکششون](/orpc/openapi/specification#hoisting-defs) و توی `components.schemas` بذاره.
+
+<Callout type="idea">
+
+آپشن `cache` رو روشن کن تا نتایج تبدیل رو دوباره استفاده کنی وقتی یه نمونهٔ اسکیمای یکسان مکرراً تبدیل می‌شه. با روشن بودنش، تبدیل‌های تکراری همون آبجکت JSON schema رو برمی‌گردونن، پس نتیجه‌ها رو تغییرناپذیر در نظر بگیر.
+
+```ts
+const converter = new EffectSchemaToJsonSchemaConverter({ cache: true })
+```
+
+
+</Callout>
+
+## اینتگریشن OpenTelemetry
+
+بعد از ستاپ [اینتگریشن OpenTelemetry oRPC](/orpc/integrations/opentelemetry)، `OtelTracer.layerGlobal` رو از `@effect/opentelemetry` به لایهٔ پشت `effect/context` اضافه کن، تا spanهای Effect زیر spanهای oRPC قرار بگیرن:
+
+```bash
+npm install @effect/opentelemetry
+```
+
+```ts
+import { OtelTracer } from '@effect/opentelemetry'
+import { Layer, ManagedRuntime } from 'effect'
+
+const runtime = ManagedRuntime.make(AppLayer.pipe(Layer.provideMerge(OtelTracer.layerGlobal)))
+// pass `await runtime.context()` as `effect/context` per request
+```
+
+## Cloudflare Workers
+
+Effect روی Workers یه شیدولر sync پیشنهاد می‌ده. به لایهٔ پشت `effect/context` اضافه‌اش کن، و رانتایم رو توی سطح ماژول بساز:
+
+```ts
+import { Layer, ManagedRuntime, Scheduler } from 'effect'
+
+const SyncScheduler = Layer.succeed(Scheduler.Scheduler, new Scheduler.MixedScheduler('sync'))
+
+const runtime = ManagedRuntime.make(AppLayer.pipe(Layer.provideMerge(SyncScheduler)))
+const effectContext = runtime.context() // pass `await effectContext` per request
+```
+
+## Next.js
+
+اگه دیفکت‌ها رو می‌گیری، مثلاً با `Effect.catchCause`، اول [unstable_rethrow](https://nextjs.org/docs/app/api-reference/functions/unstable_rethrow) رو صدا بزن تا `redirect()` و `notFound()` هنوز به Next.js برسن:
+
+```ts
+import { Cause, Effect } from 'effect'
+import { unstable_rethrow } from 'next/navigation'
+
+const safeDashboard = loadDashboard.pipe(
+  Effect.catchCause((cause) => {
+    unstable_rethrow(Cause.squash(cause))
+    return Effect.succeed(fallbackDashboard)
+  }),
+)
+```

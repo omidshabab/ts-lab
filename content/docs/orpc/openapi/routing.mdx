@@ -1,0 +1,193 @@
+---
+title: "روتینگ OpenAPI"
+description: "با متادیتای openapi کنترل کن پروسیجرها چطور روی HTTP در معرض دید قرار می‌گیرن، شامل متدها، مسیرها، پارامترهای مسیر و پیشوندها."
+---
+
+## روتینگ پایه [#basic-routing]
+
+اگه متادیتای روتینگ OpenAPI رو ست نکنی، پروسیجر به‌عنوان یه اندپوینت `POST` در معرض دید قرار می‌گیره که مسیرش از ساختار روتر مشتق می‌شه. مثلاً:
+
+```ts
+import { os } from '@orpc/server'
+import { openapi } from '@orpc/openapi'
+
+const router = {
+  planet: {
+    list: os
+      .meta(openapi({ method: 'GET', path: '/planets' }))
+      .handler(async () => [{ id: 'earth', name: 'Earth' }]),
+    create: os
+      .handler(async () => ({})),
+  }
+}
+```
+
+توی این مثال، `list` به‌صورت `GET /planets` در معرض دید قرار می‌گیره چون متد و مسیر پیش‌فرض رو بازنویسی می‌کنه. `create` رفتار پیش‌فرض رو نگه می‌داره، پس به‌صورت `POST /planet/create` در معرض دید قرار می‌گیره.
+
+## پارامترهای مسیر
+
+برای تعریف یه پارامتر مسیر، از `{name}` توی `path` استفاده کن و همون فیلد رو به‌عنوان کلید اجباری توی اسکیمای ورودی اضافه کن:
+
+```ts
+import { z } from 'zod'
+
+const getPlanet = os
+  .meta(openapi({ method: 'GET', path: '/planets/{id}' }))
+  .input(z.object({ id: z.string() }))
+```
+
+برای بخش‌های مسیر catch-all که ممکنه `/` داشته باشن، از `{+name}` استفاده کن:
+
+```ts
+const getFile = os
+  .meta(openapi({ method: 'GET', path: '/files/{+path}' }))
+  .input(z.object({ path: z.string() }))
+```
+
+یه مسیر فقط می‌تونه یه `{+name}` داشته باشه، ولی بعدش می‌تونن بخش‌های بیشتری بیان، مثل `/files/{+path}/raw`.
+
+<Callout type="info">
+
+برای سفارشی کردن انکود و دیکود پارامتر مسیر، [استایل‌های پارامتر مسیر](/orpc/openapi/input-and-output-mapping#path-parameter-styles) رو ببین.
+
+</Callout>
+
+## پیشوندها
+
+`prefix` رو تعریف کن تا یه مسیر به یه پروسیجر یا کل یه روتر اضافه بشه:
+
+```ts
+const planetBuilder = os.meta(openapi({ prefix: '/planets' }))
+
+const listPlanets = planetBuilder
+  .meta(openapi({ method: 'GET', path: '/' }))
+  .handler(async () => [{ id: 'earth', name: 'Earth' }])
+
+const createPlanet = planetBuilder
+  .handler(async () => ({}))
+
+const router = os.meta(openapi({ prefix: '/api/v2' })).router({
+  planet: {
+    list: listPlanets,
+    create: createPlanet,
+  },
+})
+```
+
+توی این مثال، `listPlanets` به‌صورت `GET /api/v2/planets/` در معرض دید قرار می‌گیره. `createPlanet` به‌صورت `POST /api/v2/planets/planet/create` در معرض دید قرار می‌گیره.
+
+### پارامترهای مسیر توی پیشوندها
+
+پیشوندها می‌تونن پارامتر مسیر هم داشته باشن، ولی باید به‌عنوان فیلدهای اجباری توی اسکیمای ورودی تعریف بشن.
+
+```ts
+const base = os
+  .meta(openapi({ prefix: '/{workspaceId}' }))
+  .input(z.object({ workspaceId: z.string() }))
+  .use(({ next }, { workspaceId }) => {
+    console.log('Workspace ID:', workspaceId)
+    return next()
+  })
+
+const procedure = base
+  .meta(openapi({ method: 'GET', path: '/planets/{id}' }))
+  .input(z.object({ id: z.string() }))
+  .handler(async ({ input }) => {
+    console.log('Workspace ID:', input.workspaceId)
+    console.log('Planet ID:', input.id)
+  })
+```
+
+## روتر تنبل
+
+موقع استفاده از [روتر تنبل](/orpc/router#lazy-router)، یه `prefix` تعریف کن تا لود تنبل فقط برای درخواست‌های مربوطه فعال بشه:
+
+```ts
+const router = {
+  project: os
+    .meta(openapi({ prefix: '/projects' }))
+    .lazy(() => import('./project')),
+}
+```
+
+## ادغام متادیتا
+
+وقتی `openapi` چند بار اعمال می‌شه، مقدارهای `prefix` به ترتیب تعریف به هم چسبیده می‌شن، در حالی که `method`، `path` و `successStatus` با آخرین فراخوانی بازنویسی می‌شن. برای رفتار ادغام کامل هر فیلد، [ادغام متادیتا](/orpc/openapi/specification#metadata-merging) رو ببین.
+
+```ts
+const router = os
+  .meta(openapi({ prefix: '/api/v2' }))
+  .router({
+    get: os
+      .meta(openapi({ prefix: '/planets' }))
+      .meta(openapi({ method: 'GET', path: '/planets/{id}' }))
+      .meta(openapi({ path: '/{id}' }))
+      .input(z.object({ id: z.string() }))
+      .handler(async () => ({})),
+  })
+```
+
+این فراخوانی‌ها معادل این‌ان:
+
+```ts
+const router = {
+  get: os
+    .meta(openapi({
+      prefix: '/api/v2/planets',
+      method: 'GET',
+      path: '/{id}',
+    }))
+    .handler(async () => ({})),
+}
+```
+
+<Callout type="info">
+
+متادیتا وقتی توی فراخوانی‌های بعدی `undefined` ست بشه به رفتار پیش‌فرضش برمی‌گرده:
+
+```ts
+const example = os
+  .meta(openapi({ prefix: '/api/v2' }))
+  .meta(openapi({ prefix: undefined }))
+```
+
+توی این مثال، `prefix` نهایی `undefined`‌ه، پس هیچ پیشوندی روی `example` اعمال نمی‌شه.
+
+
+</Callout>
+
+## شورت‌هندها
+
+برای موارد رایج، از هلپرهای شورت‌هند استفاده کن:
+
+```ts
+const listPlanets = os
+  .meta(openapi.prefix('/planets'))
+  .meta(openapi.method('GET'))
+  .meta(openapi.path('/'))
+```
+
+## افزونهٔ `.route` [#route-extension]
+
+`@orpc/openapi/extensions/route` رو از یه ماژولی ایمپورت کن که همیشه موقع مقداردهی اولیه اجرا می‌شه، مثل فایلی که بیلدر پایه‌ات رو تعریف می‌کنی یا سرورت رو می‌سازی. این یه متد `.route` به بیلدر اضافه می‌کنه که بهت اجازه می‌ده متادیتای OpenAPI رو مستقیم تعریف کنی بدون پیچیدنش توی `.meta(openapi(...))`.
+
+
+```ts tab="usage"
+const ping = base
+  .route({
+    method: 'GET',
+    path: '/ping',
+  })
+  .input(z.object({ name: z.string(), }))
+  .handler(async ({ input }) => {
+    return `Hello ${input.name}!`
+  })
+```
+
+```ts tab="setup"
+import '@orpc/openapi/extensions/route'
+
+import { os } from '@orpc/server'
+
+export const base = os
+```

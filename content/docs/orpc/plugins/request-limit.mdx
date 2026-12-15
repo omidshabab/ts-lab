@@ -1,0 +1,74 @@
+---
+title: "پلاگین محدودیت درخواست — Request Limit Plugin"
+description: "با RequestLimitHandlerPlugin اندازهٔ بدنهٔ درخواست‌های ورودی رو محدود کن تا سرورت از پیلودهای بزرگ‌تر از حد محافظت بشه."
+---
+
+## ستاپ
+
+با `RequestLimitHandlerPlugin` اندازهٔ بدنهٔ درخواست‌های ورودی رو محدود کن.
+
+```ts
+import { RequestLimitHandlerPlugin } from '@orpc/server/plugins'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new RequestLimitHandlerPlugin({
+      /**
+       * The maximum allowed request body size in bytes.
+       */
+      maxBodySize: 1024 * 1024, // 1MB
+    }),
+  ],
+})
+```
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی.
+
+</Callout>
+
+<Callout type="info">
+
+وقتی همراه [فشرده‌سازی درخواست](/orpc/plugins/request-compression) استفاده بشه، `maxBodySize` روی اندازهٔ پیلود **از حالت فشرده دراومده** اعمال می‌شه، نه اندازهٔ فشرده روی شبکه.
+
+</Callout>
+
+## آداپتورهای peer
+
+این پلاگین روی آداپتورهای peer مثل [WebSocket](/orpc/adapters/websocket) و [Message Port](/orpc/adapters/message-port) اعمال نمی‌شه. هر پیام کامل توی حافظه به هندلر می‌رسه، پس بدنه‌ای برای محدود کردن نمی‌مونه. به‌جاش هر پیام رو توی ترنسپورت محدود کن، به‌علاوهٔ کل بایت‌ها برای هر اتصال در دقیقه، چون یه فراخوانی می‌تونه چند پیام رو در بر بگیره (مثلاً یه ورودی [AsyncIteratorObject](/orpc/async-iterator-object)). با Bun:
+
+```ts
+const MAX_BYTES_PER_MINUTE = 10 * 1024 * 1024 // 10MB
+const usage = new WeakMap<object, { bytes: number, resetAt: number }>()
+
+Bun.serve({
+  websocket: {
+    maxPayloadLength: 1024 * 1024, // 1MB per message, larger messages close the connection
+    async message(ws, message) {
+      let entry = usage.get(ws)
+      if (!entry || Date.now() >= entry.resetAt) {
+        usage.set(ws, entry = { bytes: 0, resetAt: Date.now() + 60_000 })
+      }
+
+      entry.bytes += Buffer.byteLength(message)
+
+      if (entry.bytes > MAX_BYTES_PER_MINUTE) {
+        ws.close(1008, 'Too much data per minute')
+        return
+      }
+
+      await handler.message(ws, message)
+    },
+    async close(ws) {
+      await handler.close(ws)
+    },
+  },
+})
+```
+
+سرورهای WebSocket دیگه آپشن معادل per-message دارن، مثل `maxPayload` توی [ws](https://github.com/websockets/ws/blob/master/doc/ws.md#new-websocketserveroptions-callback).
+
+## یادگیری بیشتر
+
+برای جزئیات پیاده‌سازی، [سورس کد](https://github.com/middleapi/orpc/blob/main/packages/server/src/plugins/request-limit.ts) رو ببین.

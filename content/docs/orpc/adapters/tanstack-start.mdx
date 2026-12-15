@@ -1,0 +1,107 @@
+---
+title: "آداپتور TanStack Start — TanStack Start Adapter"
+description: "oRPC رو توی یه پروژهٔ TanStack Start با سوار کردن هندلر توی یه روت سرور استفاده کن، با یه کلاینت ایزومورفیک برای مرورگر و SSR از طریق createIsomorphicFn."
+---
+
+[TanStack Start](https://tanstack.com/start) یه فریم‌ورک فول‌استک React‌ه که روی [Vite](https://vite.dev/) و [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) ساخته شده، پس oRPC از طریق [آداپتور Fetch API](/orpc/adapters/fetch-api) یکپارچه می‌شه.
+
+## سرور
+
+سرور oRPC رو داخل TanStack Start با [Server Routeها](https://tanstack.com/start/latest/docs/framework/react/guide/server-routes)ش ستاپ می‌کنی.
+
+```ts title="src/routes/api/rpc.$.ts"
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/fetch'
+import { createFileRoute } from '@tanstack/react-router'
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export const Route = createFileRoute('/api/rpc/$')({
+  server: {
+    handlers: {
+      ANY: async ({ request }) => {
+        const { response } = await handler.handle(request, {
+          prefix: '/api/rpc',
+          context: {} // Provide initial context if needed, can be an async function
+        })
+
+        return response ?? new Response('Not found', { status: 404 })
+      },
+    },
+  },
+})
+```
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی دیگه.
+
+</Callout>
+
+## کلاینت
+
+با `createIsomorphicFn` لینک رو با تنظیمات مخصوص محیط برای هر دو محیط مرورگر و SSR کانفیگ کن:
+
+```ts
+import { RPCLink } from '@orpc/client/fetch'
+import { createIsomorphicFn } from '@tanstack/react-start'
+import { getRequest, getRequestHeaders } from '@tanstack/react-start/server'
+
+const getClientLink = createIsomorphicFn()
+  .client(() => new RPCLink({
+    url: '/api/rpc',
+  }))
+  .server(() => new RPCLink({
+    url: '/api/rpc',
+    origin: () => new URL(getRequest().url).origin, // resolve from the incoming request
+    headers: () => getRequestHeaders(),
+  }))
+```
+
+<Callout type="info">
+
+مثال‌های بالا فقط نشون می‌دن چطور لینک رو کانفیگ کنی. برای نمونهٔ ساختن کلاینت تایپ‌سیف، [لینک RPC](/orpc/rpc/link#typesafe-clients) و [لینک OpenAPI](/orpc/openapi/link#typesafe-clients) رو ببین.
+
+</Callout>
+
+## بهینه‌سازی SSR [#optimize-ssr]
+
+برای کم کردن درخواست‌های HTTP و بهتر کردن تأخیر موقع SSR، می‌تونی موقع SSR از [کلاینت سمت سرور](/orpc/client/server-side) استفاده کنی. پایین یه ستاپ سریعه، برای جزئیات بیشتر [بهینه‌سازی SSR](/orpc/recipes/optimizing-ssr) رو ببین.
+
+```ts title="src/lib/orpc.ts"
+import type { RouterClient } from '@orpc/server'
+import { createORPCClient } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+import { createRouterClient } from '@orpc/server'
+import { createIsomorphicFn } from '@tanstack/react-start'
+import { getRequestHeaders } from '@tanstack/react-start/server'
+
+const getORPCClient = createIsomorphicFn()
+  .server(() => createRouterClient(router, {
+    /**
+     * Provide initial context if needed.
+     *
+     * Because this client instance is shared across all requests,
+     * only include context that's safe to reuse globally.
+     * For per-request context, use middleware context or pass a function as the initial context.
+     */
+    context: async () => ({
+      headers: getRequestHeaders(), // provide headers if initial context required
+    }),
+  }))
+  .client((): RouterClient<typeof router> => {
+    const link = new RPCLink({
+      url: '/api/rpc',
+    })
+
+    return createORPCClient(link)
+  })
+
+export const client: RouterClient<typeof router> = getORPCClient()
+```

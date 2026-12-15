@@ -1,0 +1,135 @@
+---
+title: "پیاده‌سازی قرارداد — Contract Implementation"
+description: "یاد بگیر چطور قرارداد رو با تابع implement پیاده کنی و به هر پروسیجر هندلر، میدل‌ور و روتر چک‌شده از نظر تایپ اضافه کنی."
+---
+
+## پیاده‌ساز
+
+تابع `implement` قرارداد رو به یه پیاده‌ساز تبدیل می‌کنه. با اون پروسیجرها و روترها رو بساز و با تایپ‌سیفی کامل میدل‌ور ایجاد کن.
+
+```ts
+import { contract } from './shared/planet'
+import { implement } from '@orpc/server'
+
+const implementer = implement(contract)
+  .$context<{ something?: string }>() // <- define initial context
+
+implementer.planet.list
+```
+
+### کانتکست اولیه
+
+با `.$context` کانتکست اولیه‌ای رو اعلام کن که پروسیجر برای اجرا لازم داره.
+توی [مستندات کانتکست](/orpc/context) بیشتر بخون.
+
+## پیاده‌سازی پروسیجرها
+
+برای قرارداد پروسیجر یه `.handler` تعریف کن تا منطق کسب‌وکارش رو بده.
+
+```ts
+import { contract } from './shared/planet'
+import { implement } from '@orpc/server'
+
+const listPlanet = implementer.planet.list
+  .use(requireAuth) // <- Apply authentication middleware
+  .handler(({ input }) => {
+    // Your logic for listing planets
+    return []
+  })
+```
+
+<Callout type="info">
+
+اگه میدل‌ور باید ولیدیشن رو بپیچه، به‌جاش توی سطح روتر اعمالش کن. توی این مثال، `implementer.use` رو برای اعمال سراسری استفاده کن یا `implementer.planet.use` برای اعمال روی روتر `planet` قبل از `.list`.
+
+```ts
+const listPlanet = implementer
+  .planet
+  .use(requireAuth) // <- middleware wraps validation
+  .list
+  .handler(({ input }) => {
+    // Your logic for listing planets
+    return []
+  })
+```
+
+
+</Callout>
+
+## پیاده‌سازی روترها
+
+با `.router` روتر ریشه رو بساز تا APIت سرهم بشه. این کار چک تایپ کامل و اجرای قرارداد موقع اجرا رو فعال می‌کنه.
+
+```ts
+const router = implementer.router({
+  planet: {
+    list: listPlanet,
+    find: findPlanet,
+    create: createPlanet,
+  },
+})
+```
+
+### گسترش روتر
+
+مثل یه [روتر](/orpc/router) معمولی، روتر پیاده‌ساز رو هم می‌شه با رفتار مشترک گسترش داد. مثلاً می‌تونی میدل‌ور احراز هویت رو روی هر پروسیجر اعمال کنی:
+
+```ts
+const router = implementer.use(requireAuth).router({
+  planet: {
+    list: listPlanet,
+    find: findPlanet,
+    create: createPlanet,
+  },
+})
+```
+
+<Callout type="error">
+
+اگه میدل‌ور رو با `.use` هم توی سطح روتر هم توی سطح پروسیجر اعمال کنی، ممکنه بیش از یه بار اجرا بشه. این تکرار می‌تونه کارایی رو خراب کنه. برای دوری از اجرای تکراری میدل‌ور، دستور [میدل‌ور Dedupe](/orpc/recipes/dedupe-middleware) رو ببین.
+
+</Callout>
+
+## ساخت میدل‌ور
+
+پیاده‌ساز می‌تونه [میدل‌ور](/orpc/middleware) هم بسازه. میدل‌وری که این‌طوری ساخته می‌شه می‌تونه [خطاهای تایپ‌سیف](/orpc/error-handling#typesafe-errors) قرارداد رو استنتاج کنه. اگه همهٔ قراردادها خطاهای یکسان تعریف نکردن، با عملگر `in` اول چک کن خطا وجود داره بعد استفاده‌اش کن.
+
+```ts
+const ratelimit = implementer.middleware(async ({ next, errors }) => {
+  if ('TOO_MANY_REQUESTS' in errors) {
+    // Apply rate limiting only when TOO_MANY_REQUESTS is defined by the contract.
+    if (isRatelimitReached) {
+      throw errors.TOO_MANY_REQUESTS()
+    }
+  }
+
+  return next()
+})
+```
+
+<Callout type="info">
+
+لازم نیست میدل‌ور رو از پیاده‌ساز بسازی. هر میدل‌ور سازگار از نظر تایپ قابل استفاده‌ست.
+
+</Callout>
+
+## قابلیت استفادهٔ مجدد
+
+هر فراخوانی پیاده‌ساز یه نمونهٔ جدید می‌سازه، که مشکل رفرنس رو دور می‌زنه و استفادهٔ مجدد و گسترش قراردادها رو راحت می‌کنه.
+
+```ts
+const pub = implementer // Base setup for procedures that publish
+const authed = implementer.use(requireAuth) // Extends 'pub' with authentication
+
+const listPlanets = pub.planet.list.handler(({ input }) => {
+  // Your logic for listing planets without authentication
+  return []
+})
+
+const createPlanet = authed.planet.create.handler(({ input }) => {
+  // Your logic for creating planets with authentication
+  return { }
+})
+```
+
+این الگو کمک می‌کنه هم تکرار از بین بره هم انعطاف حفظ بشه.

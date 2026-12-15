@@ -1,0 +1,357 @@
+---
+title: "هندلر OpenAPI — OpenAPI Handler"
+description: "از OpenAPIHandler استفاده کن تا پروسیجرهای oRPC رو به‌عنوان اندپوینت‌های HTTP برای لینک OpenAPI و بقیهٔ کلاینت‌های سازگار با OpenAPI در معرض دید بذاری."
+---
+
+## مرور کلی
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  interceptors: [
+    async ({ next, path }) => {
+      console.time(path.join('.'))
+
+      try {
+        return await next()
+      }
+      catch (err) {
+        console.error(`${path.join('.')}:`, err)
+        throw err
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    }
+  ],
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+})
+```
+
+<Callout type="info">
+
+استفادهٔ واقعی از `OpenAPIHandler` به آداپتوری بستگی داره که استفاده می‌کنی. مثلاً موقع استفاده از آداپتور fetch، هندلر این‌طور استفاده می‌شه:
+
+```ts
+export async function fetch(request: Request) {
+  const { matched, response } = await handler.handle(request, {
+    prefix: '/api',
+    context: {} // <- provide initial context if needed
+  })
+
+  if (matched) {
+    return response
+  }
+
+  return new Response('Not Found', { status: 404 })
+}
+```
+
+
+</Callout>
+
+<Callout type="idea">
+
+`context` یه تابع sync یا async هم قبول می‌کنه که درخواست استاندارد رو می‌گیره. هندلر فقط وقتی صداش می‌زنه که درخواست با `prefix` منطبق بشه، پس کارهایی مثل لود کردن سشن برای درخواست‌هایی که روت‌های دیگه سروشون می‌کنن رد می‌شه:
+
+```ts
+const { matched, response } = await handler.handle(request, {
+  prefix: '/api',
+  context: async () => ({ session: await getSession(request) }),
+})
+```
+
+
+</Callout>
+
+<Callout type="warn">
+
+برای پشتیبانی بهتر از `Blob`، `File` و `ReadableStream<Uint8Array>` در سطح ریشه توی سناریوهای cross-origin،
+[لیست مجاز CORS](https://developer.mozilla.org/en-US/docs/Glossary/CORS-safelisted_response_header)ت رو گسترش بده تا کلاینت‌ها بتونن هدرهای پاسخ `Content-Disposition` و `Standard-Server` رو بخونن. توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون. اگه از [پلاگین CORS](/orpc/plugins/cors) استفاده می‌کنی، این‌ها رو توی `exposeHeaders` بذار:
+
+```ts
+const cors = new CORSHandlerPlugin({
+  exposeHeaders: ['Content-Disposition', 'Standard-Server'],
+})
+```
+
+
+</Callout>
+
+## اینترسپتورها [#interceptors]
+
+اینترسپتورها بهت اجازه می‌دن مراحل مختلف یه درخواست OpenAPI رو ببینی یا عوض کنی. موارد رایج شامل لاگ کردن، هندلینگ خطا و متریک‌هاست.
+
+### اینترسپتورهای روتینگ [#routing-interceptors]
+
+اینترسپتورهای روتینگ روی هر درخواست قبل از روتینگ اجرا می‌شن. وقتی لازمه همهٔ درخواست‌ها رو هندل کنی ازشون استفاده کن، شامل درخواست‌هایی که با هیچ پروسیجری منطبق نمی‌شن.
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  routingInterceptors: [
+    async ({ next, request, context }) => {
+      if (condition) {
+        return { matched: false }
+      }
+
+      const { matched, response } = await next()
+      return { matched, response }
+    },
+  ],
+})
+```
+
+### اینترسپتورها [#interceptors]
+
+این اینترسپتورها فقط برای درخواست‌های منطبق اجرا می‌شن، بعد از روتینگ و قبل از هندلینگ خطا (ولی نمی‌تونن از `ORPCError` برای [خطاهای تایپ‌سیف](/orpc/error-handling#orpcerror-compatibility) استفاده کنن). وقتی به پروسیجر منطبق نیاز داری استفاده‌شون کن.
+
+<Callout type="idea">
+
+در بیشتر موارد، `interceptors` بهترین انتخابن. کانتکست بیشتری می‌دن، کار باهاشون راحت‌تره و قبل از هندلینگ خطا اجرا می‌شن.
+
+</Callout>
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  interceptors: [
+    async ({ next, request, procedure, context }) => {
+      try {
+        const response = await next()
+        return response
+      }
+      catch (err) {
+        if (err instanceof CustomError) {
+          throw new ORPCError('CUSTOM_ERROR', { message: err.message, cause: err })
+        }
+
+        throw err
+      }
+    },
+    async ({ next, path }) => {
+      console.time(path.join('.'))
+
+      try {
+        const response = await next()
+        return response
+      }
+      catch (err) {
+        console.error(`${path.join('.')}:`, err)
+        throw err
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    },
+  ],
+})
+```
+
+### اینترسپتورهای کلاینت
+
+اینترسپتورهای کلاینت فقط برای درخواست‌های منطبق اجرا می‌شن، بعد از دیکود ورودی، قبل از انکود خروجی، و می‌تونن از `ORPCError` برای [خطاهای تایپ‌سیف](/orpc/error-handling#orpcerror-compatibility) استفاده کنن. وقتی به پروسیجر، ورودی و خروجی نیاز داری استفاده‌شون کن.
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  clientInterceptors: [
+    async ({ next, input, context, procedure }) => {
+      const output = await next()
+      return output
+    },
+  ],
+})
+```
+
+## پلاگین‌ها [#plugins]
+
+پلاگین‌ها اینترسپتورهای قابل‌استفادهٔ مجدد رو بسته‌بندی می‌کنن. مثلاً [پلاگین CORS](/orpc/plugins/cors) یه [اینترسپتور روتینگ](#routing-interceptors) برای هندل کردن درخواست‌های preflight اضافه می‌کنه و هدرهای CORS رو به هر پاسخ اضافه می‌کنه.
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+})
+```
+
+## سریالایزر سفارشی [#custom-serializer]
+
+وقتی لازمه رفتار سریالایز پیش‌فرض رو گسترش بدی یا بازنویسی کنی، یه سریالایزر سفارشی فراهم کن. برای جزئیات بیشتر [سریالایزر OpenAPI](/orpc/openapi/serializer) رو ببین.
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  serializer: new OpenAPISerializer({
+    handlers: {
+      // ...custom handlers
+    },
+  }),
+})
+```
+
+## فیلتر کردن پروسیجرها
+
+از آپشن `filter` استفاده کن تا پروسیجرها رو از تطبیق کنار بذاری:
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  filter: (contract, path) => getIsInternalMeta(contract) !== true,
+})
+```
+
+## پاسخ خطای سفارشی [#custom-error-response]
+
+به‌صورت پیش‌فرض `OpenAPIHandler` کدهای وضعیت پاسخ رو با `COMMON_ERROR_STATUS_MAP` تعیین می‌کنه، برای کدهای غایب از مپ به `400` برمی‌گرده، و بدنهٔ خطاها رو به فرمت خطای ORPC انکود می‌کنه. با `errorStatusMap` و `errorResponseBodyEncoder` این رفتار رو سفارشی کن:
+
+```ts
+import { COMMON_ERROR_STATUS_MAP } from '@orpc/openapi'
+
+const handler = new OpenAPIHandler(router, {
+  /**
+   * The status code should be in the `4xx` or `5xx` range (must be greater than or equal to `400`).
+   */
+  errorStatusMap: {
+    ...COMMON_ERROR_STATUS_MAP,
+    CUSTOM_ERROR: 599,
+  },
+  errorResponseBodyEncoder: (error) => {
+    if (error.code === 'CUSTOM_ERROR') {
+      return {
+        customMessage: error.message,
+        customCode: error.code,
+      }
+    }
+
+    // fallback to default by returning null or undefined
+    return null
+  },
+})
+```
+
+<Accordions>
+<Accordion title="مپ رایج کد وضعیت خطا">
+
+
+| کد خطا                 | کد وضعیت HTTP    |
+| ---------------------- | ---------------: |
+| BAD_REQUEST            |              400 |
+| UNAUTHORIZED           |              401 |
+| PAYMENT_REQUIRED       |              402 |
+| FORBIDDEN              |              403 |
+| NOT_FOUND              |              404 |
+| METHOD_NOT_SUPPORTED   |              405 |
+| NOT_ACCEPTABLE         |              406 |
+| TIMEOUT                |              408 |
+| CONFLICT               |              409 |
+| GONE                   |              410 |
+| LENGTH_REQUIRED        |              411 |
+| PRECONDITION_FAILED    |              412 |
+| PAYLOAD_TOO_LARGE      |              413 |
+| UNSUPPORTED_MEDIA_TYPE |              415 |
+| UNPROCESSABLE_CONTENT  |              422 |
+| PRECONDITION_REQUIRED  |              428 |
+| TOO_MANY_REQUESTS      |              429 |
+| CLIENT_CLOSED_REQUEST  |              499 |
+| INTERNAL_SERVER_ERROR  |              500 |
+| NOT_IMPLEMENTED        |              501 |
+| BAD_GATEWAY            |              502 |
+| SERVICE_UNAVAILABLE    |              503 |
+| GATEWAY_TIMEOUT        |              504 |
+
+
+</Accordion>
+</Accordions>
+
+به‌صورت پیش‌فرض پاسخ‌های خطا به‌صورت `application/json` فرستاده می‌شن. با `errorResponseContentType` نوع مدیا رو عوض کن، مثل `application/problem+json` برای [RFC 9457 Problem Details](https://www.rfc-editor.org/rfc/rfc9457):
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  errorResponseContentType: 'application/problem+json',
+})
+```
+
+<Callout type="info">
+
+اگه از `OpenAPILink` با فرمت خطای سفارشی سمت سرور استفاده می‌کنی، مطمئن شو [دی‌کود خطای سفارشی](/orpc/openapi/link#custom-error-decoding) رو کانفیگ کردی.
+
+</Callout>
+
+## آپشن‌های استریم رخداد
+
+کانفیگ کن [AsyncIteratorObject](/orpc/async-iterator-object) چطور به کلاینت استریم بشه. آپشن‌های موجود به آداپتور بستگی دارن. مثلاً آداپتور fetch این‌ها رو پشتیبانی می‌کنه:
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  toFetchResponse: {
+    eventStream: {
+      initialComment: {
+        /**
+         * If true, an initial comment is sent immediately upon stream start to flush headers.
+         * This allows the receiving side to establish the connection without waiting for the first event.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * The content of the initial comment sent upon stream start. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+      keepAlive: {
+        /**
+         * If true, a ping comment is sent periodically to keep the connection alive.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * Interval (in milliseconds) between ping comments sent after the last event.
+         *
+         * @default 15000
+         */
+        interval: 15000,
+        /**
+         * The content of the ping comment. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+    },
+  },
+})
+```
+
+## چرخهٔ عمر
+
+نمودار پایین نشون می‌ده یه درخواست چطور از `OpenAPIHandler` رد می‌شه و هر نوع اینترسپتور کجا اجرا می‌شه:
+
+```mermaid
+sequenceDiagram
+  actor Client
+  participant Adapter as Adapter (Fetch, Node, ...)
+  participant Handler as OpenAPIHandler
+  participant Procedure as Server-Side Procedure Client
+
+  Client ->> Adapter: request
+  Adapter ->> Handler: standard request
+  Note over Handler: routingInterceptors
+  Handler ->> Handler: find matching procedure
+  Handler -->> Adapter: if not matched
+  Note over Handler: interceptors
+  Handler ->> Handler: decode input
+  Handler ->> Procedure: input, signal, lastEventId, ...
+  Note over Procedure: clientInterceptors
+  Procedure ->> Procedure: execute procedure
+  Procedure ->> Handler: output or error
+  Handler ->> Handler: encode output or error
+  Handler ->> Adapter: standard response
+  Adapter ->> Client: response
+```
+
+<Callout type="info">
+
+کلاینت پروسیجر سمت سرور از [چرخهٔ عمر کلاینت سمت سرور](/orpc/client/server-side#lifecycle) پیروی می‌کنه، و `clientInterceptors` مثل `interceptors` کلاینت سمت سرور رفتار می‌کنن.
+
+</Callout>

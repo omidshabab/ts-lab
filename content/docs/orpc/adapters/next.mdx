@@ -1,0 +1,186 @@
+---
+title: "آداپتور Next.js — Next.js Adapter"
+description: "oRPC رو توی یه پروژهٔ Next.js با سوار کردن هندلر توی یه روت هندلر App Router یا روت API در Pages Router استفاده کن، با کلاینتی که موقع SSR هم کار می‌کنه."
+---
+
+[Next.js](https://nextjs.org/) یه فریم‌ورک پیشرو React برای اپ‌های رندر‌شده روی سروره. oRPC هم با [App Router](https://nextjs.org/docs/app/getting-started/installation) کار می‌کنه هم با [Pages Router](https://nextjs.org/docs/pages/getting-started/installation)، به‌ترتیب از طریق [آداپتور Fetch API](/orpc/adapters/fetch-api) و [آداپتور Node HTTP](/orpc/adapters/node-http).
+
+<Callout type="info">
+
+oRPC از [تابع‌های سرور Next.js](/orpc/integrations/next) هم از طریق اینتگریشن اختصاصی `@orpc/next` پشتیبانی می‌کنه.
+
+</Callout>
+
+## سرور
+
+سرور oRPC رو داخل Next.js با [Route Handlerها](https://nextjs.org/docs/app/building-your-application/routing/route-handlers)ش ستاپ می‌کنی.
+
+```ts title="app/rpc/[[...rest]]/route.ts"
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/fetch'
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+async function handleRequest(request: Request) {
+  const { response } = await handler.handle(request, {
+    prefix: '/rpc',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  return response ?? new Response('Not found', { status: 404 })
+}
+
+export const HEAD = handleRequest
+export const GET = handleRequest
+export const POST = handleRequest
+export const PUT = handleRequest
+export const PATCH = handleRequest
+export const DELETE = handleRequest
+```
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی دیگه.
+
+</Callout>
+
+<Accordions>
+<Accordion title="پشتیبانی از Pages Router؟">
+
+
+```ts title="pages/api/rpc/[[...rest]].ts"
+import type { NextApiRequest, NextApiResponse } from 'next'
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/node'
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+}
+
+export default async (req: NextApiRequest, res: NextApiResponse) => {
+  const { matched } = await handler.handle(req, res, {
+    prefix: '/api/rpc',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  if (matched) {
+    return
+  }
+
+  res.statusCode = 404
+  res.end('Not found')
+}
+```
+
+<Callout type="warn">
+
+[body parser](https://nextjs.org/docs/pages/building-your-application/routing/api-routes#custom-config) Next.js ممکنه نوع‌های رایج بدنهٔ درخواست رو هندل کنه و oRPC اگه بدنهٔ پارس‌شده موجود باشه ازش استفاده می‌کنه. ولی از قابلیت‌هایی مثل [Bracket Notation](/orpc/openapi/bracket-notation) پشتیبانی نمی‌کنه، و اگه با `application/json` فایل آپلود کنی، ممکنه به‌جای `File` به‌صورت JSON ساده پارس بشه. برای دوری از این مشکلات، body parser رو با `config.api.bodyParser = false` مثل بالا خاموش کن.
+
+</Callout>
+
+
+</Accordion>
+</Accordions>
+
+## کلاینت
+
+با استفاده از `headers` از `next/headers` می‌تونی لینک رو طوری کانفیگ کنی که هم توی مرورگر هم توی سرور بی‌مشکل کار کنه:
+
+```ts title="lib/orpc.ts"
+import { RPCLink } from '@orpc/client/fetch'
+
+const link = new RPCLink({
+  url: '/rpc',
+  origin: typeof window === 'undefined' ? 'http://localhost:3000' : undefined, // defaults to the current origin in the browser
+  headers: async () => {
+    if (typeof window !== 'undefined') {
+      return {}
+    }
+
+    const { headers } = await import('next/headers')
+    return await headers()
+  },
+})
+```
+
+<Callout type="info">
+
+مثال‌های بالا فقط نشون می‌دن چطور لینک رو کانفیگ کنی. برای نمونهٔ ساختن کلاینت تایپ‌سیف، [لینک RPC](/orpc/rpc/link#typesafe-clients) و [لینک OpenAPI](/orpc/openapi/link#typesafe-clients) رو ببین.
+
+</Callout>
+
+## بهینه‌سازی SSR [#optimize-ssr]
+
+برای کم کردن درخواست‌های HTTP و بهتر کردن تأخیر موقع SSR، می‌تونی موقع SSR از [کلاینت سمت سرور](/orpc/client/server-side) استفاده کنی. پایین یه ستاپ سریعه، برای جزئیات بیشتر [بهینه‌سازی SSR](/orpc/recipes/optimizing-ssr) رو ببین.
+
+
+```ts tab="title=&quot;lib/orpc.ts&quot;"
+import type { RouterClient } from '@orpc/server'
+import { createORPCClient } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+
+if (import.meta.env.SSR) {
+  await import('./orpc.server')
+}
+
+declare global {
+  var $client: RouterClient<typeof router> | undefined
+}
+
+const link = new RPCLink({
+  url: '/rpc',
+  origin: () => {
+    if (typeof window === 'undefined') {
+      throw new Error('This link is not allowed on the server side.')
+    }
+
+    return window.location.origin
+  },
+})
+
+/**
+ * Fall back to a browser client when no SSR client is registered.
+ */
+export const client: RouterClient<typeof router> = globalThis.$client ?? createORPCClient(link)
+```
+
+```ts tab="title=&quot;lib/orpc.server.ts&quot;"
+import { createRouterClient } from '@orpc/server'
+import { headers } from 'next/headers'
+
+globalThis.$client = createRouterClient(router, {
+  /**
+   * Provide initial context if needed.
+   *
+   * Because this client instance is shared across all requests,
+   * only include context that's safe to reuse globally.
+   * For per-request context, use middleware context or pass a function as the initial context.
+   */
+  context: async () => ({
+    headers: await headers(), // provide headers if initial context required
+  }),
+})
+```
+
+
+<Callout type="warn">
+
+`import.meta.env.SSR` به [Turbopack](https://nextjs.org/docs/app/api-reference/turbopack) نیاز داره، باندلر پیش‌فرض از Next.js 16 به بعد. روی بیلدهای webpack به‌جاش با `typeof window === 'undefined'` گارد کن، که Next.js اون رو هم موقع بیلد جایگزین می‌کنه. در هر حال، `import 'server-only'` رو به `orpc.server.ts` اضافه نکن: بیلد رو خراب می‌کنه.
+
+</Callout>

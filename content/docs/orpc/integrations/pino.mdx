@@ -1,0 +1,137 @@
+---
+title: "اینتگریشن Pino — Pino Integration"
+description: "با اینتگریشن Pino لاگ ساخت‌یافته به oRPC اضافه کن تا درخواست‌ها رو ردیابی کنی، خطاها رو مانیتور کنی و به رفتار اپ دید پیدا کنی."
+---
+
+<Callout type="warn">
+
+این راهنما آشنایی با [Pino](https://getpino.io/) رو فرض می‌کنه. اگه لازمه مستندات رسمی رو ببین.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/pino@beta pino@beta
+```
+
+## ستاپ
+
+برای ستاپ Pino با oRPC، از کلاس `PinoHandlerPlugin` استفاده کن. این پلاگین خودکار هندلرت رو با لاگ ساخت‌یافته، ردیابی درخواست و مانیتورینگ خطا ابزارگذاری می‌کنه.
+
+```ts
+import { RPCHandler } from '@orpc/server/fetch'
+import { router } from './shared/planet'
+import { PinoHandlerPlugin } from '@orpc/pino'
+import pino from 'pino'
+
+const logger = pino()
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new PinoHandlerPlugin({
+      logger, // <- custom logger instance
+      generateRequestId: ({ request }) => crypto.randomUUID(), // <- custom request id generator
+      logLifecycle: true, // <- log information about request lifecycle (disabled by default)
+      logAbort: true, // <- log information when requests are aborted (disabled by default)
+    }),
+  ],
+})
+```
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی.
+
+</Callout>
+
+<Callout type="idea">
+
+برای خوانایی بهتر لاگ‌ها موقع توسعه، در نظر بگیر از [pino-pretty](https://github.com/pinojs/pino-pretty) استفاده کنی تا لاگ‌هات رو به شکل خوانا برای آدم فرمت کنی.
+
+```bash
+npm run dev | npx pino-pretty
+```
+
+
+</Callout>
+
+## سطح‌های لاگ خطا
+
+خطاهایی که از پروسیجرهات پرتاب می‌شن با سطحی مطابق نیتشون لاگ می‌شن: `info` برای خطاهای abort، `warn` برای نمونه‌های `ORPCError` چون رد کردن عمدی رو نشون می‌دن، و `error` برای بقیه چیزها، شامل `ORPCError` با کد `INTERNAL_SERVER_ERROR`. با آپشن `procedureErrorLevel` این رفتار رو سفارشی کن:
+
+```ts
+const plugin = new PinoHandlerPlugin({
+  procedureErrorLevel: (error, level) => {
+    if (level === 'error' && error instanceof ExpectedError) {
+      return 'warn'
+    }
+
+    return level
+  },
+})
+```
+
+## استفاده از لاگر توی کدت
+
+با تابع `getLogger` می‌تونی از آبجکت کانتکست به لاگر دسترسی داشته باشی:
+
+```ts
+import { getLogger, LoggerContext } from '@orpc/pino'
+
+interface ServerContext extends LoggerContext {} // [!code highlight]
+
+const procedure = os
+  .$context<ServerContext>()
+  .handler(({ context }) => {
+    const logger = getLogger(context) // [!code highlight]
+
+    logger?.info('Processing request')
+    logger?.debug({ userId: 123 }, 'User data')
+
+    return { success: true }
+  })
+```
+
+## فراهم کردن لاگر سفارشی برای هر درخواست
+
+می‌تونی برای درخواست‌های خاص یه نمونهٔ لاگر سفارشی از طریق کانتکست پاس بدی. این موقع یکپارچه کردن با [pino-http](https://github.com/pinojs/pino-http) برای لاگ HTTP بهتر خیلی به کار میاد:
+
+```ts
+import {
+  LOGGER_CONTEXT_SYMBOL,
+  LoggerContext,
+  PinoHandlerPlugin
+} from '@orpc/pino'
+
+const logger = pino()
+const httpLogger = pinoHttp({ logger })
+
+interface ServerContext extends LoggerContext {} // [!code highlight]
+
+const router = {
+  ping: os.$context<ServerContext>().handler(() => 'pong')
+}
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new PinoHandlerPlugin({ logger }), // [!code highlight]
+  ],
+})
+
+const server = createServer(async (req, res) => {
+  httpLogger(req, res)
+
+  const { matched } = await handler.handle(req, res, {
+    prefix: '/api',
+    context: {
+      [LOGGER_CONTEXT_SYMBOL]: req.log, // [!code highlight]
+    },
+  })
+
+  if (!matched) {
+    res.statusCode = 404
+    res.end('Not Found')
+  }
+})
+```

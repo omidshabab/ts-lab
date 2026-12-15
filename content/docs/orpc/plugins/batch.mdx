@@ -1,0 +1,256 @@
+---
+title: "پلاگین بچ — Batch Plugin"
+description: "چند درخواست رو توی یه بچ ترکیب کن و پاسخ‌هاشون رو با هم بگیر، تا سربار درخواست‌های جداگانه کم بشه."
+---
+
+<Callout type="warn">
+
+HTTP/2، HTTP/3 و نسخه‌های بعدی از قبل multiplexing رو پشتیبانی می‌کنن، که اجازه می‌ده چند درخواست و پاسخ یه اتصال رو شریک بشن. چون این پروتکل‌ها حالا همه‌جا استفاده می‌شن، این پلاگین اغلب از قبل کمتر به کار میاد.
+
+</Callout>
+
+## ستاپ
+
+بچ کردن رو هم روی سرور هم روی کلاینت ستاپ کن. پلاگین سرور درخواست‌های بچ ورودی رو هندل می‌کنه و پلاگین کلاینت درخواست‌های خروجی رو گروه‌بندی می‌کنه.
+
+
+```ts tab="server.ts"
+import { BatchHandlerPlugin } from '@orpc/server/plugins'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new BatchHandlerPlugin(),
+  ],
+})
+```
+
+```ts tab="client.ts"
+import { BatchLinkPlugin } from '@orpc/client/plugins'
+
+const link = new RPCLink({
+  url: '/rpc',
+  plugins: [
+    new BatchLinkPlugin({
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+
+<Callout type="warn">
+
+`BatchHandlerPlugin` درخواست‌های بچ رو با هدر `orpc-batch` (که به‌عنوان `BATCH_HEADER` اکسپورت می‌شه) می‌شناسه، پس مطمئن شو چیزی بین کلاینت و سرور بلاکش نمی‌کنه یا حذفش نمی‌کنه، مثل یه سیاست CORS یا پراکسی. این معمولاً پیش‌فرض مشکلی نیست، چون [پلاگین CORS](/orpc/plugins/cors) هدرهایی که درخواست می‌خواد رو مجاز می‌کنه.
+
+</Callout>
+
+## حداکثر اندازه
+
+هر دو پلاگین با `maxSize` محدود می‌کنن یه بچ چند تا درخواست داشته باشه، و هر طرف مستقل پیش‌فرضش `DEFAULT_BATCH_MAX_SIZE` (۱۰)‌ه. کلاینت گروه بزرگ‌تر رو به چند بچ می‌شکنه، در حالی که سرور بچ بزرگ‌تر رو با `413` برای هر درخواستش رد می‌کنه، پس لیمیت کلاینت رو برابر یا کمتر از سرور نگه دار.
+
+
+```ts tab="server.ts"
+const handler = new RPCHandler(router, {
+  plugins: [
+    new BatchHandlerPlugin({
+      maxSize: 20,
+    }),
+  ],
+})
+```
+
+```ts tab="client.ts"
+const link = new RPCLink({
+  url: '/rpc',
+  plugins: [
+    new BatchLinkPlugin({
+      maxSize: 20,
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+
+## پاسخ‌های استریمی [#streaming-responses]
+
+سرور وقتی همهٔ پروسیجرها جواب دادن پاسخ بچ رو شروع می‌کنه، تا بتونه [هدرهاشون](#response-headers) رو حمل کنه. پاسخ استریم می‌شه اگه یکی ازشون [AsyncIteratorObject](/orpc/async-iterator-object) یا [`ReadableStream`](/orpc/binary-data) برگردونه. اگه کلاینتت نمی‌تونه پاسخ‌های استریمی رو بخونه، این پروسیجرها رو با [`filter`](#filtering-requests) بیرون از بچ نگه دار.
+
+### تایمر Keep-Alive [#keep-alive-timer]
+
+یه پاسخ بچ استریمی ممکنه مدت طولانی بی‌کار بمونه. پلاگین سرور می‌تونه فریم‌های keep-alive بفرسته تا اتصال زنده بمونه.
+
+```ts
+const handler = new RPCHandler(router, {
+  plugins: [
+    new BatchHandlerPlugin({
+      keepAlive: {
+        /**
+         * If true, a keep-alive frame is sent periodically while the stream is idle.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * Interval (in milliseconds) between keep-alive frames after the last message.
+         *
+         * @default 15000
+         */
+        interval: 15000,
+      },
+    }),
+  ],
+})
+```
+
+## فشرده‌سازی
+
+یه پاسخ بچ ممکنه بسته به شکلی که داره، توسط [پلاگین فشرده‌سازی پاسخ](/orpc/plugins/response-compression) فشرده نشه. روی Node.js، وقتی می‌دونی پاسخ‌های بچت همه قابل فشرده‌سازی‌ان، [پلاگین فشرده‌سازی پاسخ بچ](/orpc/plugins/batch-response-compression) رو اضافه کن. همه‌شون رو پوشش می‌ده، بدون اینکه استریم رو از دست بده.
+
+```ts
+import { BatchResponseCompressionHandlerPlugin } from '@orpc/node'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new BatchHandlerPlugin(),
+    new BatchResponseCompressionHandlerPlugin(),
+  ],
+})
+```
+
+## گروه‌ها
+
+فقط درخواست‌های هم‌گروه با هم بچ می‌شن. هر گروه یه کانتکست هم تعریف می‌کنه، همون‌طور که توی [کانتکست کلاینت](/orpc/rpc/link#client-context) توضیح داده شده.
+
+مثال زیر درخواست‌ها رو بر اساس سیاست کش بچ می‌کنه:
+
+```ts
+interface ClientContext {
+  cache?: RequestCache
+}
+
+const link = new RPCLink<ClientContext>({
+  method: ({ context }) => {
+    if (context?.cache) {
+      return 'GET'
+    }
+
+    return 'POST'
+  },
+  plugins: [
+    new BatchLinkPlugin({
+      groups: [
+        {
+          condition: ({ context }) => context?.cache === 'force-cache',
+          context: { // used for the rest of the request lifecycle
+            cache: 'force-cache',
+          },
+        },
+        { // Fallback for all other requests. Keep this last.
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+  fetch: (url, init, { context }) => globalThis.fetch(url, {
+    ...init,
+    cache: context?.cache,
+  }),
+})
+```
+
+حالا فراخوانی‌هایی که با `cache = 'force-cache'` انجام می‌شن، چه بچ بشن چه جدا فرستاده بشن، از همون تنظیم کش استفاده می‌کنن.
+
+## فیلتر کردن درخواست‌ها [#filtering-requests]
+
+با `filter` قبل از تطبیق گروه، بچ شدن درخواست‌های خاص رو رد کن. درخواست‌هایی که `filter` براشون `false` برمی‌گردونه جدا از زنجیرهٔ لینک رد می‌شن.
+
+```ts
+const link = new RPCLink({
+  url: '/rpc',
+  plugins: [
+    new BatchLinkPlugin({
+      filter: ({ path }) => !path.includes('upload'),
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+## زمان انتظار
+
+به‌صورت پیش‌فرض فقط درخواست‌هایی که توی یه تیک [event loop](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Execution_model#job_queue_and_event_loop) انجام می‌شن با هم بچ می‌شن. `wait` رو ست کن تا چند میلی‌ثانیه درخواست جمع کنی، با معاوضهٔ یه کم تأخیر برای بچ‌های کمتر و بزرگ‌تر.
+
+```ts
+const link = new RPCLink({
+  url: '/rpc',
+  plugins: [
+    new BatchLinkPlugin({
+      wait: 10, // ms
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+انتظار وقتی اولین درخواست صف می‌شه شروع می‌شه، پس هیچ درخواستی بیشتر از `wait` منتظر نمی‌مونه، حتی وقتی درخواست‌های بیشتری می‌رسن.
+
+## اسکوپ
+
+روی سرور، درخواست‌های کاربرهای مختلف می‌تونن با هم بچ بشن. اگه ترنسپورتت دادهٔ هر درخواست رو می‌خونه (توی `fetch`، `origin` و غیره)، `scope` رو یه مقدار یکتا برای درخواست ورودی بذار.
+
+```ts
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+const requestStorage = new AsyncLocalStorage<Request>() // set per incoming request
+
+const link = new RPCLink({
+  url: '/rpc',
+  plugins: [
+    new BatchLinkPlugin({
+      scope: () => requestStorage.getStore(),
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+<Callout type="idea">
+
+دادهٔ هر درخواست که از [آپشن `headers`](/orpc/rpc/link#url-and-header-options) لینک رد می‌شه برای هر درخواست جدا حل می‌شه، پس بدون `scope` هم امنه.
+
+</Callout>
+
+## هدرهای پاسخ [#response-headers]
+
+پاسخ بچ کوکی‌ها و فیلدهای `Vary` زیرپاسخ‌هاش رو حمل می‌کنه، به‌علاوهٔ هدرهایی که همه‌شون شریکن. بقیهٔ هدرها روی زیرپاسخ خودشون می‌مونن. برای عوض کردن چیزی که روی هر زیرپاسخ می‌مونه، آپشن `mapSubresponse` پلاگین سرور رو ست کن.
+
+## یادگیری بیشتر
+
+برای جزئیات پیاده‌سازی [سورس کد BatchHandlerPlugin](https://github.com/middleapi/orpc/blob/main/packages/server/src/plugins/batch.ts) و [سورس کد BatchLinkPlugin](https://github.com/middleapi/orpc/blob/main/packages/client/src/plugins/batch.ts) رو ببین.

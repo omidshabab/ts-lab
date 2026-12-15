@@ -1,0 +1,195 @@
+---
+title: "قرارداد‌محور — Contract-First"
+description: "با oRPC یه API قرارداد‌محور بساز: قرارداد رو تعریف کن، با چک تایپ کامل پیاده‌ش کن و از کلاینتی صداش بزن که فقط به قرارداد نیاز داره."
+---
+
+توی راهنمای [شروع کار](/orpc/getting-started)، هر پروسیجر یه جا تعریف و پیاده‌سازی می‌شه و تایپ‌های کلاینت از کد سرور میان. قرارداد‌محور این رو به دو مرحله می‌شکنه. اول یه **قرارداد** می‌نویسی: توصیف هر پروسیجر، ورودی و خروجیش، بدون هیچ منطقی. بعد قرارداد رو پیاده می‌کنی و TypeScript چک می‌کنه که پیاده‌سازی دقیقاً با اون جور باشه.
+
+این مرحلهٔ اضافه وقتی به کار میاد که:
+
+- می‌خوای قبل از نوشتن کد روی طراحی API توافق کنی تا فرانت و بک همزمان شروع کنن.
+- کلاینت توی یه ریپو یا تیم دیگه‌ست و باید به شکل API وابسته باشه، نه به کد سرور.
+- یه منبع حقیقت می‌خوای که پیاده‌سازی هرگز ازش جدا نشه.
+
+این راهنما همون مسیر شروع کار رو می‌ره، با ترتیب قرارداد‌محور:
+
+۱. یه قرارداد تعریف کن که APIت رو توصیف کنه.
+۲. قرارداد رو روی سرور پیاده کن و روی HTTP سروش کن.
+۳. از یه کلاینت کاملاً تایپ‌شده که فقط از قرارداد ساخته شده صداش بزن.
+
+## نصب
+
+قرارداد‌محور یه پکیج به ستاپ معمولی اضافه می‌کنه: `@orpc/contract`، که بیلدر قرارداد توشه. مثل قبل به یه کتابخانهٔ اسکیما هم نیاز داری، مثل [Zod](https://zod.dev/)، [Valibot](https://valibot.dev/)، [ArkType](https://arktype.io/) یا هر کتابخانهٔ دیگه‌ای که [Standard Schema](https://standardschema.dev/) رو پیاده کرده.
+
+```bash
+npm install @orpc/contract@beta @orpc/server@beta @orpc/client@beta zod
+```
+
+## تعریف قرارداد
+
+قرارداد یه پروسیجر رو توصیف می‌کنه بدون پیاده‌سازیش. با بیلدر `oc` (مخفف oRPC contract) بسازش: با `.input` ورودی رو اعلام کن، با `.output` خروجی رو، و همون‌جا تمومش کن. قرارداد `.handler` نداره. قراردادها رو توی یه آبجکت ساده گروه کن، همون‌طور که پروسیجرها یه روتر می‌سازن.
+
+```ts
+import { oc } from '@orpc/contract'
+import * as z from 'zod'
+
+const PlanetSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  description: z.string().optional(),
+})
+
+export const listPlanetsContract = oc
+  .output(z.array(PlanetSchema))
+
+export const findPlanetContract = oc
+  .input(z.object({ id: z.number() }))
+  .output(PlanetSchema)
+
+export const createPlanetContract = oc
+  .input(z.object({ name: z.string(), description: z.string().optional() }))
+  .output(PlanetSchema)
+
+export const contract = {
+  planet: {
+    list: listPlanetsContract,
+    find: findPlanetContract,
+    create: createPlanetContract,
+  },
+}
+```
+
+چند نکته که باید بهشون دقت کنی:
+
+- `.output` اینجا مهمه. توی شروع کار، تایپ نتیجهٔ کلاینت از خروجی هندلر میاد. قرارداد هندلر نداره، پس `.output` جاییه که این تایپ ازش میاد. ردش کنی تایپ نتیجه `unknown` می‌شه.
+- `.output` فقط تایپ نیست: وقتی پیاده شد، سرور هر پاسخ رو موقع اجرا با اون ولیدیت می‌کنه.
+- قراردادها می‌تونن [خطاهای](/orpc/error-handling#typesafe-errors) تایپ‌شده و [متادیتا](/orpc/metadata) هم اعلام کنن. توی [مستندات قرارداد پروسیجر](/orpc/contract/procedure) بیشتر بخون.
+
+این فایل رو از کد سرور خالی نگه دار. همین چیزه که بعداً به کلاینت اجازه می‌ده امن ایمپورتش کنه.
+
+## پیاده‌سازی قرارداد
+
+تابع `implement` قراردادت رو به بیلدری تبدیل می‌کنه که از قبل شکل هر پروسیجر رو می‌دونه. اسمش رو می‌ذاریم `os` چون دقیقاً مثل بیلدر `os` توی شروع کار کار می‌کنه، فقط به قراردادت قفل شده.
+
+```ts
+import { contract } from './shared/contract-first'
+import { implement } from '@orpc/server'
+
+const os = implement(contract)
+
+export const listPlanets = os.planet.list
+  .handler(async () => {
+    // replace with your database query
+    return [
+      { id: 1, name: 'Earth' },
+      { id: 2, name: 'Mars' },
+    ]
+  })
+
+export const findPlanet = os.planet.find
+  .handler(async ({ input }) => {
+    // replace with your database query
+    return { id: input.id, name: 'Earth' }
+  })
+
+export const createPlanet = os.planet.create
+  .handler(async ({ input }) => {
+    // replace with your database insert
+    return { id: 3, ...input }
+  })
+
+export const router = os.router({
+  planet: {
+    list: listPlanets,
+    find: findPlanet,
+    create: createPlanet,
+  },
+})
+```
+
+قرارداد کار سنگین رو انجام می‌ده:
+
+- `os.planet.find` تایپ ورودی و خروجیش رو از قبل می‌دونه، پس فقط منطق رو می‌نویسی. ورودی هنوز قبل از اجرای هندلر ولیدیت می‌شه.
+- شکل اشتباه از هندلر برگردونی، TypeScript فوراً خطا می‌ده.
+- `os.router` کامل بودن رو چک می‌کنه: یادت بره یه پروسیجر رو پیاده کنی، یا زیر کلید اشتباه بذاریش، کد کامپایل نمی‌شه.
+
+پیاده‌سازی‌ها مثل همیشه می‌تونن از [میدل‌ور](/orpc/middleware) و [کانتکست](/orpc/context) استفاده کنن. توی [مستندات پیاده‌سازی قرارداد](/orpc/contract/implementation) بیشتر بخون.
+
+## ساخت سرور
+
+سرو کردن روتر دقیقاً مثل [شروع کار](/orpc/getting-started#create-a-server) کار می‌کنه: `RPCHandler` هر درخواست رو به یه پروسیجر وصل می‌کنه، ورودی رو ولیدیت می‌کنه، هندلرت رو اجرا می‌کنه و نتیجه رو برمی‌گردونه.
+
+```ts
+import { router } from './shared/contract-first'
+import { createServer } from 'node:http'
+import { RPCHandler } from '@orpc/server/node'
+
+const handler = new RPCHandler(router)
+
+const server = createServer(async (req, res) => {
+  const { matched } = await handler.handle(req, res, { prefix: '/rpc' })
+
+  if (matched) {
+    return
+  }
+
+  res.statusCode = 404
+  res.end('Not found')
+})
+
+server.listen(3000, '127.0.0.1', () => console.log('Listening on 127.0.0.1:3000'))
+```
+
+<Callout type="info">
+
+برای سرو کردن همین قرارداد به‌عنوان یه REST API، [متادیتای روتینگ](/orpc/openapi/routing) مثل `.meta(openapi({ method: 'GET', path: '/planets' }))` رو به خود قرارداد اضافه کن، با [OpenAPI Handler](/orpc/openapi/handler) سروش کن و مستقیم از قرارداد یه [مشخصات OpenAPI](/orpc/openapi/specification) بساز.
+
+</Callout>
+
+## ساخت کلاینت
+
+حالا به نتیجه می‌رسیم. کلاینت رو با `RouterContractClient<typeof contract>` تایپ کن: فقط به قرارداد نیاز داره که هیچ منطق کسب‌وکاری توش نیست، پس هیچ کد سروری نمی‌تونه به باندل کلاینت نشت کنه.
+
+```ts
+import type { contract } from './shared/contract-first'
+import type { RouterContractClient } from '@orpc/contract'
+import { createORPCClient } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+
+const link = new RPCLink({
+  origin: 'http://127.0.0.1:3000',
+  url: '/rpc', // <- must match the server's prefix
+})
+
+export const orpc: RouterContractClient<typeof contract> = createORPCClient(link)
+```
+
+<Callout type="idea">
+
+چون قرارداد دادهٔ ساده به‌علاوهٔ اسکیماهاست، می‌تونی ببریش توی یه پکیج مشترک که هر دو طرف بهش وابسته باشن، یا حتی برای شخص ثالث [یه کلاینت تایپ‌شده روی npm منتشر کنی](/orpc/recipes/publish-client-to-npm). توی [مستندات کلاینت سمت کلاینت](/orpc/client/client-side) بیشتر بخون.
+
+</Callout>
+
+## صدا زدن پروسیجر
+
+صدا زدن پروسیجرها دقیقاً مثل شروع کار حس می‌شه:
+
+```ts
+import { client as orpc } from './shared/contract-first'
+
+const planets = await orpc.planet.list()
+
+const planet = await orpc.planet.find({ id: 1 })
+
+orpc.planet.create
+```
+
+حالا هر دو طرف جوابگوی قراردادن. سرور نمی‌تونه پاسخی بفرسته که قرارداد اجازه نمی‌ده، کلاینت نمی‌تونه ورودی‌ای بفرسته که قرارداد رد می‌کنه، و تغییر قرارداد هر هندلر و محل فراخوانی متأثر رو به خطای کامپایل تبدیل می‌کنه.
+
+## قدم‌های بعدی
+
+- قراردادها رو عمیق یاد بگیر: [قرارداد پروسیجر](/orpc/contract/procedure)، [قرارداد روتر](/orpc/contract/router) و بقیهٔ بخش [قرارداد](/orpc/contract)
+- توی [پیاده‌سازی قرارداد](/orpc/contract/implementation) میدل‌ور و کانتکست به پیاده‌سازی‌ها اضافه کن
+- از قبل یه اسپک OpenAPI داری؟ [ازش قرارداد بساز](/orpc/contract/generate-from-openapi)
+- چک تایپ رو توی کدبیس‌های بزرگ با [کارخانهٔ کلاینت قرارداد](/orpc/contract/client-factory) سریع نگه دار
+- قرارداد رو با [OpenAPI Handler](/orpc/openapi/handler) به‌عنوان REST API در معرض دید بذار و با [مشخصات OpenAPI](/orpc/openapi/specification) به اشتراکش بذار
