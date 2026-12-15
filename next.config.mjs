@@ -1,6 +1,6 @@
 import { createMDX } from "fumadocs-mdx/next";
 
-const withMDX = createMD();
+const withMDX = createMDX();
 
 // Cap the parallel workers when running on CI so the build stays inside the
 // container's RAM; local dev is hardly affected.
