@@ -100,6 +100,9 @@ export default async function Page(props: PageProps<"/[lang]/[...slug]">) {
 }
 
 export async function generateStaticParams() {
+  // In dev every requested page compiles on demand; precompiling all 1175
+  // pages on the first request is what makes the preview crawl.
+  if (process.env.NODE_ENV === "development") return [];
   return source.generateParams();
 }
 
