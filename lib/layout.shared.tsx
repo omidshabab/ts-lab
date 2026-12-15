@@ -26,5 +26,7 @@ export function baseOptions(): BaseLayoutProps {
     ],
     // English has no content yet, so the fa/en switch stays hidden.
     slots: { languageSelect: false },
+    // No search on GitHub Pages: static hosting has no /api/search endpoint.
+    searchToggle: { enabled: false },
   };
 }
