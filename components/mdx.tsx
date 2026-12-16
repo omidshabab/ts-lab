@@ -1,19 +1,42 @@
 import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
 import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
-import type { ComponentProps } from "react";
 
 // Markdown images are plain <img> tags, so Next never applies basePath to them.
 // GitHub Pages hosts the site under /<repo>/, so the prefix is added here.
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
-function MdxImage({ src, alt, ...props }: ComponentProps<"img">) {
-  const resolved =
-    typeof src === "string" && src.startsWith("/") && !src.startsWith("//")
-      ? `${basePath}${src}`
-      : src;
+type ImageSource =
+  | string
+  | { src: string; width?: number; height?: number; blurDataURL?: string };
 
-  return <img src={resolved} alt={alt ?? ""} loading="lazy" {...props} />;
+type ImageProps = Omit<React.ComponentPropsWithoutRef<"img">, "src"> & {
+  src?: ImageSource;
+};
+
+function MdxImage({ src, alt, width, height, ...props }: ImageProps) {
+  // fumadocs imports markdown images through the bundler, so the component gets
+  // the imported asset (an object) instead of a plain path.
+  const image =
+    typeof src === "string" ? { src } : (src as Exclude<ImageSource, string>);
+  const raw = image?.src ?? "";
+  const alreadyPrefixed = basePath !== "" && raw.startsWith(`${basePath}/`);
+
+  const resolved =
+    raw.startsWith("/") && !raw.startsWith("//") && !alreadyPrefixed
+      ? `${basePath}${raw}`
+      : raw;
+
+  return (
+    <img
+      src={resolved}
+      alt={alt ?? ""}
+      width={width ?? image?.width}
+      height={height ?? image?.height}
+      loading="lazy"
+      {...props}
+    />
+  );
 }
 
 export function getMDXComponents(components?: MDXComponents) {
