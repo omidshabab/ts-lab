@@ -6,13 +6,23 @@ const withMDX = createMDX();
 // container's RAM; local dev is hardly affected.
 const ciWorkers = process.env.CI ? { cpus: 1, workerThreads: true } : {};
 
+// GitHub Pages serves a project site from /<repo>/, so every asset and link
+// needs that prefix. Local dev and Netlify/Vercel deploys leave it empty.
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH || undefined;
+
+// The static export is uploaded straight to GitHub Pages, which resolves
+// /path/ to /path/index.html but not extensionless files.
+const isStaticExport = process.env.NEXT_STATIC_EXPORT === "1";
+
 /** @type {import('next').NextConfig} */
 const config = {
   reactStrictMode: true,
   // Hide the floating dev-tools badge in the bottom-left corner.
   devIndicators: false,
   experimental: ciWorkers,
-  output: process.env.NEXT_STATIC_EXPORT === "1" ? "export" : undefined,
+  basePath,
+  trailingSlash: isStaticExport,
+  output: isStaticExport ? "export" : undefined,
 };
 
 export default withMDX(config);

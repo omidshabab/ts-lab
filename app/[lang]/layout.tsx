@@ -7,6 +7,7 @@ import { source } from "@/lib/source";
 import { baseOptions, translations } from "@/lib/layout.shared";
 import { AuthorCard } from "@/components/author-card";
 import { isolateTreeNames } from "@/lib/bidi";
+import { fontFaceCss } from "@/lib/fonts";
 
 export const metadata: Metadata = {
   title: {
@@ -26,6 +27,9 @@ export default async function Layout({
 
   return (
     <html lang={lang} dir={dir} suppressHydrationWarning>
+      <head>
+        <style dangerouslySetInnerHTML={{ __html: fontFaceCss }} />
+      </head>
       <body className="flex flex-col min-h-screen">
         <RootProvider i18n={i18nProvider(translations, lang)}>
           <DocsLayout
