@@ -19,7 +19,7 @@ const config = {
   reactStrictMode: true,
   // Hide the floating dev-tools badge in the bottom-left corner.
   devIndicators: false,
-  experimental: ciWorkers,
+  experimental: { ...ciWorkers, globalNotFound: isStaticExport },
   basePath,
   trailingSlash: isStaticExport,
   output: isStaticExport ? "export" : undefined,
