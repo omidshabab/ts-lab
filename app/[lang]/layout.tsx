@@ -8,6 +8,7 @@ import { baseOptions, translations } from "@/lib/layout.shared";
 import { AuthorCard } from "@/components/author-card";
 import { isolateTreeNames } from "@/lib/bidi";
 import { fontFaceCss } from "@/lib/fonts";
+import { siteUrl } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: {
@@ -28,6 +29,17 @@ export default async function Layout({
   return (
     <html lang={lang} dir={dir} suppressHydrationWarning>
       <head>
+        <link
+          rel="sitemap"
+          type="application/xml"
+          href={`${siteUrl}/sitemap.xml`}
+        />
+        <link
+          rel="alternate"
+          type="text/plain"
+          title="llms.txt"
+          href={`${siteUrl}/llms.txt`}
+        />
         <style dangerouslySetInnerHTML={{ __html: fontFaceCss }} />
       </head>
       <body className="flex flex-col min-h-screen">

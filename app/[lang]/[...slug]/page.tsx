@@ -13,9 +13,13 @@ import { PageFooter } from "@/components/author-card";
 import { SectionLinks, sectionLinks } from "@/components/section-links";
 import type * as PageTree from "fumadocs-core/page-tree";
 import { isolateEnglishPart } from "@/lib/bidi";
+import { canonical, isPublished, siteUrl } from "@/lib/site";
 
 /** First page inside a product tab, in sidebar order. */
-function firstPageUrl(nodes: PageTree.Node[], prefix: string): string | undefined {
+function firstPageUrl(
+  nodes: PageTree.Node[],
+  prefix: string,
+): string | undefined {
   for (const node of nodes) {
     if (node.type === "page" && node.url.startsWith(prefix)) return node.url;
 
@@ -118,8 +122,30 @@ export async function generateMetadata(
     return {};
   }
 
+  const { title, description } = page.data;
+  const url = canonical(page.url);
+  const image = `${siteUrl}/og.png`;
   return {
-    title: page.data.title,
-    description: page.data.description,
+    title,
+    description,
+    robots: isPublished(page.url) ? undefined : { index: false, follow: true },
+    alternates: { canonical: url },
+    openGraph: {
+      type: "article",
+      locale: "fa_IR",
+      siteName: "TS — LAB",
+      title,
+      description,
+      url,
+      images: [
+        { url: image, width: 1200, height: 630, alt: "مستندات فارسی TS — LAB" },
+      ],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [image],
+    },
   };
 }

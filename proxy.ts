@@ -6,6 +6,6 @@ export default createI18nMiddleware(i18n);
 export const config = {
   // skip API routes, Next.js internals, OG images and static files in /public
   matcher: [
-    "/((?!api|_next/static|_next/image|og|llms|favicon.ico|fonts/|img/).*)",
+    "/((?!api|_next/static|_next/image|og|llms|favicon.ico|robots.txt|sitemap.xml|fonts/|img/).*)",
   ],
 };
