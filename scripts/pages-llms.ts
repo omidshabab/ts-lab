@@ -25,7 +25,7 @@ const index = new Map<string, string[]>();
 function absoluteLinks(text: string) {
   // Process Markdown inside MDX callouts too; these are opaque HTML to CommonMark.
   return text.replace(
-    /(^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\2[ \t]*$)|`[^`\n]+`|\]\((\/(?!\/)[^\s)]+)/gm,
+    /(^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\2[ \t]*$)|`[^`\n]+`|\]\((\/(?!\/)[^\s)]*)/gm,
     (match, _block, _fence, href) => {
       if (!href) return match;
       const { pathname, search, hash } = new URL(href, siteUrl);
