@@ -3,16 +3,24 @@ import { Github01Icon } from "@hugeicons/core-free-icons";
 
 const profile = "https://github.com/omidshabab";
 const repo = "https://github.com/omidshabab/ts-lab";
+const site = "https://omidshabab.vercel.app";
 const credit = "طراحی و توسعه توسط";
 
 export function AuthorCard() {
   return (
     <div className="mt-3 flex flex-col gap-2 border-t pt-4 text-[13px]">
       <p className="text-fd-muted-foreground">{credit}</p>
-      <p className="text-fd-foreground">
-        امید شباب
-        <span className="mx-1.5 text-fd-muted-foreground">/</span>
-        <span dir="ltr">Omid Shabab</span>
+      <p>
+        <a
+          href={site}
+          target="_blank"
+          rel="noreferrer"
+          className="text-fd-foreground underline-offset-4 transition-colors hover:text-fd-primary hover:underline"
+        >
+          امید شباب
+          <span className="mx-1.5 text-fd-muted-foreground">/</span>
+          <span dir="ltr">Omid Shabab</span>
+        </a>
       </p>
       <div className="flex flex-col gap-1.5">
         <a
@@ -42,8 +50,15 @@ export function PageFooter() {
     <footer className="mt-12 flex flex-col gap-1 border-t pt-6 text-[13px] text-fd-muted-foreground">
       <p>
         {credit}{" "}
-        <span className="text-fd-foreground">امید شباب</span>{" "}
-        <span dir="ltr">(Omid Shabab).</span>
+        <a
+          href={site}
+          target="_blank"
+          rel="noreferrer"
+          className="text-fd-foreground underline-offset-4 transition-colors hover:text-fd-primary hover:underline"
+        >
+          امید شباب <span dir="ltr">(Omid Shabab)</span>
+        </a>
+        .
       </p>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <a

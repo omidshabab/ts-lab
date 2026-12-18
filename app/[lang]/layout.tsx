@@ -17,6 +17,7 @@ export const metadata: Metadata = {
   },
   description:
     "مستندات فارسی و خودمونی Mastra برای ساختن ایجنت و ورک‌فلو با TypeScript.",
+  authors: [{ name: "امید شباب", url: "https://omidshabab.vercel.app" }],
 };
 
 export default async function Layout({
