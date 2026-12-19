@@ -1,5 +1,6 @@
 import { Children, type ReactNode } from "react";
 import { Callout as FumadocsCallout } from "fumadocs-ui/components/callout";
+import { CodeBlock, Pre } from "fumadocs-ui/components/codeblock";
 import { Tabs, Tab } from "fumadocs-ui/components/tabs";
 import drizzleVideos from "@/lib/drizzle-videos.json";
 
@@ -172,6 +173,93 @@ export function Prerequisites({
         {children}
       </div>
     </div>
+  );
+}
+
+/** Flatten MDX text children (strings, arrays) into one string. */
+function textOf(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (typeof node === "object" && "props" in node) {
+    return textOf(
+      (node as { props?: { children?: ReactNode } }).props?.children,
+    );
+  }
+  return "";
+}
+
+/**
+ * Upstream `Npm.astro`: the children are package lines (a leading `-D` marks
+ * dev dependencies) and the component renders npm/yarn/pnpm/bun tabs.
+ */
+export function Npm({ children }: { children?: ReactNode }) {
+  const lines = textOf(children)
+    .replace(/—/g, "--")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const managers: [string, string][] = [
+    ["npm", "npm i"],
+    ["yarn", "yarn add"],
+    ["pnpm", "pnpm add"],
+    ["bun", "bun add"],
+  ];
+
+  return (
+    <Tabs items={managers.map(([name]) => name)}>
+      {managers.map(([name, command]) => (
+        <Tab key={name} value={name}>
+          <CodeBlock>
+            <Pre>
+              <code>
+                {lines.map((line) => `${command} ${line}`).join("\n")}
+              </code>
+            </Pre>
+          </CodeBlock>
+        </Tab>
+      ))}
+    </Tabs>
+  );
+}
+
+/** Upstream `WhatsNextPostgres.astro`: two link lists closing the guide. */
+export function WhatsNextPostgres() {
+  return (
+    <Flex>
+      <LinksList
+        title="مدیریت اسکیما"
+        links={[
+          ["اسکیمای Drizzle", "/drizzle/sql-schema-declaration"],
+          [
+            "انواع داده در PostgreSQL",
+            "https://orm.drizzle.team/docs/column-types",
+          ],
+          [
+            "ایندکس‌ها و قیدها",
+            "https://orm.drizzle.team/docs/indexes-constraints",
+          ],
+          ["Viewهای دیتابیس", "https://orm.drizzle.team/docs/views"],
+          ["Schemaهای دیتابیس", "https://orm.drizzle.team/docs/schemas"],
+          ["Sequenceها", "https://orm.drizzle.team/docs/sequences"],
+          ["افزونه‌ها", "https://orm.drizzle.team/docs/extensions"],
+        ]}
+      />
+      <LinksList
+        title="کوئری‌گیری داده"
+        links={[
+          ["کوئری‌های رابطه‌ای", "https://orm.drizzle.team/docs/rqb"],
+          ["Select", "https://orm.drizzle.team/docs/select"],
+          ["Insert", "https://orm.drizzle.team/docs/insert"],
+          ["Update", "https://orm.drizzle.team/docs/update"],
+          ["Delete", "https://orm.drizzle.team/docs/delete"],
+          ["فیلترها", "https://orm.drizzle.team/docs/operators"],
+          ["Joinها", "https://orm.drizzle.team/docs/joins"],
+          ["عملگر sql``", "https://orm.drizzle.team/docs/sql"],
+        ]}
+      />
+    </Flex>
   );
 }
 
