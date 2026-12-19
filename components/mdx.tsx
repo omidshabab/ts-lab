@@ -1,7 +1,21 @@
 import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+import { Steps, Step } from "fumadocs-ui/components/steps";
+import { Files, File, Folder } from "fumadocs-ui/components/files";
 import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
 import type { ComponentProps } from "react";
+import {
+  ExamplesTable,
+  ExperimentalBadge,
+  CreateTurboCallout,
+  InVersion,
+  LinkToDocumentation,
+  PackageManagerTabs,
+  PlatformTabs,
+  Tab,
+  Tabs,
+  ThemeAwareImage,
+} from "./turborepo-mdx";
 
 // Markdown images are plain <img> tags, so Next never applies basePath to them.
 // GitHub Pages hosts the site under /<repo>/, so the prefix is added here.
@@ -49,6 +63,21 @@ export function getMDXComponents(components?: MDXComponents) {
     img: MdxImage,
     Accordion,
     Accordions,
+    Steps,
+    Step,
+    Files,
+    File,
+    Folder,
+    PackageManagerTabs,
+    PlatformTabs,
+    Tab,
+    Tabs,
+    ExamplesTable,
+    CreateTurboCallout,
+    ExperimentalBadge,
+    LinkToDocumentation,
+    InVersion,
+    ThemeAwareImage,
     ...components,
   } satisfies MDXComponents;
 }

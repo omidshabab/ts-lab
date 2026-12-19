@@ -5,7 +5,6 @@ export function isPublished(path: string) {
     "/electron/coming-soon",
     "/expo/coming-soon",
     "/drizzle/coming-soon",
-    "/turborepo/coming-soon",
   ].includes(path);
 }
 
