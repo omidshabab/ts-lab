@@ -5,6 +5,17 @@ import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
 import type { ComponentProps } from "react";
 import {
+  Callout,
+  CodeTabs,
+  Flex,
+  LinksList,
+  Prerequisites,
+  Section,
+  SimpleLinkCards,
+  Tag,
+  YoutubeVideos,
+} from "./drizzle-mdx";
+import {
   ExamplesTable,
   ExperimentalBadge,
   CreateTurboCallout,
@@ -72,6 +83,15 @@ export function getMDXComponents(components?: MDXComponents) {
     PlatformTabs,
     Tab,
     Tabs,
+    Callout,
+    CodeTabs,
+    Flex,
+    LinksList,
+    Prerequisites,
+    Section,
+    SimpleLinkCards,
+    Tag,
+    YoutubeVideos,
     ExamplesTable,
     CreateTurboCallout,
     ExperimentalBadge,

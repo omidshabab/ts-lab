@@ -1,0 +1,153 @@
+---
+title: کوئری و CRUD — Drizzle Queries + CRUD
+description: چند روش برای کوئری‌گرفتن از دیتابیس توی Drizzle؛ شبه‌SQL یا رابطه‌ای.
+---
+
+<Prerequisites>
+  - تعریف اسکیما — [مبانی اسکیما](https://orm.drizzle.team/docs/sql-schema-declaration)
+  - اتصال به دیتابیس — [مبانی اتصال](https://orm.drizzle.team/docs/connect-overview)
+</Prerequisites>
+
+Drizzle چند روش برای کوئری‌گیری از دیتابیس بهت می‌ده و انتخابش با خودته که توی پروژهٔ بعدی‌ت کدوم رو لازم داری. می‌تونه سینتکس شبه‌SQL باشه یا سینتکس رابطه‌ای. بیا ببینیم:
+
+## چرا شبیه SQL؟ [#why-sql-like]
+
+**اگه SQL بلدی، Drizzle رو هم بلدی.**
+
+سایر ORMها و دیتا فریم‌ورک‌ها معمولاً از SQL فاصله می‌گیرن یا پشت یه لایهٔ انتزاعی پنهانش می‌کنن؛ نتیجه‌اش یه منحنی یادگیری دوتاییه: باید هم SQL یاد بگیری هم API فریم‌ورک رو.
+
+Drizzle برعکسه. ما SQL رو در آغوش می‌گیریم و Drizzle رو از پایه شبیه SQL ساختیم، تا یادگیریش تقریباً صفر باشه و به تمام قدرت SQL دسترسی داشته باشی.
+
+<Section>
+```typescript copy
+// Access your data
+await db
+  .select()
+	.from(posts)
+	.leftJoin(comments, eq(posts.id, comments.post_id))
+	.where(eq(posts.id, 10))
+```
+```sql
+SELECT * 
+FROM posts
+LEFT JOIN comments ON posts.id = comments.post_id
+WHERE posts.id = 10
+```
+</Section>
+
+با سینتکس شبه‌SQL، می‌تونی خیلی از کارهایی که با SQL خالص انجام می‌دی رو تکرار کنی و دقیقاً بدونی Drizzle چه کاری می‌کنه و چه کوئری‌ای تولید می‌شه. می‌تونی طیف گسترده‌ای از کوئری‌ها رو اجرا کنی؛ از جمله select، insert، update، delete، و همچنین استفاده از aliasها، WITH clauseها، subqueryها، prepared statementها و بیشتر. بیا چند مثال دیگه ببینیم:
+
+<CodeTabs items={["insert", "update", "delete"]}>
+<Section>
+```ts
+await db.insert(users).values({ email: 'user@gmail.com' })
+```
+```sql
+INSERT INTO users (email) VALUES ('user@gmail.com')
+```
+</Section>
+<Section>
+```ts
+await db.update(users)
+        .set({ email: 'user@gmail.com' })
+        .where(eq(users.id, 1))
+```
+```sql
+UPDATE users 
+SET email = 'user@gmail.com'
+WHERE users.id = 1
+```
+</Section>
+<Section>
+```ts
+await db.delete(users).where(eq(users.id, 1))
+```
+```sql
+DELETE FROM users WHERE users.id = 1
+```
+</Section>
+</CodeTabs>
+
+## چرا نه کاملاً شبه‌SQL؟ [#why-not-sql-like]
+
+ما همیشه دنبال یه راه‌حل کاملاً متعادل هستیم. با اینکه کوئری‌های شبه‌SQL ۱۰۰٪ نیازهات رو پوشش می‌دن، بعضی سناریوهای رایج هستن که می‌شه داده‌ها رو توشون بهینه‌تر و راحت‌تر کوئری زد.
+
+Queries API رو ساختیم تا داده‌های رابطه‌ای و تودرتو رو به راحت‌ترین و سریع‌ترین شکل از دیتابیس بگیری، بدون نگرانی از join یا map کردن داده‌ها.
+
+**Drizzle همیشه دقیقاً یک کوئری SQL تولید می‌کنه.** راحت با دیتابیس‌های سرورلس استفاده‌ش کن و هیچ‌وقت نگران کارایی یا هزینهٔ رفت‌وبرگشت نباش!
+
+<Section>
+```ts
+const result = await db.query.users.findMany({
+	with: {
+		posts: true
+	},
+});
+```
+</Section>
+
+## پیشرفته [#advanced]
+
+با Drizzle می‌تونی کوئری‌ها رو هر جور که خواستی ترکیب و تقسیم کنی. می‌تونی فیلترها رو مستقل از کوئری اصلی بسازی، subqueryها یا شرط‌های شرطی رو جدا کنی و خیلی کارهای دیگه. بیا چند مثال پیشرفته ببینیم:
+
+#### یه عبارت WHERE بساز و بعد توی کوئری استفاده‌ش کن [#compose-a-where-statement-and-then-use-it-in-a-query]
+
+```ts
+async function getProductsBy({
+  name,
+  category,
+  maxPrice,
+}: {
+  name?: string;
+  category?: string;
+  maxPrice?: number;
+}) {
+  const filters: SQL[] = [];
+
+  if (name) filters.push(ilike(products.name, name));
+  if (category) filters.push(eq(products.category, category));
+  if (maxPrice) filters.push(lte(products.price, maxPrice));
+
+  return db
+    .select()
+    .from(products)
+    .where(and(...filters));
+}
+```
+
+#### subqueryها رو توی متغیرهای جدا بذار و بعد توی کوئری اصلی استفاده‌شون کن [#separate-subqueries-into-different-variables-and-then-use-them-in-the-main-query]
+
+```ts
+const subquery = db
+	.select()
+	.from(internalStaff)
+	.leftJoin(customUser, eq(internalStaff.userId, customUser.id))
+	.as('internal_staff');
+
+const mainQuery = await db
+	.select()
+	.from(ticket)
+	.leftJoin(subquery, eq(subquery.internal_staff.userId, ticket.staffId));
+```
+
+#### قدم بعدی چیه؟ [#whats-next]
+
+<Flex>
+  <LinksList
+    title="دسترسی به داده‌ها"
+    links={[
+      ["Query (رابطه‌ای)", "https://orm.drizzle.team/docs/rqb"],
+      ["Select", "https://orm.drizzle.team/docs/select"],
+      ["Insert", "https://orm.drizzle.team/docs/insert"],
+      ["Update", "https://orm.drizzle.team/docs/update"],
+      ["Delete", "https://orm.drizzle.team/docs/delete"],
+      ["فیلترها", "https://orm.drizzle.team/docs/operators"],
+      ["Joinها", "https://orm.drizzle.team/docs/joins"],
+      ["عملگر sql``", "https://orm.drizzle.team/docs/sql"],
+    ]}
+  />
+  <LinksList
+    title="از صفر تا صد"
+    links={[["مایگریشن‌ها", "https://orm.drizzle.team/docs/migrations"]]}
+  />
+</Flex>
