@@ -1,0 +1,284 @@
+---
+title: 'Drizzle ORM and Drizzle Kit v1.0.0-rc.5 release'
+description: 'Relational query improvements, incremental PostgreSQL snapshots, breaking changes and fixes across drivers and dialects.'
+---
+
+## Drizzle ORM [#drizzle-orm]
+
+### تغییرات ناسازگار [#breaking-changes]
+
+- درست شد مشکل `postgres-js` پارسرهای شفاف که توسط سازنده‌های `drizzle()` تنظیم می‌شن و سریالایزرهای خود درایور رو برای تایپ‌های `timestamptz`، `timestamp`، `date`، `time`، `json`، `jsonb` خراب می‌کردن (رفع [#3171](https://github.com/drizzle-team/drizzle-orm/issues/3171)، [#4426](https://github.com/drizzle-team/drizzle-orm/issues/4426)، [#5789](https://github.com/drizzle-team/drizzle-orm/issues/5789))
+ **نکته:** هر وورک‌اروند موجودی که با `JSON.stringify(jsonValue)` دستی در raw sql یا فراخوانی‌های خام درایور انجام شده باید حذف بشه تا از دوبار stringify شدن پارامترهای JSON جلوگیری بشه؛ برای پارامترهای JSON از نوع آرایه در `sql` از `sql.param(jsonArrayValue)` استفاده کن تا به‌جای پارامتر، به‌عنوان لیست مقدار پارس نشه.
+- محدود شد مقدار `undefined` که به فیلدها در `where` کوئری‌های رابطه‌ای پاس داده می‌شه - حالا اگه توی فیلترها `undefined` ببینه خطا می‌ده، سیمبل `EmptyFilter` (`import { EmptyFilter } from 'drizzle-orm/relations'`) اضافه شد که می‌شه به‌عنوان جایگزین صریح `undefined` استفاده کرد، جایی که می‌خوای فیلترِ احتمالاً غایب طبق طراحی باشه نه یه باگ احتمالی (رفع [#5636](https://github.com/drizzle-team/drizzle-orm/issues/5636))
+  مثال:
+  ```typescript
+    db.query.users.findMany({ where: { isActive: params.isActive ?? EmptyFilter } })
+  ```
+- فیلترهای رابطه بدون شرط (`{}`، یا فقط شامل شرط‌های خالی) حالا مثل هر فیلتر خالی دیگه‌ای رد می‌شن، به‌جای اینکه `exists (...)` بررسی وجود رابطه رو تولید کنن - برای فیلتر بر اساس وجود رابطه از `true` استفاده کن، و برای نبودنش از `false`
+  مثال:
+  ```typescript
+    // Previously: `where exists (select * from "posts" ...)`, now: no filter
+    db.query.users.findMany({ where: { posts: {} } })
+    // Users with at least one post
+    db.query.users.findMany({ where: { posts: true } })
+  ```
+- کدک‌های `postgres` آپدیت شدن: حالا کدک‌های جنریک فقط کدک‌های in-json رو دارن (در تقلید از `mysql`)، محتوای کدک‌های درایورها بدون تغییر مونده
+- کدک‌های in-json مربوط به `pg` `bytea` از کست‌های `encode(..., 'base64')` به دیکد کردن خروجی هگز نیتیو `to_json` تغییر کردن
+- نال‌سازی جوین‌های سلکت تودرتو حالا داده‌ی فیلد `SQL` رو هم موقع نال‌سازی در نظر می‌گیره
+- درست شد مشکل این‌که `sqlite` موقع insert `.$defaultFn(...)` رو نادیده می‌گرفت وقتی `.default(...)` وجود داره
+- مپینگ ستون‌های `bun-sql/mysql`، `mysql2`، `singlestore` از کانفیگ اتصال جدا شد، پارامترهای اجباری `bigint` از کانفیگ‌های مربوطه‌شون حذف شد و با کدک‌های پایدارتر `cast` جایگزین شد
+- بیلدرهای ستون `cockroach` بازطراحی شدن تا مثل `pg` باشن - حالا هر دو سینتکس `.array('[][]...')` یکسان دارن
+- اکسپورت‌های `View` از `drizzle-orm/sql/sql` به `drizzle-orm/view` منتقل شدن
+- `getTableUniqueName` دیگه ویوها یا جدول‌های الیاس‌شده رو با `schema` خودشون پریفیکس نمی‌کنه
+- `getTableUniqueName` دیگه پریفیکس `public.` رو برای انتیتی‌هایی که `schema` ندارن ست نمی‌کنه
+- کلاس `View` آپدیت شد: برای تمپلیت تایپ به کانفیگ آبجکتی شبیه `Table` سوییچ کرد، پراپرتی `schema` هم تایپ‌دار شد
+- `withReplicas` آپدیت شد (به‌طور غیرمستقیم [#4185](https://github.com/drizzle-team/drizzle-orm/issues/4185) رو رفع می‌کنه):
+  - حالا به‌طور پیش‌فرض هر کوئری به دیتابیس primary می‌ره
+  - برای کوئری زدن به replica، صراحتاً `db.$replica` رو صدا بزن
+- سوییچ `withCastCodecs = false` به `getSQL()` و سوییچ `withCastCodecs = true` به `toSQL()` در بیلدرهای کوئری غیررابطه‌ای اضافه شد - حالا `db.select(...).from(...).getSQL()` به‌طور پیش‌فرض کوئری رو بدون کدک‌های کست تولید می‌کنه
+- `sqlite-proxy` بازطراحی شد:
+  - سوییچ `rowMode: 'array' | 'object'` برای متدهای execute `'all' | 'get'` اضافه شد
+  - رپ کردن نتیجه‌ی کالبک `{ rows: Result[] }` حذف شد - حالا انتظار می‌ره داده‌ی مورد انتظار مستقیم برگرده
+  - `callback`، `batchCallback` با آبجکت `SqliteProxyExecutors` جایگزین شدن - باید هندلرهای `run`، `all`، `get` و هندلر اختیاری `batch` رو فراهم کنی
+  - متد execute `values` حذف شد چون تکراریِ حالت آرایه‌ای `all` بود
+  - تایپ‌اینفِرنس `TRunResult` بر اساس نوع برگشتی اکسکیوتر `run` اضافه شد، تمپلیت `SqliteRemoteDatabase` با آرگومان `TRunResult` آپدیت شد
+  - `rowMode: 'array' | 'object'` به‌ازای هر آیتم به `batch` اضافه شد، انتظار می‌ره `batch` نوع برگشتی اکسکیوترها رو به‌ازای هر کوئری قرینه کنه
+- تایپ نتیجه‌ی `sqlite-proxy` برای `get` درست شد (در رانتایم `data | undefined`، قبلاً توی تایپ‌ها `data[]` بود) (رفع [#5461](https://github.com/drizzle-team/drizzle-orm/issues/5461)، [#3394](https://github.com/drizzle-team/drizzle-orm/issues/3394))
+- تایپ برگشتی `sqlite` `db.get(sql)` درست شد که برای کوئری‌های بدون ردیف برگشتی `| undefined` رو کم داشت
+- کوئری `params` به‌طور پیش‌فرض از `DrizzleQueryError` حذف شد، آپشن `paramsInErrors` به سازنده‌ی `drizzle` اضافه شد تا کوئری `params` در `DrizzleQueryError` فعال بشه (رفع [#5939](https://github.com/drizzle-team/drizzle-orm/issues/5939))
+  مثال:
+  ```typescript
+  const db = drizzle({
+    connection: 'postgres://...',
+    paramsInErrors: true
+  })
+  ```
+- برای `mysql`، `postgres`، `cockroach`، `mssql`، RQBv2 رو روی استراتژی جدید ساخت کوئری تنظیم کن تا پلن‌های کند کوئری درست بشن (رفع [#5245](https://github.com/drizzle-team/drizzle-orm/issues/5245))
+  می‌شه به‌ازای هر کوئری با سوییچ `strategy` ازش انصراف داد: `db.query.users.findMany({ strategy: 'basic' })`
+  وقتی استفاده بشه، ممکنه رفرنس‌های مستقیم به رابطه‌ها رو در سینتکس raw SQL `where`، `orderBy` خراب کنه:
+  ```typescript
+  // posts with the most comments first
+  db.query.posts.findMany({
+	with: { author: true, comments: true },
+	orderBy: (t, { sql }) => sql`json_array_length("comments"."r") desc, ${t.id}`, // "comments" becomes unreachable due to query nesting
+	limit: 2,
+  });
+
+  // posts of verified authors
+  db.query.posts.findMany({
+	with: { author: true },
+	where: { RAW: (t, { sql }) => sql`("author"."r"->>'verified')::boolean` }, // "author" becomes unreachable due to query nesting
+  });
+  ```
+- اکسپورت‌های `StringChunk`، `commonStringChunks` از `drizzle-orm/sql/sql` به `drizzle-orm/sql/common-chunks` منتقل شدن (هنوز از `drizzle-orm/sql` اکسپورت می‌شن)
+- فانکشن‌های ساخت RQBv2 به جمع‌آوری چانک سوییچ کردن: هر کدوم یه آرایه‌ی اختیاری انتهایی `collectTo: SQLChunk[]` قبول می‌کنن تا چانک‌ها رو داخلش پوش کنن و به‌جای `SQL` آرایه‌های چانک برمی‌گردونن
+  **نکته:** آرایه‌های چانک که مستقیم داخل `sql` جاسازی می‌شن به‌صورت لیست مقدار رندر می‌شن - برای اینکه به‌عنوان بخش‌های کوئری استفاده بشن، باید داخل `new SQL(chunks)` بسته‌بندی‌شون کنی
+  - `relationsFilterToSQL(...).sql`: `SQL | undefined` -> `SQLChunk[] | undefined`، پارامتر `collectTo` اضافه شد
+  - `relationsOrderToSQL(...)`: `SQL | undefined` -> `SQLChunk[] | undefined`، پارامتر `collectTo` اضافه شد
+  - `relationsOrderEntriesToSQL(...)`: پارامتر `parts: SQL[]` با `collectTo: SQLChunk[]`، `start?: number` جایگزین شد؛ `from`، `filters` مربوط به `RelationsOrderSource` الان `SQLChunk[]`، `SQLChunk[][]` هستن
+  - `relationExtrasToSQL(...).sql`: `SQL | undefined` -> `SQLChunk[] | undefined`، پارامتر `collectTo` اضافه شد
+  - `relationToSQL(...)`: `{ filter?: SQL; joinCondition?: SQL }` -> `{ filter: SQLChunk[]; joinCondition?: SQLChunk[] }`، پارامترهای `filterTo`، `joinConditionTo` اضافه شدن
+  - `getTableAsAliasSQL(...)`: `SQL` -> `SQLChunk[]`، پارامتر `collectTo` اضافه شد
+- کوئری‌های رابطه‌ای الان توسط کش‌ها با استراتژی `all` (`global: true`) کش می‌شن، برای هر کوئری می‌تونی از طریق `withCache: false` از کش صرف‌نظر کنی
+- نوع `DBQueryConfigWithComment` با `DBQueryConfigRoot` جایگزین شد - پیکربندی کوئری رابطه‌ای ریشه که همه گزینه‌های مخصوص ریشه رو داره (`strategy`، `comment`، `withCache`)؛ سازنده‌های کوئری رابطه‌ای دیالکت‌ها اون رو با حذف گزینه‌هایی که پشتیبانی نمی‌کنن می‌پذیرن
+
+### بهبودها و رفع اشکالات [#improvements-and-fixes]
+
+- فیلترهای RQB به‌روزرسانی شدن تا انواع برندشده رو در فیلتر `eq` به شکل میان‌بر مجاز کنن (رفع [#5298](https://github.com/drizzle-team/drizzle-orm/issues/5298))
+- رفع شد که `$onUpdateFn` بدون نیاز اجرا بشه (رفع [#5780](https://github.com/drizzle-team/drizzle-orm/issues/5780))
+- رفع شد که `$onUpdateFn` به‌طور بالقوه `null`های صریح رو بازنویسی کنه
+- رفع شد که سازنده اسکیمای `zod` انواع coerc‌شده با تمپلیت `unknown` رو برگردونه (رفع [#5659](https://github.com/drizzle-team/drizzle-orm/issues/5659))
+- رفع شد که سازنده `mysql2` پارامتر رو در پیکربندی اشتباه‌تایپ‌شده‌ای که ممکنه undefined باشه ست کنه (رفع [#5972](https://github.com/drizzle-team/drizzle-orm/issues/5972))
+- رفع شد که nullification مپر غیر-jit روی یک ستون null تنها فعال می‌شد (رفع [#1603](https://github.com/drizzle-team/drizzle-orm/issues/1603))
+- حفظ qualifierها برای چانک‌های ستونی فیلدهای `sql` در selection وقتی ستون جدول غیرفعلی ارجاع داده می‌شه (رفع [#5734](https://github.com/drizzle-team/drizzle-orm/issues/5734))
+- بهینه‌سازی ساخت کوئری و تولید مپر
+- برگشت‌های خالی در `orderBy`، `extras`، `RAW` به سبک callback در کوئری‌های رابطه‌ای مجاز شدن
+- فیلد بلااستفاده `_` از `RelationsHelperStatic` حذف شد
+- اصلاح نام‌گذاری: `isReversed` به `isFilterReversed` در `Relation`
+- حالت‌های `objects`، `arrays` `db.execute` (`db.all`، `db.get` در `sqlite`) (دور زدن [#4464](https://github.com/drizzle-team/drizzle-orm/issues/4464))
+- رفع شد که مپر jit آبجکت‌های selection تودرتو با ستون‌هایی از جدول‌های مختلف رو nullify کنه
+- رفع شد که nullification گروه selection روی آبجکت‌هایی با فیلدهای خیلی تودرتو (ویو join شده یا subquery) فعال نشه
+- رفع شد که داده‌های انواع آرایه‌ای `geometry`، `geography` و `box` به‌خاطر جداکننده اشتباه در هنگام `pgArray` ساخت\پارس به یک آیتم کاهش پیدا کنن
+- افزودن امکان سفارشی‌سازی جداکننده به ابزارهای `makePgArray`، `parsePgArray`
+- لیست‌های ستونی صریح اختیاری برای `db.insert` (راه‌حل موقت برای [#5001](https://github.com/drizzle-team/drizzle-orm/issues/5001)، [#5309](https://github.com/drizzle-team/drizzle-orm/issues/5309))
+   - نحوه استفاده: `db.insert(users, 'name', 'email').values([{ name: 'First', email: 'first@example.com' }, { name: 'Second', email: 'second@example.com' }])`
+- پشتیبانی snapshot تراکنش برای دیالکت `pg`
+- رفع خطاهای مربوط به پیکربندی تراکنش `pg` وقتی پیکربندی خالیه ولی وجود داره (رفع [#1772](https://github.com/drizzle-team/drizzle-orm/issues/1772))
+- پشتیبانی از پیکربندی تراکنش در درایورهای `pg`
+- ارتقای نسخه کتابخانه‌های `tursodatabase`
+- پشتیبانی از پیکربندی‌های تراکنش برای درایورهای `tursodatabase`
+- رفع شد که گزینه‌های تراکنش `mysql` با جداکننده اشتباه به هم وصل بشن
+- پشتیبانی از `isolationLevel` در تراکنش‌های `bun-sql/mysql`
+- حذف پیکربندی تراکنش از `effect-sqlite`، `effect-mysql` به دلیل عدم پشتیبانی در درایورها
+- خطای صریح برای پیکربندی‌های تراکنش پشتیبانی‌نشده throw می‌شه
+- پشتیبانی جزئی از پیکربندی تراکنش برای درایورهای `libsql`، `tidb`
+- بهبود پیام‌های خطا برای فیلدهای ناشناخته در selection مربوط به RQBv2 (رفع [#5367](https://github.com/drizzle-team/drizzle-orm/issues/5367))
+- رفع شد که تراکنش `op-sqlite` به‌صورت همگام (sync) مدیریت بشه
+- اجراکننده‌های کوئری `op-sqlite` خراب بودن، رفع شد (رفع [#5936](https://github.com/drizzle-team/drizzle-orm/issues/5936))
+- ارتقای `op-sqlite` به v17 (رفع [#5928](https://github.com/drizzle-team/drizzle-orm/issues/5928))
+- رفع شد که `expo-sqlite` دستورات آماده رو نهایی نکنه
+- افزودن `expo-sqlite/async` برای کوئری‌گیری async (رفع [#5240](https://github.com/drizzle-team/drizzle-orm/issues/5240))
+- افزودن تابع هش محلی `sha256` به‌عنوان جایگزین برای هش‌کردن کوئری کش در محیط‌هایی که `globalThis.crypto` در دسترس نیست
+- رفع باگ بیلدرهای کوئری داینامیک که جلوی ری‌اساینمت متغیر query builder رو بعد از اعمال joinهای nullable می‌گرفتن، با پیش‌فرض گرفتن رفتار `not-null` روی گروه‌های ستونی که هنوز join نشدن در selection (رفع [#4232](https://github.com/drizzle-team/drizzle-orm/issues/4232))
+- رفع اینکه `bytea` در لیست ستون‌های فرمت callback ساخت جدول `pg` لحاظ نمی‌شد
+- محاسبه `SQL.usedTables` از constructor به getter منتقل شد
+- رفع خطای کاذب تداخل اسم relation و مسیریابی اشتباه فیلتر relational برای اسم‌های relation که روی پراپرتی‌های `Object.prototype` مثل `constructor` سایه می‌نداختن (رفع [#6076](https://github.com/drizzle-team/drizzle-orm/issues/6076))
+- migrator `neon-http` آپدیت شد تا migrationهای شکست‌خورده رو خودکار rollback کنه
+- ارتقای `effect` به `4.0.0` (رفع [#6162](https://github.com/drizzle-team/drizzle-orm/issues/6162), [#6403](https://github.com/drizzle-team/drizzle-orm/issues/6403), [#6412](https://github.com/drizzle-team/drizzle-orm/issues/6412))
+- بهبود hash برای تولید اسم کوئری و کلید cache کوئری
+- ارتقای `typebox` به `1.2.0` (رفع [#5981](https://github.com/drizzle-team/drizzle-orm/issues/5981))
+- رفع خطاهای تایپ داخلی در کد بیلدشده
+- سشن‌های `mssql`، `cockroach`، `singlestore` به فرمت جدید آپدیت شدن
+- اضافه شدن `lateral` (`apply`) که جا افتاده بود، joinهای `cross`، `insert ... select`، `db.$count` به `mssql`
+- اضافه شدن خطای صریح موقع تلاش برای insert چند ردیف default-only در `mssql`
+- رفع ستون‌های `blob` روی درایورهای React Native: دیگه writeها به `Buffer` نیاز ندارن، `op-sqlite` و خوندن‌های `expo-sqlite` به `Uint8Array` نرمال شدن. از `blob(...).$type<Uint8Array>()` برای override کردن تایپ ستون استفاده کن
+- رفع اعمال شدن cast codecها روی فیلدهای selection کوئری‌های داخلی در `pg`، `mysql`
+- رفع فاصله دوبل بعد از `order by` در کوئری‌های set operation
+- رفع تایپ‌های `MSSQL`، `MySQL`، `SingleStore` `serial` که بر اساس مقدار ستون تایپ‌های مختلفی برمی‌گردوندن
+- رفع `sqlite` که کوئری‌های `View`،`Subquery` رو با `cast` روی ستون‌های `numeric` تولید می‌کرد
+- سیستم codec برای `sqlite`، `cockroach`، `mssql`، `singlestore`
+- `mssql`، `cockroach` به RQBv2 مهاجرت کردن
+- حذف `limit 1` اضافی از `where` relational، `coalesce` برای json arrayها در `sqlite` در RQBv2
+- حذف RQBv1 `schema` از `DrizzleConfig`
+- رفع اینکه `mysql2` وقتی `codecs` از config داده می‌شد به‌جای دیفالت درایور از اون استفاده نمی‌کرد
+- اضافه شدن شخصی‌سازی delimiter به یوتیلیتی‌های `makeCockroachArray`، `parseCockroachArray`، مشابه همتای‌های `pg`شون
+- رفع unwritable بودن آرایه‌های `cockroach` `geometry` به خاطر delimiter اشتباه
+- رفع parser آرایه `cockroach` که بک‌اسلش‌ها رو از مقدارهای رشته‌ای حذف می‌کرد
+- رفع اینکه `cockroach` `int4[]` به `string[]` parse می‌شد
+- اضافه شدن cache `mapper` برای کوئری‌هایی که بدون `.prepare()` دوباره استفاده می‌شن
+- رفع اینکه extra config جدول مقدارهای نامناسب برای فیلد رو رد نمی‌کرد (رفع [#6140](https://github.com/drizzle-team/drizzle-orm/issues/6140))
+- رفع اینکه subquery مشتق‌شده از query builder `.$dynamic()` با `.from`، `.*Join` قابل استفاده نبود (رفع [#4069](https://github.com/drizzle-team/drizzle-orm/issues/4069))
+- رفع اینکه فیلد `Placeholder` `value` به‌جای `declared protected value: TValue` به صورت `declare protected: TValue` توصیف می‌شد؛ فیلد `name` روی `protected` تنظیم شد و `getSQL` به‌عنوان `@deprecated` علامت خورد تا از سرریز شدن فیلد به autocomplete فیلترهای relational جلوگیری بشه
+- رفع `Subquery.getSQL()` (رفع [#2174](https://github.com/drizzle-team/drizzle-orm/issues/2174))
+- رفع اینکه کوئری‌های relational فیلدهای تایپ `Subquery` رو در `View`ها پشتیبانی نمی‌کردن
+- رفع اینکه تابع `alias` materialized viewها رو با تایپ view معمولی برمی‌گردوند
+- اضافه شدن پراپرتی config تایپ `isAlias: boolean` typed به `View`، `Table` برای تشخیص اینکه alias گرفته یا نه
+- اضافه شدن یوتیل‌های `isTableAlias`، `getTableSchema`، پشتیبانی از `View` در یوتیل `getTableName`
+- پشتیبانی از `Subquery` به‌عنوان entity relational در RQBv2:
+  - `Subquery` باید selection تخت داشته باشه، مثل `View`
+  - هر `Subquery` استفاده‌شده فقط یه بار در بخش `WITH` در سطح root کوئری relational فراخوانی می‌شه، هر رفرنس از alias خودش استفاده می‌کنه
+  - یه کوئری نمی‌تونه به چند نمونه `Subquery` با alias یکسان رفرنس بده
+- رفع مصرف بیش‌ازحد حافظه در iteratorهای `mysql`، `mssql`، `singlestore`
+- رفع اینکه iteratorهای `mysql2` در خطاها connection رو drain نشده و deadlock می‌گذاشتن
+- رفع hang کردن iteratorهای `mysql2` وقتی connection وسط stream قطع می‌شه
+- رفع اینکه `ExtraConfigColumn.getSQL()` تا stack overflow بازگشتی می‌شد (رفع [#6050](https://github.com/drizzle-team/drizzle-orm/issues/6050))
+- رفع اینکه `sqlite` تایپ `| undefined` رو از تایپ برگشتی `.get()` مربوط به `db.update(table).set(...).returning()` حذف می‌کرد
+- رفع اینکه `sqlite` تایپ `| undefined` رو از تایپ برگشتی `.get()` مربوط به `db.insert(table).values(...).returning()` وقتی `.onConflictDoNothing()` یا `.onConflictDoUpdate({ where: ... })` وجود داشت حذف می‌کرد، `db.insert(table).select(...).returning()` (رفع [#6107](https://github.com/drizzle-team/drizzle-orm/issues/6107))
+- رفع نشت codecهای select داخل builderهایی که به‌عنوان آرگومان عملگر sql پاس داده می‌شن
+درست شد `undefined` = `null`، `bigint` = تقلید `string`، تداخل تایپ‌های مختلف نمای داده در `hashQuery` (رفع [#5842](https://github.com/drizzle-team/drizzle-orm/issues/5842))
+درست شد اجرای هم‌زمان کوئری + invalidation کش (رفع [#5828](https://github.com/drizzle-team/drizzle-orm/issues/5828))
+درست شد invalidation کش برای:
+  - جدول‌ها در SQL تودرتو و زیرپرس‌وجوها
+  - جدول‌های با نام مستعار و دارای پیشوند `tableCreator`
+  - جدول‌هایی که روی schemaها تعریف شدن
+  - جدول‌های join شده و با نام مستعار از query builderهایی که داخل `sql` خام جاسازی شدن
+  - جدول‌هایی که در فیلترها، فیلدهای انتخاب‌شده، بند order، عملگرهای set و CTEها استفاده می‌شن
+اضافه شد `getCacheKey(table)` util که اسمی رو برمی‌گردونه که کش کوئری جدول رو با اون ردیابی می‌کنه (`schema.name`، یا `name` برای جدول‌های بدون schema؛ نام‌های مستعار به جدول اصلی خودشون برمی‌گردن)
+درست شد `orderBy` عملگرهای set که qualifierهای جدول رو در آبجکت‌های `sql` پاس‌داده‌شده حذف می‌کرد (مثلاً `desc(column)`)
+از adapterهای `DSQL` برای `postgres-js` پشتیبانی شد (`@aws/aurora-dsql-postgresjs-connector`) - `drizzle-orm/postgres-js/dsql`، `node-postgres` (`@aws/aurora-dsql-node-postgres-connector`) - `drizzle-orm/node-postgres/dsql`
+درست شد اعمال شدن param codecها روی paramهای inlineشده
+تایپ‌های `db.execute` بازطراحی شدن (رفع [#661](https://github.com/drizzle-team/drizzle-orm/issues/661)):
+`db.execute(sql)` ساده - union همه تایپ‌های پاسخ ممکن رو بر اساس درایور برمی‌گردونه
+  - `db.execute<never>(sql)` - تایپ پاسخ بدون ردیف رو برمی‌گردونه (یعنی `insert` بدون `returning`)
+  - `db.execute<ReturnedObject>` - پاسخ درایور با ردیف‌هایی که به‌عنوان `ReturnedObject[]` تایپ شدن
+درست شد قالب تایپ `db.execute<IReturnedObject>(sql)` که اینترفیس‌ها رو رد می‌کرد
+تایپ‌دار شدن درایورهای `effect`، `db.execute` خام، `db.run`   (رفع [#6382](https://github.com/drizzle-team/drizzle-orm/issues/6382))
+درست شد نبود خطاهای تایپ در کانفیگ کوئری RQBv2 با `typescript@6` و بالاتر (رفع [#5644](https://github.com/drizzle-team/drizzle-orm/issues/5644)، [#6383](https://github.com/drizzle-team/drizzle-orm/issues/6383))
+درست شد ستون `mysql` `date` که تحت تأثیر timezone سرور قرار می‌گرفت (رفع [#1442](https://github.com/drizzle-team/drizzle-orm/issues/1442))
+درست شد درایورهای `effect-mysql`، `bun-sql/mysql` که کسر `time` رو از دست می‌دادن
+درست شد `SQLiteBigInt` که سعی می‌کرد از `Buffer` در انکودر استفاده کنه بدون اینکه `Buffer` در محیط وجود داشته باشه (رفع [#2043](https://github.com/drizzle-team/drizzle-orm/issues/2043))
+درست شد `durable-sqlite` `db.get(sql)` که روی کوئری‌هایی که صفر یا بیشتر از یک ردیف برمی‌گردونن ارور می‌داد، به‌جای برگردوندن `undefined` یا اولین ردیف
+درست شد تراکنش `node-postgres` که اگه اتصال وسط تراکنش قطع بشه پروسه رو کرش می‌کرد (رفع [#6437](https://github.com/drizzle-team/drizzle-orm/issues/6437))
+درست شد تراکنش `node-postgres` که روی خطای `BEGIN`، pool client رو leak می‌کرد (رفع [#6341](https://github.com/drizzle-team/drizzle-orm/issues/6341))
+درست شد خطای `rollback` تراکنش ناموفق که جایگزین خطای اصلی می‌شد که باعثش شده بود
+اضافه شد مرتب‌سازی بر اساس رابطه‌ها به RQBv2:
+  ```typescript
+  // Select users sorted by last post
+  db.query.users.findMany({ orderBy: { posts: { createdAt: 'desc(max)' } } })
+
+  // Select users sorted by post count
+  db.query.users.findMany({ orderBy: { posts: 'asc(count)' } })
+
+  // Select admin posts first, sort rest by creation date
+  db.query.posts.findMany({ orderBy: { author: { isAdmin: 'desc' }, createdAt: 'desc' } })
+  ```
+اضافه شد پشتیبانی از کش به RQBv2 از طریق سوییچ `withCache`:
+  - `true` - کوئری رو کش کن
+  - `false` - هیچ‌وقت کوئری رو کش نکن
+  - `undefined` - فقط با استراتژی کش `all` کش کن
+  ```typescript
+  db.query.users.findMany({ with: { posts: true }, withCache: true })
+  ```
+درست شد `instanceof` که برای کلاس‌های `drizzle` در مونوریپوهایی با چندین نمونه از کتابخانه به‌طور قابل‌اعتماد کار نمی‌کرد
+درست شد `aws-data-api/pg`:
+  - paramهای آرایه‌ای که خطای `Unknown type` می‌دادن - حالا به‌صورت آرایه‌های literal `pg` فرستاده می‌شن
+  - paramهای آبجکتی که خطای `Unknown type` می‌دادن - حالا به‌صورت JSON با type hint `JSON` فرستاده می‌شن
+  - آرایه‌های چندبعدی در نتایج که به‌صورت آبجکت‌های `ArrayValue` خام برگردونده می‌شدن
+  - paramهای `char(n)` که با cast `::char` به یک کاراکتر بریده می‌شدن
+  - مقدارهای `inet` که در نتایج netmask تمام‌عرض (`/32`، `/128`) می‌گرفتن
+  - مقدارهای `time({ withTimezone: true })` که offset خودشون رو از دست می‌دادن: paramها به `::time` cast می‌شدن، نتیجه‌ها توسط Data API به UTC تبدیل می‌شدن
+درست شد ستون‌های `pg` `time({ withTimezone: true })` که از codecهای `time` به‌جای codecهای `timetz` استفاده می‌کردن
+درست شد [آرایه‌های خالی inArray/notInArray با SQL Server کار نمی‌کنن](https://github.com/drizzle-team/drizzle-orm/issues/5632)
+درست شد [وقتی BEGIN تراکنش reject می‌شه، pool client مربوط به node-postgres آزاد نمی‌شه](https://github.com/drizzle-team/drizzle-orm/issues/6023)
+درست شد [insert دسته‌ای وقتی تعداد ردیف × تعداد ستون از حدود ۸ هزار ردیف × ۱۵ ستون (حدود ۱۲۰ هزار پارام) بیشتر بشه، با RangeError کرش می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/5994)
+درست شد [ترکیب not و or/and باعث خطای کامپایل می‌شه](https://github.com/drizzle-team/drizzle-orm/issues/4160)
+درست شد [limit منفی در SQLite کار نمی‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/2992)
+درست شد [وقتی BEGIN شکست می‌خوره، transaction() پول‌شده، pool client رو leak می‌کنه (node-postgres / neon-serverless / vercel-postgres)](https://github.com/drizzle-team/drizzle-orm/issues/6241)
+- درست شد [node-postgres transaction() وقتی BEGIN رد می‌شه کلاینت رو نشت می‌ده و کلاینت‌های خراب رو برمی‌گردونه به pool](https://github.com/drizzle-team/drizzle-orm/issues/6114). [node-postgres: transaction() قبل از try/finally دستور BEGIN رو اجرا می‌کنه و وقتی BEGIN خطا بده، کلاینت pool نشت می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6341)
+
+## Drizzle Kit
+
+- اسنپ‌شات‌های افزایشی PostgreSQL اضافه شد. اسنپ‌شات اولیه اسکیمای کامل رو ذخیره می‌کنه؛ اسنپ‌شات‌های بعدی diffهای ساختاریافته و متادیتا رو برای بررسی جابه‌جایی‌پذیری migration بین برنچ‌ها نگه می‌دارن.
+- پشتیبانی از گزینه‌های سفارشی PGLite اضافه شد (رفع [#2995](https://github.com/drizzle-team/drizzle-orm/issues/2995)، [#4476](https://github.com/drizzle-team/drizzle-orm/issues/4476) و [#3222](https://github.com/drizzle-team/drizzle-orm/issues/3222))
+- درست شد `defineConfig` که اجازه می‌داد فیلدها از هر نسخه‌ای از کانفیگ همزمان کنار هم قبول بشن
+- درست شد [push در SQLite بند FOREIGN KEY جدول رو به ALTER ADD ستون تولیدشده می‌چسبونه و همه‌ی insertها رو خراب می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6061)
+- درست شد [بازسازی جدول تو push در SQLite بی‌صدا UNIQUE رو از ستونی که یه index معمولی هم داره حذف می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6060)
+- درست شد [drizzle-kit دستور DROP COLUMN رو قبل از DROP INDEX تولید می‌کنه و باعث خطای 42704 در PostgreSQL می‌شه](https://github.com/drizzle-team/drizzle-orm/issues/6045)
+- درست شد [تشخیص مثبت کاذب تغییرات اسکیما برای مقدارهای پیش‌فرض](https://github.com/drizzle-team/drizzle-orm/issues/5569)
+- درست شد [pull در drizzle-kit کلمه‌ی "character" رو داخل اسم‌های نوع enum عمومی به "char" تغییر می‌ده](https://github.com/drizzle-team/drizzle-orm/issues/5932)
+- درست شد [خطای pull در drizzle-kit وقتی تو تعریف ویو کامنت وجود داره](https://github.com/drizzle-team/drizzle-orm/issues/5964)
+- درست شد [مقدار پیش‌فرض نامعتبر اسکیما برای کلیدهای اصلی مبتنی بر sequence در Postgres تولید می‌شد](https://github.com/drizzle-team/drizzle-orm/issues/5413)
+- درست شد [یه غلط املایی کوچیک تو drizzle-kit/src/index.ts](https://github.com/drizzle-team/drizzle-orm/issues/4736)
+- درست شد [pull در drizzle-kit برای اسم‌های index معتبر MSSQL که تو جدول‌های مختلف تکرار می‌شن، index_duplicate گزارش می‌ده](https://github.com/drizzle-team/drizzle-orm/issues/5993)
+- درست شد [pull در drizzle-kit برای رابطه‌های یک‌به‌یک (ستون‌های FK یکتا) به جای one()، تابع many() رو تولید می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/5478)
+- درست شد [AWS Data API Postgres - ناسازگاری با آخرین نسخه‌ی @aws-sdk/client-rds-data (3.932.0)](https://github.com/drizzle-team/drizzle-orm/issues/5050)
+- [pull در drizzle-kit برای SQLite از کامنت‌های داخل اسکیما constraint تولید می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/3407)
+- درست شد [pull در drizzle-kit برای indexهای یکتا روی ستون‌های text/mediumtext/longtext با خطای column_unsupported_unique شکست می‌خوره](https://github.com/drizzle-team/drizzle-orm/issues/6047)
+- درست شد [پارامتر schemaFilters تو pull/introspect در CLI مربوط به drizzle-kit نادیده گرفته می‌شه](https://github.com/drizzle-team/drizzle-orm/issues/3626)
+- درست شد [تغییر یه ویو به materialized view، migration درست تولید نمی‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6176)
+- درست شد [SQLite ستون boolean رو با pull در drizzle-kit اشتباه اسکافولد می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6182)
+- درست شد [اگه دیتابیس SQLite یه references بدون اسم ستون داشته باشه، introspection شکست می‌خوره](https://github.com/drizzle-team/drizzle-orm/issues/3231)
+- درست شد [pull در SQLite بسته به فرمت DDL، CHECK constraintها رو حذف یا ادغام می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6195)
+- درست شد [pull در SQLite عبارت WHERE یه partial index رو از DDL جدول می‌خونه، در نتیجه شرط‌های واقعی رو از دست می‌ده و شرط‌های الکی می‌سازه](https://github.com/drizzle-team/drizzle-orm/issues/6223)
+- درست شد [pull در drizzle-kit یه رابطه‌ی چندبه‌چند می‌سازه که جدول واسطش یکی از دو سر خودشه، و رابطه‌های one که کلیدهای خارجی توصیفشون می‌کنن رو حذف می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6197)
+- درست شد [pull در SQLite روی هر expression index کرش می‌کنه، چون .on() کلیدهایی رو که خط بالاش فیلتر می‌کنه فیلتر نمی‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6237)
+- درست شد [push در drizzle-kit سعی می‌کنه نقش‌های سیستمی Neon رو DROP کنه با اینکه provider: "neon" هست](https://github.com/drizzle-team/drizzle-orm/issues/6105)
+- درست شد [pull در drizzle-kit روی MSSQL وقتی tablesFilter جدول FK مرجع رو حذف می‌کنه، کرش می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/5992)
+- درست شد [pull در drizzle-kit برای کلیدهای خارجی ترکیبی، رابطه‌های through نامعتبر می‌سازه](https://github.com/drizzle-team/drizzle-orm/issues/6100)
+- درست شد [pull در drizzle-kit: اسکیما و relations سر camelCase برای ستون‌های مخفف با هم اختلاف دارن (CallID → callId در برابر callID)](https://github.com/drizzle-team/drizzle-orm/issues/6074)
+- رفع شد که [drizzle-kit pull نام‌های قید PK/FK تک‌ستونی رو از schema.ts می‌انداخت (nameExplicit توی snapshot نگه داشته می‌شد): pull→generate برای هر قید با نام قدیمی، هینت rename یا create می‌خواد](https://github.com/drizzle-team/drizzle-orm/issues/6025) + [introspection در Drizzle Kit اسم‌های کلید خارجی متفاوتی با migration می‌سازه](https://github.com/drizzle-team/drizzle-orm/issues/1549)
+- اسکیمای `__neki` مربوط به PlanetScale برای dialect `postgresql` فیلتر شد
+- رفع شد: [drizzle-kit pull جدول‌های domain رو که دقیقاً دو تا کلید خارجی دارن، جدول junction حساب می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6253)
+- رفع شد: [drizzle-kit pull اگه به دیتابیس نرسه، با یه خطای گیج‌کننده fail می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6362)
+- رفع شد: [drizzle-kit generate وقتی ستونی با همون اسم توی یه جدول دیگه rename می‌شه، تغییرات ستون رو می‌ندازه](https://github.com/drizzle-team/drizzle-orm/issues/6360)
+- آپدیت‌های دستور `pull` - دیگه موقع اجرای `pull --init`، migration.sql کامنت نداره
+- رفع شد: [drizzle-kit v1 `generateMigration` نمی‌تونه ابهام create/delete رو به صورت برنامه‌نویسی‌شده (programmatic) حل کنه (بدون `HintsHandler`)](https://github.com/drizzle-team/drizzle-orm/issues/6053). `generateMigration` و `pushSchema` از `drizzle-kit/payload/*` و `drizzle-kit/api-postgres`، `{ hints }` رو به عنوان آخرین آرگومان قبول می‌کنن: یه آرایه از آبجکت‌های hint که فلگ `--hints` توی CLI می‌گیره. اگه یه سؤال rename یا تأیید data loss hint نداشته باشه، با `code: 'missing_hints'` و لیست موجودیت‌ها توی `missingHints` خطا پرتاب می‌کنن. آیدی موجودیت‌ها `public` رو به عنوان schema برای SQLite و MySQL و `dbo` رو به عنوان schema پیش‌فرض برای MSSQL استفاده می‌کنن
+- رفع شد `generateMigration` از `drizzle-kit/payload/sqlite` و `drizzle-kit/payload/mysql` که snapshotهایی که می‌گیره رو وقتی یه ستون ایندکس‌شده rename می‌شه عوض می‌کرد
+- رفع شد: introspection در SQLite وقتی یه کلید خارجی به جدولی اشاره می‌کنه که کلید اصلی نداره و اون کلید خارجی هیچ ستونی رو نام نمی‌بره، با `chalk is not defined` fail می‌کنه
+- رفع شد: `drizzle-kit push` وقتی یه جدول rename‌شده، جدولی که به یه schema دیگه منتقل شده، یا جدولی توی یه schema تغییرنام‌داده هم یه بررسی data loss لازم داشت، با خطای دیتابیس fail می‌کرد
+- هشدارهای data loss توی `drizzle-kit push` آپدیت شدن: همه‌ی dialectها از متن‌های یکسان استفاده می‌کنن و هر اسمی رو مثل SQL توی کوتیشن می‌ذارن. یه هشدار، جدول رو با اسمی که دیتابیس قبل از push داره نشون می‌ده، و وقتی push جدول رو rename یا منتقل می‌کنه، `(would become ...)` رو اضافه می‌کنه
+- `drizzle-kit push` فقط وقتی تأیید حذف یه ستون رو می‌خواد که اون ستون مقدار non-null داشته باشه. قبلاً PostgreSQL، CockroachDB، MySQL، SingleStore و SQLite وقتی جدول یه row داشت اینو می‌پرسیدن
+- رفع شد: `drizzle-kit pull` متن SQLی که بک‌اسلش، بک‌تیک یا `${` داشت رو بدون escape کردن توی فایل schema می‌نوشت. حالا schemaی pull‌شده کامپایل می‌شه و این متن رو توی این جاها نگه می‌داره. PostgreSQL و CockroachDB: check constraintها، viewها، ستون‌های generated، policyها، عبارت‌های index، predicateهای index، و عبارت‌های default که `pull` به صورت یه تمپلیت `sql` می‌نویسه. CockroachDB: مقدارهای enum. MSSQL: check constraintها، viewها، ستون‌های generated، predicateهای index، و عبارت‌های default که `pull` به صورت یه تمپلیت `sql` می‌نویسه. SQLite: ستون‌های generated، و عبارت‌های default ستون‌های integer و text. برای MySQL حالا schemaی pull‌شده وقتی یه check constraint، یا یه عبارت default که `pull` به صورت یه تمپلیت `sql` می‌نویسه، بک‌تیک یا `${` داشته باشه، کامپایل می‌شه. MySQL یه بک‌اسلش رو توی این متن از قبل escape‌شده برمی‌گردونه، برای همین `pull` اون رو بدون تغییر می‌نویسه
+- dialect `postgresql` مقدار `--ignore-conflicts` رو توی `generate`، `check` و `migrate` رد می‌کنه. `drizzle-kit generate --fix-conflicts` جاش رو می‌گیره
+- اسکیل‌های ایجنتِ باندل‌شده حالا یه اسکیل به اسم `drizzle` هستن. بعد از اینکه `drizzle-kit skills` اضافه‌شون می‌کنه، دستور هفت اسکیل قدیمی‌تر رو بدون هیچ سؤالی از پروژه حذف می‌کنه: `drizzle-generate`، `drizzle-push`، `drizzle-pull`، `drizzle-migrations`، `drizzle-hints`، `drizzle-output-modes` و `drizzle-responses-and-errors`
+- رفع شد: `drizzle-orm` به عنوان peer dependency لیست نمی‌شد
+- رفع شد: dev dependencyها به عنوان production لیست می‌شدن
+- رفع شد: [ترکیب `not` با `or` یا `and` باعث خطاهای کامپایل می‌شد](https://github.com/drizzle-team/drizzle-orm/issues/4160).
+- رفع شد: [`snakeCase.table` تبدیل نام ستون‌های کره‌ای به شناسه‌های خالی](https://github.com/drizzle-team/drizzle-orm/issues/6082).
+- رفع شد: [نبودن پراپرتی `decimal` موقع استفاده از `pgTable`](https://github.com/drizzle-team/drizzle-orm/issues/3059).
+
+## منابع [#sources]
+
+- [نسخه‌ی منتشرشده](https://github.com/drizzle-team/drizzle-orm/releases/tag/v1.0.0-rc.5)
+- [چنج‌لاگ Drizzle ORM](https://github.com/drizzle-team/drizzle-orm/blob/v1.0.0-rc.5/changelogs/drizzle-orm/1.0.0-rc.5.md)
+- [چنج‌لاگ Drizzle Kit](https://github.com/drizzle-team/drizzle-orm/blob/v1.0.0-rc.5/changelogs/drizzle-kit/1.0.0-rc.5.md)

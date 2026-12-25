@@ -1,0 +1,400 @@
+---
+title: "ایندکس‌ها و محدودیت‌ها"
+---
+
+## محدودیت‌ها [#constraints]
+
+محدودیت‌های SQL قوانینی هستن که روی ستون‌های جدول اعمال می‌شن. ازشون استفاده می‌شه که جلوی وارد شدن داده‌های نامعتبر به دیتابیس گرفته بشه.
+
+این کار دقت و قابلیت اطمینان داده‌هات رو توی دیتابیس تضمین می‌کنه.
+
+### پیش‌فرض [#default]
+
+بند `DEFAULT` یه مقدار پیش‌فرض برای ستون مشخص می‌کنه که اگه کاربر موقع انجام یه `INSERT` مقداری نده، ازش استفاده بشه.
+اگه هیچ بند صریح `DEFAULT` به تعریف ستون متصل نباشه،
+مقدار پیش‌فرض ستون `NULL` هست.
+
+یه بند صریح `DEFAULT` ممکنه مشخص کنه که مقدار پیش‌فرض `NULL` هست،
+یه ثابت رشته‌ای، یه ثابت blob، یه عدد علامت‌دار، یا هر عبارت ثابتی که داخل پرانتز قرار گرفته باشه.
+
+<Section>
+    ```typescript
+    import { sql } from "drizzle-orm";
+    import { integer, uuid, pgTable } from "drizzle-orm/pg-core";
+
+    export const table = pgTable('table', {
+      integer1: integer().default(42),
+      integer2: integer().default(sql`24`),
+      uuid1: uuid().defaultRandom(),
+      uuid2: uuid().default(sql`gen_random_uuid()`),
+    });
+    ```
+
+    ```sql
+    CREATE TABLE "table" (
+      "integer1" integer DEFAULT 42,
+      "integer2" integer DEFAULT 24,
+      "uuid1" uuid DEFAULT gen_random_uuid(),
+      "uuid2" uuid DEFAULT gen_random_uuid()
+    );
+    ```
+    </Section>
+
+### غیر null [#not-null]
+
+به‌طور پیش‌فرض، یه ستون می‌تونه مقادیر **NULL** داشته باشه. محدودیت `NOT NULL` یه ستون رو مجبور می‌کنه که **به هیچ وجه** مقادیر **NULL** رو قبول نکنه.  
+
+این کار یه فیلد رو مجبور می‌کنه همیشه یه مقدار داشته باشه، یعنی نمی‌تونی یه رکورد جدید درج کنی،
+یا یه رکورد رو بدون اضافه کردن مقدار به این فیلد آپدیت کنی.
+
+<Section>
+      ```typescript copy
+      import { integer, pgTable } from "drizzle-orm/pg-core";
+
+      export const table = pgTable('table', {
+        integer: integer().notNull(),
+      });
+      ```
+
+      ```sql
+      CREATE TABLE "table" (
+        "integer" integer NOT NULL
+      );
+      ```
+    </Section>
+
+### یکتا [#unique]
+
+محدودیت `UNIQUE` تضمین می‌کنه که همه مقادیر توی یه ستون متفاوت باشن.  
+
+هر دو محدودیت `UNIQUE` و `PRIMARY KEY` یکتایی رو برای یه ستون یا مجموعه‌ای از ستون‌ها تضمین می‌کنن.
+
+یه محدودیت `PRIMARY KEY` به‌صورت خودکار یه محدودیت `UNIQUE` هم داره.  
+
+<Callout type="info" emoji="ℹ️">
+  می‌تونی برای هر جدول چندین محدودیت `UNIQUE` داشته باشی، ولی برای هر جدول فقط یه محدودیت `PRIMARY KEY`.
+</Callout>
+
+<Section>
+      ```typescript copy
+      import { integer, text, unique, pgTable } from "drizzle-orm/pg-core";
+
+      export const user = pgTable('user', {
+        id: integer().unique(),
+      });
+
+      export const table = pgTable('table', {
+        id: integer().unique('custom_name'),
+      });
+
+      export const composite = pgTable('composite_example', {
+        id: integer(),
+        name: text(),
+      }, (t) => [
+        unique().on(t.id, t.name),
+        unique('custom_name').on(t.id, t.name)
+      ]);
+
+      // In Postgres 15.0+ NULLS NOT DISTINCT is available
+      // This example demonstrates both available usages
+	export const userNulls = pgTable("user_nulls_example", {
+		id: integer(),
+		id2: integer().unique("custom_name", { nulls: "not distinct" }),
+	}, (t) => [
+		unique().on(t.id).nullsNotDistinct()
+	]);
+      ```
+
+      ```sql
+	CREATE TABLE "user" (
+		"id" integer UNIQUE
+	);
+
+	CREATE TABLE "table" (
+		"id" integer CONSTRAINT "custom_name" UNIQUE
+	);
+	
+	CREATE TABLE "composite_example" (
+		"id" integer,
+		"name" text,
+		CONSTRAINT "composite_example_id_name_unique" UNIQUE("id","name"),
+		CONSTRAINT "custom_name" UNIQUE("id","name")
+	);
+
+	CREATE TABLE "user_nulls_example" (
+		"id" integer UNIQUE NULLS NOT DISTINCT,
+		"id2" integer CONSTRAINT "custom_name" UNIQUE NULLS NOT DISTINCT
+	);
+      ```
+    </Section>
+
+### بررسی [#check]
+
+از محدودیت `CHECK` برای محدود کردن بازه مقادیری که می‌شه توی یه ستون گذاشت استفاده می‌شه.
+
+اگه یه محدودیت `CHECK` روی یه ستون تعریف کنی، فقط مقادیر مشخصی رو برای این ستون مجاز می‌کنه.  
+
+اگه یه محدودیت `CHECK` روی یه جدول تعریف کنی، می‌تونه مقادیر ستون‌های مشخصی رو بر اساس مقادیر ستون‌های دیگه توی همون ردیف محدود کنه.
+
+<Section>
+      ```typescript copy
+      import { sql } from "drizzle-orm";
+      import { check, integer, pgTable, text, uuid } from "drizzle-orm/pg-core";
+
+      export const users = pgTable(
+        "users",
+        {
+          id: uuid().defaultRandom().primaryKey(),
+          username: text().notNull(),
+          age: integer(),
+        },
+        (table) => [
+          check("age_check1", sql`${table.age} > 21`),
+        ]
+      );
+      ```
+      ```sql
+	  CREATE TABLE "users" (
+		"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+		"username" text NOT NULL,
+		"age" integer,
+		CONSTRAINT "age_check1" CHECK ("age" > 21)
+	  );
+      ```
+    </Section>
+
+### کلید اصلی [#primary-key]
+
+محدودیت `PRIMARY KEY` هر رکورد توی یه جدول رو به‌صورت یکتا مشخص می‌کنه.  
+کلیدهای اصلی باید مقادیر `UNIQUE` داشته باشن و نمی‌تونن مقادیر `NULL` داشته باشن.  
+
+یه جدول فقط می‌تونه **یک** کلید اصلی داشته باشه؛ و توی اون جدول، این کلید اصلی می‌تونه از یه ستون (فیلد) یا چند ستون تشکیل بشه.
+
+<Section>
+      ```typescript copy
+      import { serial, text, pgTable } from "drizzle-orm/pg-core";
+
+      export const user = pgTable('user', {
+        id: serial('id').primaryKey(),
+      });
+
+      export const table = pgTable('table', {
+        id: text('cuid').primaryKey(),
+      });
+      ```
+
+      ```sql
+	  CREATE TABLE "user" (
+		"id" serial PRIMARY KEY
+	  );
+
+	  CREATE TABLE "table" (
+		"cuid" text PRIMARY KEY
+	  );
+      ```
+    </Section>
+
+### کلید اصلی مرکب [#composite-primary-key]
+
+درست مثل `PRIMARY KEY`، کلید اصلی مرکب هر رکورد توی یه جدول رو با استفاده از چندین فیلد به‌صورت یکتا مشخص می‌کنه.
+
+Drizzle ORM یه اپراتور مستقل `primaryKey` برای این کار ارائه می‌ده:
+
+<Section>
+      ```typescript copy {17,19}
+      import { serial, text, integer, primaryKey, pgTable } from "drizzle-orm/pg-core";
+
+      export const user = pgTable("user", {
+        id: serial("id").primaryKey(),
+        name: text("name"),
+      });
+
+      export const book = pgTable("book", {
+        id: serial("id").primaryKey(),
+        name: text("name"),
+      });
+
+      export const booksToAuthors = pgTable("books_to_authors", {
+        authorId: integer("author_id"),
+        bookId: integer("book_id"),
+      }, (table) => [
+        primaryKey({ columns: [table.bookId, table.authorId] }),
+        // Or PK with custom name
+        primaryKey({ name: 'custom_name', columns: [table.bookId, table.authorId] }),
+      ]);
+      ```
+
+      ```sql {6,9}
+      ...
+
+      CREATE TABLE "books_to_authors" (
+        "author_id" integer,
+        "book_id" integer,
+        PRIMARY KEY("book_id","author_id")
+      );
+
+      ALTER TABLE "books_to_authors" ADD CONSTRAINT "custom_name" PRIMARY KEY("book_id","author_id");
+      ```
+    </Section>
+
+### کلید خارجی [#foreign-key]
+
+از محدودیت `FOREIGN KEY` برای جلوگیری از کارهایی استفاده می‌شه که ارتباط‌های بین جدول‌ها رو از بین می‌برن.
+`FOREIGN KEY` یه فیلد (یا مجموعه‌ای از فیلدها) توی یه جدوله که به `PRIMARY KEY` توی یه جدول دیگه اشاره می‌کنه.
+جدولی که کلید خارجی داره جدول فرزند نامیده می‌شه، و جدولی که کلید اصلی داره جدول ارجاع‌شده یا والد نامیده می‌شه.
+
+Drizzle ORM چندین روش برای تعریف کلیدهای خارجی ارائه می‌ده.
+می‌تونی اون‌ها رو توی دستور تعریف ستون معرفی‌شون کنی:
+
+	```typescript copy {11}
+	import { serial, text, integer, pgTable } from "drizzle-orm/pg-core";
+
+	export const user = pgTable("user", {
+		id: serial("id"),
+		name: text("name"),
+	});
+
+	export const book = pgTable("book", {
+		id: serial("id"),
+		name: text("name"),
+		authorId: integer("author_id").references(() => user.id)
+	});
+	```
+	```sql {12}
+	CREATE TABLE "user" (
+		"id" serial,
+		"name" text
+	);
+
+	CREATE TABLE "book" (
+		"id" serial,
+		"name" text,
+		"author_id" integer
+	);
+
+	ALTER TABLE "book" ADD CONSTRAINT "book_author_id_user_id_fkey" FOREIGN KEY ("author_id") REFERENCES "user"("id");
+	```
+
+اگه بخوای جدول به خودش ارجاع بده، به خاطر محدودیت‌های TypeScript باید یا صراحتاً
+نوع بازگشتی کالبک ارجاع رو مشخص کنی یا از یه اپراتور مستقل `foreignKey` استفاده کنی.
+
+	```typescript copy {6,16-18}
+    import { serial, text, integer, foreignKey, pgTable, type AnyPgColumn } from "drizzle-orm/pg-core";
+
+    export const user = pgTable("user", {
+      id: serial("id"),
+      name: text("name"),
+      parentId: integer("parent_id").references((): AnyPgColumn => user.id)
+    });
+
+    // or
+    export const user = pgTable("user", {
+      id: serial("id"),
+      name: text("name"),
+      parentId: integer("parent_id"),
+    }, (table) => [
+      foreignKey({
+        columns: [table.parentId],
+        foreignColumns: [table.id],
+        name: "custom_fk"
+      })
+    ]);
+    ```
+	```sql {7}
+	CREATE TABLE "user" (
+		"id" serial,
+		"name" text,
+		"parent_id" integer
+	);
+	
+	ALTER TABLE "user" ADD CONSTRAINT "user_parent_id_user_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "user"("id");
+	```
+
+برای تعریف کلیدهای خارجی چندستونی می‌تونی از یه اپراتور اختصاصی `foreignKey` استفاده کنی:
+
+```typescript copy {15-19}
+    import { serial, text, foreignKey, pgTable, AnyPgColumn } from "drizzle-orm/pg-core";
+
+    export const user = pgTable("user", {
+      firstName: text("firstName"),
+      lastName: text("lastName"),
+    }, (table) => [
+      primaryKey({ columns: [table.firstName, table.lastName]})
+    ]);
+
+    export const profile = pgTable("profile", {
+      id: serial("id").primaryKey(),
+      userFirstName: text("user_first_name"),
+      userLastName: text("user_last_name"),
+    }, (table) => [
+      foreignKey({
+        columns: [table.userFirstName, table.userLastName],
+        foreignColumns: [user.firstName, user.lastName],
+        name: "custom_fk"
+      })
+    ])
+    ```
+	```sql {13}
+	CREATE TABLE "user" (
+		"firstName" text,
+		"lastName" text,
+		CONSTRAINT "user_pkey" PRIMARY KEY("firstName","lastName")
+	);
+
+	CREATE TABLE "profile" (
+		"id" serial PRIMARY KEY,
+		"user_first_name" text,
+		"user_last_name" text
+	);
+	
+	ALTER TABLE "profile" ADD CONSTRAINT "custom_fk" FOREIGN KEY ("user_first_name","user_last_name") REFERENCES "user"("firstName","lastName");
+	```
+
+## ایندکس‌ها [#indexes]
+
+Drizzle ORM برای تعریف هر دوی `index` و `unique index` یه API ارائه می‌ده:
+
+<Section>
+    ```typescript copy {8-9}
+    import { serial, text, index, uniqueIndex, pgTable } from "drizzle-orm/pg-core";
+
+    export const user = pgTable("user", {
+      id: serial().primaryKey(),
+      name: text(),
+      email: text(),
+    }, (table) => [
+      index("name_idx").on(table.name),
+      uniqueIndex("email_idx").on(table.email)
+    ]);
+    ```
+    ```sql {5-6}
+	CREATE TABLE "user" (
+		...
+	);
+
+	CREATE INDEX "name_idx" ON "user" ("name");
+	CREATE UNIQUE INDEX "email_idx" ON "user" ("email");
+    ```
+</Section>
+
+Drizzle ORM یه مجموعه پارامتر برای ساخت ایندکس ارائه می‌ده:
+
+```ts
+// `.on()`
+index('name')
+  .on(table.column1.asc(), table.column2.nullsFirst(), ...)
+  .where(sql``)
+  .with({ fillfactor: '70' })
+
+// `.onOnly()`
+index('name')
+  .onOnly(table.column1.asc(), table.column2.nullsFirst(), ...)
+  .where(sql``)
+  .with({ fillfactor: '70' })
+
+// Second Example, with `.using()`
+index('name')
+  .using('btree', table.column1.asc(), sql`lower(${table.column2})`, table.column1.op('text_ops'))
+  .where(sql``) // sql expression
+  .with({ fillfactor: '70' })
+```

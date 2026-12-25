@@ -1,0 +1,449 @@
+---
+title: 'Drizzle Studio and Gateway on Railway behind Tailscale [OUTDATED]'
+---
+
+<style>{`
+  .tailscale-diagram-light,
+  .tailscale-diagram-dark \{
+    width: 100%;
+    height: auto;
+    margin: 16px 0;
+  \}
+  .tailscale-diagram-dark \{
+    display: none;
+  \}
+  html[class~="dark"] .tailscale-diagram-light \{
+    display: none;
+  \}
+  html[class~="dark"] .tailscale-diagram-dark \{
+    display: block;
+  \}
+`}</style>
+
+<ExternalLinkArrows />
+
+<Callout type="error" title="Outdated guide" highlighted>
+Drizzle الان تمپلیت‌های Railway داره که خودشون Tailscale forwarder دارن، که راه‌اندازی رو ساده‌تر می‌کنه. اگه می‌خوای از صفر شروع کنی، [Deploy Drizzle Studio or Gateway on Railway with private access over Tailscale](/drizzle/tutorials/railway-studio-tailscale) رو دنبال کن. اگه از قبل Drizzle Studio یا Gateway رو روی Railway اجرا می‌کنی، [Add private access to Drizzle Studio, Gateway or a database on Railway with Tailscale](/drizzle/tutorials/railway-tailscale-existing-project) رو دنبال کن.
+</Callout>
+
+این آموزش یه UI دیتابیس و یه دیتابیس PostgreSQL رو روی [Railway](https://driz.link/railway) دیپلوی می‌کنه و هر دوشون رو از اینترنت عمومی دور نگه می‌داره.
+
+یه [Tailscale](https://tailscale.com/) Forwarder به tailnetت وصل می‌شه و پورت UI رو به شبکه‌ی خصوصی Railway فوروارد می‌کنه. بعد از اون، UI دیتابیس رو از هر دستگاهی توی tailnetت با HTTPS باز می‌کنی، بدون اینکه هیچ‌کدوم از سرویس‌ها دامنه‌ی عمومی داشته باشن.
+
+می‌تونی از [Drizzle Studio](https://orm.drizzle.team/drizzle-studio/overview) یا Drizzle Gateway استفاده کنی. هر دوشون پایین کامل توضیح داده شدن.
+
+اگه دسترسی خصوصی مشابهی برای `drizzle-kit` و بقیه‌ی کلاینت‌های دیتابیس می‌خوای، [Connect to a private Railway database with Tailscale](/drizzle/tutorials/railway-postgres-tailscale-legacy) رو ببین.
+
+<Prerequisites title="This guide assumes the following:">
+  - یه اکانت [Railway](https://driz.link/railway) داری.
+
+  - یه اکانت [Tailscale](https://tailscale.com/) داری.
+
+  - کلاینت Tailscale روی ماشینی که باهاش کار می‌کنی نصب باشه و اون ماشین به tailnetت ساین‌این کرده باشه. فایل‌های دانلود رو توی [Tailscale website](https://tailscale.com/download) پیدا می‌کنی.
+
+</Prerequisites>
+
+## نحوه‌ی کار [#how-it-works]
+
+Railway به هر سرویس یه دامنه‌ی خصوصی می‌ده که به `.railway.internal` ختم می‌شه. این دامنه‌ها فقط داخل پروژه resolve می‌شن. Tailscale Forwarder به‌عنوان یه سرویس توی همون پروژه اجرا می‌شه، پس می‌تونه بهشون دسترسی داشته باشه. همچنین به‌عنوان یه ماشین به tailnetت وصل می‌شه، پس دستگاه‌های خودت هم می‌تونن بهش برسن.
+
+<Image class="tailscale-diagram-light" src={diagramLight} alt="" />
+<Image class="tailscale-diagram-dark" src={diagramDark} alt="" />
+
+## راه‌اندازی پروژه‌ی Railway [#set-up-the-railway-project]
+
+<Steps>
+#### ساخت یه پروژه‌ی Railway [#create-a-railway-project]
+
+وارد [Railway dashboard](https://railway.app/dashboard)ت شو و روی دکمه‌ی `New Project` کلیک کن.
+
+![](@/assets/images/tutorials/railway-create-service-menu.png)
+
+#### راه‌اندازی یه دیتابیس PostgreSQL [#provision-a-postgresql-database]
+
+روی بوم پروژه، روی دکمه‌ی `New` توی گوشه‌ی بالا سمت راست کلیک کن و `Database` → `PostgreSQL` رو انتخاب کن. می‌تونی از command palette (<Shortcut mac="⌘ K" other="Ctrl K" />) هم استفاده کنی و PostgreSQL رو جستجو کنی.
+
+![](@/assets/images/tutorials/railway-select-postgres.png)
+
+#### نگه داشتن دیتابیس روی شبکه‌ی خصوصی [#keep-the-database-on-the-private-network]
+
+روی سرویس PostgreSQL کلیک کن، برو سراغ تب `Settings` و بخش `Networking` رو پیدا کن. مطمئن شو که دسترسی عمومی غیرفعاله. زیر `Private Networking` دامنه‌ی خصوصی سرویس رو می‌بینی، مثلاً `postgres.railway.internal`. forwarder از همون دامنه استفاده می‌کنه.
+
+![](@/assets/images/tutorials/railway-postgres-private-networking.png)
+
+</Steps>
+
+## انتخاب Gateway یا Studio [#choose-gateway-or-studio]
+
+Drizzle دو تا تمپلیت Railway داره که برای کاربردهای مختلف طراحی شدن.
+
+<TableWrapper>
+
+| | Drizzle Studio | Drizzle Gateway |
+| --- | --- | --- |
+| دیتابیس‌ها | یکی، ثابت روی `DATABASE_URL` که توی Railway تنظیم کردی | چندتا، توی UI اضافه و ویرایششون می‌کنی |
+| دسترسی | `PASSCODE` که تمپلیت تولید می‌کنه | `MASTERPASS`، به‌علاوه‌ی پس‌کدهایی که خودت می‌دی |
+
+</TableWrapper>
+
+**Drizzle Studio** رو انتخاب کن وقتی که:
+- همه‌ی کسایی که توی tailnetت هستن باید فقط به یه دیتابیس دسترسی داشته باشن
+
+<br />
+
+**Drizzle Gateway** رو انتخاب کن وقتی که:
+- لازمه چند تا دیتابیس رو مدیریت کنی
+- می‌خوای به بقیه اجازه‌ی دسترسی به دیتابیس‌های خاصی رو بدی
+
+یادت باشه که هر کاربر Gateway که `MASTERPASS` رو بدونه می‌تونه به هر دیتابیسی که سرویس بهش دسترسی داره کانکشن اضافه کنه.
+
+<br />
+
+<Tabs items={['Drizzle Studio', 'Drizzle Gateway']}>
+<Tab>
+
+<Steps>
+#### دیپلوی کردن تمپلیت Studio توی همون پروژه [#deploy-the-studio-template-into-the-same-project]
+
+روی دکمه‌ی زیر بزن تا تمپلیت Drizzle Studio باز بشه.
+
+**همون‌جا دیپلویش نکن** - اول مطمئن شو که این مرحله رو تا آخر می‌خونی و متغیرهای لازم رو تنظیم می‌کنی.
+
+<a
+  href="https://railway.com/new/template/drizzle-studio-1?referralCode=eobqmj&utm_medium=integration&utm_source=button&utm_campaign=drizzle-studio-1"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style="display: inline-block; margin: 16px 0;"
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+دراپ‌داون `Deploy to` رو باز کن و پروژه‌ای که دیتابیست توشه رو انتخاب کن. هر دو سرویس باید توی یه پروژه باشن، وگرنه Studio نمی‌تونه از طریق شبکه‌ی خصوصی به دیتابیس برسه، چون توی یه شبکه‌ی خصوصی دیگه قرار می‌گیره.
+
+تمپلیت سه تا متغیر داره. `DATABASE_URL` رو روی `${{Postgres.DATABASE_URL}}` بذار، که به connection string خصوصی دیتابیس resolve می‌شه، تا Drizzle Studio از طریق شبکه‌ی خصوصی Railway بهش برسه. `PASSCODE` از دسترسی به UI محافظت می‌کنه و خود تمپلیت تولیدش می‌کنه. `PORT` روی `4983` تنظیم شده؛ همون‌طور که هست بذارش، چون مپینگ forwarder که بعداً اضافه می‌کنی به همون عدد اشاره می‌کنه. روی `Deploy` کلیک کن.
+
+![](@/assets/images/tutorials/railway-deploy-drizzle-studio-env.png)
+
+#### حذف دامنه عمومی [#remove-the-public-domain]
+
+برو به تب `Settings` سرویس Drizzle Studio و بخش `Networking` رو پیدا کن. اگه Railway یه دامنه عمومی ساخته، حذفش کن. دامنه خصوصی رو نگه دار. بعد از این مرحله، UI فقط از داخل پروژه در دسترسه، و به‌زودی از tailnet تو.
+
+![](@/assets/images/tutorials/railway-drizzle-studio-remove-public-domain.png)
+
+#### بررسی MagicDNS و گواهی‌های HTTPS [#check-magicdns-and-https-certificates]
+
+صفحه [DNS](https://login.tailscale.com/admin/dns) رو در کنسول ادمین Tailscale باز کن. هر دو **MagicDNS** و **HTTPS Certificates** باید فعال باشن. هر بخش عمل برعکس رو پیشنهاد می‌ده، پس دکمه‌ای که نوشته `Disable MagicDNS...` یعنی MagicDNS از قبل روشنه. MagicDNS یه اسم ماشین ثابت به forwarder می‌ده. گواهی‌های HTTPS هم به forwarder اجازه می‌دن UI رو روی HTTPS سرو کنه.
+
+![](@/assets/images/tutorials/tailscale-dns-magicdns-https.png)
+
+#### ساخت کلید احراز هویت قابل استفاده مجدد [#create-a-reusable-auth-key]
+
+برو به [صفحه Keys](https://login.tailscale.com/admin/settings/keys) در منوی تنظیمات و روی `Generate auth key` کلیک کن. یه توضیح اضافه کن و `Reusable` رو روشن کن. بقیه تنظیمات رو همون‌طور که هست بذار. کلید قابل استفاده مجدد باعث می‌شه forwarder وقتی بدون state قبلی شروع به کار می‌کنه، دوباره خودش رو ثبت کنه.
+
+![](@/assets/images/tutorials/tailscale-generate-auth-key.png)
+
+روی `Generate key` کلیک کن. کلید رو همین حالا کپی کن، چون کنسول ادمین فقط یه بار نشونش می‌ده.
+
+![](@/assets/images/tutorials/tailscale-auth-key-created.png)
+
+#### استقرار Tailscale Forwarder [#deploy-the-tailscale-forwarder]
+
+Tailscale Forwarder یه پروکسی TCP کوچیکه. به‌عنوان یه ماشین به tailnet تو وصل می‌شه و پورت‌های روی اون ماشین رو به سرویس‌های شبکه خصوصی Railway فوروارد می‌کنه. Railway قالب رو منتشر می‌کنه و ایمیج `brody192/tailscale-forwarder` رو اجرا می‌کنه.
+
+<a
+  href="https://railway.com/deploy/tailscale-forwarder"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style="display: inline-block; margin: 16px 0;"
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+کلید احراز هویتت رو تو `TS_AUTHKEY` پیست کن. بعد `CONNECTION_MAPPING_01` رو به نگاشت دیتابیس تنظیم کن. فرمتش `[https:]<source port>:<target host>:<target port>` هست.
+
+```plaintext copy
+5432:${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:${{Postgres.PGPORT}}
+```
+
+این پورت `5432` روی forwarder رو به دیتابیس تو فوروارد می‌کنه.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-template-config.png)
+
+<Callout type="info">
+صفحه راه‌اندازی قالب فقط متغیرهایی رو نشون می‌ده که قالب تعریف کرده، و نمی‌تونی اون‌جا متغیر جدید اضافه کنی. `CONNECTION_MAPPING_01` تنها نگاشتیه که الان می‌تونی تنظیم کنی. نگاشت دوم رو بعد از این‌که سرویس ساخته شد اضافه می‌کنی.
+</Callout>
+
+#### استقرار و بررسی لاگ‌ها [#deploy-and-check-the-logs]
+
+روی `Deploy` کلیک کن. قالب یه والیوم وصل می‌کنه و `TS_EPHEMERAL=false` رو تنظیم می‌کنه، پس ماشین هویتش رو در redeployها یکسان نگه می‌داره به‌جای این‌که یه نسخه تکراری ثبت کنه.
+
+تب `Deployments` رو باز کن و لاگ‌های استقرار رو بخون. سه خط نشون می‌ده که forwarder درست شروع به کار کرده:
+
+- `tsnet starting with hostname "..."` اسم ماشین رو روی tailnet تو می‌ده. تو یه مرحله بعدی بهش نیاز داری.
+- `Starting tailscale_fwdr` چیزهایی رو که پارس کرده لیست می‌کنه، شامل `ts-ephemeral: false` و پورت مبدأ، آدرس مقصد و پورت مقصد هر نگاشت.
+- `listening for connections` تأیید می‌کنه که forwarder ترافیک روی اون پورت مبدأ رو می‌پذیره.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-logs.png)
+
+#### اضافه کردن نگاشت برای UI [#add-the-mapping-for-the-ui]
+
+تب `Variables` سرویس Tailscale Forwarder رو باز کن و یه نگاشت دوم اضافه کن. عدد رو برای هر نگاشتی که اضافه می‌کنی زیاد کن، و پورت‌های مبدأ رو یکتا نگه دار.
+
+<TableWrapper>
+
+| متغیر | مقدار |
+| --- | --- |
+| `CONNECTION_MAPPING_02` | `https:4983:${{Drizzle Studio.RAILWAY_PRIVATE_DOMAIN}}:4983` |
+
+</TableWrapper>
+
+این پورت `4983` روی forwarder رو به UI فوروارد می‌کنه. هر دو عدد `4983` هستن: پورتی که forwarder گوش می‌ده، و `PORT` که قالب تنظیم می‌کنه. پیشوند `https:` باعث می‌شه forwarder TLS رو با گواهی اسم ماشین خودش terminate کنه، به همین دلیله که گواهی‌های HTTPS باید روی tailnet تو فعال باشن.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-variables.png)
+
+روی `Deploy` در نوار بالا کلیک کن تا تغییر اعمال بشه.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-variables-apply.png)
+
+#### کپی کردن دامنه forwarder [#copy-the-forwarder-domain]
+
+صفحه [Machines](https://login.tailscale.com/admin/machines) رو در کنسول ادمین Tailscale باز کن. forwarder به‌محض این‌که با کلید احراز هویت معتبر شروع به کار کنه، خودش اون‌جا ظاهر می‌شه.
+
+![](@/assets/images/tutorials/tailscale-machines-forwarder.png)
+
+روی ماشین کلیک کن تا صفحه‌اش باز بشه. زیر `Machine Details`، مقدار `Full domain` رو کپی کن. این همون هاستیه که برای باز کردن UI استفاده می‌کنی.
+
+![](@/assets/images/tutorials/tailscale-machine-full-domain.png)
+
+#### باز کردن URL استودیو [#open-the-studio-url]
+
+دامنه کامل رو که کپی کردی بردار، `https://` رو اولش و `:4983` رو آخرش اضافه کن، بعد توی مرورگر وب بازش کن.
+
+```plaintext
+https://<full-domain>:4983
+```
+
+<Callout type="warning">
+حتماً `https://` رو مشخص کن - باز کردن URL از طریق `http://` کار نمی‌کنه، و بعضی مرورگرها اگه scheme رو حذف کنی ممکنه تو رو به `http://` ریدایرکت کنن.
+</Callout>
+
+Drizzle Studio در اولین استفاده یه passcode می‌خواد.
+
+![](@/assets/images/tutorials/railway-drizzle-studio-passcode-request.png)
+
+سرویس Drizzle Studio رو توی Railway باز کن، برو به تب `Variables`، و مقدار `PASSCODE` رو کپی کن. بذارش توی پرامپت.
+
+![](@/assets/images/tutorials/railway-drizzle-studio-passcode.png)
+
+#### بررسی اتصال [#check-the-connection]
+
+Drizzle Studio روی دیتابیسِ `DATABASE_URL` باز می‌شه، پس لازم نیست دستی چیزی رو وصل کنی. هنوز هیچ جدولی نداره، چون هنوز schema روش اعمال نکردی. بخش بعدی نشون می‌ده چطور بسازیشون.
+
+![](@/assets/images/tutorials/drizzle-studio-connected.png)
+
+</Steps>
+
+</Tab>
+<Tab>
+
+<Steps>
+#### دیپلوی کردن قالب Gateway در همون پروژه [#deploy-the-gateway-template-into-the-same-project]
+
+دکمه‌ی زیر رو بزن تا قالب Drizzle Gateway باز بشه.
+
+**همین الان دیپلویش نکن** - اول مطمئن شو این مرحله رو تا آخر بخونی.
+
+<a
+  href="https://railway.com/new/template/drizzle-studio-gateway?referralCode=eobqmj&utm_medium=integration&utm_source=button&utm_campaign=drizzle-studio-gateway"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style="display: inline-block; margin: 16px 0;"
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+منوی کشویی `Deploy to` رو باز کن و پروژه‌ای رو انتخاب کن که دیتابیس توشه. هر دو سرویس باید توی یه پروژه باشن، وگرنه Gateway نمی‌تونه از طریق شبکه‌ی خصوصی به دیتابیس برسه، چون توی یه شبکه‌ی خصوصی دیگه قرار می‌گیره.
+
+قالب با یه والیوم که روی `/app` mount شده و دو متغیر، `MASTERPASS` و `PORT`، میاد. Drizzle Gateway سشن‌ها و اتصال‌های ذخیره‌شده رو توی والیوم نگه می‌داره، پس بدون اون هر بار که دوباره دیپلوی کنی همه‌ی اتصال‌ها رو از دست می‌دی.
+
+مقدار پیش‌فرض `${{secret()}}` رو برای `MASTERPASS` نگه دار، یا پسورد خودت رو تایپ کن. `PORT` روی `4983` تنظیم شده؛ همون‌طوری بذارش، چون مپینگ فورواردری که بعداً اضافه می‌کنی به همون عدد اشاره می‌کنه. روی `Deploy` کلیک کن.
+
+![](@/assets/images/tutorials/railway-drizzle-gateway-template-config.png)
+
+#### حذف دامنه‌ی عمومی [#remove-the-public-domain]
+
+برو به تب `Settings` سرویس Drizzle Gateway و بخش `Networking` رو پیدا کن. اگه Railway یه دامنه‌ی عمومی ساخته، حذفش کن. دامنه‌ی خصوصی رو نگه دار. بعد از این مرحله، UI فقط از داخل پروژه در دسترسه، و به‌زودی از tailnet تو هم.
+
+![](@/assets/images/tutorials/railway-drizzle-gateway-networking.png)
+
+#### بررسی MagicDNS و گواهی‌های HTTPS [#check-magicdns-and-https-certificates]
+
+صفحه‌ی [DNS](https://login.tailscale.com/admin/dns) رو توی کنسول ادمین Tailscale باز کن. هم **MagicDNS** و هم **HTTPS Certificates** باید فعال باشن. هر بخش عمل برعکس رو نشون می‌ده، پس دکمه‌ای که روش نوشته `Disable MagicDNS...` یعنی MagicDNS از قبل فعاله. MagicDNS یه اسم دستگاه ثابت به فورواردر می‌ده. گواهی‌های HTTPS هم اجازه می‌دن فورواردر UI رو روی HTTPS سرو کنه.
+
+![](@/assets/images/tutorials/tailscale-dns-magicdns-https.png)
+
+#### ساختن یه کلید auth قابل‌استفاده‌ی مجدد [#create-a-reusable-auth-key]
+
+برو به [صفحه‌ی Keys](https://login.tailscale.com/admin/settings/keys) توی منوی تنظیمات و روی `Generate auth key` کلیک کن. یه توضیح اضافه کن و `Reusable` رو روشن کن. بقیه‌ی تنظیمات رو همون‌طوری بذار. کلید auth قابل‌استفاده‌ی مجدد باعث می‌شه فورواردر وقتی بدون وضعیت قبلی شروع به کار می‌کنه، دوباره خودش رو ثبت کنه.
+
+![](@/assets/images/tutorials/tailscale-generate-auth-key.png)
+
+روی `Generate key` کلیک کن. همین الان کلید رو کپی کن، چون کنسول ادمین فقط یه بار نشونش می‌ده.
+
+![](@/assets/images/tutorials/tailscale-auth-key-created.png)
+
+#### دیپلوی کردن Tailscale Forwarder [#deploy-the-tailscale-forwarder]
+
+Tailscale Forwarder یه پروکسی TCP کوچیکه. به‌عنوان یه دستگاه به tailnet تو join می‌شه و پورت‌های روی اون دستگاه رو به سرویس‌های روی شبکه‌ی خصوصی Railway فوروارد می‌کنه. Railway قالب رو منتشر می‌کنه، و اون ایمیج `brody192/tailscale-forwarder` رو اجرا می‌کنه.
+
+<a
+  href="https://railway.com/deploy/tailscale-forwarder"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style="display: inline-block; margin: 16px 0;"
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+کلید auth رو توی `TS_AUTHKEY` پیست کن. بعد `CONNECTION_MAPPING_01` رو روی مپینگ دیتابیس تنظیم کن. فرمتش `[https:]<source port>:<target host>:<target port>` هست.
+
+```plaintext copy
+5432:${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:${{Postgres.PGPORT}}
+```
+
+این پورت `5432` روی فورواردر رو به دیتابیس تو فوروارد می‌کنه.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-template-config.png)
+
+<Callout type="info">
+صفحه‌ی تنظیمات قالب فقط متغیرهایی رو نشون می‌ده که قالب تعریف کرده، و نمی‌تونی اون‌جا متغیر جدید اضافه کنی. `CONNECTION_MAPPING_01` تنها مپینگیه که الان می‌تونی تنظیم کنی. مپینگ دوم رو بعد از اینکه سرویس ساخته شد اضافه می‌کنی.
+</Callout>
+
+#### دیپلوی کن و لاگ‌ها رو چک کن [#deploy-and-check-the-logs]
+
+روی `Deploy` کلیک کن. قالب یه والیوم وصل می‌کنه و `TS_EPHEMERAL=false` رو تنظیم می‌کنه، پس دستگاه توی دیپلوی‌های مجدد همون هویت رو نگه می‌داره به‌جای اینکه یه نسخه‌ی تکراری ثبت کنه.
+
+تب `Deployments` رو باز کن و لاگ‌های دیپلوی رو بخون. سه خط بهت می‌گن که فورواردر درست استارت شده:
+
+- `tsnet starting with hostname "..."` اسم دستگاه رو روی tailnet تو می‌ده. توی یه مرحله‌ی بعدی لازمش داری.
+- `Starting tailscale_fwdr` چیزهایی رو که پارس کرده لیست می‌کنه، از جمله `ts-ephemeral: false` و پورت مبدأ، آدرس مقصد و پورت مقصد هر مپینگ.
+- `listening for connections` تأیید می‌کنه که فورواردر ترافیک روی اون پورت مبدأ رو قبول می‌کنه.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-logs.png)
+
+#### اضافه کردن مپینگ مربوط به UI [#add-the-mapping-for-the-ui]
+
+تب `Variables` سرویس Tailscale Forwarder رو باز کن و یه مپینگ دوم اضافه کن. برای هر مپینگی که اضافه می‌کنی، عددش رو افزایش بده، و پورت‌های مبدأ رو یکتا نگه دار.
+
+<TableWrapper>
+
+| متغیر | مقدار |
+| --- | --- |
+| `CONNECTION_MAPPING_02` | `https:4983:${{Drizzle Gateway.RAILWAY_PRIVATE_DOMAIN}}:4983` |
+
+</TableWrapper>
+
+این پورت `4983` روی فورواردر رو به UI فوروارد می‌کنه. هر دو عدد `4983` هستن: پورتی که فورواردر بهش گوش می‌ده، و `PORT` که تمپلیت تنظیمش می‌کنه. پیشوند `https:` باعث می‌شه فورواردر TLS رو با یه گواهی به اسم ماشین خودش ترمینیت کنه، و برای همین گواهی‌های HTTPS باید روی tailnet شما فعال باشن.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-variables.png)
+
+برای اعمال تغییر، توی نوار بالا روی `Deploy` کلیک کن.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-variables-apply.png)
+
+#### کپی کردن دامنه‌ی فورواردر [#copy-the-forwarder-domain]
+
+صفحه‌ی [Machines](https://login.tailscale.com/admin/machines) رو توی کنسول ادمین Tailscale باز کن. فورواردر به‌محض اینکه با یه auth key معتبر شروع به کار کنه، خودش اونجا ظاهر می‌شه.
+
+![](@/assets/images/tutorials/tailscale-machines-forwarder.png)
+
+روی ماشین کلیک کن تا صفحه‌ش باز بشه. زیر `Machine Details`، مقدار `Full domain` رو کپی کن. این همون هاستیه که با اون UI رو باز می‌کنی.
+
+![](@/assets/images/tutorials/tailscale-machine-full-domain.png)
+
+#### باز کردن URL گیت‌وی [#open-the-gateway-url]
+
+دامنه‌ی کاملی که کپی کردی رو بردار، `https://` رو اولش و `:4983` رو آخرش اضافه کن، بعد توی مرورگرت بازش کن.
+
+```plaintext
+https://<full-domain>:4983
+```
+
+<Callout type="warning">
+حتماً `https://` رو مشخص کن - باز کردن URL از طریق `http://` کار نمی‌کنه، و بعضی مرورگرها اگه scheme رو نذاری ممکنه تو رو به `http://` ریدایرکت کنن.
+</Callout>
+
+Drizzle Gateway بار اول یه passcode می‌خواد. مقداری که می‌خواد `MASTERPASS` هست.
+
+![](@/assets/images/tutorials/railway-drizzle-gateway-passcode.png)
+
+سرویس Drizzle Gateway رو توی Railway باز کن، برو به تب `Variables`، و مقدار `MASTERPASS` رو کپی کن. بچسبونش توی prompt.
+
+![](@/assets/images/tutorials/railway-drizzle-gateway-masterpass-variable.png)
+
+#### اضافه کردن اتصال دیتابیس [#add-the-database-connection]
+
+Drizzle Gateway بدون هیچ اتصالی شروع به کار می‌کنه. سرویس PostgreSQL رو توی Railway باز کن، برو به تب `Variables`، و `DATABASE_URL` رو کپی کن. این connection string **خصوصی** رو در خودش داره.
+
+![](@/assets/images/tutorials/railway-postgres-database-url.png)
+
+بچسبونش توی فرم اتصال و روی `Connect` کلیک کن.
+
+![](@/assets/images/tutorials/drizzle-gateway-add-connection.png)
+
+#### بررسی اتصال [#check-the-connection]
+
+Drizzle Gateway روی دیتابیس تو باز می‌شه. اسکیمای `public` هنوز هیچ جدولی نداره، چون هنوز اسکیمایی روش اعمال نکردی. بخش بعدی نشون می‌ده چطور بسازیشون.
+
+![](@/assets/images/tutorials/drizzle-gateway-connected.png)
+
+</Steps>
+
+</Tab>
+</Tabs>
+
+## قدم‌های بعدی [#next-steps]
+
+["وصل کردن Drizzle Kit به دیتابیس خصوصی Railway با Tailscale"](/drizzle/tutorials/railway-postgres-tailscale-legacy) این آموزش `drizzle-kit` رو به همون فورواردر اشاره می‌ده، پس می‌تونی از روی ماشین خودت migrationها رو بسازی و اعمال کنی، باز هم بدون دسترسی عمومی. فورواردرت همین الان داره کار می‌کنه، پس فقط به بخش آخر اون آموزش نیاز داری.
+
+## رفع مشکل [#troubleshooting]
+
+<Callout>
+<Fragment slot="collapsed-title">URL باز نمی‌شه</Fragment>
+
+سرویس Studio/Gateway رو توی Railway باز کن، لاگ‌های deployش رو بخون، و خطی که موقع شروع چاپ می‌کنه رو پیدا کن. Drizzle Gateway این رو چاپ می‌کنه:
+
+```plaintext
+Drizzle Gateway listening on http://0.0.0.0:4983, store at /app
+```
+
+پورت اون خط باید با پورت هدف توی `CONNECTION_MAPPING_02` یکی باشه. هر دو UI دیتابیس به پورت داخل `PORT` گوش می‌دن، پس اگه این دو با هم فرق داشتن، `PORT` رو روی سرویس به `4983` برگردون و دوباره deploy کن.
+
+اگه اون خط نبود، کانتینر اصلاً سرویس نمی‌ده. اون وقته فورواردر هدفی که نتونسته بهش برسه رو گزارش می‌ده:
+
+```plaintext
+[ERRO] failed to forward connection source_port=4983
+  target_addr="drizzle-studio.railway.internal" target_port=4983
+  err="failed to dial target: dial tcp 10.x.x.x:4983: connect: connection refused"
+```
+
+`connection refused` یعنی آدرس درسته و چیزی به اون پورت گوش نمی‌ده. اگه به جاش لاگ یه آدرس هدف خالی یا عیناً `${{...}}` نشون داد، متغیر مرجع resolve نشده، پس اسم سرویس رو توی mappingت چک کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">مرورگر وب هشدار گواهی نشون می‌ده</Fragment>
+
+گواهی، دامنه‌ی کامل ماشین رو پوشش می‌ده. مقدار `Full domain` رو از صفحه‌ی ماشین باز کن، نه اسم کوتاه رو. چک کن که گواهی‌های HTTPS توی صفحه‌ی DNS کنسول ادمین Tailscale فعال باشن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">فورواردر توی لیست Machines نیست</Fragment>
+
+auth key منقضی شده، یا یه key که reusable نبود قبلاً استفاده شده بود. یه key جدید reusable بساز، `TS_AUTHKEY` رو روی سرویس فورواردر آپدیت کن، و دوباره deploy کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">متغیر mapping نادیده گرفته می‌شه</Fragment>
+
+اسم دقیق متغیر رو روی سرویس فورواردر تأیید کن. تمپلیت `CONNECTION_MAPPING_01` رو با یه صفر اول اعلام می‌کنه. بعضی راهنماهای قدیمی‌تر `CONNECTION_MAPPING_1` می‌نویسن. از همون شکلی که پنل کانفیگ بهت نشون می‌ده استفاده کن، و عددها رو یکتا نگه دار.
+</Callout>

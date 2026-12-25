@@ -96,10 +96,17 @@ function headingsOf(file) {
       slugs.add(custom[1]);
       continue;
     }
+    // Mirror fumadocs' flattenNode: link labels and inline-code content stay
+    // verbatim (including `<...>` inside code), JSX elements are dropped.
     const plain = text
       .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/[`*~]/g, "")
-      .replace(/<[^>]+>/g, "");
+      .split(/(`+[^`]*`+)/)
+      .map((part, i) =>
+        i % 2
+          ? part.replace(/^`+|`+$/g, "")
+          : part.replace(/<[^>]+>/g, "").replace(/[`*~]/g, ""),
+      )
+      .join("");
     slugs.add(slugger ? slugger.slug(plain) : fallbackSlug(plain));
   }
   return slugs;

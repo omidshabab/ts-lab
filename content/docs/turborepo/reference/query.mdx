@@ -1,0 +1,504 @@
+---
+title: '''query'''
+description: '''API reference for the `turbo query` command'''
+---
+
+import { ExperimentalBadge } from "@/components/turborepo-mdx";
+
+روی مونوریپوت کوئری‌های GraphQL اجرا کن.
+
+```bash title="Terminal"
+turbo query [query] [flags]
+```
+
+برای اینکه سریع اسکیمای GraphQL رو بگیری، از فلگ `--schema` استفاده کن.
+
+```bash title="Terminal"
+turbo query --schema
+```
+
+وقتی هیچ آرگومانی پاس داده نشه، دستور یه محیط GraphiQL باز می‌کنه که کوئری‌ها رو اجرا کنی.
+
+```bash title="Terminal"
+turbo query
+```
+
+وقتی یه رشته کوئری پاس بدی، دستور کوئری رو اجرا می‌کنه و نتیجه‌ها رو خروجی می‌ده.
+
+```bash title="Terminal"
+turbo query "query { packages { items { name } } }"
+```
+
+وقتی مسیر یه فایل پاس بدی، دستور فایل رو می‌خونه و کوئری رو اجرا می‌کنه.
+
+```bash title="Terminal"
+turbo query query.gql
+```
+
+## پکیج‌های تأثیرگرفته [#affected-packages]
+
+به صورت پیش‌فرض، `affectedPackages` از Package Graph پیروی می‌کنه. یه وابستگی صریح `package#task` باعث ایجاد وابستگی پکیج نمی‌شه.
+
+وقتی [`futureFlags.affectedUsingTaskInputs`](https://turborepo.dev/docs/reference/configuration#affectedusingtaskinputs) فعال باشه، `affectedPackages` به جاش پکیج‌های یکتایی رو برمی‌گردونه که صاحب تسک‌های تأثیرگرفته هستن. فایل‌های تغییرکرده رو با `inputs` تسک تطبیق می‌ده و توی Task Graph تا تسک‌های وابسته دنبالشون می‌کنه، حتی بین toolchainهای فعال. پکیج‌هایی که تسک تأثیرگرفته ندارن حذف می‌شن. پیش‌نیازهای تغییرنکرده فقط به‌خاطر اینکه یه تسک تأثیرگرفته بهشون نیاز داره اضافه نمی‌شن.
+
+این برای `turbo query affected --packages` هم صدق می‌کنه. وقتی خود تسک‌ها رو می‌خوای نه اسم پکیج‌هاشون، از `affectedTasks` استفاده کن، و وقتی پیش‌نیازهای اجراشون رو می‌خوای از `withDependencies`.
+
+## برنامه‌ریزی تسک [#task-planning]
+
+متادیتای تسک رو بدون جمع‌آوری یه خلاصه کامل `turbo run --dry=json` انتخاب کن:
+
+```bash title="Terminal"
+turbo query '
+query {
+  globalEnvironment { env passThroughEnv }
+  affectedTasks(base: "origin/main", head: "HEAD", tasks: ["lint", "test"]) {
+    items { fullName }
+    withDependencies {
+      length
+      items {
+        fullName
+        name
+        command
+        package { name path }
+        directDependencies { items { fullName } }
+        environment { env passThroughEnv }
+      }
+    }
+  }
+}
+'
+```
+
+می‌تونی کوئری رو هم به عنوان `ci-plan.gql` ذخیره کنی و `turbo query ci-plan.gql` رو اجرا کنی.
+
+### تسک‌های ورکسپیس و مسیرهای وابستگی [#workspace-tasks-and-dependency-paths]
+
+فیلد ریشه `tasks(filter: TaskPredicate)` تسک‌ها رو توی گراف تسک ورکسپیس حل‌شده انتخاب می‌کنه.
+برخلاف `package.tasks`، اسکریپت‌های native بیرون از گراف رو حذف می‌کنه.
+`filter` رو حذف کن تا همه نودهای گراف انتخاب بشن. مثلاً مسیرها رو از `web#build` پیدا کن
+به تسک‌هایی که `tsc` رو اجرا می‌کنن، و تسک‌های بدون دستور رو توی کل
+گراف وابستگی `web#build` بشمار:
+
+```graphql title="task-paths.gql"
+query {
+  tasks(filter: {equal: {field: FULL_NAME, value: "web#build"}}) {
+    length
+    items { fullName }
+    withDependencies(filter: {equal: {field: COMMAND, value: null}}) {
+      length
+      items { fullName }
+    }
+    pathsTo(filter: {equal: {field: COMMAND, value: "tsc"}}) {
+      length
+      items {
+        fullName
+        directDependencies { items { fullName } }
+      }
+    }
+  }
+}
+```
+
+`pathsTo(filter: TaskPredicate!)` اجتماع همه مسیرهای وابستگی رو برمی‌گردونه از
+تسک‌های انتخاب‌شده به تسک‌هایی که با فیلتر موردنیاز مطابقت دارن. هر دو سر مسیر رو شامل می‌شه،
+حتی وقتی خود تسک انتخاب‌شده هم مطابقت داره (یه مسیر با طول صفر). `items` هر
+تسک رو یک بار لیست می‌کنه، مرتب‌شده بر اساس اسم پکیج، بعد اسم تسک. `length` تسک‌ها رو می‌شماره، نه مسیرها.
+
+روی این آیتم‌ها، `directDependencies` فقط وابستگی‌های توی مجموعه برگشتی رو لیست می‌کنه.
+بقیه ارتباط‌های تسک هنوز از کل گراف ورکسپیس استفاده می‌کنن.
+
+### `withDependencies`
+
+`tasks.withDependencies` و `affectedTasks.withDependencies` تسک‌های توی مجموعه و
+وابستگی‌های گذراشون رو برمی‌گردونن، بدون تکرار بر اساس ID تسک و مرتب‌شده بر اساس اسم پکیج، بعد
+اسم تسک. `length` تسک‌های یکتا رو می‌شماره. انتخاب خالی یه
+مجموعه خالی برمی‌گردونه.
+
+هر تسک یک بار ظاهر می‌شه، حتی وقتی چند تسک یه وابستگی مشترک دارن. فقط
+`fullName` زیر `directDependencies` رو انتخاب کن تا یال‌ها رو بدون تکرار
+درخت وابستگی هر تسک نمایش بدی. برخلاف تودرتوی‌کردن `allDependencies` زیر هر تسک،
+این باعث می‌شه خروجی گراف متناسب با نودها و یال‌های مستقیمش بمونه.
+
+مجموعه وابستگی‌های transit و leaf غیرقابل‌اجرا رو هم شامل می‌شه، و همچنین
+تسک‌های native ضمنی و overrideهای دستور. `command` برای تسک‌های بدون
+دستور `null` هست. ریشه داخلی گراف حذف می‌شه؛ تسک‌های ریشه پیکربندی‌شده مثل
+`//#lint` وقتی لازم باشن شامل می‌شن.
+
+این `affectedTasks.items` رو تغییر نمی‌ده: اون مجموعه رفتار موجودش رو
+برای انتخاب تسک تأثیرگرفته و وابستگی قابل‌اجرا حفظ می‌کنه. `withDependencies`
+کل گراف وابستگی رو ارائه می‌ده، شامل نودهای leaf غیرقابل‌اجرا.
+
+### الگوهای محیطی [#environment-patterns]
+
+`globalEnvironment` قرار می‌ده `globalEnv` و `globalPassThroughEnv` رو به صورت `env` و
+`passThroughEnv`. `environment` هر تسک `env` پیکربندی‌شده‌ش و
+`passThroughEnv` رو بعد از حل Package Configurationها، ارث‌بری، و
+`$TURBO_EXTENDS$` در دسترس می‌ذاره. این فیلدها روی تسک‌های بیرون از یه کوئری
+تأثیرگرفته هم در دسترسن، مثل `package(name: "web") { tasks { items { environment { env } } } }`.
+
+هر دو فیلد آرایه برمی‌گردونن، و وقتی هیچ الگویی پیکربندی نشده از `[]` استفاده می‌کنن. الگوهای
+global از الگوهای تسک جدا می‌مونن. وایلدکاردها و استثناها
+حفظ می‌شن: این‌ها الگوهای پیکربندی‌ان، نه مقدار متغیر محیطی،
+اسم‌های بسط‌داده‌شده، متغیرهای استنتاج‌شده از فریم‌ورک، یا محیط کامل فرآیند.
+
+کوئری تسک‌ها رو اجرا نمی‌کنه و hit کش رو گزارش نمی‌ده. برخلاف خلاصه‌های dry-run،
+این انتخاب فهرست هش فایل‌ها رو شامل نمی‌شه.
+
+### فایل‌های لاگ [#log-files]
+
+`logFile` هر تسک مسیر لاگیه که تسک می‌نویسه، نسبت به
+ریشه ریپازیتوری، و با `logFile` که `turbo run --dry=json` برای اون تسک
+گزارش می‌ده مطابقت داره. وقتی تسک `cache: false` رو تنظیم می‌کنه `null` هست، چون تسکی
+که کش نمی‌کنه فایل لاگ نمی‌نویسه.
+
+### هش‌های تسک [#task-hashes]
+
+`hash` هر تسک همون هشیه که تسک به جستجوهای کش کمک می‌کنه، و
+با `hash` که `turbo run --dry=json` برای اون تسک گزارش می‌ده مطابقت داره. هر دو
+همون ورودی‌هایی رو که Turbo قبل از اجرا هش می‌کنه می‌خونن، پس برای یه وضعیت ریپازیتوری
+محیط و پیکربندی یکسان با هم یکی‌ان.
+
+هش وقتی نمی‌شه قبل از اجرای تسک معلومش کرد `null` هست، مثلاً وقتی که
+ورودی‌های تسک شامل فایل‌هایی می‌شه که وابستگی‌هاش تولیدشون می‌کنن. `hashReason` بعد
+توضیح می‌ده چرا، هم‌سو با `hashReason` درای‌ران؛ `null` می‌شه وقتی هش
+از قبل معلوم باشه.
+
+## کاتالوگ تسک‌های پکیج [#package-task-catalogue]
+
+`package.tasks` اسکریپت‌های نیتیو پکیج و ورودی‌های حل‌شده‌ی Task Graph رو لیست می‌کنه،
+شامل تسک‌های کانفیگ‌شده بدون اسکریپت و تسک‌هایی با کامند صریح.
+تسک‌های بدون اسکریپت می‌تونن entrypointهایی باشن که به تسک‌های قابل‌اجرا وابسته‌ان. `script`شون
+`null` هست، و `command`شون `null`ه مگر اینکه کامندی کانفیگ شده باشه. کانفیگ‌های ارث‌بری‌شده
+و مشترک قبل از لیست کردن تسک‌ها حل می‌شن؛ تسک‌های بدون اسکریپت
+که با `extends: false` کنار گذاشته می‌شن شامل نمی‌شن. اسم تسک‌ها یکتاسازی و مرتب می‌شن.
+فیلترهای تسک روی این کاتالوگ کامل اعمال می‌شن، نه فقط تسک‌هایی با اسکریپت نیتیو.
+
+## تگ‌ها [#tags]
+
+پکیج‌ها و تسک‌ها یه آرایه‌ی `tags` ارائه می‌دن که وقتی هیچ لیبلی کانفیگ نشده `[]` برمی‌گردونه. تگ‌های پکیج از `turbo.json` بارگذاری‌شده‌ی پکیج می‌آن و لیبل‌های تسک رو شامل نمی‌شن یا لیبل‌های پکیج روت رو ارث نمی‌برن.
+
+`tags` یه تسک فقط لیبل‌های حل‌شده‌ی خود تسک رو داره، بعد از ارث‌بری کانفیگ و ترکیب `$TURBO_EXTENDS$`. ترتیب و لیبل‌های تکراری حفظ می‌شن، و نشانگر ارث‌بری نمایش داده نمی‌شه. برای خوندن جداگانه‌ی لیبل‌های پکیجش `package { tags }` رو انتخاب کن.
+
+از `has: { field: TAG, value: "label" }` برای فیلتر بر اساس عضویت دقیق و حساس به حروف بزرگ و کوچک استفاده کن. پریدیکیت‌های پکیج فقط با لیبل‌های پکیج مچ می‌شن. پریدیکیت‌های تسک یا با لیبل‌های حل‌شده‌ی تسک مچ می‌شن یا با لیبل‌های پکیج.
+
+```bash title="Terminal"
+turbo query '
+query {
+  packages(filter: {has: {field: TAG, value: "frontend"}}) {
+    items { name tags }
+  }
+  package(name: "web") {
+    tasks(filter: {has: {field: TAG, value: "ci"}}) {
+      items { fullName tags package { tags } }
+    }
+  }
+}
+'
+```
+
+پریدیکیت‌های تسک از `and`، `or` و `not` پشتیبانی می‌کنن، همین‌طور از `equal` و `notEqual` روی `NAME`، `FULL_NAME`، `COMMAND` و `EXPERIMENTAL_CI`. `COMMAND` مقدار حل‌شده‌ی `command` رو، شامل هر override کامند، با یه رشته‌ی دقیق مقایسه می‌کنه یا `null` برای تسک‌های بدون کامند.
+
+`EXPERIMENTAL_CI` متادیتای حل‌شده‌ی `experimentalCI` رو به‌صورت JSON مقایسه می‌کنه: یه بولین، یه آبجکت، یا `null` وقتی تنظیم نشده. آبجکت‌ها از برابری ساختاری استفاده می‌کنن، نه مچ جزئی. پریدیکیت حذف‌شده‌ی `value` معادل `null` صریحه. برابری `NAME` و `FULL_NAME` همچنان فقط رشته‌ها رو مچ می‌کنه، و عضویت `TAG` همچنان فقط لیبل‌های رشته‌ای رو مچ می‌کنه. برای انتخاب مقادیر کانفیگ‌شده غیر از `false`، `notEqual: {field: EXPERIMENTAL_CI, value: null}` و `notEqual: {field: EXPERIMENTAL_CI, value: false}` رو با `and` ترکیب کن. این مقایسه محتوای متادیتا رو تفسیر نمی‌کنه یا به تگ‌ها معنی نمی‌ده. تسک اختیاری `filter` در لیست‌های تسک ورک‌اسپیس و پکیج، لیست‌های وابستگی/وابسته‌ی تسک، و `withDependencies` موجوده.
+
+برای تسک‌های اثرگرفته، `taskFilter` رو در کنار آرگومان‌های موجود پکیج `filter` یا اسم تسک `tasks` پاس بده:
+
+```graphql title="ci-plan.gql"
+query {
+  affectedTasks(base: "origin/main", head: "HEAD", taskFilter: {has: {field: TAG, value: "ci"}}) {
+    items { fullName tags package { tags } }
+  }
+}
+```
+
+فیلترهای تسک اثرگرفته قبل از اضافه شدن پیش‌نیازهای لازم با هم اشتراک پیدا می‌کنن، پس ممکنه پیش‌نیازها تگ انتخاب‌شده رو نداشته باشن. فیلترها روی لیست‌های وابستگی/وابسته و `withDependencies` بعد از پیمایش اعمال می‌شن؛ لیست برگشتی رو باریک می‌کنن بدون اینکه پیمایش از میان تسک‌های غیرمچ رو هرس کنن.
+
+## میان‌برها [#shorthands]
+
+میان‌برها برای عملیات رایج کوئری‌های GraphQL تولید می‌کنن تا لازم نباشه دستی بنویسی‌شون. خروجی JSON دقیقاً همونیه که از یه کوئری خام می‌گیری.
+
+### `ls`
+
+پکیج‌های مونوریپو رو لیست کن. این یه میان‌بر برای کوئری `packages`ه، معادل `turbo ls`.
+
+```bash title="Terminal"
+turbo query ls [packages] [flags]
+```
+
+بدون آرگومان، همه‌ی پکیج‌ها رو لیست می‌کنه:
+
+```bash title="Terminal"
+turbo query ls
+```
+
+```json title="Output"
+{
+  "packageManager": "npm",
+  "packages": {
+    "count": 3,
+    "items": [
+      { "name": "docs", "path": "apps/docs" },
+      { "name": "ui", "path": "packages/ui" },
+      { "name": "web", "path": "apps/web" }
+    ]
+  }
+}
+```
+
+وقتی اسم پکیج‌ها پاس داده بشه، اطلاعات دقیق شامل تسک‌ها، وابستگی‌ها و وابسته‌ها رو برمی‌گردونه:
+
+```bash title="Terminal"
+turbo query ls web
+```
+
+#### `--filter` (`-F`)
+
+از سلکتورهای پکیج به سبک pnpm برای باریک کردن لیست پکیج‌ها استفاده کن. همون سینتکس [`turbo run --filter`](https://turborepo.dev/docs/reference/run#--filter-string).
+
+```bash title="Terminal"
+turbo query ls --filter=web...
+turbo query ls -F my-app...
+```
+
+#### `--affected`
+
+فقط پکیج‌هایی رو نشون بده که از تغییرات بین برنچ فعلی و `main` اثر می‌گیرن.
+
+وقتی با `--filter` ترکیب بشه، اشتراک رو برمی‌گردونه: فقط پکیج‌هایی که هم اثرگرفته‌ان **و** هم با فیلتر مچ می‌شن.
+
+```bash title="Terminal"
+turbo query ls --affected
+turbo query ls --affected --filter=web
+```
+
+#### `--output` <ExperimentalBadge />
+
+فرمت خروجی رو کنترل کن. پیش‌فرض `pretty`ه (قابل خوندن برای انسان).
+
+```bash title="Terminal"
+turbo query ls --output json
+turbo query ls --output pretty
+```
+
+### `affected`
+
+چک کن کدوم پکیج‌ها یا تسک‌ها از تغییرات بین دو git ref اثر می‌گیرن.
+
+```bash title="Terminal"
+turbo query affected [flags]
+```
+
+<Callout type="warn">
+  مقایسه نیاز داره که همه‌چیز بین base و head در
+  چک‌اوت وجود داشته باشه. اگه چک‌اوت خیلی سطحی باشه، همه‌ی پکیج‌ها
+  تغییرکرده در نظر گرفته می‌شن.
+
+مثلاً یه کلون blobless با تاریخچه‌ی کامل (`git clone --filter=blob:none`، بدون `--depth`) به `turbo query affected` تاریخچه‌ای که لازم داره رو می‌ده. با `actions/checkout`، `filter: blob:none` و `fetch-depth: 0` رو تنظیم کن.
+
+</Callout>
+
+بدون فلگ، همه‌ی تسک‌های اثرگرفته رو برمی‌گردونه:
+
+```bash title="Terminal"
+turbo query affected
+```
+
+```json title="Output"
+{
+  "data": {
+    "affectedTasks": {
+      "items": [
+        {
+          "name": "build",
+          "fullName": "web#build",
+          "package": { "name": "web" },
+          "reason": { "__typename": "TaskFileChanged" }
+        }
+      ],
+      "length": 1
+    }
+  }
+}
+```
+
+تشخیص در سطح تسک دقیق‌تر از سطح پکیجه. یه تسک فقط وقتی اثرگرفته گزارش می‌شه که [`inputs`](https://turborepo.dev/docs/reference/configuration#inputs) کانفیگ‌شده‌ش با یه فایل تغییرکرده مچ بشه، یا وابستگی یه تسک بالادستی اثرگرفته باشه.
+
+#### `--tasks`
+
+فیلتر به اسم تسک‌های خاص. بدون مقدار، همه‌ی تسک‌های اثرگرفته رو برمی‌گردونه (مثل `turbo query affected` خالی).
+
+```bash title="Terminal"
+turbo query affected --tasks
+turbo query affected --tasks build
+turbo query affected --tasks build test
+```
+
+#### `--packages`
+
+بدون `--tasks`، به جای تسک‌ها پکیج‌های اثرگرفته رو برمی‌گردونه. بدون مقدار، همه‌ی پکیج‌های اثرگرفته رو برمی‌گردونه. با مقدار، به پکیج‌های نام‌برده فیلتر می‌شه.
+
+وقتی با `--tasks` ترکیب می‌شه، هر دو فیلتر اعمال می‌شن (اشتراک) — فقط تسک‌هایی برگردونده می‌شن که هم با اسم تسک مطابقت دارن **و** هم به پکیج‌های نام‌برده تعلق دارن. این بهت اجازه می‌ده چک کنی آیا یه تسک خاص توی یه پکیج خاص تغییر کرده یا نه:
+
+```bash title="Terminal"
+turbo query affected --tasks build --packages web
+```
+
+```bash title="Terminal"
+turbo query affected --packages
+turbo query affected --packages web
+turbo query affected --packages web docs
+```
+
+```json title="Output"
+{
+  "data": {
+    "affectedPackages": {
+      "items": [
+        {
+          "name": "web",
+          "path": "apps/web",
+          "reason": { "__typename": "FileChanged" }
+        }
+      ],
+      "length": 1
+    }
+  }
+}
+```
+
+#### درک دلیل‌های پکیج‌های تحت‌تأثیر [#understanding-affected-package-reasons]
+
+آبجکت `reason` توضیح می‌ده چرا یه پکیج شامل شده. `__typename` اون
+خروجی تشخیصه، نه یه مقدار پیکربندیِ `turbo.json`.
+
+بیشتر نتایج مخصوص یه پکیجن: یه فایل سورس یا وابستگی‌های resolve‌شده‌ی یه پکیج
+تغییر کردن. بعضی تغییرها باید در کل ریپازیتوری مدیریت بشن چون
+یه ورودی مشترک رو تغییر می‌دن یا Turborepo نمی‌تونه با اطمینان یه محدوده‌ی باریک‌تر
+رو تعیین کنه. یه دلیل در سطح کل ریپازیتوری همه‌ی پکیج‌های نتیجه رو شامل می‌شه.
+
+این به رفتار کش مربوطه، ولی ازش فرق داره. مثلاً،
+`RootInternalDepChanged` یعنی یه پکیج workspace که پکیج روت ازش استفاده می‌کنه
+تغییر کرده. موقع مقایسه‌ی ریویژن‌های Git همه‌ی پکیج‌ها رو انتخاب می‌کنه و
+هش گلوبال رو هم تغییر می‌ده، پس هر تسک قابل‌کش‌شدنی کش رو از دست می‌ده. برای
+مدل کامل کش، [Caching](/turborepo/crafting-your-repository/caching#root-workspace-dependencies) رو ببین.
+
+از دلیل استفاده کن تا تشخیص بدی چرا یه پکیج انتخاب شد:
+
+```bash title="Terminal"
+turbo query affected --packages --base main --head HEAD
+```
+
+##### انواع دلیل‌های تشخیص تغییر [#change-detection-reason-types]
+
+| `reason.__typename` | معنی |
+| ------------------- | ------- |
+| `FileChanged` | یه فایل توی این پکیج تغییر کرد. |
+| `LockfileChanged` | مقایسه‌ی لاک‌فایل وابستگی‌های خارجی اضافه‌شده یا حذف‌شده برای این پکیج رو پیدا کرد. |
+| `ConservativeRootLockfileChanged` | پکیج روت بعد از تغییر لاک‌فایل شامل شده چون ممکنه به یه پکیج workspace وابسته باشه. |
+| `RootInternalDepChanged` | یه وابستگی داخلی workspace مستقیم یا غیرمستقیمِ پکیج روت تغییر کرد. همه‌ی پکیج‌ها انتخاب می‌شن و هش گلوبال تغییر می‌کنه. |
+| `GlobalDepsChanged` | یه فایلِ تنظیم‌شده توی `globalDependencies` تغییر کرد. همه‌ی پکیج‌ها انتخاب می‌شن. |
+| `DefaultGlobalFileChanged` | `turbo.json`، `turbo.jsonc`، یا `.gitattributes` روت تغییر کرد. همه‌ی پکیج‌ها انتخاب می‌شن. |
+| `LockfileChangeDetectionFailed` | Turborepo نتونست با اطمینان نسخه‌های لاک‌فایل رو مقایسه کنه، پس همه‌ی پکیج‌ها انتخاب می‌شن. |
+| `LockfileChangedWithoutDetails` | لاک‌فایل تغییر کرد ولی محتوای قبلی‌ش در دسترس نبود، پس همه‌ی پکیج‌ها انتخاب می‌شن. |
+| `GitRefNotFound` | محدوده‌ی Git درخواستی resolve نشد، پس همه‌ی پکیج‌ها انتخاب می‌شن. |
+| `ScmError` | تشخیص تغییر سورس‌کنترل شکست خورد، پس همه‌ی پکیج‌ها انتخاب می‌شن. |
+
+##### انواع دلیل‌های انتخاب پکیج [#package-selection-reason-types]
+
+این نوع‌ها گسترش گراف یا فیلتر رو توصیف می‌کنن، نه
+بی‌اعتبار شدن مستقیم کش:
+
+| `reason.__typename` | معنی |
+| ------------------- | ------- |
+| `DependencyChanged` | این پکیج شامل شد چون یکی از وابستگی‌هاش تغییر کرد. |
+| `DependentChanged` | این پکیج شامل شد چون یه پکیجِ شامل‌شده بهش وابسته‌ست. |
+| `InFilteredDirectory` | پکیج با یه فیلتر دایرکتوری انتخاب شد. |
+| `IncludedByFilter` | پکیج به‌طور صریح با یه فیلتر یا تسکِ وابسته به پکیج انتخاب شد. |
+| `RootTask` | یه تسک روت توی اجرا شامل شد. |
+
+`turbo query --schema` رو اجرا کن تا اسکیمای دقیق GraphQL پشتیبانی‌شده توسط
+نسخه‌ی Turborepo نصب‌شده‌ت رو بررسی کنی.
+
+#### `--base`
+
+رفرنس Git پایه برای مقایسه. به‌طور پیش‌فرض base خودکار تشخیص داده می‌شه (مثلاً `GITHUB_BASE_REF` روی GitHub Actions، یا merge-base با `main`).
+
+همچنین می‌شه با متغیر محیطی `TURBO_SCM_BASE` تنظیمش کرد. وقتی هر دو داده می‌شن، `--base` اولویت داره.
+
+```bash title="Terminal"
+turbo query affected --base main
+```
+
+#### `--head`
+
+رفرنس Git مقصد (head) برای مقایسه. به‌طور پیش‌فرض `HEAD`.
+
+همچنین می‌شه با متغیر محیطی `TURBO_SCM_HEAD` تنظیمش کرد. وقتی هر دو داده می‌شن، `--head` اولویت داره.
+
+```bash title="Terminal"
+turbo query affected --head my-branch
+```
+
+#### `--exit-code`
+
+با کد `1` خارج می‌شه وقتی پکیج یا تسک تحت‌تأثیر پیدا بشه، `0` وقتی هیچی پیدا نشه، یا `2` در صورت خطا. خروجی JSON همچنان توی stdout چاپ می‌شه.
+
+توصیه می‌کنیم برای بیشتر کاربردها خروجی JSON رو مستقیم parse کنی، چون دلیل هر تغییر رو بهت می‌ده و می‌تونی تصمیم‌های دقیق‌تری بگیری. `--exit-code` هم به‌عنوان یه راه میان‌بر برای حالت‌های ساده در دسترسه.
+
+```bash title="Terminal"
+turbo query affected --packages my-app --exit-code
+```
+
+| شرط | کد خروج |
+| -------------------------------- | --------- |
+| هیچی تحت‌تأثیر نبود | `0` |
+| پکیج یا تسک تحت‌تأثیر پیدا شد | `1` |
+| خطای کوئری | `2` |
+
+### مهاجرت از turbo-ignore [#migrating-from-turbo-ignore]
+
+`turbo-ignore` منسوخ شده. `turbo query affected` جایگزینشه، با تشخیص تغییر دقیق‌تر در سطح تسک که کانفیگ [`inputs`](https://turborepo.dev/docs/reference/configuration#inputs) تو رو رعایت می‌کنه.
+
+#### نگاشت فلگ‌ها [#flag-mapping]
+
+| `turbo-ignore`            | `turbo query affected`                   |
+| ------------------------- | ---------------------------------------- |
+| `npx turbo-ignore my-app` | `turbo query affected --packages my-app` |
+| `--task build`            | `--tasks build`                          |
+| `--fallback main`         | `--base main`                            |
+
+#### تفاوت‌های کلیدی [#key-differences]
+
+- **تشخیص دقیق‌تر**: `turbo-ignore` در سطح پکیج کار می‌کنه. `turbo query affected` در سطح ورودی تسک کار می‌کنه، پس یه تغییر `.md` باعث نمی‌شه دوباره rebuild بشه اگه تسکت فایل‌های `*.md` رو با `inputs` کنار بذاره.
+- **خروجی ساخت‌یافته**: خروجی JSON دلیل تحت تأثیر قرار گرفتن هر پکیج یا تسک رو هم شامل می‌شه، که برای دیباگ و اتوماسیون مفیده.
+
+#### مثال CI [#ci-example]
+
+```bash title="Terminal"
+affected=$(turbo query affected --packages my-app)
+count=$(echo "$affected" | jq '.data.affectedPackages.length')
+
+if [ "$count" -gt 0 ]; then
+  echo "my-app is affected, proceeding with build"
+else
+  echo "my-app is not affected, skipping"
+  exit 0
+fi
+```
+
+## فلگ‌ها [#flags]
+
+### `--schema`
+
+اسکیمای introspection مربوط به GraphQL رو خروجی بده. با آرگومان query نمی‌شه استفاده‌اش کرد.
+
+```bash title="Terminal"
+turbo query --schema
+```
+
+### `--variables` (`-V`)
+
+مسیر یه فایل JSON که متغیرهای query رو نگه می‌داره. به آرگومان query نیاز داره.
+
+```bash title="Terminal"
+turbo query query.gql --variables vars.json
+```

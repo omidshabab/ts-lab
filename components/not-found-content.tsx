@@ -9,8 +9,8 @@ export function NotFoundContent() {
       <h1 className="text-4xl font-mono">404</h1>
       <h2 className="text-2xl">پیداش نکردیم</h2>
       <p className="text-fd-muted-foreground max-w-md">
-        این صفحه وجود نداره، حذف شده یا اسمش عوض شده. از سایدبار صفحه‌ای انتخاب کن
-        یا برگرد خونه.
+        این صفحه وجود نداره، حذف شده یا اسمش عوض شده. از سایدبار صفحه‌ای انتخاب
+        کن یا برگرد خونه.
       </p>
       <Link
         href="/mastra/get-started"

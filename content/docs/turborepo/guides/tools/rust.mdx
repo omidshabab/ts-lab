@@ -1,0 +1,211 @@
+---
+title: '''Rust (Experimental)'''
+description: '''Use experimental native Cargo workspace support with Turborepo.'''
+---
+
+Turborepo می‌تونه crateهای داخل [یه Cargo workspace](https://doc.rust-lang.org/book/ch14-03-cargo-workspaces.html) رو به‌عنوان package پیدا کنه، روابط وابستگی‌شون رو به Package Graph اضافه کنه، و تسک‌های رایج Turborepo رو به دستورهای Cargo نگاشت کنه.
+
+<Callout type="warn">
+  پشتیبانی از Rust آزمایشیه و ممکنه هر لحظه تغییر کنه. تشویقت می‌کنیم
+  توی پروژه‌های جانبی، proof-of-concept و محیط‌های دیگه‌ای که
+  پایداری براشون ضروری نیست امتحانش کنی. لطفاً بازخوردت رو درباره‌ی [Rust
+  RFC](https://github.com/vercel/turborepo/discussions/13415) به ما بده.
+</Callout>
+
+## فعال‌کردن Cargo workspaceها [#enable-cargo-workspaces]
+
+Future Flag رو توی `turbo.json` ریشه تنظیم کن:
+
+```json title="./turbo.json"
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "futureFlags": {
+    "experimentalCargoWorkspaces": true
+  },
+  "tasks": {}
+}
+```
+
+## پیش‌نیازها [#prerequisites]
+
+برای کار با Rust، ریشه‌ی مخزن باید این‌ها رو داشته باشه:
+
+- `cargo` و `rustc` که روی `PATH` در دسترس باشن
+- یه `Cargo.toml` ریشه که شامل [یه Cargo workspace مجازی](https://doc.rust-lang.org/book/ch14-03-cargo-workspaces.html#cargo-workspaces) باشه
+- یه `[workspace.metadata].name` معتبر برای هویت توی گراف Turborepo
+- یه `Cargo.lock` ریشه
+
+### ساختار مخزن [#repository-structure]
+
+[Cargo workspaceها](https://doc.rust-lang.org/book/ch14-03-cargo-workspaces.html) به‌صورت بومی توسط Turborepo درک می‌شن.
+
+```toml title="./Cargo.toml"
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.metadata]
+name = "acme-rust"
+```
+
+توی مثال بالا، memberها به‌صورت `crates/*` تعریف می‌شن. بعد Cargo از هر `crates/*/Cargo.toml` به‌عنوان یه package توی workspace استفاده می‌کنه. هر package به درک Turborepo از مخزنت اضافه می‌شه.
+
+Cargo packageها سه نوع‌ان:
+
+- **Entrypoint crateها** یه target از نوع `bin`، `cdylib` یا `staticlib` دارن. اون‌ها تسک‌های build، run و verification رو ارائه می‌دن.
+- **Library crateها** به‌عنوان nodeهای Package Graph باقی می‌مونن تا فیلترکردن و محاسبه‌ی affectedness از روابط وابستگی Rust پیروی کنه. اون‌ها تسک‌های build و verification فیلترشده رو ارائه می‌دن. بیلدهای بدون فیلتر entrypointها رو ترجیح می‌دن چون Cargo closureهای وابستگی library‌شون رو به‌صورت ضمنی بیلد می‌کنه.
+- **Workspace package ریشه** از `[workspace.metadata] name` استفاده می‌کنه، به همه‌ی member crateها وابسته‌ست، و تسک‌های verification رو روی کل Cargo workspace اجرا می‌کنه.
+
+هر سه نوع package می‌تونن به‌عنوان target برای محاسبات [`--filter`](https://turborepo.dev/docs/reference/run#--filter-string) و [`affected`](https://turborepo.dev/docs/reference/run#--affected) استفاده بشن.
+
+اگه زبان‌های دیگه هم اسم `vercel-blob` رو داشته باشن، `vercel-blob#test` همه‌ی تسک‌های منطبق رو انتخاب می‌کنه. از [`--filter=rust:vercel-blob`](https://turborepo.dev/docs/reference/run#filtering-by-toolchain) یا `rust:vercel-blob#test` استفاده کن تا فقط crate مربوط به Rust انتخاب بشه.
+
+## تسک‌های داخلی [#built-in-tasks]
+
+Turborepo به‌صورت بومی تسک‌هایی رو ثبت می‌کنه که بین همه‌ی Cargo workspaceها مشترکن.
+
+| Package                                  | تسک Turbo                 | دستور Cargo                               |
+| ---------------------------------------- | ------------------------ | ----------------------------------------- |
+| هر crate                                 | `turbo build`            | `cargo build --package=<crate> --locked`  |
+| Entrypoint crate با دقیقاً یه binary      | `turbo run`، `turbo dev` | `cargo run --package=<crate> --locked`    |
+| هر crate                                 | `turbo test`             | `cargo test --package=<crate> --locked`   |
+| هر crate                                 | `turbo check`            | `cargo check --package=<crate> --locked`  |
+| هر crate                                 | `turbo lint`             | `cargo clippy --package=<crate> --locked` |
+| هر crate                                 | `turbo format`           | `cargo fmt --package=<crate>`             |
+| Workspace package                        | `turbo test`             | `cargo test --workspace --locked`         |
+| Workspace package                        | `turbo check`            | `cargo check --workspace --locked`        |
+| Workspace package                        | `turbo lint`             | `cargo clippy --workspace --locked`       |
+| Workspace package                        | `turbo format`           | `cargo fmt --all`                         |
+
+می‌تونی از [`--filter`](https://turborepo.dev/docs/reference/run#--filter-string) استفاده کنی تا یه crate خاص توی workspace رو هدف بگیری.
+
+### تست‌های تحت‌تأثیر [#affected-tests]
+
+روی macOS، Linux و Windows، تسک `test` مربوط به Workspace package از [unit graph مربوط به Cargo](https://doc.rust-lang.org/cargo/reference/unstable.html#unit-graph) استفاده می‌کنه تا crateهای تحت‌تأثیر رو انتخاب کنه. این کار به Cargo nightly با پشتیبانی `--unit-graph` نیاز داره. Turborepo از toolchain فعال استفاده می‌کنه و برای انتخاب تست‌ها nightly رو نصب یا بهش سوییچ نمی‌کنه.
+
+Turborepo برای هر crate بدون تأثیر، `--exclude <crate>` رو اضافه می‌کنه. اگه فقط binaryهای integration test تحت‌تأثیر باشن، Turborepo برای هر target انتخاب‌شده هم `--test <name>` رو اضافه می‌کنه. اگه هیچ تستی تحت‌تأثیر نباشه، تسک اجرا نمی‌شه. روی Cargo stable یا وقتی graph یا تغییرات در دسترس نباشن، تسک کل مجموعه‌ی workspace رو اجرا می‌کنه. یه checkout تمیز بدون تغییرات هم کل مجموعه رو اجرا می‌کنه.
+
+```bash title="Terminal"
+turbo run test
+```
+
+```txt title="Output (stderr)"
+affected tests: acme-rust#test runs the tests of 2 of 14 crates
+```
+
+[مرجع `turbo trace` رو ببین تا بفهمی تست‌ها چطور انتخاب می‌شن](https://turborepo.dev/docs/reference/trace#in-turbo-run).
+
+### پاس‌دادن flagهای Cargo [#pass-cargo-flags]
+
+آرگومان‌هایی که بعد از `--` در Turborepo میان، به کامند مپ‌شده پاس داده می‌شن. فلگ‌های بیلدی که یه لِی‌اوت خروجیِ پشتیبانی‌شده رو انتخاب می‌کنن، توی هشینگ و تشخیص خودکار خروجی شرکت می‌کنن:
+
+```bash title="Terminal"
+turbo run build -- --release
+turbo run build -- --profile=ci
+turbo run build -- --target=aarch64-unknown-linux-gnu
+turbo run build -- --target-dir=target-ci
+```
+
+`check` فلگ‌های Cargo رو مستقیم بعد از `--` قبول می‌کنه. برای `run`، `test`، `lint` و `format`، Turborepo دومین `--` رو از Cargo درج می‌کنه، پس آرگومان‌ها به باینری، تست‌هارنس، Clippy یا rustfmt می‌رن، نه به خود Cargo. مثلاً:
+
+```bash title="Terminal"
+turbo run run --filter=rust-api -- --port 8080
+turbo run test --filter=rust-library -- --nocapture
+turbo run test --filter=acme-rust -- --nocapture
+turbo run format -- --check
+```
+
+## ساخت تسک‌های خودت [#create-your-own-tasks]
+
+برای تعریف یه تسک مبتنی بر Cargo که از پیش ساخته نشده، یا جایگزینی یه مپینگ از پیش ساخته‌شده، `experimentalTaskCommand` رو فعال کن و `command` تسک رو تنظیم کن. کامند یه آرایه‌ی آرگومانه که مستقیم و بدون شل اجرا می‌شه. مثلاً، پکیج سینتتیک ورک‌اسپیس می‌تونه یه تسک `docs` اضافه کنه و تسک `lint` سراسریِ ورک‌اسپیسش رو وادار کنه هشدارها رو رد کنه:
+
+```json title="./turbo.json"
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "futureFlags": {
+    "experimentalCargoWorkspaces": true,
+    "experimentalTaskCommand": true
+  },
+  "tasks": {
+    "acme-rust#docs": {
+      "command": ["cargo", "doc", "--workspace", "--locked"]
+    },
+    "acme-rust#lint": {
+      "command": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--locked",
+        "--",
+        "-D",
+        "warnings"
+      ]
+    }
+  }
+}
+```
+
+## رفتار کشینگ [#caching-behavior]
+
+با صفر کانفیگ، Turborepo هش تسک رو با این موارد می‌سازه:
+
+- کریتِ انتخاب‌شده و یه بستِ گذرای محافظه‌کارانه از فایل‌های سورس وابستگی‌های لوکالِ تعریف‌شده، شامل dev-dependencyهایی که چرخه رو می‌بندن
+- هر کریت عضو، وقتی وریفیکیشن از طریق پکیج ورک‌اسپیس اجرا می‌شه
+- فایل‌های Cargo ریشه
+- محیط مرتبط Cargo و کامپایلر
+- بستِ وابستگی‌های اکسترنالِ رزولووشده از `Cargo.lock`
+- هویت کامل `rustc -vV`. اگه Turborepo نتونه رزولوش کنه، تسک‌های Cargo همچنان قابل اجرا می‌مونن، ولی کشینگ ضمنی با یه هشدار غیرفعال می‌شه.
+
+تسک از پیش ساخته‌شده‌ی `format` هم `rustfmt.toml`، `.rustfmt.toml` و `RUSTFMT` رو توی ورودی‌های مشتق‌شده‌ش حساب می‌کنه. چون فرمت‌کردن فایل‌های سورس رو تغییر می‌ده، به‌صورت پیش‌فرض کش نمی‌شه.
+
+ورودی‌های هشینگ مخصوص پروژه باید دستی در نظر گرفته بشن. این شامل این موارد می‌شه:
+
+- متغیرهای محیطی که بیلد اسکریپت‌ها می‌خونن، هنوز باید توی کانفیگ [`env`](https://turborepo.dev/docs/reference/configuration#env) تسک تعریف بشن
+- ورودی‌های فایلی که به‌صورت پیش‌فرض شامل نمی‌شن. از [`inputs`](https://turborepo.dev/docs/reference/configuration#inputs) برای تعریف ورودی‌های فایلی خودت و از [`$TURBO_DEFAULT$`](https://turborepo.dev/docs/reference/configuration#turbo_default) برای حفظ ورودی‌های فایلی صفر-کانفیگ استفاده کن
+
+فایل‌هایی که یه کریت از بیرون دایرکتوری خودش و بیرون کریت‌های وابستگی لوکالش می‌خونه، جزو ورودی‌های پیش‌فرض نیستن. منابع رایجش اینها هستن:
+
+- `include_str!`، `include_bytes!` و `include!` با مسیری که از کریت بیرون می‌زنه، مثل `include_str!("../../shared/schema.json")` یا مسیری که از `env!("CARGO_MANIFEST_DIR")` ساخته شده
+- ماژول‌های `#[path = "..."]` بیرون از کریت
+- بیلد اسکریپت‌هایی که فایل‌هایی جای دیگه‌ی ریپازیتوری رو می‌خونن (اینها برای خود Cargo هم به `cargo:rerun-if-changed` نیاز دارن)
+
+بدون تعریف، ویرایش چنین فایلی هش تسک رو تغییر نمی‌ده، و Turborepo نتیجه‌ی قبلی رو از کش برمی‌گردونه. تعریف فایل‌ها روی تسک یه کریت کافی نیست: هر تسکی که کریت رو کامپایل می‌کنه هم اونها رو می‌خونه، شامل تسک‌های کریت‌هایی که بهش وابسته‌ان و تسک‌های سراسری ورک‌اسپیس `test`، `check` و `lint`. روی هر کدوم از این تسک‌ها تعریفشون کن:
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "build": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/shared/schema/**"]
+    },
+    "test": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/shared/schema/**"]
+    },
+    "check": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/shared/schema/**"]
+    },
+    "lint": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/shared/schema/**"]
+    }
+  }
+}
+```
+
+توی ریپازیتوری‌ای که پکیج‌های JavaScript هم داره، این کلیدهای سراسری تسک روی اون پکیج‌ها هم اعمال می‌شن. این امنه ولی باعث کش‌میس اضافه می‌شه. برای جلوگیریش، به جاش ورودی‌ها رو به‌صورت ورودی‌های `<package>#<task>` برای هر کریت متأثر تعریف کن.
+
+گلاب‌های ورودیِ صریح، فایل‌ها رو از فایل‌سیستم هش می‌کنن، شامل فایل‌های توی gitignore، پس باریکشون نگه دار. یه گلاب روی کل دایرکتوری یه پکیج، لوگ‌های `.turbo`، `node_modules` و خروجی بیلدش رو هم برمی‌داره.
+
+برای پیدا کردن این فایل‌ها، فایل dep-infoِ `.d` رو چک کن که Cargo کنار هر آرتیفکت بیلد می‌نویسه (مثلاً `target/debug/my-crate.d`). این فایل هر فایلی رو که کامپایل خونده لیست می‌کنه، شامل فایل‌هایی که کریت‌های وابستگی خوندن. فقط بعد از اینکه Cargo واقعاً کریت رو کامپایل کرده وجود داره، نه بعد از اینکه Turborepo از کش برش گردونده.
+
+### کشینگ خروجی [#output-caching]
+
+کشینگ خودکار خروجی فقط خروجی‌های نهایی و دقیق `bin`، `cdylib` و `staticlib` رو ذخیره می‌کنه. حالت incremental `target/` و Cargo رو کش نمی‌کنه و از وایلدکارد پروفایل یا تارگت هم استفاده نمی‌کنه.
+
+بیلدهای لایبرری به‌صورت پیش‌فرض `cache: false` هستن چون آرتیفکت‌های داخلی Cargo اونها خروجی‌های پایدار Turborepo نیستن. فعال‌کردن کشینگ بیلد لایبرری به یه `cache: true` صریح نیاز داره؛ `outputs` رو هرطور که لازمه تنظیم کن تا آرتیفکت‌های قابل بازیابی رو توصیف کنه. فقط `outputs` به‌تنهایی از پیش‌فرض بدون‌کش رد نمی‌شه.
+
+#### لِی‌اوت‌ها [#layouts]
+
+Turborepo برای این لِی‌اوت‌ها خروجی‌های دقیق رو رزولوش می‌کنه:
+
+- پروفایل پیش‌فرض `debug`، `--release`، الیاس‌های پروفایلِ از پیش ساخته‌شده، و دایرکتوری‌های سفارشی معمولی `--profile=<name>`
+- تارگت هاست، یه `--target=<triple>` پشتیبانی‌شده، یا یه `CARGO_BUILD_TARGET` پشتیبانی‌شده
+- یه دایرکتوری تارگت داخل ریپازیتوری که به ترتیب توسط `--target-dir`، `CARGO_TARGET_DIR` یا متادیتای Cargo انتخاب می‌شه، شامل `.cargo/config` `target-dir` ریپازیتوری

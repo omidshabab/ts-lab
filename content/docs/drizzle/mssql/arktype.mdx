@@ -1,0 +1,141 @@
+---
+title: 'arktype [#arktype]'
+---
+
+### نصب وابستگی‌ها [#install-the-dependencies]
+
+<Npm>
+drizzle-orm@rc arktype
+</Npm>
+
+### اسکیمای Select [#select-schema]
+
+شکل داده‌هایی که از دیتابیس کوئری می‌شن رو تعریف می‌کنه - می‌تونه برای اعتبارسنجی پاسخ‌های API استفاده بشه.
+
+```ts copy
+import { int, mssqlTable, text } from 'drizzle-orm/mssql-core';
+import { createSelectSchema } from 'drizzle-orm/arktype';
+import type { ArkErrors } from 'arktype';
+
+const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: text().notNull(),
+  age: int().notNull()
+});
+
+const userSelectSchema = createSelectSchema(users);
+
+const rows = await db.select({ id: users.id, name: users.name }).top(1).from(users);
+const parsed: ArkErrors | { id: number; name: string; age: number } = userSelectSchema(rows[0]); // Error: `age` is not returned in the above query
+
+const rows = await db.select().top(1).from(users);
+const parsed: ArkErrors | { id: number; name: string; age: number } = userSelectSchema(rows[0]); // Will parse successfully
+```
+
+Viewها و enumها هم پشتیبانی می‌شن.
+```ts copy
+import { pgEnum, pgView } from 'drizzle-orm/mssql-core';
+import { gt } from 'drizzle-orm';
+import { createSelectSchema } from 'drizzle-orm/arktype';
+import { ArkErrors } from "arktype";
+
+const usersView = mssqlView('users_view').as((qb) => qb.select().from(users).where(gt(users.age, 18)));
+const usersViewSchema = createSelectSchema(usersView);
+const parsed: ArkErrors | { id: number; name: string; age: number } = usersViewSchema(...);
+```
+
+### اسکیمای Insert [#insert-schema]
+
+شکل داده‌هایی که باید توی دیتابیس insert بشن رو تعریف می‌کنه - می‌تونه برای اعتبارسنجی درخواست‌های API استفاده بشه.
+
+```ts copy
+import { int, mssqlTable, text } from 'drizzle-orm/mssql-core';
+import { createInsertSchema } from 'drizzle-orm/arktype';
+import { ArkErrors } from 'arktype';
+
+const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: text().notNull(),
+  age: int().notNull()
+});
+
+const userInsertSchema = createInsertSchema(users);
+
+const user = { name: 'John' };
+const parsed: ArkErrors | { name: string, age: number } = userInsertSchema(user); // Error: `age` is not defined
+
+const user = { name: 'Jane', age: 30 };
+const parsed: ArkErrors | { name: string, age: number } = userInsertSchema(user); // Will parse successfully
+
+if (parsed instanceof ArkErrors) {
+  console.error(parsed.summary);
+  process.exit(1);
+}
+await db.insert(users).values(parsed);
+```
+
+### اسکیمای Update [#update-schema]
+
+شکل داده‌هایی که توی دیتابیس باید update بشن رو تعریف می‌کنه - می‌تونه برای اعتبارسنجی درخواست‌های API استفاده بشه.
+
+```ts copy
+import { int, mssqlTable, text } from 'drizzle-orm/mssql-core';
+import { createUpdateSchema } from 'drizzle-orm/arktype';
+import { parse } from 'arktype';
+import { eq } from 'drizzle-orm';
+import { ArkErrors } from 'arktype';
+
+const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: text().notNull(),
+  age: int().notNull()
+});
+
+const userUpdateSchema = createUpdateSchema(users);
+
+const user = { age: 35 };
+const parsed: ArkErrors | { name?: string | undefined, age?: number | undefined } = userUpdateSchema(user); // Will parse successfully
+
+if (parsed instanceof ArkErrors) {
+  console.error(parsed.summary);
+  process.exit(1);
+}
+
+await db.update(users).set(parsed).where(eq(users.name, 'Jane'));
+```
+
+### اصلاح‌ها [#refinements]
+
+هر تابع create schema یه پارامتر اختیاری اضافه هم قبول می‌کنه که می‌تونی ازش برای extend کردن، تغییر دادن یا کامل overwrite کردن اسکیمای یه فیلد استفاده کنی. تعریف کردن یه تابع callback اسکیما رو extend یا modify می‌کنه، در حالی که اگه یه اسکیمای arktype بدی، جاش رو overwrite می‌کنه.
+
+```ts copy
+import { int, mssqlTable, text } from 'drizzle-orm/mssql-core';
+import { createSelectSchema } from 'drizzle-orm/arktype';
+import { ArkErrors, type } from 'arktype';
+
+const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: text().notNull(),
+  bio: text(),
+  preferences: text()
+});
+
+const userSelectSchema = createSelectSchema(users, {
+  name: (schema) => schema.atMostLength(20), // Extends schema
+  bio: () => type.string.atMostLength(2000), // Extends schema before becoming nullable/optional
+  preferences: type({ theme: 'string' }) // Overwrites the field, including its nullability
+});
+
+const parsed: ArkErrors | {
+  id: number;
+  name: string,
+  bio: string | null;
+  preferences: {
+    theme: string;
+  };
+} = userSelectSchema(...);
+```
+
+### مرجع نوع داده‌ها [#data-type-reference]
+
+مپینگ‌های نوع داده‌ی MSSQL از column builderهای MSSQL پیروی می‌کنن. برای رفرنس کامل ستون‌ها، صفحه‌ی [MSSQL data types](/drizzle/mssql/column-types) رو ببین.

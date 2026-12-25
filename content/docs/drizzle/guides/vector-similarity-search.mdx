@@ -1,0 +1,146 @@
+---
+title: 'Vector similarity search with pgvector extension'
+---
+
+<Prerequisites>
+- شروع کار با [PostgreSQL](https://orm.drizzle.team/docs/get-started-postgresql)
+- [Select statement](https://orm.drizzle.team/docs/select)
+- [Indexes](https://orm.drizzle.team/docs/indexes-constraints#indexes)
+- [sql operator](https://orm.drizzle.team/docs/sql)
+- [pgvector extension](https://orm.drizzle.team/docs/extensions#pg_vector)
+- [Drizzle kit](https://orm.drizzle.team/docs/kit-overview)
+- باید `openai` [package](https://www.npmjs.com/package/openai) رو برای تولید امبدینگ‌ها نصب کرده باشی. 
+<Npm>
+  openai
+</Npm>
+- باید `drizzle-orm@0.31.0` و `drizzle-kit@0.22.0` یا بالاتر رو داشته باشی.  
+</Prerequisites>
+
+برای پیاده‌سازی جست‌وجوی شباهت برداری توی PostgreSQL با Drizzle ORM، می‌تونی از افزونه‌ی `pgvector` استفاده کنی. این افزونه یه سری تابع برای کار با بردارها و انجام جست‌وجوی شباهت در اختیارت می‌ذاره.
+
+فعلاً Drizzle افزونه رو به‌صورت خودکار نمی‌سازه، پس باید خودت دستی بسازیش. یه فایل مایگریشن خالی بساز و این کوئری SQL رو بهش اضافه کن:
+
+<Section>
+```bash
+npx drizzle-kit generate --custom
+```
+
+```sql
+CREATE EXTENSION vector;
+```
+</Section>
+
+برای انجام جست‌وجوی شباهت، باید یه جدول با یه ستون برداری و یه ایندکس `HNSW` یا `IVFFlat` روی این ستون بسازی تا کارایی بهتری داشته باشی:
+
+<CodeTabs items={["schema.ts", "migration.sql"]}>
+  <CodeTab>
+  ```ts copy {10, 13}
+  import { index, pgTable, serial, text, vector } from 'drizzle-orm/pg-core';
+
+  export const guides = pgTable(
+    'guides',
+    {
+      id: serial('id').primaryKey(),
+      title: text('title').notNull(),
+      description: text('description').notNull(),
+      url: text('url').notNull(),
+      embedding: vector('embedding', { dimensions: 1536 }),
+    },
+    (table) => [
+      index('embeddingIndex').using('hnsw', table.embedding.op('vector_cosine_ops')),
+    ]
+  );
+  ```
+  </CodeTab>
+  ```sql
+  CREATE TABLE IF NOT EXISTS "guides" (
+    "id" serial PRIMARY KEY NOT NULL,
+    "title" text NOT NULL,
+    "description" text NOT NULL,
+    "url" text NOT NULL,
+    "embedding" vector(1536)
+  );
+  --> statement-breakpoint
+  CREATE INDEX IF NOT EXISTS "embeddingIndex" ON "guides" USING hnsw (embedding vector_cosine_ops);
+  ```
+</CodeTabs>
+
+ستون `embedding` برای نگهداری امبدینگ‌های برداری توضیحات راهنماها استفاده می‌شه. امبدینگ برداری فقط یه نمایش از یه داده‌ست. انواع مختلف داده رو به یه قالب مشترک (بردارها) تبدیل می‌کنه که مدل‌های زبانی می‌تونن پردازشش کنن. این کار بهمون اجازه می‌ده عملیات ریاضی، مثل اندازه‌گیری فاصله‌ی بین دو بردار، انجام بدیم تا بفهمیم دو آیتم داده چقدر شبیه هم یا متفاوت‌ن.
+
+توی این مثال از مدل `OpenAI` برای تولید [embeddings](https://platform.openai.com/docs/guides/embeddings) توضیحات استفاده می‌کنیم:
+```ts copy
+import OpenAI from 'openai';
+
+const openai = new OpenAI({
+  apiKey: process.env['OPENAI_API_KEY'],
+});
+
+export const generateEmbedding = async (value: string): Promise<number[]> => {
+  const input = value.replaceAll('\n', ' ');
+
+  const { data } = await openai.embeddings.create({
+    model: 'text-embedding-ada-002',
+    input,
+  });
+
+  return data[0].embedding;
+};
+```
+
+برای جست‌وجوی راهنماهای مشابه بر اساس امبدینگ، می‌تونی از عملگرهای `gt` و `sql` همراه با تابع `cosineDistance` استفاده کنی تا شباهت بین ستون `embedding` و امبدینگ تولیدشده رو حساب کنی:
+
+<Section>
+```ts copy {10,15,16}
+import { cosineDistance, desc, gt, sql } from 'drizzle-orm';
+import { generateEmbedding } from './embedding';
+import { guides } from './schema';
+
+const db = drizzle(...);
+
+const findSimilarGuides = async (description: string) => {
+  const embedding = await generateEmbedding(description);
+
+  const similarity = sql<number>`1 - (${cosineDistance(guides.embedding, embedding)})`;
+
+  const similarGuides = await db
+    .select({ name: guides.title, url: guides.url, similarity })
+    .from(guides)
+    .where(gt(similarity, 0.5))
+    .orderBy((t) => desc(t.similarity))
+    .limit(4);
+
+  return similarGuides;
+};
+```
+
+```ts
+const description = 'Guides on using Drizzle ORM with different platforms';
+
+const similarGuides = await findSimilarGuides(description);
+```
+
+```json
+[
+  {
+    name: 'Drizzle with Turso',
+    url: '/docs/tutorials/drizzle-with-turso',
+    similarity: 0.8642314333984994
+  },
+  {
+    name: 'Drizzle with Supabase Database',
+    url: '/docs/tutorials/drizzle-with-supabase',
+    similarity: 0.8593631126014918
+  },
+  {
+    name: 'Drizzle with Neon Postgres',
+    url: '/docs/tutorials/drizzle-with-neon',
+    similarity: 0.8541051184461372
+  },
+  {
+    name: 'Drizzle with Vercel Edge Functions',
+    url: '/docs/tutorials/drizzle-with-vercel-edge-functions',
+    similarity: 0.8481551084241092
+  }
+]
+```
+</Section>

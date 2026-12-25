@@ -1,0 +1,187 @@
+---
+title: 'Goodies'
+---
+
+## تایپ API [#type-api]
+از هلپرهای تایپ Drizzle استفاده کن تا مدل‌های `select` و `insert` رو از اسکیمای جدول MSSQL استنتاج کنی.
+
+```ts
+import { int, text, mssqlTable } from 'drizzle-orm/mssql-core';
+import { type InferSelectModel, type InferInsertModel } from 'drizzle-orm';
+
+const users = mssqlTable('users', {
+  id: int().identity().primaryKey(),
+  name: text().notNull(),
+});
+
+type SelectUser = typeof users.$inferSelect;
+type InsertUser = typeof users.$inferInsert;
+// or
+type SelectUser = InferSelectModel<typeof users>;
+type InsertUser = InferInsertModel<typeof users>;
+```
+
+## لاگ‌گیری [#logging]
+لاگ‌گیری پیش‌فرض کوئری رو با پاس دادن `{ logger: true }` به `drizzle` فعال کن.
+
+```ts
+import { drizzle } from "drizzle-orm/node-mssql";
+
+const db = drizzle(process.env.DB_URL, { logger: true });
+```
+
+می‌تونی مقصد لاگ‌ها رو با ساختن یک نمونه `DefaultLogger` و دادن یک `writer` سفارشی بهش عوض کنی:
+```typescript copy
+import { DefaultLogger, type LogWriter } from "drizzle-orm/logger";
+import { drizzle } from "drizzle-orm/node-mssql";
+
+class MyLogWriter implements LogWriter {
+  write(message: string) {
+    // Write to file, stdout, etc.
+  }
+}
+
+const logger = new DefaultLogger({ writer: new MyLogWriter() });
+const db = drizzle(process.env.DB_URL, { logger });
+```
+
+می‌تونی یه لاگر سفارشی هم بدی.
+
+```ts
+import type { Logger } from 'drizzle-orm/logger';
+import { drizzle } from "drizzle-orm/node-mssql";
+
+class MyLogger implements Logger {
+  logQuery(query: string, params: unknown[]): void {
+    console.log({ query, params });
+  }
+}
+
+const db = drizzle(process.env.DB_URL, { logger: new MyLogger() });
+```
+
+## اسکیمای چندپروژه‌ای [#multi-project-schema]
+وقتی چند پروژه از یک دیتابیس مشترک استفاده می‌کنن، از `mssqlTableCreator` برای سفارشی‌سازی اسم جدول‌ها استفاده کن.
+
+```ts
+import { int, text, mssqlTableCreator } from 'drizzle-orm/mssql-core';
+
+const mssqlTable = mssqlTableCreator((name) => `project1_${name}`);
+
+export const users = mssqlTable('users', {
+  id: int().identity().primaryKey(),
+  name: text().notNull(),
+});
+
+```
+
+```ts
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  schema: './src/schema/*',
+  out: './drizzle',
+  dialect: 'mssql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+  tablesFilter: ['project1_*'],
+});
+```
+```sql
+CREATE TABLE [project1_users] (
+	[id] int IDENTITY(1, 1),
+	[name] text NOT NULL,
+	CONSTRAINT [project1_users_pkey] PRIMARY KEY([id])
+);
+```
+
+## چاپ کوئری SQL [#printing-sql-query]
+SQL تولیدشده از یک کوئری رو با `.toSQL()` چاپ کن.
+
+```ts
+const query = db
+  .select({ id: users.id, name: users.name })
+  .from(users)
+  .groupBy(users.id)
+  .toSQL();
+```
+
+## کوئری‌های SQL خام [#raw-sql-queries]
+برای SQL خامِ پارامتری از `db.execute` استفاده کن.
+
+```ts
+import { sql } from 'drizzle-orm';
+
+const statement = sql`select * from ${users} where ${users.id} = ${userId}`;
+const result = await db.execute(statement);
+```
+
+## کوئری‌بیلدر مستقل [#standalone-query-builder]
+از کوئری‌بیلدر MSSQL بدون ساختن نمونه دیتابیس استفاده کن.
+
+```ts
+import { QueryBuilder } from 'drizzle-orm/mssql-core';
+
+const qb = new QueryBuilder();
+const query = qb.select().from(users).where(eq(users.name, 'Dan'));
+const { sql, params } = query.toSQL();
+```
+
+## گرفتن ستون‌های تایپ‌دار [#get-typed-columns]
+از `getColumns` برای گرفتن مپ ستون‌های تایپ‌دار استفاده کن؛ وقتی می‌خوای فیلدها رو از انتخاب کنار بذاری به کارت میاد.
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+```ts
+import { getColumns } from 'drizzle-orm';
+import { users } from './schema';
+
+const { password, role, ...rest } = getColumns(users);
+
+await db.select({ ...rest }).from(users);
+```
+```ts
+import { int, text, mssqlTable } from "drizzle-orm/mssql-core";
+
+export const user = mssqlTable("user", {
+  id: int().identity().primaryKey(),
+  name: text(),
+  email: text(),
+  password: text(),
+  role: text().$type<"admin" | "customer">(),
+});
+```
+</CodeTabs>
+
+## گرفتن اطلاعات جدول [#get-table-information]
+از `getTableConfig` برای بررسی متادیتای جدول PostgreSQL استفاده کن.
+
+```ts
+import { getTableConfig, mssqlTable } from 'drizzle-orm/mssql-core';
+
+export const table = mssqlTable(...);
+
+const { columns, indexes, foreignKeys, checks, primaryKeys, name, schema } =
+  getTableConfig(table);
+```
+
+## مقایسه انواع آبجکت [#compare-object-types]
+برای چک کردن انواع آبجکت‌های Drizzle، به جای `instanceof` از `is()` استفاده کن.
+
+```ts
+import { Column, is } from 'drizzle-orm';
+
+if (is(value, Column)) {
+  // value is narrowed to Column
+}
+```
+
+## درایور ماک [#mock-driver]
+وقتی به یک آبجکت دیتابیس تایپ‌دار بدون اتصال واقعی PostgreSQL نیاز داری، از `drizzle.mock()` استفاده کن.
+
+```ts
+import { drizzle } from 'drizzle-orm/node-mssql';
+import * as schema from './schema';
+
+const db = drizzle.mock({ schema });
+```

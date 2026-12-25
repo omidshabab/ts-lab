@@ -1,0 +1,159 @@
+---
+title: '''Python (Experimental)'''
+description: '''Use experimental native uv workspace support with Turborepo.'''
+---
+
+Turborepo می‌تونه اعضای [یک uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) رو به‌عنوان پکیج کشف کنه، روابط وابستگی‌شون رو به Package Graph اضافه کنه و تسک‌های رایج Turborepo رو به دستورهای uv نگاشت کنه.
+
+<Callout type="warn">
+  پشتیبانی uv آزمایشی‌ه و ممکنه هر لحظه تغییر کنه. پیشنهاد می‌کنیم
+  توی پروژه‌های جانبی، proof-of-conceptها و محیط‌های دیگه‌ای که
+  پایداری مهم نیست امتحانش کنی. لطفاً بازخوردت رو درباره‌ی [Python
+  RFC](https://github.com/vercel/turborepo/discussions/13625) بفرست.
+</Callout>
+
+## فعال‌سازی uv workspaces [#enable-uv-workspaces]
+
+Future Flag رو توی `turbo.json` ریشه تنظیم کن:
+
+```json title="./turbo.json"
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "futureFlags": {
+    "experimentalPythonWorkspaces": true
+  },
+  "tasks": {}
+}
+```
+
+## پیش‌نیازها [#prerequisites]
+
+برای کار با Python، ریشه‌ی ریپازیتوری باید این‌ها رو داشته باشه:
+
+- `uv` در دسترس روی `PATH`
+- یک `pyproject.toml` ریشه که شامل [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) باشه
+- یک `[tool.turbo].name` معتبر برای هویت توی گراف Turborepo
+- یک `uv.lock` ریشه. Turborepo هیچ‌وقت اون رو نمی‌سازه یا آپدیت نمی‌کنه؛ برای تازه‌سازی `uv lock` رو اجرا کن.
+
+### ساختار ریپازیتوری [#repository-structure]
+
+[uv workspaceها](https://docs.astral.sh/uv/concepts/projects/workspaces/) به‌صورت بومی توسط Turborepo درک می‌شن.
+
+```toml title="./pyproject.toml"
+[tool.turbo]
+name = "acme-python"
+
+[tool.uv.workspace]
+members = ["packages/*"]
+```
+
+توی مثال بالا، اعضا به‌صورت `packages/*` تعریف می‌شن. بعد uv از هر `packages/*/pyproject.toml` به‌عنوان یک عضو توی workspace استفاده می‌کنه. هر عضو به درک Turborepo از ریپازیتوریت اضافه می‌شه و با اسم پروژه‌ی [نرمال‌شده بر اساس PEP 503](https://peps.python.org/pep-0503/#normalized-names) شناسایی می‌شه.
+
+پکیج‌های uv دو نوع دارن:
+
+- **پکیج‌های عضو** گره‌های Package Graph هستن، پس فیلتر کردن و محاسبات affectedness از روابط وابستگی Python پیروی می‌کنن. اون‌ها تسک‌های verification رو ارائه می‌دن، و اعضای buildable (اون‌هایی که جدول `[build-system]` یا `[tool.uv] package = true` دارن) هم `build` رو ارائه می‌دن.
+- **پکیج ریشه‌ی workspace** از `[tool.turbo] name` استفاده می‌کنه، به همه‌ی اعضا وابسته‌ست و تسک‌های verification رو روی کل uv workspace اجرا می‌کنه.
+
+هر دو نوع پکیج می‌تونن به‌عنوان هدف برای محاسبات [`--filter`](https://turborepo.dev/docs/reference/run#--filter-string) و [`affected`](https://turborepo.dev/docs/reference/run#--affected) استفاده بشن.
+
+اگه زبان‌های دیگه‌ای هم اسم `vercel-blob` رو به اشتراک بذارن، `vercel-blob#test` همه‌ی تسک‌های منطبق رو انتخاب می‌کنه. از [`--filter=python:vercel-blob`](https://turborepo.dev/docs/reference/run#filtering-by-toolchain) یا `python:vercel-blob#test` استفاده کن تا فقط پروژه‌ی Python انتخاب بشه.
+
+## تسک‌های داخلی [#built-in-tasks]
+
+Turborepo به‌صورت بومی تسک‌هایی رو ثبت می‌کنه که بین همه‌ی uv workspaceها مشترکن.
+
+| پکیج           | تسک Turbo     | دستور uv                           |
+| ----------------- | -------------- | ------------------------------------ |
+| عضو Buildable  | `turbo build`  | `uv build --package=<name>`          |
+| هر عضو        | `turbo format` | `uv format -- <member-dir>`          |
+| هر عضو        | `turbo check`  | `uv check --frozen --package=<name>` |
+| پکیج workspace | `turbo format` | `uv format -- <member-dirs...>`      |
+| پکیج workspace | `turbo check`  | `uv check --frozen --all-packages`   |
+
+Turborepo ابزارهای رایج Python رو هم که توی `[project].dependencies`، `[dependency-groups]` یا `[tool.uv].dev-dependencies` اعلام شدن تشخیص می‌ده و تسک‌ها رو بهشون نگاشت می‌کنه. ابزارهای تشخیص‌داده‌شده جایگزین fallbackهای `format` و `check` بالا می‌شن.
+
+| ابزار اعلام‌شده | تسک Turbo                           | دستور uv                                                    |
+| ------------- | ------------------------------------ | ------------------------------------------------------------- |
+| Ruff          | `turbo lint`, `turbo lint:ruff`      | `uv run --active --frozen --package <name> ruff check <dir>`  |
+| Ruff          | `turbo format`, `turbo format:ruff`  | `uv run --active --frozen --package <name> ruff format <dir>` |
+| Black         | `turbo format`, `turbo format:black` | `uv run --active --frozen --package <name> black <dir>`       |
+| mypy          | `turbo check`, `turbo check:mypy`    | `uv run --active --frozen --package <name> mypy <dir>`        |
+| ty            | `turbo check`, `turbo check:ty`      | `uv run --active --frozen --package <name> ty check <dir>`    |
+| Pyright       | `turbo check`, `turbo check:pyright` | `uv run --active --frozen --package <name> pyright <dir>`     |
+| pytest        | `turbo test`                         | `uv run --active --frozen --package <name> pytest <dir>`      |
+
+ابزارهایی که توی `pyproject.toml` ریشه اعلام می‌شن روی همه‌ی اعضا اعمال می‌شن، مگر این‌که یک عضو ابزار خودش رو برای اون نقش اعلام کنه، و ابزارهای اعلام‌شده توی ریشه یک‌بار و بدون `--package` اجرا می‌شن. `lint` و `check` همه‌ی ابزارهای تشخیص‌داده‌شده برای اون نقش رو اجرا می‌کنن.
+
+- `format` یک فرمتر رو اجرا می‌کنه، با ترجیح Ruff به Black.
+- اعلام pytest توی ریشه یک تسک `test` در کل ریپازیتوری می‌سازه که `uv run --active --frozen --all-packages pytest` رو اجرا می‌کنه و اعضای workspace با چیدمان src رو قبل از collection نصب می‌کنه. اعلام توی یک عضو، `test` رو فقط برای همون عضو می‌سازه. وقتی هر دو pytest رو اعلام کنن، هر دو دامنه اجرا می‌شن.
+- بدون type checker اعلام‌شده، تسک داخلی `check` تایپ‌چکر ty همراه uv رو اجرا می‌کنه. ابزارهای mypy، ty یا Pyright اعلام‌شده در صورت وجود اولویت دارن.
+
+می‌تونی از [`--filter`](https://turborepo.dev/docs/reference/run#--filter-string) استفاده کنی تا یه عضو مشخص توی ورک‌اسپیس رو هدف بگیری.
+
+### پاس دادن آرگومان‌های uv [#pass-uv-arguments]
+
+آرگومان‌هایی که بعد از `--` توی Turborepo میان، به دستور مپ‌شده پاس داده می‌شن. برای ابزارهای شناسایی‌شده، Turborepo اون‌ها رو قبل از مسیرهای دایرکتوری عضو قرار می‌ده:
+
+```bash title="Terminal"
+turbo run lint:ruff --filter=py-api -- --fix
+turbo run test --filter=py-api -- -k smoke
+turbo run format -- --check
+```
+
+`lint` و `check` آرگومان‌ها رو رد می‌کنن چون ممکنه به چند تا ابزار پخش بشن. به‌جاش تسکِ صلاحیت‌دار که توی خطا اسمش اومده رو اجرا کن، مثل `turbo run check:mypy --filter=py-api -- --strict`. آرگومان‌های `build` به `uv build --package=<name>` اضافه می‌شن و تشخیص خودکار خروجی رو غیرفعال می‌کنن، چون آپشن‌هایی مثل `--out-dir` می‌تونن آرتیفکت‌ها رو جابه‌جا کنن.
+
+## تسک‌های خودت رو بساز [#create-your-own-tasks]
+
+برای تعریف یه تسک uv-backed که از قبل ساخته نشده، یا جایگزینی یه مپینگ داخلی، `experimentalTaskCommand` رو فعال کن و `command` تسک رو تنظیم کن. دستور یه آرایه‌ی آرگومانه که مستقیم و بدون شل اجرا می‌شه. مثلاً پکیج ساختگی ورک‌اسپیس می‌تونه یه تسک `docs` اضافه کنه و یه عضو می‌تونه تسک `lint` خودش رو سخت‌گیرتر کنه:
+
+```json title="./turbo.json"
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "futureFlags": {
+    "experimentalPythonWorkspaces": true,
+    "experimentalTaskCommand": true
+  },
+  "tasks": {
+    "acme-python#docs": {
+      "command": ["uv", "run", "--frozen", "mkdocs", "build"]
+    },
+    "py-api#lint": {
+      "command": [
+        "uv",
+        "run",
+        "--frozen",
+        "--package",
+        "py-api",
+        "ruff",
+        "check",
+        "--select",
+        "ALL"
+      ]
+    }
+  }
+}
+```
+
+## رفتار کشینگ [#caching-behavior]
+
+با صفر کانفیگ، Turborepo هش تسک‌ها رو با این چیزها می‌سازه:
+
+- فایل‌های سورس عضو انتخاب‌شده، به‌علاوه سورس‌های وابستگی داخلی‌ش برای `check` و `test`
+- فایل‌های سورس همه‌ی اعضا وقتی وریفیکیشن از طریق پکیج ورک‌اسپیس اجرا می‌شه، و کل ریپازیتوری برای یه تسک pytest ریشه چون pytest کنترل collection رو دست داره
+- فایل‌های uv ریشه (`pyproject.toml`، `uv.toml`، `.python-version`) و کانفیگ ابزارهای پشتیبانی‌شده مثل `ruff.toml`، `mypy.ini`، `pyrightconfig.json`، `pytest.ini` و `ty.toml`. کانفیگ Ruff و pytest (شامل `conftest.py`) توی دایرکتوری‌های بین ریشه و عضو هم لحاظ می‌شن.
+- متغیرهای محیطی مرتبط uv و pip
+- بستار وابستگی‌های خارجی حل‌شده از `uv.lock`، محدود به هر عضو
+- هویت مفسر uv و Python. اگه Turborepo نتونه اون‌ها رو حل کنه، تسک‌های uv همچنان قابل اجرا می‌مونن ولی کشینگ ضمنی با یه هشدار غیرفعال می‌شه.
+
+ورودی‌های خودکار `.venv`، `__pycache__` و دایرکتوری‌های کش ابزار مثل `.ruff_cache`، `.mypy_cache` و `.pytest_cache` رو در هر عمقی حذف می‌کنن. چون فرمت‌کردن فایل‌های سورس رو تغییر می‌ده، تسک‌های `format` به‌صورت پیش‌فرض کش نمی‌شن. تسک داخلی `uv check` وقتی Turborepo بتونه uv و Python رو شناسایی کنه، قابل کش شدنه.
+
+ورودی‌های هشینگ مخصوص پروژه باید دستی لحاظ بشن. این شامل:
+
+- متغیرهای محیطی که ابزارهات می‌خونن هنوز باید توی کانفیگ [`env`](https://turborepo.dev/docs/reference/configuration#env) تسک اعلام بشن
+- ورودی‌های فایلی که به‌صورت پیش‌فرض لحاظ نمی‌شن. از [`inputs`](https://turborepo.dev/docs/reference/configuration#inputs) استفاده کن تا ورودی‌های فایلی خودت رو تعریف کنی و از [`$TURBO_DEFAULT$`](https://turborepo.dev/docs/reference/configuration#turbo_default) تا ورودی‌های فایلی صفر-کانفیگ رو حفظ کنی
+
+### کشینگ خروجی [#output-caching]
+
+کشینگ خودکار خروجی فقط sdist و wheel‌ای رو ذخیره می‌کنه که یه `uv build` خالی توی دایرکتوری `dist/` ورک‌اسپیس می‌نویسه. `.venv` رو کش نمی‌کنه، چون اون همون محیط مادی‌شده‌ی خود uv باقی می‌مونه.
+
+بیلدهایی که تنها نیازمندی بیلدشون `uv_build` هست، به‌صورت پیش‌فرض قابل کش هستن. بقیه‌ی بک‌اندهای بیلد PEP 517 به‌طور پیش‌فرض `cache: false` هستن چون uv وابستگی‌های بیلد ایزوله‌شون رو مستقل از `uv.lock` حل می‌کنه. فعال‌کردن اون بیلدها به یه `cache: true` صریح نیاز داره؛ `outputs` رو هرطور لازمه تنظیم کن تا آرتیفکت‌های قابل بازیابی رو توصیف کنی.

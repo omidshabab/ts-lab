@@ -1,0 +1,78 @@
+---
+title: 'ساخت کوئری داینامیک'
+---
+
+به‌صورت پیش‌فرض، چون همه‌ی کوئری‌بیلدرهای Drizzle سعی می‌کنن تا جای ممکن به SQL نزدیک باشن، بیشتر متدها رو فقط یک بار می‌تونی صدا بزنی.
+مثلاً توی یه دستور `SELECT` ممکنه فقط یک بند `WHERE` وجود داشته باشه، پس `.where()` رو فقط یک بار می‌تونی صدا بزنی:
+
+```ts
+const query = db
+	.select()
+	.from(users)
+	.where(eq(users.id, 1))
+	.where(eq(users.name, 'John')); // ❌ Type error - where() can only be invoked once
+```
+
+توی نسخه‌های قبلی ORM، وقتی این محدودیت‌ها پیاده نشده بودن، همین مثال به‌طور خاص برای خیلی از کاربرا گیج‌کننده بود، چون انتظار داشتن کوئری‌بیلدر چند تا فراخوانی `.where()` رو توی یه شرط «ادغام» کنه.
+
+این رفتار برای ساخت کوئری به‌شکل معمول مفیده، یعنی وقتی کل کوئری رو یه‌جا می‌سازی.
+ولی وقتی می‌خوای کوئری رو داینامیک بسازی مشکل می‌شه، یعنی اگه یه تابع مشترک داشته باشی که یه کوئری‌بیلدر می‌گیره و بهش اضافه می‌کنه.
+برای حل این مشکل، Drizzle یه حالت خاص «داینامیک» برای کوئری‌بیلدرها ارائه می‌ده که محدودیت صدا زدن متدها فقط یک بار رو برمی‌داره.
+برای فعال کردنش، باید `.$dynamic()` رو روی یه کوئری‌بیلدر صدا بزنی.
+
+بذار ببینیم چطور کار می‌کنه؛ با پیاده‌سازی یه تابع ساده‌ی `withPagination` که بر اساس شماره‌ی صفحه و یه اندازه‌ی صفحه‌ی اختیاری، بندهای `LIMIT` و `OFFSET` رو به کوئری اضافه می‌کنه:
+
+```ts
+function withPagination<T extends MySqlSelect>(
+	qb: T,
+	page: number = 1,
+	pageSize: number = 10,
+) {
+  return qb.limit(pageSize).offset((page - 1) * pageSize);
+}
+
+const query = db.select().from(users).where(eq(users.id, 1));
+withPagination(query, 1); // ❌ Type error - the query builder is not in dynamic mode
+
+const dynamicQuery = query.$dynamic();
+withPagination(dynamicQuery, 1); // ✅ OK
+```
+
+دقت کن که تابع `withPagination` جنریکه، که این اجازه رو بهت می‌ده تا نوع خروجی کوئری‌بیلدر رو داخلش تغییر بدی، مثلاً با اضافه کردن یه join:
+
+```ts
+function withFriends<T extends MySqlSelect>(qb: T) {
+	return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+let query = db.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+این کار ممکنه، چون `MySqlSelect` و نوع‌های مشابهش مخصوصاً برای استفاده توی ساخت کوئری داینامیک طراحی شدن. فقط توی حالت داینامیک می‌شه ازشون استفاده کرد.
+
+اینجا لیست همه‌ی نوع‌هایی رو داری که می‌شه به‌عنوان پارامتر جنریک توی ساخت کوئری داینامیک استفاده کرد:
+
+| کوئری  | نوع                                          |
+|:-------|:----------------------------------------------|
+| Select | `MySqlSelect` / `MySqlSelectQueryBuilder`     |
+| Insert | `MySqlInsert`                                 |
+| Update | `MySqlUpdate`                                 |
+| Delete | `MySqlDelete`                                 |
+
+<Callout type='info'>
+	نوع‌های `...QueryBuilder` برای استفاده با [نسخه‌های مستقل کوئری‌بیلدر](/drizzle/mysql/goodies#standalone-query-builder) هستن. کوئری‌بیلدرهای DB زیرکلاسِ اونان، پس می‌تونی از اونا هم استفاده کنی.
+
+    ```ts
+    	import { QueryBuilder } from 'drizzle-orm/mysql-core';
+
+    	function withFriends<T extends MySqlSelectQueryBuilder>(qb: T) {
+    		return qb.leftJoin(friends, eq(friends.userId, users.id));
+    	}
+
+    	const qb = new QueryBuilder();
+    	let query = qb.select().from(users).where(eq(users.id, 1)).$dynamic();
+    	query = withFriends(query);
+    ```
+
+</Callout>

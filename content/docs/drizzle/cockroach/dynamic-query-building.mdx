@@ -1,0 +1,80 @@
+---
+title: 'ساخت داینامیک کوئری [#dynamic-query-building]'
+---
+
+به‌صورت پیش‌فرض، چون همه‌ی query builderهای Drizzle سعی می‌کنن تا جای ممکن به SQL نزدیک باشن، از بیشتر متدهاش فقط یه بار می‌تونی استفاده کنی.
+مثلاً توی یه دستور `SELECT` ممکنه فقط یه بند `WHERE` وجود داشته باشه، پس فقط یه بار می‌تونی `.where()` رو صدا بزنی:
+
+```ts
+const query = db
+	.select()
+	.from(users)
+	.where(eq(users.id, 1))
+	.where(eq(users.name, 'John')); // ❌ Type error - where() can only be invoked once
+```
+
+توی نسخه‌های قبلی ORM، وقتی این محدودیت‌ها اعمال نمی‌شدن، این مثال به‌طور خاص برای خیلی از کاربرها گیج‌کننده بود، چون انتظار داشتن query builder چند تا فراخوانی `.where()` رو "ادغام" کنه و تبدیلش کنه به یه شرط واحد.
+
+این رفتار برای query building معمولی خوبه، یعنی وقتی کل کوئری رو یه‌باره می‌سازی.
+ولی وقتی بخوای کوئری رو داینامیک بسازی به مشکل می‌خوری، یعنی وقتی یه تابع مشترک داری که یه query builder می‌گیره و تقویتش می‌کنه.
+برای حل این مشکل، Drizzle یه مود خاص به اسم 'dynamic' برای query builderها فراهم کرده که محدودیت فراخوانی متدها فقط یه بار رو برمی‌داره.
+برای فعال کردنش، باید روی query builder تابع `.$dynamic()` رو صدا بزنی.
+
+بیا ببینیم چطور کار می‌کنه؛ با پیاده‌سازی یه تابع ساده‌ی `withPagination` که بر اساس شماره صفحه‌ی داده‌شده و یه page size اختیاری، بندهای `LIMIT` و `OFFSET` رو به کوئری اضافه می‌کنه:
+
+```ts
+function withPagination<T extends CockroachSelect>(
+	qb: T,
+	page: number = 1,
+	pageSize: number = 10,
+) {
+	return qb.limit(pageSize).offset((page - 1) * pageSize);
+}
+
+const query = db.select().from(users).where(eq(users.id, 1));
+withPagination(query, 1); // ❌ Type error - the query builder is not in dynamic mode
+
+const dynamicQuery = query.$dynamic();
+withPagination(dynamicQuery, 1); // ✅ OK
+```
+
+دقت کن که تابع `withPagination` جنریکه، که بهت اجازه می‌ده نوع نتیجه‌ی query builder رو داخلش عوض کنی، مثلاً با اضافه کردن یه join:
+
+```ts
+function withFriends<T extends CockroachSelect>(qb: T) {
+	return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+let query = db.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+این کار ممکنه چون `CockroachSelect` و تایپ‌های مشابهش مخصوصاً برای استفاده توی query building داینامیک طراحی شدن. فقط توی مود داینامیک قابل استفاده‌ان.
+
+اینجا لیست همه‌ی تایپ‌هایی هست که می‌شه به‌عنوان پارامتر جنریک توی query building داینامیک استفاده کرد:
+
+| کوئری  | نوع                              |
+|:--------|:-----------------------------------|
+| Select | `CockroachSelect` / `CockroachSelectQueryBuilder` |
+| Insert | `CockroachInsert`                        |
+| Update | `CockroachUpdate`                        |
+| Delete | `CockroachDelete`                        |
+
+<Callout type='info'>
+	تایپ‌های `...QueryBuilder` برای استفاده با [نمونه‌های standalone query builder
+	](/drizzle/cockroach/goodies#standalone-query-builder). DB query builderها
+	زیرکلاس‌شون هستن، پس می‌تونی از اون‌ها هم استفاده کنی.
+
+    ```ts
+    	import { QueryBuilder } from 'drizzle-orm/cockroach-core';
+
+    	function withFriends<T extends CockroachSelectQueryBuilder>(qb: T) {
+    		return qb.leftJoin(friends, eq(friends.userId, users.id));
+    	}
+
+    	const qb = new QueryBuilder();
+    	let query = qb.select().from(users).where(eq(users.id, 1)).$dynamic();
+    	query = withFriends(query);
+    ```
+
+</Callout>

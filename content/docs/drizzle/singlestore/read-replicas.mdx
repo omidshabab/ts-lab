@@ -1,0 +1,88 @@
+---
+title: 'رپلیکاهای خواندنی [#read-replicas]'
+---
+
+اگه پروژه‌ت نمونه‌های رپلیکای خواندنی داره، از تابع `withReplicas()` استفاده کن. این تابع نمونهٔ اصلی و نمونه‌های رپلیکا رو توی یک نمونهٔ `db` ترکیب می‌کنه.
+
+```ts copy
+import { eq } from 'drizzle-orm';
+import { drizzle } from "drizzle-orm/singlestore";
+import mysql from "mysql2/promise";
+import { boolean, int, singlestoreTable, text, withReplicas } from 'drizzle-orm/singlestore-core';
+
+const usersTable = singlestoreTable('users', {
+	id: int('id').primaryKey().autoincrement(),
+	name: text('name').notNull(),
+	verified: boolean('verified').notNull().default(false),
+});
+
+const primaryClient = await mysql.createConnection({
+  host: "host",
+  user: "user",
+  database: "primary_db",
+})
+const primaryDb = drizzle({ client: primaryClient });
+
+const read1Client = await mysql.createConnection({
+  host: "host",
+  user: "user",
+  database: "read_1",
+})
+const read1 = drizzle({ client: read1Client });
+
+const read2Client = await mysql.createConnection({
+  host: "host",
+  user: "user",
+  database: "read_2",
+})
+const read2 = drizzle({ client: read2Client });
+
+const db = withReplicas(primaryDb, [read1, read2]);
+```
+
+نمونهٔ `db` همهٔ کوئری‌ها رو به نمونهٔ اصلی می‌فرسته، حتی خواندن‌ها رو.
+برای اینکه یه خواندن رو به رپلیکا بفرستی، از `db.$replica` استفاده کن. Drizzle هر بار که به `db.$replica` دسترسی پیدا می‌کنی، یه رپلیکا انتخاب می‌کنه.
+
+```ts
+// Read from the primary instance
+await db.select().from(usersTable)
+
+// Read from either the read1 connection or the read2 connection
+await db.$replica.select().from(usersTable)
+
+// Use the primary instance for the delete operation
+await db.delete(usersTable).where(eq(usersTable.id, 1))
+```
+
+یه رپلیکا ممکنه از نمونهٔ اصلی عقب بیفته. اگه یه خواندن باید نوشتنی که همین الان انجام دادی رو ببینه، اون خواندن رو به `db` بفرست.
+
+`db.$replicas` لیست همهٔ نمونه‌های رپلیکا رو نگه می‌داره.
+
+<Callout type="warning">
+`db.$primary` منسوخ شده. نمونهٔ اصلی رو برمی‌گردونه، و `db` از قبل همهٔ کوئری‌ها رو به نمونهٔ اصلی می‌فرسته.
+</Callout>
+
+با Drizzle، می‌تونی منطق سفارشی برای انتخاب رپلیکاهای خواندنی هم مشخص کنی. 
+می‌تونی یه تصمیم وزن‌دار یا هر روش انتخاب سفارشی دیگه‌ای برای انتخاب تصادفی رپلیکای خواندنی داشته باشی. 
+Drizzle هر بار که به `db.$replica` دسترسی پیدا می‌کنی، این تابع رو صدا می‌زنه.
+اینجا یه نمونه پیاده‌سازی از منطق سفارشی برای انتخاب رپلیکاهای خواندنی هست، 
+که توش رپلیکای اول ۷۰٪ شانس انتخاب شدن داره، و رپلیکای دوم ۳۰٪ 
+شانس انتخاب شدن داره.
+
+یادت باشه که می‌تونی هر نوع روش انتخاب تصادفی برای رپلیکاهای خواندنی پیاده‌سازی کنی
+
+```ts
+const db = withReplicas(primaryDb, [read1, read2], (replicas) => {
+    const weight = [0.7, 0.3];
+    let cumulativeProbability = 0;
+    const rand = Math.random();
+
+    for (const [i, replica] of replicas.entries()) {
+      cumulativeProbability += weight[i]!;
+      if (rand < cumulativeProbability) return replica;
+    }
+    return replicas[0]!
+});
+
+await db.$replica.select().from(usersTable)
+```

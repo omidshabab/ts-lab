@@ -1,0 +1,103 @@
+---
+title: 'تراکنش‌ها [#transactions]'
+---
+
+تراکنش SQL یه گروه‌بندی از یک یا چند دستور SQL هست که با یه دیتابیس تعامل می‌کنه.
+یه تراکنش به‌طور کامل می‌تونه به‌عنوان یه واحد منطقیِ واحد به دیتابیس commit بشه
+یا rollback بشه (به حالت قبل برگرده) به‌عنوان یه واحد منطقی.
+
+Drizzle ORM APIهایی فراهم می‌کنه که باهاشون می‌تونی دستورهای SQL رو توی تراکنش‌ها اجرا کنی:
+
+```ts copy
+const db = drizzle(...)
+
+await db.transaction(async (tx) => {
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} - 100.00` }).where(eq(users.name, 'Dan'));
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} + 100.00` }).where(eq(users.name, 'Andrew'));
+});
+```
+
+Drizzle ORM از `savepoints` با API تراکنش‌های تو در تو پشتیبانی می‌کنه:
+
+```ts copy {7-9}
+const db = drizzle(...)
+
+await db.transaction(async (tx) => {
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} - 100.00` }).where(eq(users.name, 'Dan'));
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} + 100.00` }).where(eq(users.name, 'Andrew'));
+
+  await tx.transaction(async (tx2) => {
+    await tx2.update(users).set({ name: "Mr. Dan" }).where(eq(users.name, "Dan"));
+  });
+});
+```
+
+می‌تونی منطق کسب‌وکار رو توی تراکنش جا بدی و هر وقت لازم شد rollback کنی:
+
+```ts copy {7}
+const db = drizzle(...)
+
+await db.transaction(async (tx) => {
+  const [account] = await tx.select({ balance: accounts.balance }).from(accounts).where(eq(users.name, 'Dan'));
+  if (account.balance < 100) {
+    // This throws an exception that rollbacks the transaction.
+    tx.rollback()
+  }
+
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} - 100.00` }).where(eq(users.name, 'Dan'));
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} + 100.00` }).where(eq(users.name, 'Andrew'));
+});
+```
+
+می‌تونی از تراکنش مقدار برگردونی:
+
+```ts copy {8}
+const db = drizzle(...)
+
+const newBalance: number = await db.transaction(async (tx) => {
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} - 100.00` }).where(eq(users.name, 'Dan'));
+  await tx.update(accounts).set({ balance: sql`${accounts.balance} + 100.00` }).where(eq(users.name, 'Andrew'));
+
+  const [account] = await tx.select({ balance: accounts.balance }).from(accounts).where(eq(users.name, 'Dan'));
+  return account.balance;
+});
+```
+
+می‌تونی از تراکنش‌ها با **[کوئری‌های رابطه‌ای](/drizzle/cockroach/rqb)** استفاده کنی:
+
+```ts
+const db = drizzle({ schema })
+
+await db.transaction(async (tx) => {
+  await tx._query.users.findMany({
+    with: {
+      accounts: true
+    }
+  });
+});
+```
+
+ما APIهای پیکربندی تراکنش مخصوص هر دیالکت رو ارائه می‌دیم:
+
+```ts copy {6-8}
+await db.transaction(
+  async (tx) => {
+    await tx.update(accounts).set({ balance: sql`${accounts.balance} - 100.00` }).where(eq(users.name, "Dan"));
+    await tx.update(accounts).set({ balance: sql`${accounts.balance} + 100.00` }).where(eq(users.name, "Andrew"));
+  }, {
+    isolationLevel: "read committed",
+    accessMode: "read write",
+    deferrable: true,
+  }
+);
+
+interface CockroachTransactionConfig {
+  isolationLevel?: 
+    | "read uncommitted"
+	| "read committed"
+	| "repeatable read"
+	| "serializable";
+	accessMode?: "read only" | "read write";
+	deferrable?: boolean;
+}
+```

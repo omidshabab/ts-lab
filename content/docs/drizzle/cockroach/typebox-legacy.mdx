@@ -1,0 +1,157 @@
+---
+title: 'typebox-legacy [#typebox-legacy]'
+---
+
+### نصب وابستگی‌ها [#install-the-dependencies]
+<Npm>
+drizzle-orm@rc @sinclair/typebox
+</Npm>
+
+### اسکیمای select [#select-schema]
+
+شکل داده‌هایی که از دیتابیس کوئری گرفته می‌شن رو تعریف می‌کنه - می‌شه ازش برای اعتبارسنجی پاسخ‌های API استفاده کرد.
+
+```ts copy
+import { int4, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createSelectSchema } from 'drizzle-orm/typebox-legacy';
+import { Value } from '@sinclair/typebox/value';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  age: int4().notNull()
+});
+
+const userSelectSchema = createSelectSchema(users);
+
+const rows = await db.select({ id: users.id, name: users.name }).from(users).limit(1);
+const parsed: { id: number; name: string; age: number } = Value.Parse(userSelectSchema, rows[0]); // Error: `age` is not returned in the above query
+
+const rows = await db.select().from(users).limit(1);
+const parsed: { id: number; name: string; age: number } = Value.Parse(userSelectSchema, rows[0]); // Will parse successfully
+```
+
+ویوها و enumها هم پشتیبانی می‌شن.
+
+```ts copy
+import { cockroachEnum, cockroachView } from 'drizzle-orm/cockroach-core';
+import { createSelectSchema } from 'drizzle-orm/typebox-legacy';
+import { Value } from '@sinclair/typebox/value';
+
+const roles = cockroachEnum('roles', ['admin', 'basic']);
+const rolesSchema = createSelectSchema(roles);
+const parsed: 'admin' | 'basic' = Value.Parse(rolesSchema, ...);
+
+const usersView = cockroachView('users_view').as((qb) => qb.select().from(users).where(gt(users.age, 18)));
+const usersViewSchema = createSelectSchema(usersView);
+const parsed: { id: number; name: string; age: number } = Value.Parse(usersViewSchema, ...);
+```
+
+### اسکیمای insert [#insert-schema]
+
+شکل داده‌هایی که قراره توی دیتابیس insert بشن رو تعریف می‌کنه - می‌شه ازش برای اعتبارسنجی درخواست‌های API استفاده کرد.
+
+```ts copy
+import { int4, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createInsertSchema } from 'drizzle-orm/typebox-legacy';
+import { Value } from '@sinclair/typebox/value';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  age: int4().notNull()
+});
+
+const userInsertSchema = createInsertSchema(users);
+
+const user = { name: 'John' };
+const parsed: { name: string, age: number } = Value.Parse(userInsertSchema, user); // Error: `age` is not defined
+
+const user = { name: 'Jane', age: 30 };
+const parsed: { name: string, age: number } = Value.Parse(userInsertSchema, user); // Will parse successfully
+await db.insert(users).values(parsed);
+```
+
+### اسکیمای update [#update-schema]
+
+شکل داده‌هایی که قراره توی دیتابیس آپدیت بشن رو تعریف می‌کنه - می‌شه ازش برای اعتبارسنجی درخواست‌های API استفاده کرد.
+
+```ts copy
+import { int4, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createUpdateSchema } from 'drizzle-orm/typebox-legacy';
+import { Value } from '@sinclair/typebox/value';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  age: int4().notNull()
+});
+
+const userUpdateSchema = createUpdateSchema(users);
+
+const user = { age: 35 };
+const parsed: { name?: string | undefined, age?: number | undefined } = Value.Parse(userUpdateSchema, user); // Will parse successfully
+await db.update(users).set(parsed).where(eq(users.name, 'Jane'));
+```
+
+### اصلاح‌ها [#refinements]
+
+هر تابع ساخت اسکیما یه پارامتر اختیاری اضافه هم قبول می‌کنه که می‌تونی با استفاده ازش اسکیمای یه فیلد رو گسترش بدی، تغییر بدی یا کلاً بازنویسیش کنی. اگه یه تابع callback تعریف کنی، اسکیما رو گسترش می‌ده یا تغییرش می‌ده، ولی اگه یه اسکیمای Typebox بدی، جاش رو بازنویسی می‌کنه.
+
+```ts copy
+import { int4, jsonb, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createSelectSchema } from 'drizzle-orm/typebox-legacy';
+import { Type } from '@sinclair/typebox';
+import { Value } from '@sinclair/typebox/value';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  bio: text(),
+  preferences: jsonb()
+});
+
+const userSelectSchema = createSelectSchema(users, {
+  name: (schema) => Type.String({ ...schema, maxLength: 20 }), // Extends schema
+  bio: (schema) => Type.String({ ...schema, maxLength: 1000 }), // Extends schema before becoming nullable/optional
+  preferences: Type.Object({ theme: Type.String() }) // Overwrites the field, including its nullability
+});
+
+const parsed: {
+  id: number;
+  name: string,
+  bio: string | null;
+  preferences: {
+    theme: string;
+  };
+} = Value.Parse(userSelectSchema, ...);
+```
+
+### تابع‌های سازنده [#factory-functions]
+
+برای کاربردهای پیشرفته‌تر، می‌تونی از تابع `createSchemaFactory` استفاده کنی.
+
+**کاربرد: استفاده از یه نمونه‌ی گسترش‌یافته‌ی Typebox**
+
+```ts copy
+import { int4, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createSchemaFactory } from 'drizzle-orm/typebox';
+import { t } from 'elysia'; // Extended Typebox instance
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  age: int4().notNull()
+});
+
+const { createInsertSchema } = createSchemaFactory({ typeboxInstance: t });
+
+const userInsertSchema = createInsertSchema(users, {
+  // We can now use the extended instance
+  name: (schema) => t.Number({ ...schema }, { error: '`name` must be a string' })
+});
+```
+
+### مرجع نوع داده‌ها [#data-type-reference]
+
+نگاشت نوع داده‌های CockroachDB از column builderهای CockroachDB پیروی می‌کنه. برای مرجع کامل ستون‌ها، صفحه‌ی [CockroachDB data types](/drizzle/cockroach/column-types) رو ببین.

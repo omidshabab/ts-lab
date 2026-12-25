@@ -1,0 +1,412 @@
+---
+title: 'Deploy Drizzle Studio or Gateway on Railway with private access over Tailscale'
+---
+
+<style>{`
+  .tailscale-diagram-light,
+  .tailscale-diagram-dark \{
+    width: 100%;
+    height: auto;
+    margin: 16px 0;
+  \}
+  .tailscale-diagram-dark \{
+    display: none;
+  \}
+  html[class~="dark"] .tailscale-diagram-light \{
+    display: none;
+  \}
+  html[class~="dark"] .tailscale-diagram-dark \{
+    display: block;
+  \}
+`}</style>
+
+<ExternalLinkArrows />
+
+Drizzle Studio یا Drizzle Gateway رو روی Railway دیپلوی کن تا فقط از داخل tailnet خودت در دسترس باشه.
+
+<Callout type="info">
+اگه از قبل Drizzle Studio یا Drizzle Gateway رو روی Railway اجرا می‌کنی، به‌جاش [افزودن دسترسی خصوصی به Drizzle Studio، Gateway یا یه دیتابیس روی Railway با Tailscale](/drizzle/tutorials/railway-tailscale-existing-project) رو دنبال کن.
+</Callout>
+
+<Prerequisites title="This guide assumes the following:">
+  - یه حساب [Railway](https://driz.link/railway) داری.
+
+  - یه حساب [Tailscale](https://tailscale.com/) داری.
+
+  - کلاینت Tailscale رو روی ماشینی که باهاش کار می‌کنی نصب داری، و اون ماشین وارد tailnet خودت شده. می‌تونی دانلودها رو توی [وب‌سایت Tailscale](https://tailscale.com/download) پیدا کنی.
+
+  - توی tailnet خودت MagicDNS روشنه، چون آدرس و اسم ماشین بهش وابسته‌ست. tailnetهایی که از ۲۰۲۲-۱۰-۲۰ به بعد ساخته شدن، به‌صورت پیش‌فرض روشنن. اگه tailnetت قدیمی‌تره، [صفحه‌ی DNS](https://login.tailscale.com/admin/dns) رو چک کن.
+</Prerequisites>
+
+## چطور کار می‌کنه [#how-it-works]
+
+این تمپلیت دو سرویس می‌سازه. یکی رابط کاربری دیتابیس رو اجرا می‌کنه، یعنی یا Drizzle Studio یا Drizzle Gateway. کنارش یه سرویس Tailscale اجرا می‌شه که به‌عنوان یه ماشین جداگانه به tailnet تو می‌پیونده و پورتش رو از طریق شبکه‌ی خصوصی Railway به رابط کاربری دیتابیس فوروارد می‌کنه. ترافیک از دستگاه تو از طریق tailnet به اون ماشین می‌ره، و از اونجا به رابط کاربری دیتابیس.
+
+رابط کاربری دیتابیس از طریق شبکه‌ی خصوصی Railway به دیتابیس تو می‌رسه. دیتابیس دامنه‌ی `*.railway.internal` خودش رو نگه می‌داره و از هر جای دیگه‌ای غیرقابل‌دسترس می‌مونه.
+
+<Image class="tailscale-diagram-light" src={diagramLight} alt="A web browser reaches the Tailscale service over the tailnet. Inside the Railway private network, the Tailscale service reaches Drizzle Studio or Gateway, which reaches Postgres." />
+<Image class="tailscale-diagram-dark" src={diagramDark} alt="A web browser reaches the Tailscale service over the tailnet. Inside the Railway private network, the Tailscale service reaches Drizzle Studio or Gateway, which reaches Postgres." />
+
+## راه‌اندازی پروژه‌ی Railway [#set-up-the-railway-project]
+
+یه پروژه با یه دیتابیس PostgreSQL بساز که دسترسی عمومی نداره. اگه پروژه‌ت از قبل دیتابیس داره، برو سراغ [انتخاب Gateway یا Studio](#choose-gateway-or-studio).
+
+<Steps>
+#### ساختن پروژه‌ی Railway [#create-a-railway-project]
+
+وارد [داشبورد Railway](https://railway.app/dashboard) شو و دکمه‌ی `New Project` رو کلیک کن.
+
+![Railway create menu with Database selected](@/assets/images/tutorials/railway-create-service-menu.png)
+
+#### راه‌اندازی یک دیتابیس PostgreSQL [#provision-a-postgresql-database]
+
+روی کانواس پروژه، دکمه‌ی `New` رو توی گوشه‌ی بالا سمت راست کلیک کن و `Database` → `PostgreSQL` رو انتخاب کن. می‌تونی از پالت دستور (<Shortcut mac="⌘ K" other="Ctrl K" />) هم استفاده کنی و PostgreSQL رو سرچ کنی.
+
+![Railway database menu with PostgreSQL selected](@/assets/images/tutorials/railway-select-postgres.png)
+
+#### نگه داشتن دیتابیس روی شبکه‌ی خصوصی [#keep-the-database-on-the-private-network]
+
+روی سرویس PostgreSQL کلیک کن، برو به تب `Settings`، و بخش `Networking` رو پیدا کن. چک کن که دسترسی عمومی غیرفعال باشه. زیر `Private Networking` دامنه‌ی خصوصی سرویس رو می‌بینی، مثلاً `postgres.railway.internal`.
+
+![Postgres Settings tab with no public access and the private domain postgres.railway.internal](@/assets/images/tutorials/railway-postgres-private-networking.png)
+
+</Steps>
+
+## انتخاب Gateway یا Studio [#choose-gateway-or-studio]
+
+Drizzle دو رابط کاربری دیتابیس داره، و برای هر کدوم یه تمپلیت Tailscale هست.
+
+<TableWrapper>
+
+| | Drizzle Studio | Drizzle Gateway |
+| --- | --- | --- |
+| دیتابیس‌ها | یکی، ثابت روی `DATABASE_URL` که توی Railway تنظیم کردی | چندتا، خودت توی UI اضافه و ویرایششون می‌کنی |
+| دسترسی | `PASSCODE` که توسط تمپلیت ساخته می‌شه | `MASTERPASS`، به‌علاوه‌ی پس‌کدهایی که به بقیه می‌دی |
+| ذخیره‌سازی | هیچی | یه والیوم که اتصال‌های ذخیره‌شده رو نگه می‌داره |
+
+</TableWrapper>
+
+**Drizzle Studio** رو وقتی انتخاب کن که همه‌ی افراد tailnet تو باید به یه دیتابیس واحد و نه چیز دیگه‌ای دسترسی داشته باشن.
+
+**Drizzle Gateway** رو وقتی انتخاب کن که لازمه چندتا دیتابیس رو مدیریت کنی، یا به آدم‌های خاصی دسترسی به دیتابیس‌های خاصی بدی. یه کاربر Gateway که `MASTERPASS` رو بدونه می‌تونه به هر دیتابیسی که سرویس بهش دسترسی داره یه اتصال اضافه کنه.
+
+<Tabs items={['Drizzle Studio', 'Drizzle Gateway']}>
+<Tab>
+
+<Steps>
+#### باز کردن تمپلیت [#open-the-template]
+
+دکمه‌ی زیر رو بزن تا تمپلیت Drizzle Studio with Tailscale باز بشه.
+
+**همین‌الان دیپلویش نکن.** اول متغیرها رو تنظیم کن.
+
+<a
+  href="https://railway.com/new/template/drizzle-studio-with-tailscale?referralCode=eobqmj&utm_medium=integration&utm_source=button&utm_campaign=drizzle-studio-with-tailscale"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style="display: inline-block; margin: 16px 0;"
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+منوی کشویی `Deploy to` رو باز کن و پروژه‌ای که دیتابیست توشه رو انتخاب کن.
+
+![Drizzle Studio with Tailscale deploy form with DATABASE_URL set to the Postgres reference](@/assets/images/tutorials/railway-tailscale-studio-template-form.png)
+
+#### تنظیم متغیرها [#set-the-variables]
+
+<TableWrapper>
+
+| متغیر | چی رو تنظیم کنی |
+| --- | --- |
+| `DATABASE_URL` | الزامیه. فیلد خالیه. سرویس دیتابیست رو از لیست انتخاب کن، بعد `DATABASE_URL` رو انتخاب کن. برای سرویسی به اسم `Postgres`، فیلد بعدش `${{Postgres.DATABASE_URL}}` رو نشون می‌ده. |
+| `PASSCODE` | مقدار تولیدشده رو بذار بمونه، یا پس‌کد خودت رو تایپ کن |
+| `TS_FORWARD_DATABASE` | اختیاری. اگه می‌خوای خود دیتابیس رو هم از tailnet خودت در دسترس داشته باشی، مثلاً با `drizzle-kit`، از لیست `RAILWAY_PRIVATE_DOMAIN` سرویس دیتابیست رو انتخاب کن. اون‌وقت پورت ۵۴۳۲ روی ماشین از طریق شبکه‌ی خصوصی Railway به دیتابیست فوروارد می‌شه. بعداً هم می‌تونی توی تب `Variables` سرویس Tailscale تنظیمش کنی. |
+| `TS_HOSTNAME` | `drizzle-studio` رو همون‌طور بذار، یا یه اسم دیگه برای ماشین انتخاب کن |
+
+</TableWrapper>
+
+بعضی متغیرها، مثل `TS_HOSTNAME`، توی بخش `Pre-Configured Environment Variables` کارت که جمع‌شده‌ست هستن. بازش کن تا ببینیشون یا عوضشون کنی.
+
+#### دیپلوی کردن تمپلیت [#deploy-the-template]
+
+روی هر کارت سرویس، `Save Config` رو بزن. بعد `Review and deploy` رو بزن. Railway پروژه‌ت رو با تمپلیت توی یه پنل کناری باز می‌کنه. اونجا `Deploy Template` رو بزن.
+
+![Project canvas with the Tailscale and Drizzle Studio services next to Postgres](@/assets/images/tutorials/railway-tailscale-canvas-three-services.png)
+
+#### ورود از روی لاگ دیپلوی [#sign-in-from-the-deploy-log]
+
+سرویس `Tailscale` رو باز کن، بعد تب `Deployments` رو، و لاگ دیپلوی رو بخون. خط‌های آخر لاگ یه لینک ورود دارن:
+
+```plaintext
+This service is not on your tailnet yet. Open this link and sign in
+with the account that owns your tailnet:
+  https://login.tailscale.com/a/xxxxxxxxxxxx
+```
+
+لینک رو باز کن و وارد شو. هر کسی که اول اون لینک رو باز کنه، این ماشین رو روی tailnet خودش می‌گیره، پس لینک رو فوروارد نکن. لاگ فقط برای اعضای پروژه‌ی Railway تو قابل دیدن‌ه.
+
+![Tailscale deploy log with the sign-in message and a hidden link](@/assets/images/tutorials/railway-tailscale-signin-log.png)
+
+اگه tailnetت تایید دستگاه لازم داشته باشه، لاگ این رو می‌گه و ماشین صبر می‌کنه تا تو توی [صفحه‌ی Machines](https://login.tailscale.com/admin/machines) تاییدش کنی.
+
+#### خواندن آدرس از لاگ دیپلوی [#read-the-address-from-the-deploy-log]
+
+چند ثانیه بعد از اینکه وارد شدی، همون لاگ چاپ می‌کنه کجا بری:
+
+```plaintext
+joined tailnet: example.com
+4983: ready
+open https://drizzle-studio.example-com.ts.net from any device on your tailnet
+```
+
+![Tailscale deploy log with the joined tailnet, open and 4983 ready lines](@/assets/images/tutorials/railway-tailscale-open-log.png)
+
+چک کن که اسم tailnet مال خودت باشه. اگه نیست، یکی دیگه اول لینک ورود رو باز کرده و الان tailnet اون می‌تونه به این سرویس دسترسی داشته باشه. برای اینکه سرویس رو پس بگیری:
+
+1. روی کنواس پروژه، روی ولوم زیر سرویس Tailscale کلیک کن، تب `Settings`ش رو باز کن و `Wipe volume` رو بزن.
+2. متن تایید رو تایپ کن و `Wipe` رو بزن. Railway کلید ماشین رو پاک می‌کنه و سرویس رو دوباره دیپلوی می‌کنه.
+3. خودت لینک ورود رو از لاگ دیپلوی جدید باز کن.
+4. `PASSCODE` رو توی سرویس Drizzle Studio عوض کن. اگه `TS_FORWARD_DATABASE` رو گذاشته بودی، رمز کاربر دیتابیس رو هم عوض کن.
+
+اگه tailnetت از قبل یه ماشین با این اسم داشته باشه، اسم ماشین به `-1`، `-2` و همین‌طور تا آخر ختم می‌شه. از آدرسی که لاگ چاپ می‌کنه استفاده کن.
+
+اگه گواهی‌های HTTPS توی tailnetت خاموش باشن، آدرس به‌جاش با `http://` شروع می‌شه و به `:4983` ختم می‌شه. Tailscale در هر حالت اتصال رو رمزنگاری می‌کنه. برای اینکه آدرس `https://` رو بگیری، `HTTPS Certificates` رو توی [صفحه‌ی DNS](https://login.tailscale.com/admin/dns) فعال کن.
+
+اگه `TS_FORWARD_DATABASE` رو تنظیم کرده باشی، لاگ `5432: ready` رو هم چاپ می‌کنه.
+
+#### باز کردن Drizzle Studio [#open-drizzle-studio]
+
+اون آدرس رو توی مرورگرت باز کن. توی اولین `https://` بازدید، سرویس Tailscale هنوز داره گواهیش رو می‌گیره، برای همین صفحه ممکنه حدود دو دقیقه خطا بده یا کند لود بشه. اگه این‌طور شد، صفحه رو دوباره لود کن.
+
+Drizzle Studio اولین بار که استفاده می‌کنی یه پس‌کد می‌خواد.
+
+![Drizzle Studio passcode prompt with a hint to check PASSCODE in Railway container variables](@/assets/images/tutorials/railway-drizzle-studio-passcode-request.png)
+
+سرویس `Drizzle Studio` رو توی Railway باز کن، برو تب `Variables`، و مقدار `PASSCODE` رو کپی کن. پیستش کن توی پرامپت.
+
+![Drizzle Studio Variables tab with PASSCODE marked](@/assets/images/tutorials/railway-drizzle-studio-passcode.png)
+
+#### بررسی اتصال [#check-the-connection]
+
+Drizzle Studio روی دیتابیسِ `DATABASE_URL` باز می‌شه.
+
+![Drizzle Studio on the tailnet with the posts table open](@/assets/images/tutorials/drizzle-studio-on-tailnet.png)
+
+</Steps>
+
+</Tab>
+<Tab>
+
+<Steps>
+#### باز کردن تمپلیت [#open-the-template]
+
+دکمه‌ی زیر رو بزن تا تمپلیت Drizzle Gateway with Tailscale باز بشه.
+
+**همین الان دیپلویش نکن.** اول متغیرها رو تنظیم کن.
+
+<a
+  href="https://railway.com/new/template/drizzle-gateway-with-tailscale?referralCode=eobqmj&utm_medium=integration&utm_source=button&utm_campaign=drizzle-gateway-with-tailscale"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style="display: inline-block; margin: 16px 0;"
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+دراپ‌داون `Deploy to` رو باز کن و پروژه‌ای که دیتابیست رو داره انتخاب کن.
+
+![Drizzle Gateway with Tailscale deploy form with Postgres references in TS_FORWARD_DATABASE and DATABASE_URL_Postgres](@/assets/images/tutorials/railway-tailscale-gateway-template-form.png)
+
+#### تنظیم متغیرها [#set-the-variables]
+
+<TableWrapper>
+
+| متغیر | چی تنظیم کنی |
+| --- | --- |
+| `MASTERPASS` | مقدار تولیدشده رو همون‌طور بذار، یا رمز خودت رو تایپ کن |
+| `DATABASE_URL_Postgres` | اختیاری. از لیست `DATABASE_URL` سرویس دیتابیست رو انتخاب کن. اون‌وقت Drizzle Gateway با اون کانکشنِ ذخیره‌شده باز می‌شه. اگه می‌خوای بعداً توی Drizzle Gateway کانکشن اضافه کنی، فیلد رو خالی بذار. |
+| `TS_FORWARD_DATABASE` | اختیاری. اگه می‌خوای خود دیتابیس رو هم از tailnet خودت در دسترس داشته باشی، مثلاً با `drizzle-kit`، از لیست `RAILWAY_PRIVATE_DOMAIN` سرویس دیتابیست رو انتخاب کن. بعد پورت ۵۴۳۲ روی ماشین از طریق شبکه‌ی خصوصی Railway به دیتابیس تو فوروارد می‌شه. می‌تونی این رو بعداً هم توی تب `Variables` سرویس Tailscale تنظیم کنی. |
+| `TS_HOSTNAME` | `drizzle-gateway` رو همون‌طور که هست بذار، یا یه اسم دیگه برای ماشین انتخاب کن |
+
+</TableWrapper>
+
+بعضی متغیرها، مثل `TS_HOSTNAME`، توی بخش جمع‌شده‌ی `Pre-Configured Environment Variables` کارت هستن. بازش کن تا ببینیشون یا عوضشون کنی.
+
+<Callout type="info">
+`DATABASE_URL_Postgres` اولین بار که سرویس روی یه والیوم خالی استارت می‌خوره یه کانکشن می‌سازه. اضافه کردنش بعداً هیچ تاثیری نداره، چون تا اون موقع والیوم از قبل یه استور توش داره. دیتابیس‌های بعدی رو از طریق UI اضافه کن.
+</Callout>
+
+#### استقرار قالب [#deploy-the-template]
+
+روی هر کارت سرویس، روی `Save Config` کلیک کن. بعد روی `Review and deploy` کلیک کن. Railway پروژه‌ت رو با قالب توی یه پنل کناری باز می‌کنه. اونجا روی `Deploy Template` کلیک کن.
+
+#### ورود از دیپلوی لاگ [#sign-in-from-the-deploy-log]
+
+سرویس `Tailscale` رو باز کن، بعد تب `Deployments` ش رو، و دیپلوی لاگ رو بخون. خط‌های آخر لاگ یه لینک ورود دارن:
+
+```plaintext
+This service is not on your tailnet yet. Open this link and sign in
+with the account that owns your tailnet:
+  https://login.tailscale.com/a/xxxxxxxxxxxx
+```
+
+لینک رو باز کن و وارد شو. هر کسی اول اون لینک رو باز کنه این ماشین رو روی tailnet خودش می‌گیره، پس لینک رو فوروارد نکن. لاگ فقط برای اعضای پروژه‌ی Railway تو دیده می‌شه.
+
+![Tailscale deploy log with the sign-in message and a hidden link](@/assets/images/tutorials/railway-tailscale-signin-log.png)
+
+اگه tailnet تو تایید دستگاه لازم داشته باشه، لاگ این رو می‌گه و ماشین صبر می‌کنه تا تو توی [صفحه‌ی Machines](https://login.tailscale.com/admin/machines) تاییدش کنی.
+
+#### خوندن آدرس از دیپلوی لاگ [#read-the-address-from-the-deploy-log]
+
+چند ثانیه بعد از این که وارد شدی، همون لاگ چاپ می‌کنه کجا بری:
+
+```plaintext
+joined tailnet: example.com
+4983: ready
+open https://drizzle-gateway.example-com.ts.net from any device on your tailnet
+```
+
+![Tailscale deploy log with the joined tailnet, open and 4983 ready lines](@/assets/images/tutorials/railway-tailscale-open-log.png)
+
+چک کن که اسم tailnet مال خودته. اگه نیست، یه نفر دیگه اول لینک ورود رو باز کرده و الان tailnet اون می‌تونه به این سرویس دسترسی داشته باشه. برای پس گرفتن سرویس:
+
+1. روی کنواس پروژه، روی والیوم زیر سرویس Tailscale کلیک کن، تب `Settings` ش رو باز کن، و روی `Wipe volume` کلیک کن.
+2. متن تایید رو تایپ کن و روی `Wipe` کلیک کن. Railway کلید ماشین رو پاک می‌کنه و سرویس رو دوباره دیپلوی می‌کنه.
+3. خودت لینک ورود رو از دیپلوی لاگ جدید باز کن.
+4. `MASTERPASS` رو روی سرویس Drizzle Gateway عوض کن. اگه `TS_FORWARD_DATABASE` رو تنظیم کردی، پسورد یوزر دیتابیس رو هم عوض کن.
+
+اگه tailnet تو از قبل یه ماشین با اون اسم داشته باشه، اسم ماشین به `-1`، `-2` و به همین ترتیب تموم می‌شه. از آدرسی که لاگ چاپ می‌کنه استفاده کن.
+
+اگه گواهی‌های HTTPS توی tailnet تو خاموش باشن، آدرس به جای این با `http://` شروع می‌شه و به `:4983` تموم می‌شه. Tailscale در هر صورت کانکشن رو رمزنگاری می‌کنه. برای گرفتن آدرس `https://`، `HTTPS Certificates` رو توی [صفحه‌ی DNS](https://login.tailscale.com/admin/dns) فعال کن.
+
+اگه `TS_FORWARD_DATABASE` رو تنظیم کردی، لاگ `5432: ready` رو هم چاپ می‌کنه.
+
+#### باز کردن Drizzle Gateway [#open-drizzle-gateway]
+
+اون آدرس رو توی مرورگر وب باز کن. توی اولین بازدید `https://`، سرویس Tailscale هنوز داره گواهیش رو می‌گیره، پس صفحه ممکنه برای حدود دو دقیقه خطا بده یا کند لود بشه. اگه این‌طور شد، صفحه رو ریلود کن.
+
+Drizzle Gateway اولین بار یه پس‌کد می‌خواد.
+
+![Drizzle Gateway passcode prompt with an empty field and a Continue button](@/assets/images/tutorials/railway-drizzle-gateway-passcode.png)
+
+سرویس `Drizzle Gateway` رو توی Railway باز کن، برو تب `Variables`، و مقدار `MASTERPASS` رو کپی کن. پیستش کن توی پرامپت.
+
+![Drizzle Gateway Variables tab with MASTERPASS](@/assets/images/tutorials/railway-drizzle-gateway-masterpass-variable.png)
+
+#### چک کردن کانکشن [#check-the-connection]
+
+Drizzle Gateway با کانکشنی باز می‌شه که برای `DATABASE_URL_Postgres` توی فرم دیپلوی انتخاب کردی. اگه اون فیلد رو خالی گذاشتی، Drizzle Gateway با فرم کانکشن باز می‌شه. `DATABASE_URL` رو از تب `Variables` سرویس دیتابیست کپی کن و توی یه کانکشن جدید پیستش کن.
+
+![Drizzle Gateway on the tailnet with the Postgres connection listed](@/assets/images/tutorials/drizzle-gateway-on-tailnet.png)
+
+</Steps>
+
+</Tab>
+</Tabs>
+
+## استفاده از پورت‌های دیگه [#use-other-ports]
+
+به‌صورت پیش‌فرض، `TS_FORWARD_BROWSER` از پورت ۴۹۸۳ و `TS_FORWARD_DATABASE` از پورت ۵۴۳۲ استفاده می‌کنه، هم روی ماشین و هم روی سرویس. برای استفاده از پورت‌های دیگه، مقدار رو توی فرم `[port:]host[:port]` بنویس:
+
+<TableWrapper>
+
+| مقدار | پورت روی ماشین | پورت روی سرویس |
+| --- | --- | --- |
+| `host` | پورت پیش‌فرض | پورت پیش‌فرض |
+| `host:port` | `port` | `port` |
+| `source_port:host:target_port` | `source_port` | `target_port` |
+
+</TableWrapper>
+
+مثلاً، `5433:${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:5432` پورت ۵۴۳۳ روی ماشین رو به پورت ۵۴۳۲ سرویس دیتابیس فوروارد می‌کنه.
+
+اگه پورت روی ماشین برای `TS_FORWARD_BROWSER` ۴۹۸۳ نباشه، یه آدرس `http://` توی لاگ به همون پورت تموم می‌شه.
+
+## غیرفعال کردن انقضای کلید [#disable-key-expiry]
+
+ماشینی که با ورود (sign in) عضو شده، کلیدش طبق زمان‌بندی tailnet تو منقضی می‌شه، به‌طور پیش‌فرض بعد از ۱۸۰ روز. وقتی این اتفاق می‌افته، سرویس Tailscale یه لینک ورود جدید چاپ می‌کنه و منتظر می‌مونه. تا روی لینک کلیک نکنی، آدرس در دسترس نیست.
+
+برای اینکه این اتفاق نیفته، یه بار [صفحه‌ی Machines](https://login.tailscale.com/admin/machines) رو باز کن، ماشین رو پیدا کن، منوی انتهای سمت راست ردیفش رو باز کن و `Disable key expiry` رو انتخاب کن.
+
+![Tailscale Machines page menu with Disable key expiry](@/assets/images/tutorials/tailscale-machines-disable-key-expiry.png)
+
+<Callout type="info">
+اگه استقرارها (deployments) رو خودکار می‌کنی و اصلاً نمی‌خوای ورود لازم باشه، `TS_AUTHKEY` رو روی سرویس Tailscale تنظیم کن:
+
+- برای auth key، `TS_AUTHKEY` رو برابر کلید بذار.
+- برای OAuth client secret، `TS_AUTHKEY` رو برابر secret بذار و `?ephemeral=false&preauthorized=true` رو به آخرش اضافه کن. بدون این پسوند، Tailscale وقتی ماشین قطع می‌شه حذفش می‌کنه، و ماشین قبل از عضویت منتظر تأیید می‌مونه. همچنین `TS_TAGS` رو روی تگی که مال خودته تنظیم کن، مثلاً `tag:drizzle`. کلید ماشین تگ‌دار هیچ‌وقت منقضی نمی‌شه.
+
+سرویس Tailscale مقدار `TS_AUTHKEY` رو فقط قبل از عضویت ماشین می‌خونه. اگه ماشین قبلاً عضو شده، اول ماشین رو حذف کن و والیوم رو پاک کن.
+</Callout>
+
+## عیب‌یابی راه‌اندازی Tailscale [#troubleshoot-the-tailscale-setup]
+
+همون موردی رو باز کن که با چیزی که می‌بینی جور باشه.
+
+<Callout>
+<Fragment slot="collapsed-title">یه لینک ورود جدید توی لاگ ظاهر شد</Fragment>
+
+سرویس ری‌استارت شده، مثلاً بعد از منقضی شدن کلید یا حذف ماشین. جدیدترین لینک رو باز کن. لینک فقط یه بار کار می‌کنه.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">لاگ می‌گه ماشین منتظر تأییده</Fragment>
+
+توی tailnet تو تأیید دستگاه فعاله. [صفحه‌ی Machines](https://login.tailscale.com/admin/machines) رو باز کن و تأییدش کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">Studio باز می‌شه ولی هیچ جدولی نشون نمی‌ده</Fragment>
+
+یه دیتابیس جدید تا وقتی schema اعمال نکنی هیچ جدولی نداره. برای ساختنشون، [اجرای Drizzle Kit روی یه دیتابیس خصوصی Railway از طریق Tailscale](/drizzle/tutorials/railway-postgres-tailscale) رو دنبال کن. اگه دیتابیس تو از قبل جدول داره، `DATABASE_URL` رو توی تب `Variables` سرویس Drizzle Studio چک کن. ممکنه به سرویسی بیرون از این پروژه اشاره کنه، یا یه connection string داشته باشه که با دیتابیس تو جور نیست. `${{Postgres.DATABASE_URL}}` رو تنظیمش کن، با اسم سرویس دیتابیس تو به‌جای `Postgres`، و `Deploy` رو کلیک کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">آدرس باز نمی‌شه</Fragment>
+
+این علت‌ها رو به ترتیب چک کن:
+
+- دستگاهت به یه tailnet دیگه وارد شده. `tailscale status` رو روی دستگاهت اجرا کن و tailnet اون رو با اونی که لاگ گفته مقایسه کن.
+- لاگ یه آدرس `http://` چاپ کرده. از همون آدرس دقیق با پورت استفاده کن، چون `https://` فقط وقتی کار می‌کنه که گواهی‌های HTTPS توی tailnet تو فعال باشن.
+- سرویس Tailscale هنوز داره توی اولین `https://` بازدید گواهیش رو می‌گیره. حدود دو دقیقه صبر کن و صفحه رو دوباره بارگذاری کن.
+- MagicDNS خاموشه، برای همین آدرس resolve نمی‌شه. MagicDNS رو توی [صفحه‌ی DNS](https://login.tailscale.com/admin/dns) فعال کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">چند ماه کار کرد و بعد از کار افتاد</Fragment>
+
+کلید ماشین منقضی شد. لاگ استقرار سرویس Tailscale رو باز کن؛ داره یه لینک ورود تازه چاپ می‌کنه. روش کلیک کن، بعد انقضای کلید رو روی ماشین غیرفعال کن تا دوباره تکرار نشه.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">اسم ماشین یه پسوند `-1` گرفت</Fragment>
+
+tailnet تو از قبل یه ماشین با این اسم داشته، مثلاً از یه استقرار قبلی. Tailscale اون پسوند رو نگه می‌داره. اگه اسم کوتاه رو می‌خوای، ماشین رو توی صفحه‌ی Machines تغییر نام بده. وگرنه از همون آدرسی که لاگ چاپ می‌کنه استفاده کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">لاگ هیچ `open` خطی چاپ نمی‌کنه</Fragment>
+
+`TS_FORWARD_BROWSER` خالیه، یا سرویس Tailscale ازش صرف‌نظر کرده. یه ارجاع وقتی به مقدار خالی تبدیل می‌شه که به سرویسی اشاره کنه که موقع استقرار تمپلیت توی پروژه نبوده. متغیر اسکیپ‌شده خط خودش رو توی لاگ داره، و ورودی بعدی اون خط رو توضیح می‌ده. تب `Variables` سرویس Tailscale رو باز کن، `TS_FORWARD_BROWSER` رو روی `${{"Drizzle Gateway".RAILWAY_PRIVATE_DOMAIN}}` تنظیم کن (برای Studio: `"Drizzle Studio"`)، و `Deploy` رو توی نوار بالا کلیک کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">لاگ خطی چاپ می‌کنه که به `skipped` ختم می‌شه</Fragment>
+
+خط با اسم متغیر شروع می‌شه، بعد دلیل رو می‌گه:
+
+- `does not match [port:]host[:port]`: مقدارش بیشتر از دو دونقطه داره.
+- `has an empty target host`: مقدار پورت داره ولی هاست نداره. ارجاعی که به سرویسی بیرون از پروژه‌ت اشاره کنه، به هاست خالی resolve می‌شه.
+- `still contains a Railway reference that did not resolve`: Railway ارجاع رو جایگزین نکرده. اسم سرویس داخلش رو چک کن.
+- `has a port outside 1-65535`: پورت یه عدد بین ۱ تا ۶۵۵۳۵ نیست.
+- `reuses port`: یه forward قبلی از قبل از اون پورت روی ماشین استفاده می‌کنه.
+- `uses port 443, which the https listener owns`: یه پورت دیگه روی ماشین انتخاب کن. آدرس UI دیتابیس وقتی گواهی‌های HTTPS فعال باشن از قبل از ۴۴۳ استفاده می‌کنه.
+
+مقدار رو توی تب `Variables` سرویس Tailscale درست کن و `Deploy` رو توی نوار بالا کلیک کن.
+</Callout>
+
+## قدم‌های بعدی [#next-steps]
+
+- [اجرای Drizzle Kit روی یه دیتابیس خصوصی Railway از طریق Tailscale](/drizzle/tutorials/railway-postgres-tailscale) تا مهاجرت‌ها رو روی tailnet خودت اجرا کنی.
+- [مبانی مهاجرت‌های Drizzle](https://orm.drizzle.team/docs/migrations) تا انتخاب کنی چطور تغییرات اسکیما رو اعمال کنی.

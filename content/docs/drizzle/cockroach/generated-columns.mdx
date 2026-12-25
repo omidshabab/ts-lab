@@ -1,0 +1,104 @@
+---
+title: 'ستون‌های تولیدشده [#generated-columns]'
+---
+
+ستون‌های تولیدشده‌ی ذخیره‌شده (یا ماندگار): این ستون‌ها وقتی یه سطر درج یا به‌روزرسانی می‌شه محاسبه می‌شن و مقدارشون توی دیتابیس ذخیره می‌شه. این کار باعث می‌شه بشه ایندکسشون کرد و می‌تونه کارایی کوئری رو بهتر کنه، چون نیازی نیست مقدارشون برای هر کوئری دوباره محاسبه بشه.
+
+#### سمت دیتابیس [#database-side]
+    **انواع**: فقط `STORED`
+
+    **نحوه‌ی کار**
+    - موقع درج یا به‌روزرسانی، مقدارها رو بر اساس ستون‌های دیگه به‌صورت خودکار محاسبه می‌کنه.
+
+    **قابلیت‌ها**
+    - با از قبل محاسبه کردن عبارت‌های پیچیده، دسترسی به داده رو ساده‌تر می‌کنه.
+    - با پشتیبانی از ایندکس روی ستون‌های تولیدشده، کارایی کوئری رو بهتر می‌کنه.
+
+    **محدودیت‌ها**
+    - نمی‌شه مقدار پیش‌فرض تعیین کرد.
+    - عبارت‌ها نمی‌تونن به ستون‌های تولیدشده‌ی دیگه ارجاع بدن یا زیرکوئری داشته باشن.
+    - برای تغییر عبارت‌های ستون تولیدشده باید اسکیما رو تغییر داد.
+    - نمی‌شه مستقیم توی کلید اصلی، کلید خارجی یا محدودیت یکتا ازش استفاده کرد   
+
+    برای اطلاعات بیشتر، لطفاً مستندات [CockroachDB](https://www.cockroachlabs.com/docs/stable/computed-columns) رو ببین 
+
+    #### سمت Drizzle [#drizzle-side]
+    توی Drizzle می‌تونی روی هر نوع ستونی تابع `.generatedAlwaysAs()` رو مشخص کنی و یه کوئری sql پشتیبانی‌شده اضافه کنی، 
+    که داده‌ی این ستون رو برات تولید می‌کنه.
+
+    #### ویژگی‌ها [#features]
+    این تابع می‌تونه عبارت تولیدشده رو به ۲ روش قبول کنه:
+
+    تگ **`sql`** - اگه می‌خوای drizzle بعضی مقدارها رو برات escape کنه
+
+    <CodeTab>
+    ```ts
+    export const test = cockroachTable("test", {
+        generatedName: string("gen_name").generatedAlwaysAs(sql`'hello "world"!'`),
+    });
+    ```
+    ```sql
+    CREATE TABLE "test" (
+	    "gen_name" text GENERATED ALWAYS AS ('hello "world"!') STORED
+    );
+    ```
+    </CodeTab>
+
+    **`callback`** - اگه نیاز داری به ستون‌های یه جدول ارجاع بدی
+    <CodeTab>
+    ```ts
+    export const test = cockroachTable("test", {
+        name: string("first_name"),
+        generatedName: string("gen_name").generatedAlwaysAs(
+          (): SQL => sql`'hi, ' || ${test.name} || '!'`
+        ),
+    });
+    ```
+    ```sql
+    CREATE TABLE "test" (
+	        "first_name" string,
+	        "gen_name" string GENERATED ALWAYS AS ('hi, ' || "test"."first_name" || '!') STORED
+    );
+    ```
+    </CodeTab>
+
+    **مثال** ستون‌های تولیدشده با جستجوی تمام‌متن
+   <CodeTabs items={["schema.ts"]}>
+	<CodeTab>
+	```typescript copy {17-19}
+    import { SQL, sql } from "drizzle-orm";
+    import { customType, index, int4, cockroachTable, string } from "drizzle-orm/cockroach-core";
+
+    const tsVector = customType<{ data: string }>({
+      dataType() {
+        return "tsvector";
+      },
+    });
+
+    export const test = cockroachTable(
+      "test",
+      {
+        id: int4("id").primaryKey().generatedAlwaysAsIdentity(),
+        content: string("content"),
+        contentSearch: tsVector("content_search", {
+          dimensions: 3,
+        }).generatedAlwaysAs(
+          (): SQL => sql`to_tsvector('english', ${test.content})`
+        ),
+      },
+      (t) => [
+        index("idx_content_search").using("gin", t.contentSearch)
+      ]
+    );
+    ```
+    ```sql {4}
+    CREATE TABLE "test" (
+            "id" int4 PRIMARY KEY GENERATED ALWAYS AS IDENTITY (INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+            "content" string,
+            "content_search" tsvector GENERATED ALWAYS AS (to_tsvector('english', "test"."content")) STORED
+    );
+
+    CREATE INDEX "idx_content_search" ON "test" USING gin ("content_search");
+    ```
+    </CodeTab>
+   </CodeTabs>

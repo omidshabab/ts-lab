@@ -1,0 +1,74 @@
+---
+title: "درج و آپدیت گروهی"
+---
+
+`db.bulkInsert()` و `db.bulkUpdate()` چندین ردیف رو توی یه جدول می‌نویسن. ردیف‌ها رو تیکه‌تیکه می‌کنن و به‌طور پیش‌فرض، همه‌ی تیکه‌ها رو توی یه تراکنش اجرا می‌کنن.
+
+روی درایور Drizzle Postgres (`drizzle-orm/postgres`) در دسترسن. درایورهای HTTP ازشون پشتیبانی نمی‌کنن.
+
+## `bulkInsert` [#bulkinsert]
+
+`db.bulkInsert()` ردیف‌ها رو توی یه جدول درج می‌کنه. مقدارهایی که نیومده از پیش‌فرض‌های زمان اجرای Drizzle (اگه تنظیم شده باشن) و بعد از پیش‌فرض‌های ستون PostgreSQL استفاده می‌کنن.
+
+```ts copy
+const inserted = await db.bulkInsert(products, [
+  { sku: 'usb-c-hub', name: 'USB-C Hub' },
+  { sku: 'usb-c-adapter', name: 'USB-C Adapter' },
+]);
+
+console.log(inserted.rowCount); // 2
+```
+
+## `bulkUpdate` [#bulkupdate]
+
+`db.bulkUpdate()` ردیف‌های ورودی رو با `by` به ردیف‌های موجود وصل می‌کنه. یه ستون کلید یکتا یا آرایه‌ای از ستون‌ها برای کلید ترکیبی پاس بده. هر ردیف ورودی به کلید کامل و همون ستون‌های آپدیت نیاز داره. Drizzle می‌تونه مقدار ستون‌هایی که `$onUpdateFn` دارن رو تأمین کنه.
+
+```ts copy
+const updated = await db.bulkUpdate(products, [
+  { sku: 'usb-c-hub', name: 'USB-C Hub', stock: 40 },
+  { sku: 'usb-c-adapter', name: 'USB-C Adapter', stock: 75 },
+  { sku: 'usb-c-charger', name: 'USB-C Charger', stock: 12 },
+], { by: products.sku });
+
+console.log(updated.rowCount); // 2 when the charger SKU is missing
+```
+
+کلیدهایی که تطبیق داده نمی‌شن رد می‌شن. `bulkUpdate` مقدارها رو به‌صورت آرایه می‌فرسته و با `unnest` در PostgreSQL به ردیف تبدیلشون می‌کنه. برای نوع ستون‌هایی که این روش نمی‌تونه به‌صورت آرایه بفرسته، از `db.update()` استفاده کن.
+
+## تیکه‌ها و تراکنش‌ها [#chunks-and-transactions]
+
+هر دو متد ورودی رو تیکه‌تیکه می‌کنن و به‌طور پیش‌فرض همه رو توی یه تراکنش اجرا می‌کنن. `chunk` رو تنظیم کن تا کنترل کنی هر تیکه چند ردیف داشته باشه. با `atomic: false`، هر تیکه جداگانه کامیت می‌شه. اگه تیکه‌ی بعدی خطا بده، تیکه‌های قبلی که کامیت شدن توی دیتابیس می‌مونن.
+
+بعد از یه فراخوانی موفق، از `rowCount` برای خوندن تعداد کل ردیف‌های تأثیرگرفته استفاده کن. برای پس گرفتن ردیف‌های نوشته‌شده، از `.returning()` روی بیلدر معمولی insert یا update استفاده کن.
+
+## لغو یه نوشتن گروهی [#cancel-a-bulk-write]
+
+با یه اتصال pooled از `drizzle-orm/postgres`، می‌تونی `AbortSignal` خودت رو از طریق آپشن `signal` به هر کدوم از متدها پاس بدی.
+
+توی این مثال، اگه درج بعد از پنج ثانیه هنوز در حال اجرا باشه، `AbortSignal.timeout(5_000)` درخواست لغو می‌ده. این می‌تونه کمک کنه مدت زمانی که ایمپورت قفل‌ها رو نگه می‌داره محدود بشه.
+
+```ts copy
+const inserted = await db.bulkInsert(products, [
+  { sku: 'usb-c-hub', name: 'USB-C Hub' },
+  { sku: 'usb-c-adapter', name: 'USB-C Adapter' },
+], { signal: AbortSignal.timeout(5_000) });
+```
+
+برای یه آپدیت معمولی که فراخواننده بتونه لغوش کنه، از یه `AbortController` استفاده کن.
+
+```ts copy
+const controller = new AbortController();
+
+const pending = db.bulkUpdate(products, [
+  { sku: 'usb-c-hub', name: 'USB-C Hub', stock: 40 },
+  { sku: 'usb-c-adapter', name: 'USB-C Adapter', stock: 75 },
+], {
+  by: products.sku,
+  signal: controller.signal,
+});
+
+// Call controller.abort() from your cancel handler.
+const updated = await pending;
+```
+
+اگه لغو نوشتن رو قطع کنه، فراخوانی reject می‌شه. به‌طور پیش‌فرض، PostgreSQL کل نوشتن گروهی رو rollback می‌کنه. با `atomic: false`، تیکه‌هایی که قبلاً کامیت شدن توی دیتابیس می‌مونن.

@@ -1,0 +1,124 @@
+---
+title: "Drizzle Pulse"
+---
+
+<Prerequisites>
+- مبانی [اتصال به دیتابیس](/drizzle/connect-overview) با Drizzle
+- [تعریف اسکیما](/drizzle/sql-schema-declaration)
+- یک دیتابیس PostgreSQL
+</Prerequisites>
+
+Drizzle Pulse اپلیکیشنت رو با دیتابیس PostgreSQL همگام نگه می‌داره، وقتی ردیف‌ها تغییر می‌کنن. تو ردیف‌هایی که برات مهم‌ان رو به‌صورت یک کوئری روی یک جدول Drizzle توصیف می‌کنی، مثلاً «همهٔ سفارش‌های پذیرفته‌شده». بعد Drizzle Pulse اون ردیف‌ها رو توی حافظه نگه می‌داره و کمی بعد از commit شدن هر تراکنش به‌روزشون می‌کنه.
+
+Drizzle Pulse یک کتابخانه‌ست که داخل همون پروسهٔ سرور فعلیت، کنار هندلرهای درخواستت اجرا می‌شه. به همون دیتابیسی وصل می‌شه که اپلیکیشنت از قبل استفاده می‌کنه، پس لازم نیست سرویس اضافه‌ای دیپلوی یا نگهداری کنی. یک پکیج و چند خط کد اضافه می‌کنی، و اپلیکیشنت رو مثل قبل دیپلوی می‌کنی.
+
+برای این کارها ازش استفاده کن:
+
+- جواب دادن به درخواست‌ها از روی لیست درون‌حافظه‌ای ردیف‌ها که همیشه به‌روزه، مثل سفارش‌های باز روی صفحهٔ دیسپچ؛
+- فرستادن تغییرات به کلاینت‌های متصل، مثلاً از طریق WebSockets یا server-sent events؛
+- اجرای کد وقتی داده‌ها تغییر می‌کنن، مثل فرستادن یک نوتیفیکیشن یا به‌روزرسانی یک ایندکس جستجو.
+
+اپلیکیشنت مثل قبل توی دیتابیس می‌نویسه. Drizzle Pulse خودش تغییرات رو از PostgreSQL می‌خونه، پس تغییرات سرویس‌های دیگه، اسکریپت‌ها و SQL دستی رو هم می‌بینه.
+
+این یک مثال کامل‌ه. از یک جدول سادهٔ Drizzle استفاده می‌کنه، Drizzle Pulse رو توی همون پروسهٔ یک سرور HTTP راه می‌ندازه، و سفارش‌های پذیرفته‌شدهٔ فعلی رو سرو می‌کنه:
+
+```ts copy
+import { createServer } from 'node:http';
+import { drizzle } from 'drizzle-orm/postgres';
+import { integer, pgTable, serial, text } from 'drizzle-orm/pg-core';
+import { pulse } from 'drizzle-pulse';
+import { createRuntime } from 'drizzle-pulse/embedded';
+
+// An ordinary Drizzle table.
+const orders = pgTable('orders', {
+  id: serial('id').primaryKey(),
+  status: text('status').notNull(),
+  price: integer('price').notNull(),
+});
+
+// The rows to keep in sync: all orders with the status 'accepted'.
+const acceptedOrders = pulse(orders).query((ctx) => ctx.query({ status: 'accepted' }));
+
+// The runtime runs inside your application process.
+const runtime = createRuntime({
+  queries: { acceptedOrders },
+  databaseUrl: process.env.DATABASE_URL!,
+  sourceDb: drizzle(process.env.DATABASE_URL!),
+});
+await runtime.start();
+
+// A live collection holds the matching rows and stays up to date.
+const collection = await runtime.client.acceptedOrders();
+
+createServer((req, res) => {
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify(collection.list()));
+}).listen(3000);
+```
+
+کد انتظار داره یک جدول `orders` با این ستون‌ها توی دیتابیس باشه. هر درخواست سفارش‌های پذیرفته‌شدهٔ فعلی رو از حافظه برمی‌گردونه، بدون کوئری به دیتابیس. یک ردیف با وضعیت `accepted` درج کن، یا وضعیت یک ردیف رو به `accepted` تغییر بده یا از اون وضعیت درش بیار، از هر جایی، مثلاً از `psql`. درخواست بعدی لیست جدید رو برمی‌گردونه.
+
+همچنین می‌تونی وقتی ردیف‌ها تغییر می‌کنن کد اجرا کنی. یک شنونده روی مجموعهٔ زنده ثبت کن، یا توی یک استریم رویداد CDC مشترک شو تا هر تغییر ردیف رو به‌صورت یک رویداد بگیری:
+
+```ts
+// Called after each change to the accepted orders.
+collection.onChange(({ events, state }) => {
+  for (const event of events) {
+    // event.op is 'insert', 'update' or 'delete'.
+    console.log(event.op, event.pk);
+  }
+  console.log('Accepted orders now:', state);
+});
+
+// Called for each row that enters, changes in, or leaves the accepted orders.
+runtime.events.acceptedOrders((event) => {
+  if (event.op === 'insert') console.log('New accepted order', event.row);
+});
+```
+
+وقتی یک سفارش به `accepted` تغییر می‌کنه، توی مجموعهٔ زنده ظاهر می‌شه و استریم رویداد CDC یک `insert` می‌گیره. وقتی سفارش تکمیل یا حذف می‌شه، از مجموعهٔ زنده خارج می‌شه و استریم رویداد CDC یک `delete` می‌گیره.
+
+این مثال دو روش استفاده از یک کوئری رو نشون می‌ده:
+
+- یک **مجموعهٔ زنده** مجموعهٔ فعلی ردیف‌هایی‌ست که با یک کوئری مطابقت دارن. Drizzle Pulse اون رو توی حافظه نگه می‌داره و بعد از هر تغییر به‌روزش می‌کنه. با `list()` بخونش و با `onChange()` بهش گوش بده.
+- یک **استریم رویداد CDC** هر تغییر ردیف برای یک کوئری رو به‌صورت یک رویداد `insert`، `update` یا `delete` تحویل می‌ده. CDC مخفف «ثبت تغییرات داده» هست. استریم هیچ ردیفی نگه نمی‌داره.
+
+Drizzle Pulse فقط با PostgreSQL کار می‌کنه.
+
+برای امتحان کردن مثال:
+
+1. [logical replication](/drizzle/realtime-server-setup#wal_level--logical) رو توی PostgreSQL روشن کن.
+2. [پکیج‌ها رو نصب کن](#installation).
+3. کد بالا رو اجرا کن.
+
+## نصب [#installation]
+
+<Npm>
+ drizzle-pulse drizzle-orm@rc
+</Npm>
+
+Drizzle Pulse به Node.js 20 یا جدیدتر نیاز داره. پروژه‌ت باید `drizzle-orm` رو نصب کنه، نسخهٔ `^1.0.0-rc.6`.
+
+برای توصیف [آرگومان‌های کوئری](/drizzle/realtime-queries#arguments)، به یک کتابخانهٔ اسکیما هم نیاز داری که از [Standard Schema](https://standardschema.dev) پشتیبانی کنه. مثال‌های این صفحه‌ها از `zod` استفاده می‌کنن:
+
+<Npm>
+ zod
+</Npm>
+
+این پکیج دو نقطهٔ ورود داره:
+
+1. `drizzle-pulse` شامل `pulse()` هست که جدول‌ها و کوئری‌های Pulse رو تعریف می‌کنه. [کوئری‌ها](/drizzle/realtime-queries) رو ببین.
+2. `drizzle-pulse/embedded` شامل runtime هست. [راه‌اندازی سرور](/drizzle/realtime-server-setup) رو ببین.
+
+## چطور کار می‌کنه [#how-it-works]
+
+PostgreSQL هر تغییری رو توی write-ahead log (WAL) خودش می‌نویسه. Drizzle Pulse از طریق logical replication WAL رو می‌خونه، هر ردیف تغییریافته رو با کوئری‌هات تطبیق می‌ده، و تغییرات مطابق رو به مجموعه‌های زنده و استریم‌های رویداد CDC خودت می‌فرسته.
+
+Logical replication به تنظیم `wal_level = logical` در PostgreSQL نیاز داره که باید خودت تنظیمش کنی. Drizzle Pulse بقیهٔ [آبجکت‌های دیتابیس](/drizzle/realtime-server-setup#database-objects) رو که لازم داره، موقع شروع می‌سازه.
+
+## قدم‌های بعدی [#next-steps]
+
+- [کوئری‌ها](/drizzle/realtime-queries): ردیف‌هایی که باید همگام نگه داشته بشن رو تعریف کن.
+- [راه‌اندازی سرور](/drizzle/realtime-server-setup): runtime رو بساز، شروع و متوقفش کن، و دیتابیس رو آماده کن.
+- [مجموعه‌های زنده](/drizzle/realtime-live-collections#live-collections): ردیف‌های یک کوئری رو بخون و بعد از هر تغییر یک اعلان بگیر.
+- [استریم‌های رویداد CDC](/drizzle/realtime-live-collections#cdc-event-streams): به هر تغییر ردیف یک کوئری واکنش نشون بده.

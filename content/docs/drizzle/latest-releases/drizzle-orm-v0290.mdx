@@ -1,0 +1,332 @@
+---
+title: 'DrizzleORM v0.29.0 release'
+description: 'Added new features like unsigned option for bigint in MySQL, improved query builder types, added possibility to specify name for primary keys and foreign keys, read replicas support, set operators support, new MySQL and PostgreSQL proxy drivers, D1 Batch API support.'
+---
+
+> نسخهٔ `0.29.0` از Drizzle ORM حداقل به نسخهٔ `0.20.0` از Drizzle Kit نیاز داره، و برعکس. پس وقتی می‌خوای به نسخهٔ جدیدتر Drizzle ORM آپگرید کنی، باید Drizzle Kit رو هم آپگرید کنی. این ممکنه باعث چند تا تغییر ناسازگار (breaking change) در نسخه‌ها بشه، مخصوصاً اگه لازم باشه Drizzle Kit رو آپگرید کنی و نسخهٔ Drizzle ORM‌ت قدیمی‌تر از `<0.28.0` باشه
+
+## قابلیت‌های جدید [#new-features]
+
+### 🎉 گزینهٔ `unsigned` در MySQL برای bigint [#mysql-option-for-bigint]
+
+حالا می‌تونی نوع `bigint unsigned` رو مشخص کنی
+
+```ts copy {2}
+const table = mysqlTable('table', {
+  id: bigint('id', { mode: 'number', unsigned: true }),
+});
+```
+
+تو [مستندات](/drizzle/mysql/column-types#bigint) بیشتر بخون
+
+### 🎉 تایپ‌های بهتر برای query builder [#improved-query-builder-types]
+
+از `0.29.0` به بعد، به‌طور پیش‌فرض، چون همهٔ query builderهای توی Drizzle سعی می‌کنن تا جای ممکن به SQL نزدیک باشن، بیشتر متدها رو فقط یه بار می‌تونی صدا بزنی. مثلاً توی یه عبارت SELECT ممکنه فقط یه بند WHERE وجود داشته باشه، پس .where() رو فقط یه بار می‌تونی صدا بزنی:
+
+```ts copy {5}
+const query = db
+  .select()
+  .from(users)
+  .where(eq(users.id, 1))
+  .where(eq(users.name, 'John')); // ❌ Type error - where() can only be invoked once
+```
+
+این رفتار برای query building معمولی خوبه، یعنی وقتی کل query رو یه‌جا می‌سازی. ولی وقتی بخوای query رو به‌صورت داینامیک بسازی به مشکل می‌خوری، یعنی وقتی یه تابع مشترک داری که یه query builder می‌گیره و بهترش می‌کنه. برای حل این مشکل، Drizzle یه حالت خاص به اسم 'dynamic' برای query builderها در نظر گرفته که محدودیت صدا زدن متدها فقط یه بار رو برمی‌داره. برای فعال کردنش باید روی query builder متد .$dynamic() رو صدا بزنی.
+
+بیا ببینیم چطور کار می‌کنه؛ با پیاده‌سازی یه تابع سادهٔ withPagination که بر اساس شمارهٔ صفحهٔ داده‌شده و یه اندازهٔ صفحهٔ اختیاری، بندهای LIMIT و OFFSET رو به query اضافه می‌کنه:
+
+```ts copy {12,13}
+function withPagination<T extends PgSelect>(
+  qb: T,
+  page: number,
+  pageSize: number = 10,
+) {
+  return qb.limit(pageSize).offset(page * pageSize);
+}
+
+const query = db.select().from(users).where(eq(users.id, 1));
+withPagination(query, 1); // ❌ Type error - the query builder is not in dynamic mode
+
+const dynamicQuery = query.$dynamic();
+withPagination(dynamicQuery, 1); // ✅ OK
+```
+
+دقت کن که تابع withPagination جنریکه، که این اجازه رو بهت می‌ده نوع نتیجهٔ query builder رو داخلش تغییر بدی، مثلاً با اضافه کردن یه join:
+
+```ts copy {2}
+function withFriends<T extends PgSelect>(qb: T) {
+  return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+let query = db.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+تو [مستندات](https://orm.drizzle.team/docs/dynamic-query-building) بیشتر بخون
+
+### 🎉 امکان تعیین اسم برای primary keyها و foreign keyها [#possibility-to-specify-name-for-primary-keys-and-foreign-keys]
+
+یه مشکل وقتی پیش میاد که اسم constraintها از محدودیت ۶۴ کاراکتری دیتابیس رد بشه. این باعث می‌شه موتور دیتابیس اسم رو کوتاه کنه و ممکنه دردسر درست کنه. از `0.29.0` به بعد، این گزینه رو داری که برای هر دو `primaryKey()` و `foreignKey()` اسم دلخواه تعیین کنی. سینتکس قدیمی `primaryKey()` رو هم منسوخ (deprecated) کردیم؛ هنوز می‌شه ازش استفاده کرد ولی توی نسخه‌های بعدی حذف می‌شه
+
+```ts copy {5,7}
+const table = pgTable('table', {
+  id: integer('id'),
+  name: text('name'),
+}, (table) => ({
+  cpk: primaryKey({ name: 'composite_key', columns: [table.id, table.name] }),
+  cfk: foreignKey({
+    name: 'fkName',
+    columns: [table.id],
+    foreignColumns: [table.name],
+  }),
+}));
+```
+
+تو [مستندات](https://orm.drizzle.team/docs/indexes-constraints#composite-primary-key) بیشتر بخون
+
+### 🎉 پشتیبانی از Read Replicaها [#read-replicas-support]
+
+حالا می‌تونی از تابع `withReplica` توی Drizzle استفاده کنی تا اتصال‌های مختلف دیتابیس رو برای read replicaها و اینستنس اصلی برای عملیات نوشتن مشخص کنی. به‌طور پیش‌فرض، `withReplicas` برای عملیات خوندن از یه read replica تصادفی استفاده می‌کنه و برای بقیهٔ عملیات تغییر داده از اینستنس اصلی. می‌تونی منطق دلخواهی هم برای انتخاب اینکه از کدوم اتصال read replica استفاده بشه تعیین کنی. این آزادی رو داری که هر تصمیم وزن‌دار و سفارشی‌ای برای این کار بگیری. این چند نمونه از استفاده:
+
+```ts copy {5}
+const primaryDb = drizzle({ client });
+const read1 = drizzle({ client });
+const read2 = drizzle({ client });
+
+const db = withReplicas(primaryDb, [read1, read2]);
+
+// read from primary
+db.$primary.select().from(usersTable);
+
+// read from either read1 connection or read2 connection
+db.select().from(usersTable)
+
+// use primary database for delete operation
+db.delete(usersTable).where(eq(usersTable.id, 1))
+```
+
+مثال پیاده‌سازی منطق دلخواه برای انتخاب read replicaها، که توی اون احتمال انتخاب replica اول ۷۰٪ و احتمال انتخاب replica دوم ۳۰٪ هست. دقت کن که هر نوع انتخاب تصادفی برای read replicaها رو می‌تونی پیاده‌سازی کنی
+
+```ts copy
+const db = withReplicas(primaryDb, [read1, read2], (replicas) => {
+    const weight = [0.7, 0.3];
+    let cumulativeProbability = 0;
+    const rand = Math.random();
+
+    for (const [i, replica] of replicas.entries()) {
+      cumulativeProbability += weight[i]!;
+      if (rand < cumulativeProbability) return replica;
+    }
+    return replicas[0]!
+});
+```
+
+تابع `withReplicas` برای همهٔ dialectها توی Drizzle ORM در دسترسه
+
+تو [مستندات](https://orm.drizzle.team/docs/read-replicas) بیشتر بخون
+
+### 🎉 پشتیبانی از عملگرهای مجموعه‌ای (UNION, UNION ALL, INTERSECT, INTERSECT ALL, EXCEPT, EXCEPT ALL) [#set-operators-support-union-union-all-intersect-intersect-all-except-except-all]
+
+یه تشکر حسابی از @Angelelz بابت کمک قابل‌توجهش، از بحث‌های مربوط به API تا type checkها و منطق runtime درست، همراه با یه مجموعهٔ گسترده از تست‌ها. این خیلی به ما کمک کرد که این قابلیت رو توی این نسخه ارائه بدیم
+
+نمونه‌های استفاده:
+همهٔ عملگرهای مجموعه‌ای به دو روش قابل استفاده‌ان: `import approach` یا `builder approach`
+
+<Section>
+```ts copy {2,7}
+// Import approach
+import { union } from 'drizzle-orm/pg-core'
+
+const allUsersQuery = db.select().from(users);
+const allCustomersQuery = db.select().from(customers);
+
+const result = await union(allUsersQuery, allCustomersQuery)
+```
+
+```ts copy {2}
+// Builder approach
+const result = await db.select().from(users).union(db.select().from(customers));
+```
+</Section>
+
+تو [مستندات](https://orm.drizzle.team/docs/set-operations) بیشتر بخون
+
+### 🎉 درایور پروکسی جدید MySQL [#new-mysql-proxy-driver]
+
+یه درایور جدید منتشر شده که بهت اجازه می‌ده پیاده‌سازی خودت رو برای یه درایور HTTP با دیتابیس MySQL بسازی. نمونه‌های استفاده رو توی پوشهٔ `./examples/mysql-proxy` می‌تونی پیدا کنی
+
+باید دو تا endpoint روی سرورت پیاده‌سازی کنی که برای queryها و migrationها استفاده می‌شن (endpoint مربوط به Migrate اختیاریه و فقط وقتی لازمه که بخوای از drizzle migrations استفاده کنی). پیاده‌سازی سرور و درایور هر دو دست خودته، پس از هیچ نظری محدود نیستی. می‌تونی mappingهای دلخواه، logging و کلی چیز دیگه اضافه کنی
+
+نمونه‌های پیاده‌سازی هم سرور و هم درایور رو توی پوشهٔ `./examples/mysql-proxy` می‌تونی پیدا کنی
+
+```ts copy {4,9}
+// Driver
+import axios from 'axios';
+import { eq } from 'drizzle-orm/expressions';
+import { drizzle } from 'drizzle-orm/mysql-proxy';
+import { migrate } from 'drizzle-orm/mysql-proxy/migrator';
+import { cities, users } from './schema';
+
+async function main() {
+  const db = drizzle(async (sql, params, method) => {
+    try {
+      const rows = await axios.post(`${process.env.REMOTE_DRIVER}/query`, {
+        sql,
+        params,
+        method,
+      });
+
+      return { rows: rows.data };
+    } catch (e: any) {
+      console.error('Error from pg proxy server:', e.response.data);
+      return { rows: [] };
+    }
+  });
+
+  await migrate(db, async (queries) => {
+    try {
+      await axios.post(`${process.env.REMOTE_DRIVER}/migrate`, { queries });
+    } catch (e) {
+      console.log(e);
+      throw new Error('Proxy server cannot run migrations');
+    }
+  }, { migrationsFolder: 'drizzle' });
+
+  await db.insert(cities).values({ id: 1, name: 'name' });
+
+  await db.insert(users).values({
+    id: 1,
+    name: 'name',
+    email: 'email',
+    cityId: 1,
+  });
+
+  const usersToCityResponse = await db.select().from(users).leftJoin(
+    cities,
+    eq(users.cityId, cities.id),
+  );
+}
+```
+
+تو [مستندات](/drizzle/mysql/connect-drizzle-proxy) بیشتر بخون
+
+### 🎉 درایور پروکسی جدید PostgreSQL [#new-postgresql-proxy-driver]
+
+مثل MySQL، حالا می‌تونی درایور http خودت رو برای دیتابیس PostgreSQL پیاده‌سازی کنی. نمونه‌های استفاده رو توی پوشهٔ `./examples/pg-proxy` می‌تونی پیدا کنی
+
+باید دو تا endpoint روی سرورت پیاده‌سازی کنی که برای queryها و migrationها استفاده می‌شن (endpoint مربوط به Migrate اختیاریه و فقط وقتی لازمه که بخوای از drizzle migrations استفاده کنی). پیاده‌سازی سرور و درایور هر دو دست خودته، پس از هیچ نظری محدود نیستی. می‌تونی mappingهای دلخواه، logging و کلی چیز دیگه اضافه کنی
+
+نمونه‌های پیاده‌سازی هم سرور و هم درایور رو توی پوشهٔ `./examples/pg-proxy` می‌تونی پیدا کنی
+
+```ts copy {3,8}
+import axios from 'axios';
+import { eq } from 'drizzle-orm/expressions';
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import { migrate } from 'drizzle-orm/pg-proxy/migrator';
+import { cities, users } from './schema';
+
+async function main() {
+  const db = drizzle(async (sql, params, method) => {
+    try {
+      const rows = await axios.post(`${process.env.REMOTE_DRIVER}/query`, { sql, params, method });
+
+      return { rows: rows.data };
+    } catch (e: any) {
+      console.error('Error from pg proxy server:', e.response.data);
+      return { rows: [] };
+    }
+  });
+
+  await migrate(db, async (queries) => {
+    try {
+      await axios.post(`${process.env.REMOTE_DRIVER}/query`, { queries });
+    } catch (e) {
+      console.log(e);
+      throw new Error('Proxy server cannot run migrations');
+    }
+  }, { migrationsFolder: 'drizzle' });
+
+  const insertedCity = await db.insert(cities).values({ id: 1, name: 'name' }).returning();
+  const insertedUser = await db.insert(users).values({ id: 1, name: 'name', email: 'email', cityId: 1 });
+  const usersToCityResponse = await db.select().from(users).leftJoin(cities, eq(users.cityId, cities.id));
+}
+```
+
+برای اطلاعات بیشتر [مستندات](https://orm.drizzle.team/docs/connect-drizzle-proxy) رو بخون
+
+### 🎉 `D1` پشتیبانی از Batch API [#batch-api-support]
+
+مرجع: https://developers.cloudflare.com/d1/platform/client-api/#dbbatch
+
+مثال استفاده از Batch API:
+
+<Section>
+```ts copy {1}
+const batchResponse = await db.batch([
+  db.insert(usersTable).values({ id: 1, name: 'John' }).returning({
+    id: usersTable.id,
+  }),
+  db.update(usersTable).set({ name: 'Dan' }).where(eq(usersTable.id, 1)),
+  db.query.usersTable.findMany({}),
+  db.select().from(usersTable).where(eq(usersTable.id, 1)),
+  db.select({ id: usersTable.id, invitedBy: usersTable.invitedBy }).from(
+    usersTable,
+  ),
+]);
+```
+
+```ts
+type BatchResponse = [
+  {
+    id: number;
+  }[],
+  D1Result,
+  {
+    id: number;
+    name: string;
+    verified: number;
+    invitedBy: number | null;
+  }[],
+  {
+    id: number;
+    name: string;
+    verified: number;
+    invitedBy: number | null;
+  }[],
+  {
+    id: number;
+    invitedBy: number | null;
+  }[],
+];
+```
+</Section>
+
+همه‌ی builderهای ممکن که می‌تونن داخل `db.batch` استفاده بشن:
+
+```ts
+`db.all()`,
+`db.get()`,
+`db.values()`,
+`db.run()`,
+`db.query.<table>.findMany()`,
+`db.query.<table>.findFirst()`,
+`db.select()...`,
+`db.update()...`,
+`db.delete()...`,
+`db.insert()...`,
+```
+
+مثال‌های استفاده‌ی بیشتر اینجا: [integration-tests/tests/d1-batch.test.ts](https://github.com/drizzle-team/drizzle-orm/blob/beta/integration-tests/tests/d1-batch.test.ts) و تو [مستندات](/drizzle/sqlite/batch-api)
+
+---
+## Drizzle Kit 0.20.0 [#drizzle-kit-0200]
+
+1. روش جدید برای تعریف drizzle.config با استفاده از تابع `defineConfig`
+2. امکان دسترسی به Cloudflare D1 با Drizzle Studio با استفاده از فایل wrangler.toml
+3. Drizzle Studio داره به https://local.drizzle.studio/ منتقل می‌شه
+4. پشتیبانی از `bigint unsigned`
+5. `primaryKeys` و `foreignKeys` حالا می‌تونن اسم‌های سفارشی داشته باشن
+6. متغیرهای محیطی حالا خودکار fetch می‌شن
+7. چند تا رفع باگ و بهبود
+
+می‌تونی درباره‌ی آپدیت‌های drizzle-kit بیشتر [اینجا](https://github.com/drizzle-team/drizzle-kit-mirror/releases/tag/v0.20.0) بخونی

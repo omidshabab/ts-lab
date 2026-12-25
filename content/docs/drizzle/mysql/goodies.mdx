@@ -1,0 +1,211 @@
+---
+title: 'Goodies'
+---
+
+## Type API [#type-api]
+برای اینکه تایپ رو از اسکیمای جدولت برای کوئری‌های `select` و `insert` بگیری، می‌تونی از type helperهای ما استفاده کنی.
+
+```ts
+import { int, text, mysqlTable } from 'drizzle-orm/mysql-core';
+import { type InferSelectModel, type InferInsertModel } from 'drizzle-orm'
+
+const users = mysqlTable('users', {
+  id: int().primaryKey(),
+  name: text().notNull(),
+});
+
+type SelectUser = typeof users.$inferSelect;
+type InsertUser = typeof users.$inferInsert;
+// or
+type SelectUser = InferSelectModel<typeof users>;
+type InsertUser = InferInsertModel<typeof users>;
+```
+
+## لاگ‌گیری [#logging]
+برای فعال کردن لاگ‌گیری پیش‌فرض کوئری‌ها، فقط کافیه `{ logger: true }` رو به تابع راه‌اندازی `drizzle` پاس بدی:
+```typescript copy
+import { drizzle } from 'drizzle-orm/mysql2';
+
+const db = drizzle({ logger: true });
+```
+
+می‌تونی مقصد لاگ‌ها رو با ساختن یه نمونه `DefaultLogger` و دادن یه `writer` سفارشی بهش عوض کنی:
+```typescript copy
+import { DefaultLogger, type LogWriter } from "drizzle-orm/logger";
+import { drizzle } from "drizzle-orm/mysql2";
+
+class MyLogWriter implements LogWriter {
+  write(message: string) {
+    // Write to file, stdout, etc.
+  }
+}
+
+const logger = new DefaultLogger({ writer: new MyLogWriter() });
+const db = drizzle(process.env.DB_URL, { logger });
+```
+
+همچنین می‌تونی یه لاگر سفارشی بسازی:
+```typescript copy
+import { type Logger } from 'drizzle-orm/logger';
+import { drizzle } from 'drizzle-orm/mysql2';
+
+class MyLogger implements Logger {
+  logQuery(query: string, params: unknown[]): void {
+    console.log({ query, params });
+  }
+}
+
+const db = drizzle(process.env.DB_URL, { logger: new MyLogger() });
+```
+
+## اسکیمای چندپروژه‌ای [#multi-project-schema]
+API **Table creator** بهت اجازه می‌ده اسم جدول‌ها رو سفارشی تعریف کنی.  
+وقتی لازمه اسکیمای پروژه‌های مختلف رو توی یه دیتابیس نگه داری، خیلی به کارت میاد.
+
+```ts {3}
+import { int, text, mysqlTableCreator } from 'drizzle-orm/mysql-core';
+
+const mysqlTable = mysqlTableCreator((name) => `project1_${name}`);
+
+export const users = mysqlTable('users', {
+  id: int().primaryKey(),
+  name: text().notNull(),
+});
+```
+```ts {10}
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/schema/*",
+  out: "./drizzle",
+  dialect: "mysql", 
+  dbCredentials: {
+    url: process.env.DATABASE_URL,
+  }
+  tablesFilter: ["project1_*"],
+});
+```
+
+می‌تونی چندین فیلتر `or` رو اعمال کنی:
+```ts
+tablesFilter: ["project1_*", "project2_*"]
+```
+
+## چاپ کوئری SQL [#printing-sql-query]
+می‌تونی کوئری‌های SQL رو با یه نمونه `db` چاپ کنی یا از **[`standalone query builder`](#standalone-query-builder)** استفاده کنی.
+```typescript copy
+const query = db
+  .select({ id: users.id, name: users.name })
+  .from(users)
+  .groupBy(users.id)
+  .toSQL();
+// query:
+{
+  sql: 'select `id`, `name` from `users` group by `users`.`id`',
+  params: [],
+}
+```
+
+## اجرای کوئری‌های SQL خام [#raw-sql-queries-execution]
+اگه چند تا کوئری پیچیده برای اجرا داری و `drizzle-orm` هنوز نمی‌تونه از پسشون بربیاد،
+می‌تونی از متد `db.execute` برای اجرای کوئری‌های `parametrized` خام استفاده کنی.
+
+```typescript copy
+import { ..., type MySqlRawQueryResult } from "drizzle-orm/mysql2";
+
+const userId = 11;
+const statement = sql`select * from ${users} where ${users.id} = ${userId}`;
+
+const res: MySqlRawQueryResult = await db.execute(statement);
+```
+
+## کوئری‌بیلدر مستقل [#standalone-query-builder]
+Drizzle ORM یه کوئری‌بیلدر مستقل ارائه می‌ده که بهت اجازه می‌ده بدون ساختن نمونه دیتابیس کوئری بسازی
+و SQL تولیدشده رو بگیری.
+```typescript copy
+import { QueryBuilder } from 'drizzle-orm/mysql-core';
+
+const qb = new QueryBuilder();
+
+const query = qb.select().from(users).where(eq(users.name, 'Dan'));
+const { sql, params } = query.toSQL();
+```
+
+## گرفتن ستون‌های تایپ‌دار [#get-typed-columns]
+می‌تونی یه مپ ستون‌های تایپ‌دار بگیری،
+که وقتی لازمه موقع انتخاب بعضی ستون‌ها رو حذف کنی خیلی به کارت میاد.
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+  ```ts
+  import { getColumns } from "drizzle-orm";
+  import { user } from "./schema";
+
+  const { password, role, ...rest } = getColumns(user);
+
+  await db.select({ ...rest }).from(user);
+  ```
+  ```ts
+  import { int, text, mysqlTable } from "drizzle-orm/mysql-core";
+
+  export const user = mysqlTable("user", {
+    id: int().primaryKey().autoincrement(),
+    name: text(),
+    email: text(),
+    password: text(),
+    role: text().$type<"admin" | "customer">(),
+  });
+  ```
+</CodeTabs>
+
+## گرفتن اطلاعات جدول [#get-table-information]
+```ts copy
+import { getTableConfig, mysqlTable } from 'drizzle-orm/mysql-core';
+
+export const table = mysqlTable(...);
+
+const {
+  columns,
+  indexes,
+  foreignKeys,
+  checks,
+  primaryKeys,
+  name,
+  schema,
+} = getTableConfig(table);
+```
+
+## مقایسه تایپ آبجکت‌ها (جایگزین instanceof) [#compare-objects-types-instanceof-alternative]
+
+می‌تونی با تابع `is()` چک کنی که یه آبجکت از تایپ خاص Drizzle هست یا نه. 
+می‌تونی ازش با هر تایپ موجود توی Drizzle استفاده کنی.
+
+<Callout type="warning" emoji="⭐️">
+  همیشه باید از `is()` به جای `instanceof` استفاده کنی
+</Callout>
+
+**چند تا مثال**
+```ts
+import { Column, is } from 'drizzle-orm';
+
+if (is(value, Column)) {
+  // value's type is narrowed to Column
+}
+```
+
+### Mock Driver [#mock-driver]
+این API جانشین یه API تعریف‌نشده `drizzle({} as any)` هست که ما داخلی توی تست‌های Drizzle ازش استفاده می‌کردیم و به‌ندرت به توسعه‌دهنده‌های خارجی توصیه‌ش می‌کردیم. 
+
+تصمیم گرفتیم یه API درست‌وحسابی بسازیم و در دسترس بذاریم، هر درایور `drizzle` الان `drizzle.mock()` داره:
+```ts
+import { drizzle } from "drizzle-orm/mysql2";
+
+const db = drizzle.mock();
+```
+
+اگه لازم باشه می‌تونی برای تایپ‌ها اسکیما هم بدی
+```ts
+import { drizzle } from "drizzle-orm/mysql2";
+import { relations } from "./relations"
+
+const db = drizzle.mock({ relations  });
+```

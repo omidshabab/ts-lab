@@ -1,0 +1,1043 @@
+---
+title: "کوئری‌های Drizzle"
+---
+
+Drizzle ORM به‌عنوان یه لایه‌ی نازک و تایپ‌شده روی SQL طراحی شده. 
+ما واقعاً باور داریم که بهترین روش برای کار با یه دیتابیس SQL از TypeScript رو طراحی کردیم و وقتشه بهترش کنیم.  
+  
+کوئری‌های رابطه‌ای قراره یه تجربه‌ی توسعه‌دهنده‌ی عالی برای کوئری گرفتن از داده‌های رابطه‌ای تودرتو از یه دیتابیس SQL برات بسازن، بدون نیاز به joinهای متعدد و مپینگ‌های پیچیده‌ی داده.  
+
+این یه افزونه برای تعریف اسکیمای موجود و کوئری‌بیلدره. 
+می‌تونی بر اساس نیازت انتخاب کنی که ازش استفاده کنی. 
+ما مطمئن شدیم که هم تجربه‌ی توسعه‌دهنده‌ی درجه‌یک و هم کارایی درجه‌یک رو داشته باشی.  
+
+<Callout type="info" title='مهم'>
+داخل کوئری‌های رابطه‌ای، ارجاع به ستون‌های یه جدول باید از طریق پارامتر callback انجام بشه، نه از طریق آبجکت جدولی که import شده. 
+این موضوع برای هر بندی که callback قبول می‌کنه صدق می‌کنه — `orderBy`، `where`.`RAW`، `extras` و `subqueries inside extras`. 
+callback جدولِ alias‌شده رو برای محدوده‌ی کوئری فعلی در اختیارت می‌ذاره، که برای تولید درست SQL توی کوئری‌های تودرتو یا خودارجاع لازمه.
+
+<Callout type="error" title='❌' collapsed="Example">
+```ts
+await db.query.posts.findMany({
+  orderBy: sql`${posts.id} asc`, // <- ❌ direct table usage
+  with: {
+    comments: {
+      orderBy: sql`${comments.id} desc`, // <- ❌ direct table usage
+    },
+  },
+});
+```
+```ts
+await db.query.users.findMany({
+  where: {
+    RAW: sql`LOWER(${users.name}) LIKE 'john%'`, // <- ❌ direct table usage
+  },
+});
+```
+```ts
+await db.query.users.findMany({
+  extras: {
+    loweredName: sql<string>`lower(${users.name})`, // <- ❌ direct table usage
+    totalPostsCount: db.$count(posts, eq(posts.authorId, users.id)),  // <- ❌ direct table usage
+  },
+});
+```
+</Callout>
+<Callout type="default" title='✅' collapsed="Example">
+```ts
+await db.query.posts.findMany({
+  orderBy: (t) => sql`${t.id} asc`, // <- ✅ callback used
+  with: {
+    comments: {
+      orderBy: (t, { desc }) => desc(t.id), // <- ✅ callback used
+    },
+  },
+});
+```
+```ts
+await db.query.users.findMany({
+  where: {
+    RAW: (t) => sql`LOWER(${t.name}) LIKE 'john%'`, // <- ✅ callback used
+  },
+});
+```
+```ts
+await db.query.users.findMany({
+  extras: {
+    loweredName: (t, { sql }) => sql<string>`lower(${t.name})`, // <- ✅ callback used
+    totalPostsCount: (t) => db.$count(posts, eq(posts.authorId, t.id)), // <- ✅ callback used
+  },
+});
+```
+</Callout>
+</Callout>
+
+<br />
+
+<Callout type="info" emoji="ℹ️">
+	مسیر importِ `drizzle` به **[درایور دیتابیس](/drizzle/connect-overview)** که داری استفاده می‌کنی بستگی داره.
+</Callout>
+<CodeTabs items={["index.ts", "schema.ts", "relations.ts"]}>
+	<CodeTab>
+	```typescript copy
+	import { relations } from "./relations";
+	import { drizzle } from "drizzle-orm/...";
+
+	const db = drizzle(process.env.DATABASE_URL, { relations });
+
+	const result = await db.query.users.findMany({
+	  with: {
+	    posts: true,
+	  },
+	});
+	```
+
+	```ts
+	[{
+		id: 10,
+		name: "Dan",
+		posts: [
+			{
+				id: 1,
+				content: "SQL is awesome",
+				authorId: 10,
+			},
+			{
+				id: 2,
+				content: "But check relational queries",
+				authorId: 10,
+			}
+		]
+	}]
+	```
+	</CodeTab>
+
+		```typescript copy
+    import * as p from "drizzle-orm/pg-core";
+    
+    export const posts = p.pgTable("posts", {
+      id: p.integer().primaryKey(),
+      content: p.text().notNull(),
+      authorId: p.integer("author_id").notNull(),
+    });
+    
+    export const users = p.pgTable("users", {
+      id: p.integer().primaryKey(),
+      name: p.text().notNull(),
+    });
+	```
+
+	```typescript copy
+	import { defineRelations } from "drizzle-orm";
+	import { posts, users } from "./schema";
+
+	export const relations = defineRelations({ users, posts }, (r) => ({
+      posts: {
+        author: r.one.users({
+          from: r.posts.authorId,
+          to: r.users.id,
+        }),
+      },
+      users: {
+        posts: r.many.posts(),
+      },
+    }));
+	```
+</CodeTabs>
+
+کوئری‌های رابطه‌ای یه افزونه برای **[کوئری‌بیلدر](/drizzle/select)** اصلی Drizzle هستن.
+باید همه‌ی `tables` و `relations` رو از فایل یا فایل‌های اسکیمات موقع مقداردهی اولیه‌ی `drizzle()` بدی و بعدش فقط از API `db.query` استفاده کنی.
+<Callout type="info" emoji="ℹ️">
+	مسیر importِ `drizzle` به **[درایور دیتابیس](/drizzle/connect-overview)** که داری استفاده می‌کنی بستگی داره.
+</Callout>
+<CodeTabs items={["index.ts", "schema.ts", "relations.ts"]}>
+<CodeTab>
+```ts
+import { relations } from './relations';
+import { drizzle } from 'drizzle-orm/...';
+
+const db = drizzle(process.env.DATABASE_URL,{ relations });
+
+await db.query.users.findMany(...);
+```
+</CodeTab>
+```typescript copy
+import { type AnyPgColumn, integer, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+	id: integer().primaryKey(),
+	name: text().notNull(),
+	invitedBy: integer('invited_by').references((): AnyPgColumn => users.id),
+});
+
+export const groups = pgTable('groups', {
+	id: integer().primaryKey(),
+	name: text().notNull(),
+	description: text(),
+});
+
+export const usersToGroups = pgTable('users_to_groups', {
+	id: integer().primaryKey(),
+	userId: integer('user_id').notNull().references(() => users.id),
+	groupId: integer('group_id').notNull().references(() => groups.id),
+}, (t) => [
+	primaryKey({ columns: [t.userId, t.groupId] })
+]);
+
+export const posts = pgTable('posts', {
+	id: integer().primaryKey(),
+	content: text().notNull(),
+	authorId: integer('author_id').references(() => users.id),
+	createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const comments = pgTable('comments', {
+	id: integer().primaryKey(),
+	content: text().notNull(),
+	creator: integer().references(() => users.id),
+	postId: integer('post_id').references(() => posts.id),
+	createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const commentLikes = pgTable('comment_likes', {
+	id: integer().primaryKey(),
+	creator: integer().references(() => users.id),
+	commentId: integer('comment_id').references(() => comments.id),
+	createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+```
+```typescript copy
+import { defineRelations } from 'drizzle-orm';
+import * as schema from './schema';
+
+export const relations = defineRelations(schema, (r) => ({
+    users: {
+      invitee: r.one.users({
+        from: r.users.invitedBy,
+        to: r.users.id,
+      }),
+      groups: r.many.groups({
+        from: r.users.id.through(r.usersToGroups.userId),
+        to: r.groups.id.through(r.usersToGroups.groupId),
+      }),
+      posts: r.many.posts(),
+    },
+    groups: {
+      users: r.many.users(),
+    },
+    posts: {
+      author: r.one.users({
+        from: r.posts.authorId,
+        to: r.users.id,
+      }),
+      comments: r.many.comments(),
+    },
+    comments: {
+      post: r.one.posts({
+        from: r.comments.postId,
+        to: r.posts.id,
+      }),
+      author: r.one.users({
+        from: r.comments.creator,
+        to: r.users.id,
+      }),
+      likes: r.many.commentLikes(),
+    },
+    commentLikes: {
+      comment: r.one.comments({
+        from: r.commentLikes.commentId,
+        to: r.comments.id,
+      }),
+      author: r.one.users({
+        from: r.commentLikes.creator,
+        to: r.users.id,
+      }),
+    },
+  })
+);
+```
+</CodeTabs>
+
+Drizzle APIهای `.findMany()` و `.findFirst()` رو ارائه می‌ده.
+### پیدا کردن چند مورد [#find-many]
+<Section>
+```typescript copy
+const users = await db.query.users.findMany();
+```
+```ts
+// result type
+const result: {
+	id: number;
+	name: string;
+	verified: boolean;
+	invitedBy: number | null;
+}[];
+```
+</Section>
+
+### پیدا کردن اولین مورد [#find-first]
+<Callout>
+  `.findFirst()` عبارت `limit 1` رو به کوئری اضافه می‌کنه.
+</Callout>
+<Section>
+```typescript copy
+const user = await db.query.users.findFirst();
+```
+```ts
+// result type
+const result: {
+	id: number;
+	name: string;
+	verified: boolean;
+	invitedBy: number | null;
+};
+```
+</Section>
+
+### گنجاندن روابط [#include-relations]
+
+اپراتور `With` بهت اجازه می‌ده داده‌های چندین جدول مرتبط رو با هم ترکیب کنی و نتیجه‌ها رو درست تجمیع کنی.
+
+**گرفتن همه‌ی پست‌ها همراه با کامنت‌ها:**
+```typescript copy
+const posts = await db.query.posts.findMany({
+	with: {
+		comments: true,
+	},
+});
+```
+
+**گرفتن اولین پست همراه با کامنت‌ها:**
+```typescript copy
+const post = await db.query.posts.findFirst({
+	with: {
+		comments: true,
+	},
+});
+```
+
+می‌تونی هرچقدر لازمه عبارت‌های with تودرتو رو زنجیره‌ای به هم وصل کنی.  
+برای هر کوئری تودرتوی `with`، Drizzle تایپ‌ها رو با استفاده از [Core Type API](/drizzle/goodies#type-api) استنتاج می‌کنه.
+  
+**گرفتن همه‌ی کاربرا همراه با پست‌هاشون. هر پست باید یه لیست از کامنت‌ها داشته باشه:**
+```typescript copy
+const users = await db.query.users.findMany({
+	with: {
+		posts: {
+			with: {
+				comments: true,
+			},
+		},
+	},
+});
+```
+
+### انتخاب بخشی از فیلدها [#partial-fields-select]
+پارامتر `columns` بهت اجازه می‌ده ستون‌هایی که می‌خوای از دیتابیس بگیری رو وارد یا حذف کنی.
+
+<Callout type="info" emoji="ℹ️">
+  Drizzle انتخاب‌های جزئی رو در سطح کوئری انجام می‌ده و هیچ داده‌ی اضافه‌ای از دیتابیس منتقل نمی‌شه.
+
+  یادت باشه که **Drizzle فقط یه دستور SQL واحد تولید می‌کنه.**
+</Callout>
+
+**گرفتن همه‌ی پست‌ها فقط با `id`، `content` و شامل کردن `comments`:**
+```typescript copy
+const posts = await db.query.posts.findMany({
+	columns: {
+		id: true,
+		content: true,
+	},
+	with: {
+		comments: true,
+	}
+});
+```
+
+**گرفتن همه‌ی پست‌ها بدون `content`:**
+```typescript copy
+const posts = await db.query.posts.findMany({
+	columns: {
+		content: false,
+	},
+});
+```
+
+<Callout type="info" emoji="ℹ️">
+وقتی هر دو گزینه‌ی select مربوط به `true` و `false` همزمان وجود داشته باشن، همه‌ی گزینه‌های `false` نادیده گرفته می‌شن.
+</Callout>
+
+اگه فیلد `name` رو وارد کنی و فیلد `id` رو حذف کنی، حذف `id` دیگه اضافیه، 
+چون در هر صورت همه‌ی فیلدها به‌جز `name` حذف می‌شن.  
+  
+**حذف و اضافه کردن فیلدها توی یه کوئری:**
+<Section>
+```typescript copy
+const users = await db.query.users.findMany({
+	columns: {
+		name: true,
+		id: false //ignored
+	},
+});
+```
+```ts
+// result type
+const users: {
+	name: string;
+};
+```
+</Section>
+
+**فقط ستون‌های روابط تودرتو رو وارد کن:**
+<Section>
+```typescript copy
+const res = await db.query.users.findMany({
+	columns: {},
+	with: {
+		posts: true
+	}
+});
+```
+```ts
+// result type
+const res: {
+	posts: {
+		id: number,
+		text: string
+	}
+}[];
+```
+</Section>
+
+### انتخاب بخشی از فیلدهای تودرتو [#nested-partial-fields-select]
+دقیقاً مثل **[`partial select`](#partial-select)**، می‌تونی ستون‌های روابط تودرتو رو وارد یا حذف کنی:
+```typescript copy
+const posts = await db.query.posts.findMany({
+	columns: {
+		id: true,
+		content: true,
+	},
+	with: {
+		comments: {
+			columns: {
+				authorId: false
+			}
+		}
+	}
+});
+```
+
+### فیلترهای انتخاب [#select-filters]
+دقیقاً مثل کوئری‌بیلدر شبیه SQL ما، 
+API کوئری‌های رابطه‌ای بهت اجازه می‌ده فیلترها و شرط‌ها رو با لیست **[`operators`](/drizzle/operators)** ما تعریف کنی.  
+
+می‌تونی اون‌ها رو از `drizzle-orm` import کنی یا از سینتکس callback استفاده کنی:
+<Section>
+```typescript copy
+const users = await db.query.users.findMany({
+	where: {
+		id: 1
+	}
+});
+```
+```sql {7}
+select
+  "d0"."id" as "id",
+  "d0"."name" as "name"
+from
+  "users" as "d0"
+where
+  "d0"."id" = 1
+```
+</Section>
+
+پیدا کردن پستی با `id=1` و کامنت‌هایی که قبل از یه تاریخ مشخص ساخته شدن:
+```typescript copy
+await db.query.posts.findMany({
+  where: {
+    id: 1,
+  },
+  with: {
+    comments: {
+      where: {
+        createdAt: { lt: new Date() },
+      },
+    },
+  },
+});
+```
+
+**لیست همه‌ی اپراتورهای فیلتر**
+```ts
+where: {
+    OR: [],
+    AND: [],
+    NOT: {},
+    RAW: (table) => sql`${table.id} = 1`,
+
+    // filter by relations
+    [relation]: {},
+
+	  // filter by columns
+    [column]: {
+      OR: [],
+      AND: [],
+      NOT: {},
+      eq: 1,
+      ne: 1,
+      gt: 1,
+      gte: 1,
+      lt: 1,
+      lte: 1,
+      in: [1],
+      notIn: [1],
+      like: "",
+      ilike: "",
+      notLike: "",
+      notIlike: "",
+      isNull: true,
+      isNotNull: true,
+      arrayOverlaps: [1, 2],
+      arrayContained: [1, 2],
+      arrayContains: [1, 2]
+    },
+},
+```
+
+**مثال‌ها**
+<CodeTabs items={["simple eq", "using AND", "using OR", "using NOT", "complex example using RAW"]}>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    age: 15,
+  },
+});
+```
+```sql {8}
+select
+  "d0"."id" as "id",
+  "d0"."name" as "name",
+  "d0"."age" as "age"
+from
+  "users" as "d0"
+where
+  "d0"."age" = 15
+```
+</CodeTab>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    age: 15,
+    name: 'John'
+  },
+});
+```
+```sql {9-10}
+select
+  "d0"."id" as "id",
+  "d0"."name" as "name",
+  "d0"."age" as "age"
+from
+  "users" as "d0"
+where
+  (
+    ("d0"."age" = 15)
+    and ("d0"."name" = 'John')
+  )
+```
+</CodeTab>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    OR: [
+      {
+        id: {
+          gt: 10,
+        },
+      },
+      {
+        name: {
+          like: "John%",
+        },
+      },
+    ],
+  },
+});
+```
+```sql {9-10}
+select
+  "d0"."id" as "id",
+  "d0"."name" as "name",
+  "d0"."age" as "age"
+from
+  "users" as "d0"
+where
+  (
+    ("d0"."id" > 10)
+    or ("d0"."name" like 'John%')
+  )
+```
+</CodeTab>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    NOT: {
+      id: {
+        gt: 10,
+      },
+    },
+    name: {
+      like: "John%",
+    },
+  },
+});
+```
+```sql {9-10}
+select
+  "d0"."id" as "id",
+  "d0"."name" as "name",
+  "d0"."age" as "age"
+from
+  "users" as "d0"
+where
+  (
+    (not ("d0"."id" > 10))
+    and ("d0"."name" like 'John%')
+  )
+```
+</CodeTab>
+<CodeTab>
+```ts
+// schema.ts
+import { integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+
+export const users = pgTable("users", {
+  id: integer("id").primaryKey(),
+  name: text("name"),
+  email: text("email").notNull(),
+  age: integer("age"),
+  createdAt: timestamp("created_at").defaultNow(),
+  lastLogin: timestamp("last_login"),
+  subscriptionEnd: timestamp("subscription_end"),
+  lastActivity: timestamp("last_activity"),
+  preferences: jsonb("preferences"),      // JSON column for user settings/preferences
+  interests: text("interests").array(),     // Array column for user interests
+});
+```
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    AND: [
+      {
+        OR: [
+          { RAW: (table) => sql`LOWER(${table.name}) LIKE 'john%'` },
+          { name: { ilike: "jane%" } },
+        ],
+      },
+      {
+        OR: [
+          { RAW: (table) => sql`${table.preferences}->>'theme' = 'dark'` },
+          { RAW: (table) => sql`${table.preferences}->>'theme' IS NULL` },
+        ],
+      },
+      { RAW: (table) => sql`${table.age} BETWEEN 25 AND 35` },
+    ],
+  },
+});
+```
+```sql
+SELECT
+  "d0"."id" AS "id",
+  "d0"."name" AS "name",
+  "d0"."email" AS "email",
+  "d0"."age" AS "age",
+  "d0"."created_at" AS "createdAt",
+  "d0"."last_login" AS "lastLogin",
+  "d0"."subscription_end" AS "subscriptionEnd",
+  "d0"."last_activity" AS "lastActivity",
+  "d0"."preferences" AS "preferences",
+  "d0"."interests" AS "interests"
+FROM
+  "users" AS "d0"
+WHERE
+  (
+    (
+      (
+        (LOWER("d0"."name") LIKE 'john%')
+        OR ("d0"."name" ILIKE 'jane%')
+      )
+    )
+    AND (
+      (
+        ("d0"."preferences" ->> 'theme' = 'dark')
+        OR ("d0"."preferences" ->> 'theme' IS NULL)
+      )
+    )
+    AND ("d0"."age" BETWEEN 25 AND 35)
+  )
+```
+</CodeTab>
+</CodeTabs>
+
+### فیلترهای روابط [#relations-filters]
+
+با Drizzle Relations می‌تونی نه‌فقط بر اساس جدولی که ازش کوئری می‌گیری، بلکه بر اساس هر جدولی که توی کوئری شاملش می‌کنی هم فیلتر بذاری.
+
+**مثال:** گرفتن همه‌ی `users` که ID>10 دارن و حداقل یه پست دارن که محتواش با "M" شروع می‌شه
+```ts
+const usersWithPosts = await db.query.usersTable.findMany({
+  where: {
+    id: {
+      gt: 10
+    },
+    posts: {
+      content: {
+        like: 'M%'
+      }
+    }
+  },
+});
+```
+
+**مثال:** گرفتن همه‌ی `users` همراه با پست‌هاشون، فقط اگه کاربر حداقل ۱ پست داشته باشه
+```ts
+const response = await db.query.users.findMany({
+  with: {
+    posts: true,
+  },
+  where: {
+    posts: true,
+  },
+});
+```
+
+### Limit و Offset [#limit--offset]
+Drizzle ORM APIهای `limit` و `offset` رو برای کوئری‌ها و موجودیت‌های تودرتو ارائه می‌ده.
+  
+**پیدا کردن ۵ پست:**
+```typescript copy
+await db.query.posts.findMany({
+	limit: 5,
+});
+```
+
+**پیدا کردن پست‌ها و گرفتن حداکثر ۳ کامنت:**
+```typescript copy
+await db.query.posts.findMany({
+	with: {
+		comments: {
+			limit: 3,
+		},
+	},
+});
+```
+
+<Callout type="warning" emoji="⚠️">
+  `offset` حالا توی جدول‌ها هم قابل استفاده‌ست!
+</Callout>
+```typescript 
+await db.query.posts.findMany({
+	limit: 5,
+	offset: 2, // correct ✅
+	with: {
+		comments: {
+			offset: 3, // correct ✅
+			limit: 3,
+		},
+	},
+});
+```
+
+پست‌هایی رو همراه با کامنت‌هاشون از پست ششم تا دهم پیدا کن:
+```typescript copy
+await db.query.posts.findMany({
+	with: {
+		comments: true,
+	},
+  limit: 5,
+  offset: 5,
+});
+```
+
+### مرتب‌سازی [#order-by]
+Drizzle برای مرتب‌سازی توی relational query builder یه API فراهم می‌کنه.  
+
+می‌تونی از همون مرتب‌سازیِ **[core API](/drizzle/select#order-by)** استفاده کنی یا توی کال‌بک بدون هیچ import از اپراتور
+`order by` استفاده کنی.  
+
+<Callout title='مهم'>
+وقتی چند تا دستور `orderBy` رو توی یه جدول استفاده می‌کنی، توی کوئری به همون ترتیبی که اضافه‌شون کردی قرار می‌گیرن
+</Callout>
+
+<Section>
+```typescript copy
+await db.query.posts.findMany({
+  orderBy: {
+    id: "asc",
+  },
+});
+```
+</Section>
+
+**مرتب‌سازی با `asc` + `desc`:**
+```typescript copy
+  await db.query.posts.findMany({
+    orderBy: { id: "asc" },
+    with: {
+      comments: {
+        orderBy: { id: "desc" },
+      },
+    },
+  });
+```
+
+همچنین می‌تونی توی دستور order by از `sql` سفارشی استفاده کنی:
+
+```typescript copy
+await db.query.posts.findMany({
+  orderBy: (t) => sql`${t.id} asc`,
+  with: {
+    comments: {
+      orderBy: (t, { desc }) => desc(t.id),
+    },
+  },
+});
+```
+
+### اضافه کردن فیلدهای سفارشی [#include-custom-fields]
+Relational query API بهت اجازه می‌ده فیلدهای اضافی سفارشی اضافه کنی. 
+وقتی لازمه داده‌ها رو بگیری و توابع اضافه‌ای روشون اعمال کنی، به کارت میاد.
+<Callout type="warning" emoji="⚠️">
+	توابع تجمعی روی ردیف‌های جدولِ کوئری‌شده، مثل `count(*)` یا `sum(...)`، توی `extras` پشتیبانی نمی‌شن.
+	کوئری‌های relational بند `GROUP BY` رو اضافه نمی‌کنن.
+	برای شمردن یا جمع زدن ردیف‌های مرتبط، از یه زیرکوئری توی `extras` استفاده کن، مثلاً `db.$count(...)`. [اضافه کردن زیرکوئری‌ها](#include-subqueries) رو ببین.
+	برای نتایج گروه‌بندی‌شده، از **[`core queries`](/drizzle/select)** استفاده کن.
+</Callout>
+
+<Section>
+```typescript copy {5}
+import { sql } from 'drizzle-orm';
+
+await db.query.users.findMany({
+  extras: {
+    loweredName: (table) => sql`lower(${table.name})`,
+  },
+});
+```
+```typescript copy {3}
+await db.query.users.findMany({
+	extras: {
+		loweredName: (users, { sql }) => sql`lower(${users.name})`,
+	},
+})
+```
+</Section>
+
+`lowerName` به‌عنوان یه کلید به همه‌ی فیلدهای آبجکت برگشتی اضافه می‌شه.
+
+<Callout type="warning" emoji="⚠️">
+  اگه برای هر فیلد extras، `.as("<alias>")` رو مشخص کنی - Drizzle نادیده‌ش می‌گیره
+</Callout>
+
+برای اینکه همه‌ی کاربرا رو همراه با گروه‌هاشون بگیری، ولی فیلد fullName هم توشون باشه (که ترکیب firstName و lastName هست)، 
+می‌تونی از کوئری زیر با Drizzle relational query builder استفاده کنی.
+
+<Section>
+```typescript copy
+const res = await db.query.users.findMany({
+	extras: {
+		fullName: (users, { sql }) => sql<string>`concat(${users.name}, " ", ${users.name})`,
+	},
+	with: {
+		groups: true,
+	},
+});
+```
+```ts
+// result type
+const res: {
+    id: number;
+    name: string;
+    age: number | null;
+    invitedBy: number | null;
+    fullName: string;
+    groups: {
+        id: number;
+        name: string;
+        description: string | null;
+    }[];
+}[]
+```
+</Section>
+
+برای گرفتن همه‌ی پست‌ها همراه با کامنت‌هاشون و اضافه کردن یه فیلد اضافه برای محاسبه‌ی اندازه‌ی محتوای پست و اندازه‌ی محتوای هر کامنت:
+<Section>
+```typescript copy
+const res = await db.query.posts.findMany({
+	extras: {
+		contentLength: (table, { sql }) => sql<number>`length(${table.content})`,
+	},
+	with: {
+		comments: {
+			extras: {
+				commentSize: (table, { sql }) => sql<number>`length(${table.content})`,
+			},
+		},
+	},
+});
+```
+```ts
+// result type
+const res: {
+    id: number;
+    content: string;
+    authorId: number | null;
+    createdAt: Date;
+    contentLength: number;
+    comments: {
+        id: number;
+        content: string;
+        createdAt: Date;
+        creator: number | null;
+        postId: number | null;
+        commentSize: number;
+    }[];
+}[]
+```
+</Section>
+
+### اضافه کردن زیرکوئری‌ها [#include-subqueries]
+
+همچنین می‌تونی داخل Relational Queries از زیرکوئری‌ها استفاده کنی تا قدرت سینتکس SQL سفارشی رو به کار بگیری
+
+**کاربرا رو با پست‌هاشون و تعداد کل پست‌های هر کاربر بگیر**
+```ts
+import { posts } from './schema';
+import { eq } from 'drizzle-orm';
+
+await db.query.users.findMany({
+  with: {
+    posts: true
+  },
+  extras: {
+    totalPostsCount: (table) => db.$count(posts, eq(posts.authorId, table.id)),
+  }
+});
+```
+```sql
+SELECT
+  "d0"."id" AS "id",
+  "d0"."name" AS "name",
+  "d0"."age" AS "age",
+  "d0"."invited_by" AS "invitedBy",
+  (
+    (
+      SELECT
+        count(*)
+      FROM
+        "posts"
+      WHERE
+        "posts"."author_id" = "d0"."id"
+    )
+  ) AS "totalPostsCount",
+  "posts"."r" AS "posts"
+FROM
+  "users" AS "d0"
+  LEFT JOIN LATERAL (
+    SELECT
+      coalesce(json_agg(row_to_json("t".*)), '[]') AS "r"
+    FROM
+      (
+        SELECT
+          "d1"."id" AS "id",
+          "d1"."content" AS "content",
+          "d1"."author_id" AS "authorId",
+          "d1"."created_at"::text AS "createdAt"
+        FROM
+          "posts" AS "d1"
+        WHERE
+          "d0"."id" = "d1"."author_id"
+      ) AS "t"
+  ) AS "posts" ON TRUE
+```
+
+### دستورات آماده [#prepared-statements]
+دستورات آماده طوری طراحی شدن که عملکرد کوئری رو به‌شدت بهتر کنن — [اینجا رو ببین.](/drizzle/perf-queries)
+
+توی این بخش می‌تونی یاد بگیری چطور جای‌نگهدار تعریف کنی و دستورات آماده رو 
+با Drizzle relational query builder اجرا کنی.
+
+##### **جای‌نگهدار توی `where`** [#placeholder-in-where]
+
+<Section>
+```ts copy
+const prepared = db.query.users.findMany({
+    where: { id: { eq: sql.placeholder("id") } },
+    with: {
+      posts: {
+        where: { id: 1 },
+      },
+    },
+}).prepare("query_name");
+
+const usersWithPosts = await prepared.execute({ id: 1 });
+```
+</Section>
+
+##### **جای‌نگهدار توی `limit`** [#placeholder-in-limit]
+
+<Section>
+```ts copy
+const prepared = db.query.users.findMany({
+    with: {
+      posts: {
+        limit: sql.placeholder("limit"),
+      },
+    },
+  }).prepare("query_name");
+
+const usersWithPosts = await prepared.execute({ limit: 1 });
+```
+</Section>
+
+##### **جای‌نگهدار توی `offset`** [#placeholder-in-offset]
+
+<Section>
+```ts copy
+const prepared = db.query.users.findMany({
+	offset: sql.placeholder('offset'),
+	with: {
+		posts: true,
+	},
+}).prepare('query_name');
+
+const usersWithPosts = await prepared.execute({ offset: 1 });
+```
+</Section>
+
+##### **چند جای‌نگهدار** [#multiple-placeholders]
+
+<Section>
+```ts copy
+const prepared = db.query.users.findMany({
+    limit: sql.placeholder("uLimit"),
+    offset: sql.placeholder("uOffset"),
+    where: {
+      OR: [{ id: { eq: sql.placeholder("id") } }, { id: 3 }],
+    },
+    with: {
+      posts: {
+        where: { id: { eq: sql.placeholder("pid") } },
+        limit: sql.placeholder("pLimit"),
+      },
+    },
+}).prepare("query_name");
+
+const usersWithPosts = await prepared.execute({ pLimit: 1, uLimit: 3, uOffset: 1, id: 2, pid: 6 });
+```
+</Section>

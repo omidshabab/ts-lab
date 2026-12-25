@@ -1,0 +1,147 @@
+---
+title: 'DrizzleORM v0.28.6 release'
+description: 'Changed datetime mapping for MySQL, added LibSQL batch API support, added JSON mode for text in SQLite, added ''.toSQL()'' to Relational Query API calls, added new PostgreSQL operators for Arrays, added more SQL operators for the ''where'' function in Relational Queries, and fixed bugs.'
+---
+
+## تغییرات [#changes]
+
+> **نکته**:
+> MySQL `datetime` با `mode: 'date'` از این به بعد تاریخ‌ها رو به صورت رشته‌های UTC ذخیره می‌کنه و داده‌ها رو هم به UTC برمی‌گردونه تا با رفتار MySQL برای `datetime` هماهنگ باشه. اگه رفتار دیگه‌ای لازم داری و می‌خوای `datetime` رو جور دیگه‌ای مپ کنی، لطفاً از `mode: 'string'` یا پیاده‌سازی [Custom Types](https://orm.drizzle.team/docs/custom-types) استفاده کن
+
+برای جزئیات پیاده‌سازی [Fix Datetime mapping for MySQL](https://github.com/drizzle-team/drizzle-orm/pull/1082) رو ببین
+
+## قابلیت‌های جدید [#new-features]
+
+### 🎉 پشتیبانی از batch api `LibSQL`
+
+مرجع: https://docs.turso.tech/reference/client-access/javascript-typescript-sdk#execute-a-batch-of-statements
+
+مثال استفاده از Batch API:
+
+<Section>
+```ts copy {1}
+const batchResponse = await db.batch([
+	db.insert(usersTable).values({ id: 1, name: 'John' }).returning({
+		id: usersTable.id,
+	}),
+	db.update(usersTable).set({ name: 'Dan' }).where(eq(usersTable.id, 1)),
+	db.query.usersTable.findMany({}),
+	db.select().from(usersTable).where(eq(usersTable.id, 1)),
+	db.select({ id: usersTable.id, invitedBy: usersTable.invitedBy }).from(
+		usersTable,
+	),
+]);
+```
+
+```ts
+type BatchResponse = [
+	{
+		id: number;
+	}[],
+	ResultSet,
+	{
+		id: number;
+		name: string;
+		verified: number;
+		invitedBy: number | null;
+	}[],
+	{
+		id: number;
+		name: string;
+		verified: number;
+		invitedBy: number | null;
+	}[],
+	{
+		id: number;
+		invitedBy: number | null;
+	}[],
+];
+```
+</Section>
+
+همه‌ی builderهای ممکن که می‌شه داخل `db.batch` استفاده کرد:
+
+```ts
+`db.all()`,
+`db.get()`,
+`db.values()`,
+`db.run()`,
+`db.query.<table>.findMany()`,
+`db.query.<table>.findFirst()`,
+`db.select()...`,
+`db.update()...`,
+`db.delete()...`,
+`db.insert()...`,
+```
+
+مثال‌های بیشتر اینجا: [integration-tests/tests/libsql-batch.test.ts](https://github.com/drizzle-team/drizzle-orm/pull/1161/files#diff-17253895532e520545027dd48dcdbac2d69a5a49d594974e6d55d7502f89b838R248) و توی [docs](/drizzle/sqlite/batch-api)
+
+### 🎉 اضافه شدن json mode برای text در SQLite [#add-json-mode-for-text-in-sqlite]
+
+بیشتر توی [docs](https://orm.drizzle.team/docs/connect-drizzle-proxy) بخون
+
+```ts copy {2}
+const test = sqliteTable('test', {
+	dataTyped: text('data_typed', { mode: 'json' }).$type<{ a: 1 }>().notNull(),
+});
+```
+
+### 🎉 اضافه شدن `.toSQL()` به فراخوانی‌های Relational Query API [#add-12-to-relational-query-api-calls]
+
+```ts copy {1}
+const query = db.query.usersTable.findFirst().toSQL();
+```
+
+### 🎉 اپراتورهای جدید PostgreSQL برای آرایه‌ها اضافه شد [#added-new-postgresql-operators-for-arrays]
+
+لیست اپراتورها و مثال‌های استفاده
+`arrayContains`، `arrayContained`، `arrayOverlaps`
+
+بیشتر توی [docs](https://orm.drizzle.team/docs/connect-drizzle-proxy) بخون
+
+```ts copy {2,5,8,11,12,13,14}
+const contains = await db.select({ id: posts.id }).from(posts)
+	.where(arrayContains(posts.tags, ['Typescript', 'ORM']));
+
+const contained = await db.select({ id: posts.id }).from(posts)
+	.where(arrayContained(posts.tags, ['Typescript', 'ORM']));
+
+const overlaps = await db.select({ id: posts.id }).from(posts)
+	.where(arrayOverlaps(posts.tags, ['Typescript', 'ORM']));
+
+const withSubQuery = await db.select({ id: posts.id }).from(posts)
+	.where(arrayContains(
+		posts.tags,
+		db.select({ tags: posts.tags }).from(posts).where(eq(posts.id, 1)),
+	));
+```
+
+### 🎉 اپراتورهای SQL بیشتری برای تابع فیلتر where در Relational Queries اضافه شد [#add-more-sql-operators-for-where-filter-function-in-relational-queries]
+
+مثال‌های بیشتر رو توی [docs](https://orm.drizzle.team/docs/rqb#select-filters) پیدا می‌کنی
+
+<Section>
+```ts
+// Before
+import { inArray } from "drizzle-orm/pg-core";
+
+await db.users.findFirst({
+  where: (table, _) => inArray(table.id, [ ... ])
+})
+```
+
+```ts copy {3}
+// After
+await db.users.findFirst({
+  where: (table, { inArray }) => inArray(table.id, [ ... ])
+})
+```
+</Section>
+
+## رفع اشکال‌ها [#fixes]
+
+- اصلاح where in on conflict در sqlite ([#1076](https://github.com/drizzle-team/drizzle-orm/pull/1076))
+- اصلاح import تایپ libsql/client ([#1122](https://github.com/drizzle-team/drizzle-orm/pull/1122))
+- اصلاح: کوئری raw sql روی RDS درست مپ نمی‌شد ([#1071](https://github.com/drizzle-team/drizzle-orm/pull/1071))
+- اصلاح مپینگ Datetime برای MySQL ([#1082](https://github.com/drizzle-team/drizzle-orm/pull/1082))
+- اصلاح تولید smallserial به صورت serial ([#1127](https://github.com/drizzle-team/drizzle-orm/pull/1127))

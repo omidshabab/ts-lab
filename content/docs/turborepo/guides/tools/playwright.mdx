@@ -1,0 +1,168 @@
+---
+title: '''Playwright'''
+description: '''Learn how to use Playwright in a Turborepo.'''
+---
+
+[Playwright](https://playwright.dev/) تستِ مطمئنِ انتها به انتها برای وب‌اپ‌های مدرن رو ممکن می‌کنه.
+
+پیشنهاد می‌کنیم برای هر تست‌سویتی که می‌خوای تو monorepoت اجرا کنی، یه پکیج Playwright بسازی. این ممکنه یعنی سوئیت‌ها بسته به نیازت بر اساس اپلیکیشن، دامنه یا هر طرح دیگه‌ای تفکیک بشن. اگه مطمئن نیستی، با ساختن یه پکیج Playwright برای هر اپلیکیشن شروع کن.
+
+## مدیریت متغیرهای محیطی Playwright [#handling-playwrights-environment-variables]
+
+Playwright برای درست اجرا شدن به چند متغیر محیطی نیاز داره. برای اینکه مطمئن بشی این متغیرها داخل تسک‌هات تو [Strict Mode](/turborepo/crafting-your-repository/using-environment-variables#strict-mode) در دسترسن، بسته به ترجیح‌های اسکوپت باید اون‌ها رو با [`passThroughEnv`](https://turborepo.dev/docs/reference/configuration#passthroughenv) تو تسک انتها به انتها یا با [`globalPassThroughEnv`](https://turborepo.dev/docs/reference/configuration#globalpassthroughenv) به‌صورت کلی به متغیرهای pass through اضافه کنی.
+
+<Tabs items={["Only in end-to-end task", "Globally"]}>
+
+<Tab value="Only in end-to-end task">
+
+کانفیگ زیر با `passThroughEnv` اجازه می‌ده متغیرهای محیطی‌ای که با `PLAYWRIGHT_` شروع می‌شن وارد **تسک `e2e`** بشن و **روی هش تأثیری نمی‌ذاره**.
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "e2e": {
+      "passThroughEnv": ["PLAYWRIGHT_*"]
+    }
+  }
+}
+```
+
+</Tab>
+<Tab value="Globally">
+
+کانفیگ زیر با `globalPassThroughEnv` اجازه می‌ده متغیرهای محیطی‌ای که با `PLAYWRIGHT_` شروع می‌شن وارد **همه‌ی تسک‌ها** بشن و **روی هش تأثیری نمی‌ذاره**.
+
+```json title="./turbo.json"
+{
+  "globalPassThroughEnv": ["PLAYWRIGHT_*"]
+}
+```
+
+</Tab>
+
+</Tabs>
+
+دقت کن که متغیرهای pass through استفاده می‌شن چون نمی‌خوایم تو موقعیت‌هایی که این متغیرهای داخلی Playwright عوض می‌شن، کش رو از دست بدیم. برای مثال، `PLAYWRIGHT_BROWSERS_PATH` برای پیدا کردن باینری‌های مرورگری که Playwright استفاده می‌کنه به کار می‌ره، و نمی‌خوایم اگه این مسیر عوض بشه کش رو از دست بدیم.
+
+## طراحی گراف تسک‌ها [#designing-the-task-graph]
+
+می‌خوایم رفتار درست کشینگ رو برای سوئیت‌های انتها به انتهامون تضمین کنیم. به‌طور مشخص، می‌خوایم تو چند موقعیت کلیدی مطمئن بشیم که کش از دست می‌ره:
+
+- اگه تست‌سوئیت‌ها عوض بشن، کش از دست می‌ره.
+- اگه کدی که سوئیت‌ها تستش می‌کنن عوض بشه، کش از دست می‌ره.
+
+شرط اول به‌طور طبیعی برآورده می‌شه چون وقتی کد تست عوض بشه، هشِ تسک هم عوض می‌شه. ولی شرط دوم یعنی باید مطمئن بشی تست‌های انتها به انتها به تغییرات سورس‌کد اپلیکیشن وابسته‌ان.
+
+این رابطه رو می‌شه تو `turbo.json` و `package.json` سوئیت انتها به انتها بیان کرد.
+
+<Tabs items={["turbo.json", "package.json" ]}>
+
+<Tab value="turbo.json">
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"]
+    },
+    "e2e": {
+      "dependsOn": ["^build"] // [!code highlight]
+    }
+  }
+}
+```
+
+</Tab>
+
+<Tab value="package.json">
+
+```json title="./tooling/playwright-web/package.json"
+{
+  "name": "@repo/playwright-web",
+  "dependencies": {
+    "web": "workspace:*" // [!code highlight]
+  }
+}
+```
+
+</Tab>
+
+</Tabs>
+
+بعداً، وقتی خواستی تست‌های انتها به انتها رو اجرا کنی، از [فلگ `--only`](https://turborepo.dev/docs/reference/run#--only) استفاده کن تا تست‌های انتها به انتها رو بدون اجرای اولیه‌ی build اپلیکیشن اجرا کنی. به‌عنوان مثال، دستورت ممکنه شبیه `turbo run e2e --filter=@repo/playwright-myapp --only` باشه.
+
+## اشتراک‌گذاری ابزارهای Playwright [#sharing-playwright-utilities]
+
+همچنین می‌تونی یه پکیج مشترک برای ابزارهای مشترکی که تو سوئیت‌های تست انتها به انتها نیاز داری بسازی. پیشنهاد می‌کنیم تو این پکیج مشترک از `peerDependencies` استفاده کنی تا بدون نیاز به نصب خود Playwright تو پکیج مشترک، به Playwrightِ استفاده‌شده تو مصرف‌کننده‌ها دسترسی داشته باشی.
+
+<PackageManagerTabs>
+
+<Tab value="pnpm">
+```json title="./packages/playwright-utilities/package.json"
+{
+  "name": "@repo/playwright-utilities",
+  "peerDependencies": {
+    "playwright": "workspace:*"
+}
+}
+```
+</Tab>
+
+<Tab value="yarn">
+```json title="./packages/playwright-utilities/package.json"
+{
+  "name": "@repo/playwright-utilities",
+  "peerDependencies": {
+    "playwright": "*"
+}
+}
+```
+</Tab>
+
+<Tab value="npm">
+```json title="./packages/playwright-utilities/package.json"
+{
+  "name": "@repo/playwright-utilities",
+  "peerDependencies": {
+    "playwright": "*"
+  }
+}
+```
+
+</Tab>
+
+<Tab value="bun">
+```json title="./packages/playwright-utilities/package.json"
+{
+  "name": "@repo/playwright-utilities",
+  "peerDependencies": {
+    "playwright": "workspace:*"
+  }
+}
+```
+</Tab>
+
+
+<Tab value="nub">
+```json title="./packages/playwright-utilities/package.json"
+{
+  "name": "@repo/playwright-utilities",
+  "peerDependencies": {
+    "playwright": "workspace:*"
+  }
+}
+```
+</Tab>
+
+<Tab value="aube">
+```json title="./packages/playwright-utilities/package.json"
+{
+  "name": "@repo/playwright-utilities",
+  "peerDependencies": {
+    "playwright": "workspace:*"
+  }
+}
+```
+</Tab>
+
+</PackageManagerTabs>

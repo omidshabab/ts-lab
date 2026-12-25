@@ -1,0 +1,406 @@
+---
+title: 'اصول اولیه‌ی مهاجرت‌های Drizzle [#drizzle-migrations-fundamentals]'
+---
+
+دیتابیس‌های SQL ازت می‌خوان که از اول یک **اسکیمای سخت‌گیرانه** از موجودیت‌هایی که می‌خوای ذخیره کنی مشخص کنی 
+و اگه (وقتی) نیاز داشته باشی شکل اون موجودیت‌ها رو عوض کنی، باید این کار رو از طریق **مهاجرت‌های اسکیما** انجام بدی.
+
+راه‌های متعددی در سطح پروداکشن برای مدیریت مهاجرت‌های دیتابیس وجود داره. 
+Drizzle طوری طراحی شده که دقیقاً با همه‌ی این‌ها سازگار باشه، فرقی نداره که راه **database first** رو بری یا **codebase first**.
+
+**Database first** یعنی وقتی اسکیمای دیتابیس منبع حقیقت هست. تو اسکیمای دیتابیس رو یا مستقیم روی خود دیتابیس مدیریت می‌کنی یا 
+از طریق ابزارهای مهاجرت دیتابیس، و بعد اسکیمای دیتابیس رو می‌کشی به موجودیت‌های سطح اپلیکیشن کدبیست.  
+ 
+**Codebase first** یعنی وقتی اسکیمای دیتابیس توی کدبیست شما منبع حقیقت هست و تحت کنترل نسخه‌ست. اسکیمای دیتابیس رو تو JavaScript/TypeScript تعریف و مدیریت می‌کنی
+و بعد اون اسکیما رو روی خود دیتابیس اعمال می‌کنی، یا با خود Drizzle، مستقیم، یا از طریق ابزارهای مهاجرت خارجی. 
+
+#### Drizzle چطور می‌تونه کمکت کنه؟ [#how-can-drizzle-help]
+ما [**drizzle-kit**](/drizzle/cockroach/kit-overview) رو ساختیم؛ یه اپ CLI برای مدیریت مهاجرت‌ها با Drizzle. 
+```shell
+drizzle-kit migrate
+drizzle-kit generate
+drizzle-kit push
+drizzle-kit pull
+drizzle-kit export
+```
+طوری طراحی شده که بتونی بر اساس نیازهای فعلی کسب‌وکارت انتخاب کنی چطور با مهاجرت‌ها برخورد کنی. 
+
+هم با رویکردهای database first و codebase first جور درمیاد؛ می‌ذاره **اسکیمات رو push کنی** یا **فایل‌های مهاجرت SQL بسازی** یا **اسکیما رو از دیتابیس pull کنی**. 
+چه تنها کار کنی چه توی تیم، عالیه.
+<br/>
+
+<hr/>
+<rem/>
+
+**حالا بیا بهترین گزینه رو برای پروژه‌ت انتخاب کنیم:**
+<rem/>
+
+<Tag style="font-size: 12px">**گزینه ۱**</Tag>
+> من خودم اسکیمای دیتابیس رو با ابزارهای مهاجرت خارجی یا با اجرای مستقیم مهاجرت‌های SQL روی دیتابیسم مدیریت می‌کنم.
+> از Drizzle فقط می‌خوام وضعیت فعلی اسکیما رو از دیتابیسم بگیره و به‌عنوان فایل اسکیمای TypeScript ذخیره کنه.
+
+<Callout collapsed="Expand details">
+این رویکرد **database first** هست. اسکیمای دیتابیس برات **منبع حقیقت** هست و 
+Drizzle می‌ذاره اسکیمای دیتابیس رو با دستور [`drizzle-kit pull`](/drizzle/cockroach/drizzle-kit-pull) به TypeScript بکشی.
+
+<Section>
+```
+                                  ┌────────────────────────┐      ┌─────────────────────────┐ 
+                                  │                        │ <---  CREATE TABLE "users" (
+┌──────────────────────────┐      │                        │        "id" INT4 PRIMARY KEY,
+│ ~ drizzle-kit pull       │      │                        │        "name" STRING,
+└─┬────────────────────────┘      │        DATABASE        │        "email" STRING UNIQUE
+  │                               │                        │       );
+  └ Pull datatabase schema -----> │                        │
+  ┌ Generate Drizzle       <----- │                        │
+  │ schema TypeScript file        └────────────────────────┘
+  │
+  v
+```
+```typescript
+import * as p from "drizzle-orm/cockroach-core";
+
+export const users = p.cockroachTable("users", {
+	id: p.int4().primaryKey(),
+	name: p.string(),
+	email: p.string(),
+}, (table) => [
+	uniqueIndex("users_email_key").using("btree", table.email.asc()),
+]);
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style="font-size: 12px">**گزینه ۲**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه، 
+> نمی‌خوام با فایل‌های مهاجرت SQL سر و کله بزنم.  
+> می‌خوام Drizzle اسکیمام رو مستقیم "push" کنه روی دیتابیس
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو **منبع حقیقت** داری و 
+Drizzle می‌ذاره تغییرات اسکیما رو با دستور [`drizzle-kit push`](/drizzle/cockroach/drizzle-kit-push) به دیتابیس push کنی.
+
+این بهترین رویکرد برای نمونه‌سازی سریع هست و دیده‌ایم ده‌ها تیم 
+و توسعه‌دهنده‌های تک‌نفره هم با موفقیت ازش به‌عنوان جریان اصلی مهاجرت توی اپلیکیشن‌های پروداکشنشون استفاده می‌کنن.
+
+<Section>
+```typescript {6} filename="src/schema.ts"
+import * as p from "drizzle-orm/cockroach-core";
+
+export const users = p.cockroachTable("users", {
+  id: p.int4().primaryKey(),
+  name: p.string(),
+  email: p.string().unique(), // <--- added column
+});
+```
+```
+Add column to `users` table                                                                          
+┌────────────────────────────┐                  
+│ + email: string().unique() │                  
+└─┬──────────────────────────┘                  
+  │                                           
+  v                                           
+┌──────────────────────────┐                  
+│ ~ drizzle-kit push       │                  
+└─┬────────────────────────┘                  
+  │                                           ┌──────────────────────────┐
+  └ Pull current datatabase schema ---------> │                          │
+                                              │                          │
+  ┌ Generate alternations based on diff <---- │         DATABASE         │
+  │                                           │                          │
+  └ Apply migrations to the database -------> │                          │
+                                       │      └──────────────────────────┘
+                                       │
+  ┌────────────────────────────────────┴──────────────────────┐
+   ALTER TABLE "users" ADD COLUMN "email" string;
+   CREATE UNIQUE INDEX "users_email_key" ON "users" ("email");
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style="font-size: 12px">**گزینه ۳**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه، 
+> می‌خوام Drizzle فایل‌های مهاجرت SQL رو برام بسازه و روی دیتابیسم اعمالشون کنه
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو منبع حقیقت داری و 
+Drizzle می‌ذاره بر اساس تغییرات اسکیما با [`drizzle-kit generate`](/drizzle/cockroach/drizzle-kit-generate) فایل‌های مهاجرت SQL بسازی
+و بعد با دستورات [`drizzle-kit migrate`](/drizzle/cockroach/drizzle-kit-migrate) روی دیتابیس اعمالشون کنی. 
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/cockroach-core";
+
+export const users = p.cockroachTable("users", {
+  id: p.int4().primaryKey(),
+  name: p.string(),
+  email: p.string().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit generate │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read previous migration folders
+    2. find diff between current and previous schema
+    3. prompt developer for renames if necessary
+  ┌ 4. generate SQL migration and persist to file
+  │    ┌─┴───────────────────────────────────────┐  
+  │      📂 drizzle       
+  │      └ 📂 20242409125510_premium_mister_fear
+  │        ├ 📜 snapshot.json
+  │        └ 📜 migration.sql
+  v
+```
+```sql
+-- drizzle/20242409125510_premium_mister_fear/migration.sql
+
+CREATE TABLE "users" (
+	"id" int4 PRIMARY KEY,
+	"name" string,
+	"email" string,
+	CONSTRAINT "users_email_key" UNIQUE("email")
+);
+```
+```
+┌───────────────────────┐                  
+│ $ drizzle-kit migrate │                  
+└─┬─────────────────────┘                  
+  │                                                         ┌──────────────────────────┐                                         
+  └ 1. read migration.sql files in migrations folder        │                          │
+    2. fetch migration history from database -------------> │                          │
+  ┌ 3. pick previously unapplied migrations <-------------- │         DATABASE         │
+  └ 4. apply new migration to the database ---------------> │                          │
+                                                            │                          │
+                                                            └──────────────────────────┘
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style="font-size: 12px">**گزینه ۴**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه،
+> می‌خوام Drizzle فایل‌های مهاجرت SQL رو برام بسازه و می‌خوام Drizzle موقع اجرا (runtime) اعمالشون کنه
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو منبع حقیقت داری و 
+Drizzle می‌ذاره بر اساس تغییرات اسکیما با [`drizzle-kit generate`](/drizzle/cockroach/drizzle-kit-generate) فایل‌های مهاجرت SQL بسازی و بعد 
+می‌تونی موقع اجرای اپلیکیشنت اعمالشون کنی روی دیتابیس.
+
+این رویکرد به‌طور گسترده برای اپلیکیشن‌های **مونولیتیک** استفاده می‌شه، وقتی مهاجرت‌های دیتابیس رو 
+موقع دیپلوی بدون داون‌تایم اعمال می‌کنی و اگه چیزی خراب شد تغییرات DDL رو رول‌بک می‌کنی. 
+این توی دیپلوی‌های **serverless** هم استفاده می‌شه، وقتی مهاجرت‌ها یک بار موقع فرایند دیپلوی توی **custom resource** اجرا می‌شن.
+
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/cockroach-core";
+
+export const users = p.cockroachTable("users", {
+  id: p.int4().primaryKey(),
+  name: p.string(),
+  email: p.string().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit generate │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read previous migration folders
+    2. find diff between current and previous schema
+    3. prompt developer for renames if necessary
+  ┌ 4. generate SQL migration and persist to file
+  │    ┌─┴───────────────────────────────────────┐  
+  │      📂 drizzle       
+  │      └ 📂 20242409125510_premium_mister_fear
+  │        ├ 📜 snapshot.json
+  │        └ 📜 migration.sql
+  v
+```
+```sql
+-- drizzle/20242409125510_premium_mister_fear/migration.sql
+
+CREATE TABLE "users" (
+	"id" int4 PRIMARY KEY,
+	"name" string,
+	"email" string,
+	CONSTRAINT "users_email_key" UNIQUE("email")
+);
+```
+```ts
+// index.ts
+import { drizzle } from "drizzle-orm/cockroach"
+import { migrate } from 'drizzle-orm/cockroach/migrator';
+
+const db = drizzle(process.env.DATABASE_URL);
+
+await migrate(db);
+```
+```
+┌───────────────────────┐                  
+│ npx tsx src/index.ts  │                  
+└─┬─────────────────────┘                  
+  │                                                      
+  ├ 1. init database connection                             ┌──────────────────────────┐                                         
+  └ 2. read migration.sql files in migrations folder        │                          │
+    3. fetch migration history from database -------------> │                          │
+  ┌ 4. pick previously unapplied migrations <-------------- │         DATABASE         │
+  └ 5. apply new migration to the database ---------------> │                          │
+                                                            │                          │
+                                                            └──────────────────────────┘
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style="font-size: 12px">**گزینه ۵**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه،
+> می‌خوام Drizzle فایل‌های مهاجرت SQL رو برام بسازه،
+> ولی خودم روی دیتابیسم اعمالشون می‌کنم یا از طریق ابزارهای مهاجرت خارجی 
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو منبع حقیقت داری و 
+Drizzle می‌ذاره بر اساس تغییرات اسکیما با [`drizzle-kit generate`](/drizzle/cockroach/drizzle-kit-generate) فایل‌های مهاجرت SQL بسازی و بعد 
+می‌تونی هم مستقیم هم از طریق ابزارهای مهاجرت خارجی اعمالشون کنی روی دیتابیس.
+
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/cockroach-core";
+
+export const users = p.cockroachTable("users", {
+  id: p.int4().primaryKey(),
+  name: p.string(),
+  email: p.string().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit generate │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read previous migration folders
+    2. find diff between current and previous scheama
+    3. prompt developer for renames if necessary
+  ┌ 4. generate SQL migration and persist to file
+  │    ┌─┴───────────────────────────────────────┐  
+  │      📂 drizzle       
+  │      └ 📂 20242409125510_premium_mister_fear
+  │        ├ 📜 snapshot.json
+  │        └ 📜 migration.sql
+  v
+```
+```sql
+-- drizzle/20242409125510_premium_mister_fear/migration.sql
+
+CREATE TABLE "users" (
+	"id" int4 PRIMARY KEY,
+	"name" string,
+	"email" string,
+	CONSTRAINT "users_email_key" UNIQUE("email")
+);
+```
+```
+┌───────────────────────────────────┐                  
+│ (._.) now you run your migrations │           
+└─┬─────────────────────────────────┘  
+  │
+ directly to the database
+  │                                         ┌────────────────────┐
+  ├────────────────────────────────────┬───>│                    │  
+  │                                    │    │      Database      │           
+ or via external tools                 │    │                    │   
+  │                                    │    └────────────────────┘
+  │  ┌────────────────────┐            │      
+  └──│ Bytebase           ├────────────┘         
+     ├────────────────────┤  
+     │ Liquibase          │
+     ├────────────────────┤ 
+     │ Atlas              │
+     ├────────────────────┤ 
+     │ etc…               │
+     └────────────────────┘
+
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style="font-size: 12px">**گزینه ۶**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه،
+> می‌خوام Drizzle نمایش SQL اسکیمای Drizzleم رو توی کنسول چاپ کنه،
+> و خودم از طریق [Atlas](https://atlasgo.io/guides/orms/drizzle) روی دیتابیسم اعمالشون می‌کنم
+
+<Callout collapsed="Expand details">
+این یه رویکرد **اول کدبیس** هست. اسکیمای TypeScript Drizzle‌ت رو داری به‌عنوان منبع حقیقت و 
+Drizzle بهت اجازه می‌ده بر اساس تغییرات اسکیما، دستورات SQL رو با [`drizzle-kit export`](/drizzle/cockroach/drizzle-kit-generate) اکسپورت کنی و بعد 
+می‌تونی اون‌ها رو از طریق [Atlas](https://atlasgo.io/guides/orms/drizzle) یا بقیه ابزارهای مهاجرت SQL خارجی روی دیتابیس اعمال کنی.
+
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/cockroach-core";
+
+export const users = p.cockroachTable("users", {
+  id: p.int4().primaryKey(),
+  name: p.string(),
+  email: p.string().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit export   │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read your drizzle schema
+    2. generated SQL representation of your schema
+  ┌ 3. outputs to console
+  │    
+  │        
+  v
+```
+```sql
+CREATE TABLE "users" (
+	"id" int4 PRIMARY KEY,
+	"name" string,
+	"email" string,
+	CONSTRAINT "users_email_key" UNIQUE("email")
+);
+```
+```
+┌───────────────────────────────────┐                  
+│ (._.) now you run your migrations │           
+└─┬─────────────────────────────────┘  
+  │
+ via Atlas
+  │                                    ┌──────────────┐
+  │  ┌────────────────────┐            │              │
+  └──│ Atlas              ├───────────>│  Database    │      
+     └────────────────────┘            │              │       
+                                       └──────────────┘
+
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>

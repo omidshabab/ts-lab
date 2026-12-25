@@ -1,0 +1,1131 @@
+---
+title: "مهاجرت به کوئری‌های رابطه‌ای نسخه‌ی ۲"
+---
+
+این راهنما کوئری‌های رابطه‌ای v1 رو از `drizzle-orm@0.x` یا بیتاهای اولیه‌ی v1 می‌بره به کوئری‌های رابطه‌ای v2 توی `drizzle-orm@rc`. نکته‌های مربوط به تغییرات نسبت به release candidateهای قبلی پایین علامت‌گذاری شدن.
+
+<Callout type="info" title="ایمپورت‌های legacy روابط">
+مثال‌های «قبل» پایین از ایمپورت 0.x استفاده می‌کنن: `import { relations } from 'drizzle-orm'`. توی بیتاهای اولیه‌ی v1 که هر دو API رابطه‌ای رو نگه داشته بودن، تابع legacy با `import { relations } from 'drizzle-orm/_relations'` در دسترس بود. هر دو نقطه‌ی شروع این مهاجرتن. ماژول `_relations` هنوز توی rc.5 وجود داره، ولی پشتیبانی از RQB v1 از درایورهای دیتابیس حذف شده. برای rc.5 از `import { defineRelations } from 'drizzle-orm'` استفاده کن.
+
+```ts
+// Before: drizzle-orm@0.x
+import { relations } from 'drizzle-orm';
+```
+
+```ts
+// Before: early v1 betas with the legacy RQB v1 API
+import { relations } from 'drizzle-orm/_relations';
+```
+
+```ts
+// After: drizzle-orm@rc (RQB v2)
+import { defineRelations } from 'drizzle-orm';
+```
+</Callout>
+
+<Npm>
+ drizzle-orm@rc
+ drizzle-kit@rc -D
+</Npm>
+
+<br />
+
+<Prerequisites>
+- **مبانی روابط** - [اینجا بخون](/drizzle/mysql/relations-schema-declaration)
+- **drizzle-kit pull** - [اینجا بخون](/drizzle/mysql/drizzle-kit-pull)
+</Prerequisites>
+
+<Callout>
+فهرست مطالب این پایینه. روی یه آیتم کلیک کن تا بپری به اون بخش:
+
+- [چی نسبت به v1 فرق کرده](#what-is-working-differently-from-v1)  
+- [قابلیت‌های جدید توی v2](#what-is-new)  
+- [چطور تعریف روابط رو از v1 به v2 مهاجرت بدیم](#how-to-migrate-relations-schema-definition-from-v1-to-v2)  
+- [چطور کوئری‌ها رو از v1 به v2 مهاجرت بدیم](#how-to-migrate-queries-from-v1-to-v2)  
+- [تغییرات داخلی (ایمپورت‌ها، تایپ‌های داخلی و غیره)](#internal-changes)
+</Callout>
+
+### تغییرات API [#api-changes]
+#### چی نسبت به v1 فرق کرده [#what-is-working-differently-from-v1]
+
+{/* ##### Drizzle Relations schema definition */}
+
+یکی از بزرگ‌ترین تغییرها توی **تعریف اسکیمای روابط** بود
+
+اولین فرق اینه که دیگه لازم نیست `relations` رو برای هر جدول جداگانه توی آبجکت‌های مختلف مشخص کنی و بعد همه‌شون رو همراه اسکیمات به `drizzle()` بدی. توی کوئری‌های رابطه‌ای v2، حالا یه جای اختصاصی داری که همه‌ی روابط همه‌ی جدول‌هایی که لازم داری رو توش مشخص کنی.
+
+پارامتر `r` توی کالبک یه autocomplete کامل می‌ده - شامل همه‌ی جدول‌های اسکیمات و توابعی مثل `one`، `many` و `through` - یعنی عملاً هر چیزی که برای مشخص کردن روابطت لازم داری.
+
+```ts
+// relations.ts
+import * as schema from "./schema"
+import { defineRelations } from "drizzle-orm"
+
+export const relations = defineRelations(schema, (r) => ({
+    ...
+}));
+```
+```ts
+// index.ts
+import { relations } from "./relations"
+import { drizzle } from "drizzle-orm/mysql2"
+
+const db = drizzle(process.env.DATABASE_URL, { relations })
+```
+
+##### چی فرق داره؟ [#what-is-different]
+
+<Callout collapsed="Schema Definition">
+```ts copy
+import * as p from 'drizzle-orm/mysql-core';
+
+export const users = p.mysqlTable('users', {
+  id: p.int().primaryKey(),
+  name: p.text(),
+  invitedBy: p.int('invited_by'),
+});
+
+export const posts = p.mysqlTable('posts', {
+  id: p.int().primaryKey(),
+  content: p.text(),
+  authorId: p.int('author_id'),
+});
+```
+</Callout>
+
+**یه جا برای همه‌ی روابطت**
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+```ts
+import { relations } from "drizzle-orm";
+import { users, posts } from './schema';
+
+export const usersRelation = relations(users, ({ one, many }) => ({
+  invitee: one(users, {
+    fields: [users.invitedBy],
+    references: [users.id],
+  }),
+  posts: many(posts),
+}));
+
+export const postsRelation = relations(posts, ({ one, many }) => ({
+  author: one(users, {
+    fields: [posts.authorId],
+    references: [users.id],
+  }),
+}));
+```
+</Callout>
+
+<Callout title='✅ v2'>
+```ts
+import { defineRelations } from "drizzle-orm";
+import * as schema from "./schema";
+
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    invitee: r.one.users({
+      from: r.users.invitedBy,
+      to: r.users.id,
+    }),
+    posts: r.many.posts(),
+  },
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  },
+}));
+```
+</Callout>
+
+هنوزم می‌تونی جداشون کنی توی `parts`های مختلف، و می‌تونی بخش‌ها رو هر اندازه‌ای که می‌خوای درست کنی
+
+```ts
+import { defineRelations, defineRelationsPart } from 'drizzle-orm';
+import * as schema from "./schema";
+
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    invitee: r.one.users({
+      from: r.users.invitedBy,
+      to: r.users.id,
+    }),
+    posts: r.many.posts({
+      from: r.users.id,
+      to: r.posts.authorId,
+    }),
+  }
+}));
+
+export const part = defineRelationsPart(schema, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  }
+}));
+```
+
+و بعدش می‌تونی به نمونه‌ی db بدیش
+
+```ts
+const db = drizzle(process.env.DB_URL, { relations: { ...relations, ...part } })
+```
+
+**تعریف `many` بدون `one`**
+
+توی v1، اگه فقط سمت `many` یه رابطه رو می‌خواستی، باید سمت `one` رو اون سر مشخص می‌کردی، که تجربه‌ی توسعه‌دهنده‌ی خوبی نمی‌داد.
+
+توی v2، راحت می‌تونی از سمت `many` استفاده کنی بدون هیچ مرحله‌ی اضافه‌ای
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+```ts
+import { relations } from "drizzle-orm";
+import { users, posts } from './schema';
+
+export const usersRelation = relations(users, ({ one, many }) => ({
+  posts: many(posts),
+}));
+
+export const postsRelation = relations(posts, ({ one, many }) => ({
+  author: one(users, {
+    fields: [posts.authorId],
+    references: [users.id],
+  }),
+}));
+```
+</Callout>
+
+<Callout title='✅ v2'>
+```ts
+import { defineRelations } from "drizzle-orm";
+import * as schema from "./schema";
+
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    posts: r.many.posts({
+      from: r.users.id,
+      to: r.posts.authorId,
+    }),
+  },
+}));
+```
+</Callout>
+
+**آپشن جدید `optional`**
+
+`optional: false` مقدار `null` رو از تایپ استنتاج‌شده‌ی مقدار مرتبط حذف می‌کنه. هیچ constraint توی دیتابیس نمی‌سازه. فقط وقتی ازش استفاده کن که مطمئنی اون ردیف مرتبط همیشه وجود داره.
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+توی v1 پشتیبانی نمی‌شد
+</Callout>
+
+<Callout title='✅ v2'>
+```ts {9}
+import { defineRelations } from "drizzle-orm";
+import * as schema from "./schema";
+
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    posts: r.one.posts({
+      from: r.users.id,
+      to: r.posts.authorId,
+      optional: false,
+    }),
+  },
+}));
+```
+</Callout>
+
+**بدون mode توی `drizzle()`**
+
+یه راهی پیدا کردیم که برای همه‌ی dialectهای MySQL از یه استراتژی استفاده کنیم، پس لازم نیست مشخصشون کنی
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+```ts
+import * as schema from './schema'
+
+const db = drizzle(process.env.DATABASE_URL, { mode: "planetscale", schema });
+// or
+const db = drizzle(process.env.DATABASE_URL, { mode: "default", schema });
+```
+</Callout>
+
+<Callout title='✅ v2'>
+```ts
+import { relations } from './relations'
+
+const db = drizzle(process.env.DATABASE_URL, { relations });
+```
+</Callout>
+
+**ارتقای `from` و `to`**
+
+اسم `fields` رو کردیم `from` و `references` رو کردیم `to`، و هر دوشون رو طوری کردیم که هم یه مقدار تکی قبول کنن هم یه آرایه
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+```ts
+...
+author: one(users, {
+  fields: [posts.authorId],
+  references: [users.id],
+}),
+...
+```
+</Callout>
+
+<Callout title='✅ v2'>
+```ts
+... 
+author: r.one.users({
+  from: r.posts.authorId,
+  to: r.users.id,
+}),
+...
+```
+```ts
+... 
+author: r.one.users({
+  from: [r.posts.authorId],
+  to: [r.users.id],
+}),
+...
+```
+</Callout>
+
+**`relationName` -> `alias`**
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+```ts {8}
+import { relations } from "drizzle-orm";
+import { users, posts } from './schema';
+
+export const postsRelation = relations(posts, ({ one }) => ({
+  author: one(users, {
+    fields: [posts.authorId],
+    references: [users.id],
+	  relationName: "author_post",
+  }),
+}));
+```
+</Callout>
+
+<Callout title='✅ v2'>
+```ts {9}
+import { defineRelations } from "drizzle-orm";
+import * as schema from "./schema";
+
+export const relations = defineRelations(schema, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+      alias: "author_post",
+    }),
+  },
+}));
+```
+</Callout>
+
+**تایپ‌های کاستوم توی کوئری‌های رابطه‌ای**
+
+وقتی یه ستون کاستوم توی نتیجه‌های JSON به رفتار متفاوتی نیاز داره، از `forJsonSelect` استفاده کن تا انتخاب SQLش رو عوض کنی و از `fromJson` تا نتیجه رو decode کنی.
+
+```ts
+import { customType } from 'drizzle-orm/mysql-core';
+
+const customBigint = customType<{
+  data: bigint;
+  driverData: string;
+  jsonData: string;
+}>({
+  dataType: () => 'bigint',
+  toDriver: (value) => value.toString(),
+  fromDriver: (value) => BigInt(value),
+  fromJson: (value) => BigInt(value),
+  forJsonSelect: (identifier, sql) => sql`cast(${identifier} as char)`,
+});
+```
+
+کست کردن bigint به text رقم‌هاش رو قبل از تبدیل به JSON حفظ می‌کنه. `fromJson` اون رشته رو برمی‌گردونه به یه `bigint` جاوااسکریپتی.
+
+##### چی جدید شده؟ [#what-is-new]
+
+**`through` برای روابط many-to-many**
+
+قبلاً باید از طریق یه جدول واسط کوئری می‌زدی و بعد برای هر ریسپانس مپش می‌کردی
+
+حالا دیگه لازم نیست این کارو بکنی!
+
+<Callout collapsed='Schema'>
+```ts
+import * as p from 'drizzle-orm/mysql-core';
+
+export const users = p.mysqlTable('users', {
+  id: p.int().primaryKey(),
+  name: p.text(),
+  verified: p.boolean().notNull(),
+});
+
+export const groups = p.mysqlTable('groups', {
+  id: p.int().primaryKey(),
+  name: p.text(),
+});
+
+export const usersToGroups = p.mysqlTable(
+  'users_to_groups',
+  {
+    userId: p
+      .int('user_id')
+      .notNull()
+      .references(() => users.id),
+    groupId: p
+      .int('group_id')
+      .notNull()
+      .references(() => groups.id),
+  },
+  (t) => [p.primaryKey({ columns: [t.userId, t.groupId] })],
+);
+
+```
+</Callout>
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+```ts
+export const usersRelations = relations(users, ({ many }) => ({
+  usersToGroups: many(usersToGroups),
+}));
+
+export const groupsRelations = relations(groups, ({ many }) => ({
+  usersToGroups: many(usersToGroups),
+}));
+
+export const usersToGroupsRelations = relations(usersToGroups, ({ one }) => ({
+  group: one(groups, {
+    fields: [usersToGroups.groupId],
+    references: [groups.id],
+  }),
+  user: one(users, {
+    fields: [usersToGroups.userId],
+    references: [users.id],
+  }),
+}));
+```
+```ts
+// Query example
+const response = await db.query.users.findMany({
+  with: {
+    usersToGroups: {
+      columns: {},
+      with: {
+        group: true,
+      },
+    },
+  },
+});
+```
+</Callout>
+
+<Callout title='✅ v2'>
+```ts
+import * as schema from './schema';
+import { defineRelations } from 'drizzle-orm';
+
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    groups: r.many.groups({
+      from: r.users.id.through(r.usersToGroups.userId),
+      to: r.groups.id.through(r.usersToGroups.groupId),
+    }),
+  },
+  groups: {
+    participants: r.many.users(),
+  },
+}));
+```
+```ts
+// Query example
+const response = await db.query.users.findMany({
+  with: {
+    groups: true,
+  },
+});
+```
+</Callout>
+
+**فیلترهای از پیش تعریف‌شده**
+
+<Callout title="قبل: drizzle-orm@0.x (RQB v1)">
+توی v1 پشتیبانی نمی‌شد
+</Callout>
+
+<Callout title='✅ v2'>
+```ts {10-12}
+import * as schema from './schema';
+import { defineRelations } from 'drizzle-orm';
+
+export const relations = defineRelations(schema,
+  (r) => ({
+    groups: {
+      verifiedUsers: r.many.users({
+        from: r.groups.id.through(r.usersToGroups.groupId),
+        to: r.users.id.through(r.usersToGroups.userId),
+        where: {
+          verified: true,
+        },
+      }),
+    },
+  })
+);
+```
+```ts {4}
+// Query example: get groups with all verified users
+const response = await db.query.groups.findMany({
+  with: {
+    verifiedUsers: true,
+  },
+});
+```
+</Callout>
+
+##### `where` حالا یه آبجکته [#where-is-now-object]
+
+<Callout title="قبلاً: drizzle-orm@0.x (RQB v1)">
+```ts
+const response = db.query.users.findMany({
+  where: (users, { eq }) => eq(users.id, 1),
+});
+```
+</Callout>
+
+<Callout title="✅ v2">
+```ts
+const response = db.query.users.findMany({
+  where: {
+    id: 1,
+  },
+});
+```
+
+برای مرجع کامل API، [مستندات فیلترهای Select](/drizzle/mysql/rqb#select-filters) ما رو یه نگاه بنداز
+</Callout>
+
+<Callout collapsed='Complex filter example using RAW'>
+```ts
+// schema.ts
+import { int, json, mysqlTable, text, timestamp } from 'drizzle-orm/mysql-core';
+
+export const users = mysqlTable('users', {
+  id: int().primaryKey(),
+  name: text(),
+  email: text().notNull(),
+  age: int(),
+  createdAt: timestamp('created_at').defaultNow(),
+  lastLogin: timestamp('last_login'),
+  subscriptionEnd: timestamp('subscription_end'),
+  lastActivity: timestamp('last_activity'),
+  preferences: json(), // JSON column for user settings/preferences
+  interests: json().$type<string[]>(), // Array column for user interests
+});
+```
+```ts
+const response = await db.query.users.findMany({
+    where: {
+      AND: [
+        {
+          OR: [{ RAW: (table) => sql`${table.name} LIKE 'john%'` }, { name: { like: "jane%" } }],
+        },
+        { 
+			RAW: (table) => sql`${table.age} BETWEEN 25 AND 35` 
+		},
+      ],
+    },
+  }),
+```
+</Callout>
+
+##### `orderBy` هم آبجکت قبول می‌کنه هم کالبک [#orderby-accepts-objects-and-callbacks]
+
+فرم کالبکی v1 هنوز تو v2 کار می‌کنه. فرم آبجکتی یه جایگزین برای مرتب‌سازی ستون‌هاست.
+
+<Callout title="0.x و rc.5: سینتکس کالبکِ پشتیبانی‌شده">
+```ts
+const response = db.query.users.findMany({
+  orderBy: (users, { asc }) => [asc(users.id)],
+});
+```
+</Callout>
+
+<Callout title="✅ v2">
+```ts
+const response = db.query.users.findMany({
+  orderBy: { id: "asc" },
+});
+```
+</Callout>
+
+##### فیلتر کردن بر اساس ریلیشن‌ها [#filtering-by-relations]
+
+<Callout title="قبلاً: drizzle-orm@0.x (RQB v1)">
+تو v1 پشتیبانی نمی‌شد
+</Callout>
+
+<Callout title='✅ v2'>
+مثال: همه‌ی کاربرهایی رو بگیر که ID>10 دارن و حداقل یه پست دارن که محتواش با «M» شروع می‌شه
+
+```ts
+const usersWithPosts = await db.query.usersTable.findMany({
+  where: {
+    id: {
+      gt: 10
+    },
+    posts: {
+      content: {
+        like: 'M%'
+      }
+    }
+  },
+});
+```
+</Callout>
+
+##### استفاده از offset روی آبجکت‌های مرتبط [#using-offset-on-related-objects]
+
+<Callout title="قبلاً: drizzle-orm@0.x (RQB v1)">
+تو v1 پشتیبانی نمی‌شد
+</Callout>
+
+<Callout title='✅ v2'>
+```ts
+await db.query.posts.findMany({
+	limit: 5,
+	offset: 2, // correct ✅
+	with: {
+		comments: {
+			offset: 3, // correct ✅
+			limit: 3,
+		},
+	},
+});
+```
+</Callout>
+
+#### چطور تعریف اسکیمای ریلیشن‌ها رو از v1 به v2 مهاجرت بدیم [#how-to-migrate-relations-schema-definition-from-v1-to-v2]
+
+##### **گزینه ۱**: با استفاده از `drizzle-kit pull` [#option-1-using-drizzle-kit-pull]
+
+تو نسخه‌ی جدید `drizzle-kit pull` از پول کردن فایل `relations.ts` با سینتکس جدید پشتیبانی می‌کنه:
+
+##### قدم ۱ [#step-1]
+
+<Npx>
+drizzle-kit pull
+</Npx>
+
+#### قدم ۲ [#step-2-]
+
+کد ریلیشن‌هایی که تولید شده رو از `drizzle/relations.ts` به فایلی منتقل کن که برای مشخص کردن ریلیشن‌هات استفاده می‌کنی 
+```plaintext {4-5}
+ ├ 📂 drizzle
+ │ ├ 📂 meta
+ │ ├ 📜 migration.sql
+ │ ├ 📜 relations.ts ────────┐
+ │ └ 📜 schema.ts            |
+ ├ 📂 src                    │ 
+ │ ├ 📂 db                   │
+ │ │ ├ 📜 relations.ts <─────┘
+ │ │ └ 📜 schema.ts 
+ │ └ 📜 index.ts         
+ └ …
+```
+
+<Callout>
+`drizzle/relations.ts` یه ایمپورت از همه‌ی جدول‌ها از `drizzle/schema.ts` داره، که این‌طوری می‌شه:
+```ts
+import * as schema from './schema'
+```
+
+شاید لازم باشه این ایمپورت رو به فایلی تغییر بدی که همه‌ی جدول‌های اسکیمات اونجا هستن. 
+
+اگه چند تا فایل اسکیما داری، می‌تونی این کار رو بکنی:
+```ts
+import * as schema1 from './schema1'
+import * as schema2 from './schema2'
+...
+```
+</Callout>
+
+#### قدم ۳ [#step-3]
+
+ساخت نمونه‌ی دیتابیس drizzle رو عوض کن و به‌جای `schema` آبجکت `relations` رو بده
+
+<Callout title='قبلاً: drizzle-orm@0.x (RQB v1)'>
+```ts
+import * as schema from './schema'
+import { drizzle } from 'drizzle-orm/mysql2'
+
+const db = drizzle('<url>', { schema })
+```
+</Callout>
+
+<Callout title='بعد'>
+```ts
+// should be imported from a file in Step 2
+import { relations } from './relations'
+import { drizzle } from 'drizzle-orm/mysql2'
+
+const db = drizzle('<url>', { relations })
+```
+</Callout>
+
+<Callout>
+اگه دیالکت MySQL داشتی، می‌تونی `mode` رو از `drizzle()` حذف کنی، چون تو نسخه‌ی ۲ دیگه لازم نیست
+</Callout>
+
+##### **گزینه ۲**: مهاجرت دستی [#option-2-manual-migration]
+
+اگه می‌خوای دستی مهاجرت کنی، می‌تونی [بخش Drizzle Relations](/drizzle/mysql/relations) رو برای مرجع کامل API و مثال‌های ریلیشن یک‌به‌یک، یک‌به‌چند و چند‌به‌چند ببینی.
+
+#### چطور کوئری‌ها رو از v1 به v2 مهاجرت بدیم [#how-to-migrate-queries-from-v1-to-v2]
+
+##### مهاجرت دادن دستورهای `where` [#migrate-where-statements]
+
+برای دیدن مثال‌ها و مرجع کامل API، [مستندات فیلترهای Select](/drizzle/mysql/rqb#select-filters) رو یه نگاه بنداز.
+
+با سینتکس جدید، می‌تونی از `AND`، `OR`، `NOT` و `RAW` استفاده کنی، به‌علاوه‌ی همه‌ی اپراتورهای فیلتری که قبلاً تو Relations v1 موجود بودن.
+
+**مثال‌ها**
+<CodeTabs items={["simple eq", "using AND", "using OR", "using NOT", "complex example using RAW"]}>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    age: 15,
+  },
+});
+```
+```sql {8}
+SELECT
+	`d0`.`id` AS `id`,
+	`d0`.`name` AS `name`,
+	`d0`.`age` AS `age`
+FROM
+	`users` AS `d0`
+WHERE
+	`d0`.`age` = 15;
+```
+</CodeTab>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    age: 15,
+    name: 'John'
+  },
+});
+```
+```sql {9-10}
+SELECT
+	`d0`.`id` AS `id`,
+	`d0`.`name` AS `name`,
+	`d0`.`age` AS `age`
+FROM
+	`users` AS `d0`
+WHERE
+	(
+		(`d0`.`age` = 15)
+		AND (`d0`.`name` = 'John')
+	);
+```
+</CodeTab>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    OR: [
+      {
+        id: {
+          gt: 10,
+        },
+      },
+      {
+        name: {
+          like: "John%",
+        },
+      },
+    ],
+  },
+});
+```
+```sql {9-10}
+SELECT
+	`d0`.`id` AS `id`,
+	`d0`.`name` AS `name`,
+	`d0`.`age` AS `age`
+FROM
+	`users` AS `d0`
+WHERE
+	(
+		(`d0`.`id` > 10)
+		OR (`d0`.`name` LIKE 'John%')
+	);
+```
+</CodeTab>
+<CodeTab>
+```ts
+const response = await db.query.users.findMany({
+  where: {
+    NOT: {
+      id: {
+        gt: 10,
+      },
+    },
+    name: {
+      like: "John%",
+    },
+  },
+});
+```
+```sql {9-10}
+SELECT
+	`d0`.`id` AS `id`,
+	`d0`.`name` AS `name`,
+	`d0`.`age` AS `age`
+FROM
+	`users` AS `d0`
+WHERE
+	(
+		(not(`d0`.`id` > 10))
+		AND (`d0`.`name` LIKE 'John%')
+	);
+```
+</CodeTab>
+<CodeTab>
+```ts
+// schema.ts
+import { int, json, mysqlTable, text, timestamp } from "drizzle-orm/mysql-core";
+import { sql } from "drizzle-orm";
+
+export const users = mysqlTable("users", {
+  id: int().primaryKey(),
+  name: text(),
+  email: text().notNull(),
+  age: int(),
+  createdAt: timestamp("created_at").defaultNow(),
+  lastLogin: timestamp("last_login"),
+  subscriptionEnd: timestamp("subscription_end"),
+  lastActivity: timestamp("last_activity"),
+  preferences: json(), // JSON column for user settings/preferences
+  interests: json().$type<string[]>(), // Array column for user interests
+});
+```
+```ts
+const response = await db.query.users.findMany({
+    where: {
+      AND: [
+        {
+          OR: [{ RAW: (table) => sql`${table.name} LIKE 'john%'` }, { name: { like: "jane%" } }],
+        },
+        { 
+			RAW: (table) => sql`${table.age} BETWEEN 25 AND 35` 
+		},
+      ],
+    },
+  }),
+```
+```sql
+SELECT
+	`d0`.`id` AS `id`,
+	`d0`.`name` AS `name`,
+	`d0`.`email` AS `email`,
+	`d0`.`age` AS `age`,
+	`d0`.`created_at` AS `createdAt`,
+	`d0`.`last_login` AS `lastLogin`,
+	`d0`.`subscription_end` AS `subscriptionEnd`,
+	`d0`.`last_activity` AS `lastActivity`,
+	`d0`.`preferences` AS `preferences`,
+	`d0`.`interests` AS `interests`
+FROM
+	`users` AS `d0`
+WHERE
+	(
+		(
+			(
+				(`d0`.`name` LIKE 'john%')
+				OR (`d0`.`name` LIKE 'jane%')
+			)
+		)
+		AND (`d0`.`age` BETWEEN 25 AND 35)
+	);
+```
+</CodeTab>
+</CodeTabs>
+
+##### فیلترهای اختیاری رو صریح هندل کن [#handle-optional-filters-explicitly]
+
+از `1.0.0-rc.5` به بعد، اگه `undefined` رو صریح تو یه فیلتر ریلیشنی بذاری، ارور می‌ده به‌جای اینکه بی‌صدا شرط رو رد کنه. فیلد رو حذف کن، یا اگه عمداً می‌خوای ردش کنی از `EmptyFilter` استفاده کن:
+
+```ts
+import { EmptyFilter } from 'drizzle-orm/relations';
+
+const userId: number | undefined = undefined;
+
+const response = await db.query.users.findMany({
+  where: {
+    id: userId ?? EmptyFilter,
+  },
+});
+```
+
+اینجا، نبودِ `userId` کوئری رو بدون فیلتر می‌ذاره. فقط وقتی شرط رو رد کن که واقعاً می‌خوای همه‌ی کاربرها برگردن. این تغییر مربوط به فیلترهای `db.query`ه، نه فیلترهای شرطی تو کوئری‌بیلدر SQL.
+
+##### چک کردن اینکه ریلیشن وجود داره یا نه [#check-whether-a-relation-exists]
+
+از `true` استفاده کن تا وجود یه ردیف مرتبط رو الزامی کنی و از `false` تا نبودنش رو:
+
+```ts
+// Users with at least one post
+const usersWithPosts = await db.query.users.findMany({
+  where: { posts: true },
+});
+
+// Users without posts
+const usersWithoutPosts = await db.query.users.findMany({
+  where: { posts: false },
+});
+```
+
+از `1.0.0-rc.5` به بعد، `where: { posts: {} }` فیلتر ریلیشن رو رد می‌کنه. چک نمی‌کنه که پستی وجود داره یا نه. همین برای وقتی هم صادقه که آبجکت فقط شرط‌های خالی داره.
+
+##### مهاجرت دادن دستورهای `orderBy` [#migrate-orderby-statements]
+
+می‌تونی با یه آبجکت هر ستون و جهت مرتب‌سازی‌ش رو مشخص کنی (`asc` یا `desc`). فرم کالبکی هنوز پشتیبانی می‌شه، پس `orderBy: (users, { asc }) => [asc(users.id)]` موجود لازم نیست عوض بشه.
+
+<Callout title="0.x و rc.5: سینتکس کالبکِ پشتیبانی‌شده">
+```ts
+const response = db.query.users.findMany({
+  orderBy: (users, { asc }) => [asc(users.id)],
+});
+```
+</Callout>
+
+<Callout title="✅ v2">
+```ts
+const response = db.query.users.findMany({
+  orderBy: { id: "asc" },
+});
+```
+</Callout>
+
+##### مرتب‌سازی بر اساس ردیف‌های مرتبط [#order-by-related-rows]
+
+می‌تونی کاربرا رو بر اساس تعداد پست‌های مرتبطشون مرتب کنی:
+
+```ts
+const usersByPostCount = await db.query.users.findMany({
+  orderBy: { posts: 'desc(count)' },
+});
+```
+
+برای یه فیلد روی رابطهٔ `many`، یه aggregate مشخص کن، مثلاً `orderBy: { posts: { id: 'desc(max)' } }`. برای رابطهٔ `one`، مستقیم از جهت خود فیلد استفاده کن، مثلاً `orderBy: { author: { name: 'asc' } }` وقتی پست‌ها رو کوئری می‌گیری.
+
+##### ارجاعات SQL خام به رابطه‌ها رو چک کن [#check-raw-sql-references-to-relations]
+
+از `1.0.0-rc.5` به بعد، استراتژی پیش‌فرض کوئری `optimized` ممکنه ساب‌کوئری‌های رابطه رو جور دیگه‌ای تودرتو کنه. SQL خامی که توی `where` یا `orderBy` مستقیم به aliasهای تولیدشدهٔ رابطه اشاره می‌کنه ممکنه دیگه کار نکنه.
+
+فیلترها و مرتب‌سازی‌های رابطه رو ترجیح بده، چون به اون aliasها وابسته نیستن. اگه یه کوئری موجود شکل SQL قبلیشو لازم داره، برای همون کوئری ریشه ازش صرف‌نظر کن:
+
+```ts
+const response = await db.query.users.findMany({
+  strategy: 'basic',
+  with: { posts: true },
+});
+```
+
+##### کوئری‌های `many-to-many` رو مهاجرت بده [#migrate-many-to-many-queries]
+
+Relational Queries v1 یه روش خیلی پیچیده برای مدیریت کوئری‌های many-to-many داشت.
+باید از جدول‌های junction استفاده می‌کردی تا مستقیم ازشون کوئری بزنی و بعد اون جدول‌ها رو map کنی، این‌طوری:
+
+```ts
+// Before: drizzle-orm@0.x (RQB v1)
+const response = await db.query.users.findMany({
+  with: {
+    usersToGroups: {
+      columns: {},
+      with: {
+        group: true,
+      },
+    },
+  },
+});
+```
+
+بعد از آپگرید به Relational Queries v2، رابطهٔ many-to-many‌ت این‌طوری می‌شه:
+
+```ts
+import * as schema from './schema';
+import { defineRelations } from 'drizzle-orm';
+
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    groups: r.many.groups({
+      from: r.users.id.through(r.usersToGroups.userId),
+      to: r.groups.id.through(r.usersToGroups.groupId),
+    }),
+  },
+  groups: {
+    participants: r.many.users(),
+  },
+}));
+```
+
+و وقتی کوئری‌ت رو مهاجرت بدی، این می‌شه:
+
+```ts
+// Query example
+const response = await db.query.users.findMany({
+  with: {
+    groups: true,
+  },
+});
+```
+
+### تغییرات داخلی [#internal-changes]
+
+۱. هر نمونهٔ دیتابیس `drizzle`، `session`، `migrator` و `transaction` با آرگومان‌های جنریک جدید برای کوئری‌های RQB v2 آپدیت شد
+
+<Callout collapsed='Examples'>
+**migrator**
+<Callout type='error' title='قبل: drizzle-orm@0.x (RQB v1)'>
+```ts
+export async function migrate<
+  TSchema extends Record<string, unknown>
+>(
+  db: MySql2Database<TSchema>,
+  config: MigrationConfig,
+) {
+  ...
+}
+```
+</Callout>
+<Callout title='حالا'>
+```ts {1,2}
+export async function migrate<TRelations extends AnyRelations>(
+	db: MySql2Database<TRelations>,
+	config: MigrationConfig,
+) {
+  ...
+}
+```
+</Callout>
+**session**
+<Callout type='error' title='قبل: drizzle-orm@0.x (RQB v1)'>
+```ts
+export class MySql2Session<
+	TFullSchema extends Record<string, unknown>,
+	TSchema extends V1.TablesRelationalConfig,
+> extends MySqlSession<MySqlQueryResultHKT, MySql2PreparedQueryHKT, TFullSchema, TSchema>
+```
+</Callout>
+<Callout title='حالا'>
+```ts {2,3}
+export class MySql2Session<
+	TRelations extends AnyRelations,
+> extends MySqlSession<MySqlQueryResultHKT, TRelations>
+```
+</Callout>
+**transaction**
+<Callout type='error' title='قبل: drizzle-orm@0.x (RQB v1)'>
+```ts
+export class MySql2Transaction<
+	TFullSchema extends Record<string, unknown>,
+	TSchema extends V1.TablesRelationalConfig,
+> extends MySqlTransaction<MySql2QueryResultHKT, MySql2PreparedQueryHKT, TFullSchema, TSchema>
+```
+</Callout>
+<Callout title='حالا'>
+```ts {2,3}
+export class MySql2Transaction<
+	TRelations extends AnyRelations,
+> extends MySqlTransaction<MySql2QueryResultHKT, TRelations>
+```
+</Callout>
+**driver**
+<Callout type='error' title='قبل: drizzle-orm@0.x (RQB v1)'>
+```ts
+export class MySql2Database<
+	TSchema extends Record<string, unknown> = Record<string, never>,
+> extends MySqlDatabase<MySql2QueryResultHKT, MySql2PreparedQueryHKT, TSchema>
+```
+</Callout>
+<Callout title='حالا'>
+```ts {2,3}
+export class MySql2Database<
+	TRelations extends AnyRelations = EmptyRelations,
+> extends MySqlDatabase<MySql2QueryResultHKT, TRelations>
+```
+</Callout>
+</Callout>
+
+۲. جنریک `DrizzleConfig` با آرگومان `TRelations` و فیلد `relations: TRelations` آپدیت شد
+
+<Callout collapsed='Examples'>
+<Callout type='error' title='قبل: drizzle-orm@0.x (RQB v1)'>
+```ts
+export interface DrizzleConfig<
+  TSchema extends Record<string, unknown> = Record<string, never>
+> {
+  logger?: boolean | Logger;
+  schema?: TSchema;
+  casing?: Casing;
+}
+```
+</Callout>
+
+<Callout title='حالا'>
+```ts {2,5}
+export interface DrizzleConfig<
+	TRelationConfigs extends AnyRelations = EmptyRelations,
+> {
+	logger?: boolean | Logger | undefined;
+	relations?: TRelationConfigs | undefined;
+	cache?: Cache | undefined;
+	jit?: boolean | undefined;
+}
+```
+</Callout>
+</Callout>
+
+۳. این موجودیت‌ها از `drizzle-orm` و `drizzle-orm/relations` حذف شدن. ایمپورت‌های اصلی حالا 
+تایپ‌های جدیدی که Relational Queries v2 استفاده می‌کنه رو شامل می‌شن، پس اگه قصد داری از تایپ‌های قدیمی‌تر استفاده کنی حتماً ایمپورت‌هاتو آپدیت کن:
+
+<Callout collapsed='A list of all removed entities'>
+- `Relations`
+- `TableRelationsKeysOnly`
+- `ExtractTableRelationsFromSchema`
+- `ExtractRelationsFromTableExtraConfigSchema`
+- `getOperators`
+- `FindTableByDBName`
+- `RelationalSchemaConfig`
+- `RelationConfig`
+- `extractTablesRelationalConfig`
+- `relations`
+- `createOne`
+- `createMany`
+- `NormalizedRelation`
+- `normalizeRelation`
+- `createTableRelationsHelpers`
+- `TableRelationsHelpers`
+</Callout>
+
+۴. به همین ترتیب، فایل‌های `${dialect}-core/query-builders/query` با جایگزین‌های RQB v2 آپدیت شدن
+
+<Callout collapsed='Examples'>
+```ts
+import { RelationalQueryBuilder, MySqlRelationalQuery } from 'drizzle-orm/mysql-core/query-builders/query';
+```
+</Callout>

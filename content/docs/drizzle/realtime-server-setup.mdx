@@ -1,0 +1,226 @@
+---
+title: 'راه‌اندازی سرور'
+---
+
+<Prerequisites>
+- [معرفی کلی Drizzle Pulse](/drizzle/realtime-overview)
+- [کوئری‌ها](/drizzle/realtime-queries)
+</Prerequisites>
+
+رن‌تایم داخل خود پروسه‌ی اپلیکیشن‌ات اجرا می‌شه. لاگ پیش‌نویس (WAL) مربوط به PostgreSQL رو می‌خونه و به کدت [کالکشن‌های زنده و استریم‌های رویداد CDC](/drizzle/realtime-live-collections) رو برای کوئری‌هایی که تعریف کرده‌ای می‌ده. هیچ سرویس اضافه‌ای دیپلوی نمی‌کنی.
+
+یک راه‌اندازی معمولی سه تا مرحله داره. یک بار که اپلیکیشن‌ات بالا میاد، رن‌تایم رو می‌سازی و استارت می‌زنی، هر جا به داده نیاز داشتی کالکشن زنده می‌سازی یا به استریم‌های رویداد CDC سابسکرایب می‌کنی، و وقتی اپلیکیشن خاموش می‌شه رن‌تایم رو متوقف می‌کنی.
+
+رن‌تایم رو از `drizzle-pulse/embedded` ایمپورت کن.
+
+## `wal_level = logical` [#wal_level--logical]
+
+Drizzle Pulse تغییرات رو از طریق رپلیکیشن منطقی می‌خونه، پس تنظیم `wal_level` در PostgreSQL باید `logical` باشه. اگه مقدار دیگه‌ای داشته باشه، `runtime.start()` خطا می‌ندازه. رن‌تایم نمی‌تونه این تنظیم رو به جای تو عوض کنه، چون PostgreSQL فقط بعد از ری‌استارت اعمالش می‌کنه.
+
+مقدار فعلی رو چک کن:
+
+```sql
+SHOW wal_level;
+```
+
+اگه نتیجه `logical` نبود، تنظیمش کن و بعد PostgreSQL رو ری‌استارت کن:
+
+```sql
+ALTER SYSTEM SET wal_level = logical;
+```
+
+بعضی ارائه‌دهنده‌های هاست‌شده `wal_level` رو توی داشبورد یا تنظیماتشون به جای SQL ست می‌کنن. مستندات ارائه‌دهنده‌ات رو ببین.
+
+## ساختن و استارت زدن رن‌تایم [#create-and-start-the-runtime]
+
+`createRuntime()` کوئری‌ها و دو تا کانکشن دیتابیس رو می‌گیره.
+
+```ts copy
+import { drizzle } from 'drizzle-orm/postgres';
+import { createRuntime } from 'drizzle-pulse/embedded';
+import { ordersByStatus, ordersPulse } from './queries';
+
+const runtime = createRuntime({
+  queries: { allOrders: ordersPulse, ordersByStatus },
+  databaseUrl: process.env.DATABASE_URL!,
+  sourceDb: drizzle(process.env.DATABASE_URL!),
+});
+
+await runtime.start();
+```
+
+| گزینه | توضیحات |
+| :----- | :---------- |
+| `queries` | تعریف کوئری‌هایی که سرو می‌شن، کلیدشون نام کوئری‌هاست. این نام‌ها تبدیل می‌شن به نام‌های روی `runtime.client` و `runtime.events`. |
+| `databaseUrl` | آدرس اتصال دیتابیس. دیتابیس باید [`wal_level = logical`](#wal_level--logical) رو داشته باشه. رن‌تایم ازش برای استریم رپلیکیشن و دستورهای سِت‌آپ خودش استفاده می‌کنه. یکی از `databaseUrl` یا [`client`](#use-your-own-pool) رو پاس بده، نه هر دو رو. |
+| `sourceDb` | نمونه‌ی دیتابیس Drizzle خودت برای PostgreSQL. یک کالکشن زنده اولین ردیف‌هاش رو از این طریق می‌خونه، پس اولین خوندن تنظیمات سشن تو رو نگه می‌داره، مثل امنیت ردیف‌محور و `search_path`. بعد از اتصال دوباره، رن‌تایم دوباره ردیف‌ها رو از طریق کانکشن `databaseUrl` می‌خونه. اون خوندن از تنظیمات سشن `sourceDb` استفاده نمی‌کنه. |
+| `wal` | اختیاری. `{ publicationName?, slotName? }`. هر دوشون پیش‌فرضشون `drizzle_pulse`. |
+| `logLevel` | اختیاری. `LogLevel.Silent`، `LogLevel.Error`، `LogLevel.Info` یا `LogLevel.Debug`. پیش‌فرض `LogLevel.Info`. `LogLevel` رو از `drizzle-pulse/embedded` ایمپورت کن. |
+| `telemetry` | اختیاری. تابعی که برای هر دسته‌ی تغییرات اعمال‌شده یک [رویداد تلهمتری](#telemetry) دریافت می‌کنه. |
+
+تنظیمات اختیاری این شکلی‌ان:
+
+```ts copy
+import { createRuntime, LogLevel } from 'drizzle-pulse/embedded';
+
+const runtime = createRuntime({
+  queries: { allOrders: ordersPulse, ordersByStatus },
+  databaseUrl: process.env.DATABASE_URL!,
+  sourceDb: drizzle(process.env.DATABASE_URL!),
+  wal: { publicationName: 'orders_pulse', slotName: 'orders_pulse' },
+  logLevel: LogLevel.Error,
+});
+```
+
+`runtime.start()` [آبجکت‌های دیتابیس](#database-objects) رو آماده می‌کنه و بعد استریم رپلیکیشن رو استارت می‌زنه. فقط بعد از اینکه `start()` تموم شد، کالکشن زنده بساز و به استریم‌های رویداد CDC سابسکرایب کن.
+
+### استفاده از پول خودت [#use-your-own-pool]
+
+پیش‌فرض، رن‌تایم کانکشن‌های خودش رو از `databaseUrl` می‌سازه. اگه اپلیکیشن‌ات از قبل یک پول Drizzle Postgres داره، به جاش اون رو به عنوان `client` پاس بده. بعد رن‌تایم دستورهای سِت‌آپش رو روی همون پول اجرا می‌کنه و استریم رپلیکیشن رو با تنظیمات اتصال پول استارت می‌زنه.
+
+اگه دیتابیست رو با `drizzle()` از `drizzle-orm/postgres` می‌سازی، پولش `db.$client` می‌شه:
+
+```ts copy
+import { drizzle } from 'drizzle-orm/postgres';
+import { createRuntime } from 'drizzle-pulse/embedded';
+
+const db = drizzle(process.env.DATABASE_URL!);
+
+const runtime = createRuntime({
+  queries: { allOrders: ordersPulse, ordersByStatus },
+  client: db.$client,
+  sourceDb: db,
+});
+```
+
+یک پول از پکیج مستقل `@drizzle-team/postgres` هم جواب می‌ده. توی این حالت رن‌تایم فقط از همون پول استفاده می‌کنه و با درایوری که `drizzle-orm` همراهش میاره هیچ کانکشنی نمی‌سازه:
+
+```ts copy
+import { createPool } from '@drizzle-team/postgres';
+import { drizzle } from 'drizzle-orm/postgres';
+import { createRuntime } from 'drizzle-pulse/embedded';
+
+const pool = createPool(process.env.DATABASE_URL!);
+
+const runtime = createRuntime({
+  queries: { allOrders: ordersPulse, ordersByStatus },
+  client: pool,
+  sourceDb: drizzle({ client: pool }),
+});
+```
+
+نقش پول به اتریبیوت `REPLICATION` نیاز داره.
+
+<Callout type="info">
+`runtime.stop()` پولی رو که به عنوان `client` پاس کردی نمی‌بنده، چون مالکش اپلیکیشن خودته. بعد از `runtime.stop()` خودت پول رو ببند.
+</Callout>
+
+## متوقف کردن رن‌تایم [#stop-the-runtime]
+
+`runtime.stop()` همه‌ی کالکشن‌های زنده رو آزاد می‌کنه و همه‌ی استریم‌های رویداد CDC رن‌تایم رو می‌بنده. بعد استریم رپلیکیشن و کانکشن‌های رن‌تایم رو می‌بنده. `sourceDb` رو نمی‌بنده، چون مالکش اپلیکیشن خودته.
+
+```ts copy
+await runtime.stop();
+```
+
+## آبجکت‌های دیتابیس [#database-objects]
+
+وقتی رن‌تایم استارت می‌خوره، آبجکت‌های دیتابیسی که لازم داره رو می‌سازه.
+
+1. رن‌تایم `REPLICA IDENTITY FULL` رو روی همه‌ی جدول‌های منبع ست می‌کنه. بعد PostgreSQL برای هر آپدیت و دیلیت، ردیف قدیمی کامل رو می‌نویسه.
+2. رن‌تایم یک publication می‌سازه. نام پیش‌فرضش `drizzle_pulse`. این publication گزینه‌های انتشار `insert, update, delete` رو داره، پس `TRUNCATE` هیچ رویدادی تولید نمی‌کنه. رن‌تایم همه‌ی جدول‌های منبع کوئری‌هات رو بهش اضافه می‌کنه.
+3. رن‌تایم یک اسلات رپلیکیشن موقت می‌سازه. نام اسلات از گزینه‌ی `slotName`، یک زیرخط، و یک پسوند تصادفی ۸ کاراکتری تشکیل می‌شه. PostgreSQL وقتی کانکشن بسته می‌شه اسلات رو حذف می‌کنه، پس یک پروسه‌ای که کرش کنه، اسلاتی که فایل‌های WAL رو نگه داشته باقی نمی‌ذاره.
+
+`slotName` باید بین ۱ تا ۵۴ کاراکتر باشه. فقط می‌تونه حروف کوچک، ارقام و زیرخط داشته باشه. اگه `slotName` این قواعد رو بشکنه، `start()` خطا می‌ندازه.
+
+`start()` فقط جدول‌ها رو به publication اضافه می‌کنه و `REPLICA IDENTITY FULL` رو ست می‌کنه. هیچ‌وقت جدولی رو از publication در نمی‌اره و هیچ‌وقت replica identity رو ریست نمی‌کنه. همین باعث می‌شه دیپلوی‌های rolling امن باشن. توی یک دیپلوی rolling، نسخه‌ی قدیمی و جدید اپلیکیشن‌ات همزمان با کوئری‌های متفاوت اجرا می‌شن. اگه `start()` جدول‌ها رو حذف می‌کرد، هر نسخه جدول‌های نسخه‌ی دیگه رو حذف می‌کرد.
+
+جدولی که دیگه هیچ کوئری‌ای نمی‌خوندش، تا پروسه‌ی provisioning بعدی توی publication می‌مونه. تا اون موقع، رن‌تایم تغییرات اون جدول رو می‌خونه و کنارشون می‌ذاره. [Provisioning](#provision-with-a-separate-role) جدول‌های بلااستفاده رو از publication درمیاره و replica identity‌شون رو به `DEFAULT` ریست می‌کنه.
+
+## راه‌اندازی با یک نقش جداگانه [#provision-with-a-separate-role]
+
+پیش‌فرض، نقش داخل `databaseUrl` وقتی رن‌تایم استارت می‌خوره دستورهای سِت‌آپ رو اجرا می‌کنه. این نقش به اینا نیاز داره:
+
+1. مالکیت همه‌ی جدول‌های منبع، برای ست کردن `REPLICA IDENTITY FULL`.
+2. مجوز `CREATE` روی دیتابیس، برای ساختن publication.
+3. مالکیت publication، بعد از اینکه وجود پیدا کرد.
+4. اتریبیوت `REPLICATION`، برای استارت زدن استریم رپلیکیشن.
+
+اگه نقش اپلیکیشن‌ات مجوزهای کمتری داره، سِت‌آپ رو به عنوان یک مرحله‌ی دیپلوی جداگانه با یک نقش دارای سطح بالاتر اجرا کن. اون نقش به موارد ۱ تا ۳ نیاز داره. به اتریبیوت `REPLICATION` نیاز نداره، چون provisioning استریم رپلیکیشن رو استارت نمی‌زنه.
+
+`provision()` رو از `drizzle-pulse/embedded` صدا بزن. همون کار `runtime.provision()` رو می‌کنه، ولی نه رن‌تایم لازم داره نه `sourceDb`. همون `queries` و `wal` رو مثل رن‌تایم پاس بده. مثل رن‌تایم، یکی از `databaseUrl` یا یک پول [`client`](#use-your-own-pool) رو می‌گیره.
+
+```ts copy
+import { provision } from 'drizzle-pulse/embedded';
+import { ordersByStatus, ordersPulse } from './queries';
+
+await provision({
+  queries: { allOrders: ordersPulse, ordersByStatus },
+  databaseUrl: process.env.ADMIN_DATABASE_URL!,
+});
+```
+
+اگه از قبل یک آبجکت رن‌تایم داری، `runtime.provision()` همین کار رو می‌کنه. اگه رن‌تایم از قبل استارت شده باشه خطا می‌ندازه.
+
+```ts copy
+await runtime.provision();
+```
+
+بعد از provisioning، `start()` با `REPLICA IDENTITY FULL` همه‌ی جدول‌های منبع رو توی publication پیدا می‌کنه، پس هیچ دستور سِت‌آپی اجرا نمی‌کنه. بعد نقش اپلیکیشن به اینا نیاز داره:
+
+1. اتریبیوت `REPLICATION`، برای استارت زدن استریم رپلیکیشن.
+2. مجوز `SELECT` روی همه‌ی جدول‌های منبع. بعد از اتصال دوباره، رن‌تایم ردیف‌های هر کالکشن زنده رو دوباره از طریق کانکشن `databaseUrl` می‌خونه.
+
+<Callout type="warning">
+اگه یک کوئری با یک جدول منبع جدید اضافه می‌کنی، قبل از دیپلوی دوباره provisioning رو اجرا کن. وگرنه `start()` سعی می‌کنه جدول جدید و publication رو عوض کنه، و اگه نقش اپلیکیشن اون مجوزها رو نداشته باشه شکست می‌خوره.
+</Callout>
+
+اگه یک دستور سِت‌آپ شکست بخوره، خطا همون دستور و مجوزی که احتمالاً کمه رو نام می‌بره.
+
+## تلهمتری [#telemetry]
+
+یک تابع `telemetry` رو به `createRuntime()` پاس بده تا تاخیر بین یک commit و تحویلش اندازه گرفته بشه. رن‌تایم برای هر گروه از تغییرات در هر تراکنشی که اعمال می‌کنه یک بار صدایش می‌زنه. هر گروه، تغییرات یک عملیات روی یک جدول رو نگه می‌داره. رن‌تایم بعد از اتصال دوباره هم برای هر کالکشن زنده یک بار صدایش می‌زنه. هر فراخوانی بعد از این اتفاق می‌افته که رن‌تایم تغییرات رو به کالکشن‌های زنده و استریم‌های رویداد CDC تحویل داده باشه. اگه تابع‌ات خطا بندازه، رن‌تایم خطا رو لاگ می‌کنه و رپلیکیشن رو ادامه می‌ده.
+
+```ts copy
+const runtime = createRuntime({
+  queries: { allOrders: ordersPulse, ordersByStatus },
+  databaseUrl: process.env.DATABASE_URL!,
+  sourceDb,
+  telemetry: (event) => {
+    const latencyMicros = event.appliedAtMicros - event.committedAtMicros;
+    console.log(`${event.schema}.${event.table} ${event.op}: ${latencyMicros} microseconds`);
+  },
+});
+```
+
+| فیلد | توضیحات |
+| :---- | :---------- |
+| `schema` | اسکیمای جدول منبع. |
+| `table` | نام جدول منبع. |
+| `op` | `'insert'`، `'update'`، `'delete'` یا `'rebaseline'`. `'rebaseline'` یک کالکشن زنده رو نشون می‌ده که بعد از اتصال دوباره ردیف‌هاش رو دوباره لود کرده. |
+| `rowCount` | تعداد تغییرات ردیف در این گروه. روی `'rebaseline'`، تعداد ردیف‌های بازیابی‌شده هست. |
+| `committedAtMicros` | زمان commit روی هاست دیتابیس، به میکروثانیه‌ی epoch. |
+| `appliedAtMicros` | زمانی که این پروسه commit رو اعمال کرد، به میکروثانیه‌ی epoch. روی `'rebaseline'`، برابر `committedAtMicros`. |
+| `commitLsn` | شماره‌ی توالی لاگ مربوط به commit. |
+
+`appliedAtMicros - committedAtMicros` تاخیر همگام‌سازی به میکروثانیه است. `committedAtMicros` از ساعت سرور دیتابیس میاد، و `appliedAtMicros` از ساعت سروری که اپلیکیشن‌ات روش اجرا می‌شه. اگه این دو ساعت با هم فرق داشته باشن، ممکنه مقدار تاخیر منفی دربیاد.
+
+جدولی که دو کالکشن زنده می‌خوننش، دو رویداد `'rebaseline'` گزارش می‌ده، یکی برای هر کالکشن زنده.
+
+## خطاهای مرگبار [#fatal-errors]
+
+اگه همه تلاش‌های اتصال مجدد شکست بخورن، رپلیکیشن برای همیشه شکست می‌خوره و رانتایم خودش رو متوقف می‌کنه. با `runtime.onFatalError()` یه لیسنتر ثبت کن تا به فرآیندت هشدار بده و دوباره ری‌استارت بشه. این متد یه تابع برمی‌گردونه که لیسنتر رو حذف می‌کنه.
+
+```ts copy
+const removeListener = runtime.onFatalError((error) => {
+  console.error('Replication failed', error);
+  process.exit(1);
+});
+```
+
+قبل از اینکه رانتایم متوقف بشه، هر کالکشن زنده لیسنترهای [`onError`](/drizzle/realtime-live-collections#errors) خودش رو با خطا صدا می‌زنه، و هر استریم رویداد CDC گزینه [`onError`](/drizzle/realtime-live-collections#stream-errors) خودش رو صدا می‌زنه. بعد رانتایم کالکشن‌های زنده رو دور می‌ریزه و استریم‌های رویداد CDC رو می‌بنده.
+
+## قدم بعدی [#next-steps]
+
+- [کالکشن‌های زنده](/drizzle/realtime-live-collections#live-collections): ردیف‌های یه کوئری رو بخون و بعد از هر تغییر اعلان بگیر.
+- [استریم‌های رویداد CDC](/drizzle/realtime-live-collections#cdc-event-streams): به هر تغییر ردیف یه کوئری واکنش نشون بده.

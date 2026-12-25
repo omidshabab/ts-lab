@@ -1,0 +1,241 @@
+---
+title: 'ویوها [#views]'
+---
+
+چند تا راه مختلف هست که می‌تونی با Drizzle ORM ویو تعریف کنی.  
+
+می‌تونی ویوهایی رو تعریف کنی که باید ساخته بشن، یا ویوهایی رو تعریف کنی که از قبل توی دیتابیس وجود دارن. 
+
+می‌تونی دستورات ویو رو با سینتکس inline `query builder`، با `standalone query builder` و با اپراتورهای خام `sql` تعریف کنی. 
+
+وقتی ویوها با query builderهای inlined یا standalone ساخته می‌شن، اسکیمای ستون‌های ویو به‌صورت خودکار استنتاج می‌شه، 
+ولی وقتی از `sql` استفاده می‌کنی، باید اسکیمای ستون‌های ویو رو صریحاً خودت تعریف کنی.
+
+### تعریف ویوها [#declaring-views]
+
+<Section>
+      ```ts filename="schema.ts" copy {14-15}
+      import { cockroachTable, cockroachView, int4, text, timestamp } from "drizzle-orm/cockroach-core";
+      import { eq } from "drizzle-orm";
+
+      export const user = cockroachTable("user", {
+        id: int4(),
+        name: text(),
+        email: text(),
+        password: text(),
+        role: text().$type<"admin" | "customer">(),
+        createdAt: timestamp("created_at"),
+        updatedAt: timestamp("updated_at"),
+      });
+
+      export const userView = cockroachView("user_view").as((qb) => qb.select().from(user));
+      export const customersView = cockroachView("customers_view").as((qb) => qb.select().from(user).where(eq(user.role, "customer")));
+      ```
+      ```sql
+      CREATE VIEW "customers_view" AS (select ... from "user" where "user"."role" = 'customer');
+      CREATE VIEW "user_view" AS (select ... from "user");
+      ```
+    </Section>
+
+همین‌طور می‌تونی ویوها رو با `standalone query builder` تعریف کنی، دقیقاً همون‌طور کار می‌کنه:
+
+<Section>
+      ```ts filename="schema.ts" copy {4,16-17}
+      import { cockroachTable, cockroachView, int4, text, timestamp, QueryBuilder} from "drizzle-orm/cockroach-core";
+      import { eq } from "drizzle-orm";
+
+      const qb = new QueryBuilder();
+
+      export const user = cockroachTable("user", {
+        id: int4(),
+        name: text(),
+        email: text(),
+        password: text(),
+        role: text().$type<"admin" | "customer">(),
+        createdAt: timestamp("created_at"),
+        updatedAt: timestamp("updated_at"),
+      });
+
+      export const userView = cockroachView("user_view").as(qb.select().from(user));
+      export const customersView = cockroachView("customers_view").as(qb.select().from(user).where(eq(user.role, "customer")));
+      ```
+      ```sql
+      CREATE VIEW "user_view" AS (SELECT ... FROM "user");
+      CREATE VIEW "customers_view" AS (SELECT ... FROM "user" WHERE "user"."role" = 'customer');
+      ```
+    </Section>
+
+### تعریف ویوها با SQL خام [#declaring-views-with-raw-sql]
+هر وقت لازم شد ویو رو با سینتکسی تعریف کنی که query builder ازش پشتیبانی نمی‌کنه، 
+می‌تونی مستقیم از اپراتور `sql` استفاده کنی و اسکیمای ستون‌های ویو رو صریحاً مشخص کنی.
+
+```ts copy
+// regular view
+export const newYorkers = cockroachView('new_yorkers', {
+  id: int4().primaryKey(),
+  name: text().notNull(),
+  cityId: integer('city_id').notNull(),
+}).as(sql`select * from ${users} where ${eq(users.cityId, 1)}`);
+
+// materialized view
+export const newYorkers = cockroachMaterializedView('new_yorkers', {
+  id: int4().primaryKey(),
+  name: text().notNull(),
+  cityId: integer('city_id').notNull(),
+}).as(sql`select * from ${users} where ${eq(users.cityId, 1)}`);
+```
+
+### تعریف ویوهای موجود [#declaring-existing-views]
+وقتی فقط دسترسی read-only به یه ویوی موجود توی دیتابیس داری، باید از کانفیگ ویوی `.existing()` استفاده کنی، 
+`drizzle-kit` نادیده‌شون می‌گیره و توی مایگریشن تولیدشده دستور `create view` رو تولید نمی‌کنه.
+```ts {16,23}
+export const user = cockroachTable("user", {
+  id: int4(),
+  name: text(),
+  email: text(),
+  password: text(),
+  role: text().$type<"admin" | "customer">(),
+  createdAt: timestamp("created_at"),
+  updatedAt: timestamp("updated_at"),
+});
+
+// regular view
+export const trimmedUser = cockroachView("trimmed_user", {
+  id: int4("id"),
+  name: text("name"),
+  email: text("email"),
+}).existing();
+
+// materialized view won't make any difference, yet you can use it for consistency
+export const trimmedUser = cockroachMaterializedView("trimmed_user", {
+  id: int4("id"),
+  name: text("name"),
+  email: text("email"),
+}).existing();
+```
+
+### ویوهای مادی‌شده [#materialized-views]
+
+طبق داکیومنت‌های رسمی، CockroachDB هم **[`regular`](https://www.cockroachlabs.com/docs/v26.2/create-view.html#synopsis)**
+و **[`materialized`](https://www.cockroachlabs.com/docs/v26.2/create-view.html#synopsis)** رو داره.
+  
+ویوهای مادی‌شده توی CockroachDB مثل خود ویوها از سیستم rule استفاده می‌کنن، ولی نتیجه‌ها رو به شکل یه جدول نگه می‌دارن.
+{/* یعنی وقتی یه query روی یه ویوی مادی‌شده اجرا می‌شه، نتیجه‌ها مستقیم از خود ویوی مادی‌شده برمی‌گردن،
+مثل این‌که از یه جدول می‌خونی، نه این‌که با اجرای دوباره‌ی query روی جدول‌های پایه‌ای که ویو رو می‌سازن، از نو ساخته بشن. */}
+
+<Section>
+```ts filename="schema.ts" copy
+export const newYorkers = cockroachMaterializedView('new_yorkers').as((qb) => qb.select().from(users).where(eq(users.cityId, 1)));
+```
+```sql
+CREATE MATERIALIZED VIEW "new_yorkers" AS (SELECT ... FROM "users" WHERE "users"."city_id" = 1);
+```
+</Section>
+
+بعد می‌تونی ویوهای مادی‌شده رو توی رانتایم اپلیکیشن رفرش کنی:
+```ts copy
+await db.refreshMaterializedView(newYorkers);
+
+await db.refreshMaterializedView(newYorkers).concurrently();
+
+await db.refreshMaterializedView(newYorkers).withNoData();
+```
+
+### مثال کامل [#extended-example]
+<Callout type="info" emoji="ℹ️">
+همه‌ی پارامترهای داخل query به‌جای این‌که با `$1`، `$2` و غیره جایگزین بشن، inline می‌شن.
+</Callout>
+
+```ts copy
+export const newYorkers = cockroachView('new_yorkers').as((qb) => {
+  const sq = qb.$with('sq').as(
+    qb
+      .select({
+        userId: users.id.as('users_id'),
+        cityId: cities.id.as('cities_id'),
+        homeCity: users.homeCity,
+      })
+      .from(users)
+      .leftJoin(cities, eq(cities.id, users.homeCity))
+      .where(sql`${users.age1} > 18`),
+  );
+  return qb
+    .with(sq)
+    .select()
+    .from(sq)
+    .where(sql`${sq.homeCity} = 1`);
+});
+
+// materialized view
+export const newYorkers2 = cockroachMaterializedView('new_yorkers_2')
+  .withNoData()
+  .as((qb) => {
+    const sq = qb.$with('sq').as(
+      qb
+        .select({
+          userId: users.id.as('users_id'),
+          cityId: cities.id.as('cities_id'),
+          homeCity: users.homeCity,
+        })
+        .from(users)
+        .leftJoin(cities, eq(cities.id, users.homeCity))
+        .where(sql`${users.age1} > 18`),
+    );
+    return qb
+      .with(sq)
+      .select()
+      .from(sq)
+      .where(sql`${sq.homeCity} = 1`);
+  });
+```
+```sql
+...
+
+CREATE VIEW "new_yorkers" AS (
+	WITH
+		"sq" AS (
+			SELECT
+				"users"."id" AS "users_id",
+				"cities"."id" AS "cities_id",
+				"users"."home_city"
+			FROM
+				"users"
+				LEFT JOIN "cities" ON "cities"."id" = "users"."home_city"
+			WHERE
+				"users"."age" > 18
+		)
+	SELECT
+		"users_id",
+		"cities_id",
+		"home_city"
+	FROM
+		"sq"
+	WHERE
+		"sq"."home_city" = 1
+);
+
+CREATE MATERIALIZED VIEW "new_yorkers_2" AS (
+	WITH
+		"sq" AS (
+			SELECT
+				"users"."id" AS "users_id",
+				"cities"."id" AS "cities_id",
+				"users"."home_city"
+			FROM
+				"users"
+				LEFT JOIN "cities" ON "cities"."id" = "users"."home_city"
+			WHERE
+				"users"."age" > 18
+		)
+	SELECT
+		"users_id",
+		"cities_id",
+		"home_city"
+	FROM
+		"sq"
+	WHERE
+		"sq"."home_city" = 1
+)
+WITH
+	NO DATA;
+```

@@ -1,0 +1,208 @@
+---
+title: "Drizzle \\<\\> Effect Postgres"
+---
+
+<Prerequisites>
+- مبانی [اتصال به دیتابیس](/drizzle/connect-overview) با Drizzle
+- Effect - [وب‌سایت](https://effect.website/docs)
+- **@effect/sql-pg** - یه مجموعه‌ابزار PostgreSQL برای Effect - [اینجا بخون](https://effect-ts.github.io/effect/docs/sql-pg)
+</Prerequisites>
+
+Drizzle از اتصال‌های PostgreSQL در Effect با درایور `@effect/sql-pg` پشتیبانی بومی داره.
+
+#### مرحله ۱ - نصب پکیج‌ها [#step-1---install-packages]
+<Npm>
+ drizzle-orm@rc effect @effect/sql-pg pg
+ -D drizzle-kit@rc @types/pg
+</Npm>
+
+#### مرحله ۲ - راه‌اندازی درایور و اجرای یه کوئری [#step-2---initialize-the-driver-and-make-a-query]
+
+Drizzle یه API بومی Effect ارائه می‌ده که با الگوی سرویس Effect یکپارچه می‌شه. از `PgDrizzle.makeWithDefaults()` استفاده کن 
+تا سریع یه نمونه دیتابیس Drizzle با پیش‌فرض‌های منطقی بسازی (بدون لاگ‌گیری، بدون کش).
+
+```typescript copy
+import 'dotenv/config';
+import * as PgDrizzle from 'drizzle-orm/effect-postgres';
+import { PgClient } from '@effect/sql-pg';
+import * as Effect from 'effect/Effect';
+import * as Redacted from 'effect/Redacted';
+import { sql } from 'drizzle-orm';
+import { types } from 'pg';
+
+// Configure the PgClient layer with type parsers
+const PgClientLive = PgClient.layer({
+  url: Redacted.make(process.env.DATABASE_URL!),
+  types: {
+    getTypeParser: (typeId, format) => {
+      // Return raw values for date/time types to let Drizzle handle parsing
+      if ([1184, 1114, 1082, 1186, 1231, 1115, 1185, 1187, 1182].includes(typeId)) {
+        return (val: any) => val;
+      }
+      return types.getTypeParser(typeId, format);
+    },
+  },
+});
+
+const program = Effect.gen(function*() {
+  // Create the database with default services (no logging, no caching)
+  const db = yield* PgDrizzle.makeWithDefaults();
+
+  // Execute queries
+  const result = yield* db.execute<{ id: number }>(sql`SELECT 1 as id`);
+  console.log(result);
+});
+
+// Run the program with the PgClient layer
+Effect.runPromise(program.pipe(Effect.provide(PgClientLive)));
+```
+
+#### مرحله ۳ - ساخت یه لایه DB برای تزریق وابستگی [#step-3---create-a-db-layer-for-dependency-injection]
+
+برای اپلیکیشن‌های بزرگ‌تر، یه لایه DB قابل‌استفاده‌مجدد بساز که بشه با سرویس‌های دیگه ترکیبش کرد. این کار از الگوی پیشنهادی Effect 
+برای تزریق وابستگی پیروی می‌کنه:
+
+```typescript copy
+import * as PgDrizzle from 'drizzle-orm/effect-postgres';
+import { PgClient } from '@effect/sql-pg';
+import * as Context from 'effect/Context';
+import * as Effect from 'effect/Effect';
+import * as Layer from 'effect/Layer';
+import * as Redacted from 'effect/Redacted';
+import { types } from 'pg';
+import * as relations from './schema/relations';
+
+// Configure the PgClient layer
+const PgClientLive = PgClient.layer({
+  url: Redacted.make(process.env.DATABASE_URL!),
+  types: {
+    getTypeParser: (typeId, format) => {
+      if ([1184, 1114, 1082, 1186, 1231, 1115, 1185, 1187, 1182].includes(typeId)) {
+        return (val: any) => val;
+      }
+      return types.getTypeParser(typeId, format);
+    },
+  },
+});
+
+// Create the DB effect with default services
+const dbEffect = PgDrizzle.make({ relations }).pipe(
+  Effect.provide(PgDrizzle.DefaultServices)
+);
+
+// Define a DB service tag for dependency injection
+class DB extends Context.Tag('DB')<DB, Effect.Effect.Success<typeof dbEffect>>() {}
+
+// Create a layer that provides the DB service
+const DBLive = Layer.effect(
+  DB,
+  Effect.gen(function*() {
+    return yield* dbEffect;
+  }),
+);
+
+// Compose all layers together
+const AppLive = Layer.provideMerge(DBLive, PgClientLive);
+
+// Use the DB service in your application
+const program = Effect.gen(function*() {
+  const db = yield* DB;
+  const users = yield* db.select().from(usersTable);
+  return users;
+});
+
+// Run with all dependencies provided
+Effect.runPromise(program.pipe(Effect.provide(AppLive)));
+```
+
+#### پیشرفته: تنظیمات لاگر و کش سفارشی [#advanced-custom-logger-and-cache-configuration]
+
+برای کنترل بیشتر روی لاگ‌گیری و کش، مستقیم از `PgDrizzle.make()` استفاده کن و پیاده‌سازی‌های سرویس خودت رو ارائه بده.
+
+##### تنظیمات لاگر [#logger-configuration]
+
+به‌صورت پیش‌فرض، `makeWithDefaults()` از یه لاگر بدون عملیات استفاده می‌کنه (بدون لاگ‌گیری). می‌تونی با ارائه‌ی 
+یه پیاده‌سازی متفاوت از `EffectLogger` لاگ‌گیری رو فعال کنی:
+
+```typescript copy
+import * as PgDrizzle from 'drizzle-orm/effect-postgres';
+import { EffectLogger } from 'drizzle-orm/effect-postgres';
+import * as Effect from 'effect/Effect';
+
+const program = Effect.gen(function*() {
+  const db = yield* PgDrizzle.make({ /* schema, relations, casing */ }).pipe(
+    // Enable Effect-based logging (uses Effect.log with annotations)
+    Effect.provide(EffectLogger.layer),
+    // Provide remaining default services (cache)
+    Effect.provide(PgDrizzle.DefaultServices),
+  );
+
+  const users = yield* db.select().from(usersTable);
+  return users;
+});
+```
+
+**گزینه‌های لاگر موجود:**
+- `EffectLogger.Default` - لاگر بدون عملیات (هیچ لاگ‌گیری‌ای انجام نمی‌شه) - این پیش‌فرضه
+- `EffectLogger.layer` - از `Effect.log()` Effect برای لاگ کردن کوئری‌ها استفاده می‌کنه، همراه با حاشیه‌نویسی برای SQL و پارامترهای کوئری. با زیرساخت لاگ‌گیری Effect یکپارچه می‌شه.
+- `EffectLogger.fromDrizzle(logger)` - یه نمونه `Logger` از Drizzle رو برای استفاده با Effect می‌پیچه
+- `EffectLogger.layerFromDrizzle(logger)` - از یه لاگر Drizzle یه Effect Layer می‌سازه
+
+<Callout type='info'>
+وقتی از `EffectLogger.layer` استفاده می‌کنی، کوئری‌ها از طریق سیستم لاگ‌گیری Effect لاگ می‌شن. می‌تونی فرمت خروجی 
+رو با ارائه‌ی یه لایه‌ی لاگر متفاوت Effect تنظیم کنی (مثلاً `Logger.pretty` برای توسعه، `Logger.json` برای پروداکشن).
+</Callout>
+
+**استفاده از یه لاگر Drizzle:**
+
+```typescript copy
+import * as PgDrizzle from 'drizzle-orm/effect-postgres';
+import { EffectLogger } from 'drizzle-orm/effect-postgres';
+import * as Effect from 'effect/Effect';
+import { DefaultLogger } from 'drizzle-orm';
+
+const program = Effect.gen(function*() {
+  const db = yield* PgDrizzle.make({ /* schema, relations, casing */ }).pipe(
+    // Use a Drizzle logger wrapped for Effect
+    Effect.provide(EffectLogger.layerFromDrizzle(new DefaultLogger())),
+    // Provide remaining default services (cache)
+    Effect.provide(PgDrizzle.DefaultServices),
+  );
+
+  const users = yield* db.select().from(usersTable);
+  return users;
+});
+```
+
+##### تنظیمات کش [#cache-configuration]
+
+به‌طور مشابه، می‌تونی یه پیاده‌سازی کش سفارشی ارائه بدی:
+
+```typescript copy
+import * as PgDrizzle from 'drizzle-orm/effect-postgres';
+import { EffectLogger } from 'drizzle-orm/effect-postgres';
+import { EffectCache } from 'drizzle-orm/cache/core/cache-effect';
+import * as Effect from 'effect/Effect';
+import { MyCustomCache } from './cache';
+
+const program = Effect.gen(function*() {
+  const db = yield* PgDrizzle.make({ /* schema, relations, casing */ }).pipe(
+    // Provide a custom cache wrapped for Effect
+    Effect.provide(EffectCache.layerFromDrizzle(new MyCustomCache())),
+    // Provide remaining default services (logger)
+    Effect.provide(PgDrizzle.DefaultServices),
+  );
+
+  const users = yield* db.select().from(usersTable);
+  return users;
+});
+```
+
+**گزینه‌های کش موجود:**
+- `EffectCache.Default` - کش بدون عملیات (هیچ کش‌گیری‌ای انجام نمی‌شه) - این پیش‌فرضه
+- `EffectCache.fromDrizzle(cache)` - یه نمونه `Cache` از Drizzle رو برای استفاده با Effect می‌پیچه
+- `EffectCache.layerFromDrizzle(cache)` - از یه کش Drizzle یه Effect Layer می‌سازه (برای ترکیب با لایه‌های دیگه مفیده)
+
+#### قدم بعدی چیه؟ [#whats-next]
+
+<WhatsNextPostgres/>

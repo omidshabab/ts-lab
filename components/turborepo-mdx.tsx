@@ -9,6 +9,9 @@ import turboExamples from "@/lib/turborepo-examples.json";
  * markup keeps working unchanged.
  */
 
+/** Re-exported for pages that import Callout from the upstream docs path. */
+export { Callout };
+
 const packageManagers = ["pnpm", "yarn", "npm", "bun", "nub", "aube"];
 
 /** Tabs whose triggers are the package managers, in upstream order. */

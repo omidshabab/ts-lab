@@ -1,0 +1,80 @@
+---
+title: 'ساختن کوئری پویا [#dynamic-query-building]'
+---
+
+به‌طور پیش‌فرض، چون همه‌ی کوئری‌بیلدرهای Drizzle سعی می‌کنن تا حد ممکن به SQL نزدیک باشن، فقط می‌تونی بیشتر متدها رو یک‌بار صدا بزنی.
+مثلاً توی یه دستور `SELECT` ممکنه فقط یه بند `WHERE` باشه، پس فقط می‌تونی `.where()` رو یک‌بار صدا بزنی:
+
+```ts
+const query = db
+	.select()
+	.from(users)
+	.where(eq(users.id, 1))
+	.where(eq(users.name, 'John')); // ❌ Type error - where() can only be invoked once
+```
+
+توی نسخه‌های قبلی ORM، وقتی این محدودیت‌ها پیاده‌سازی نشده بود، همین مثال به‌طور خاص برای خیلی از کاربرا گیج‌کننده بود، چون انتظار داشتن کوئری‌بیلدر چند تا فراخوانی `.where()` رو توی یه شرط واحد «ادغام» کنه.
+
+این رفتار برای ساخت کوئری معمولی مفیده، یعنی وقتی کل کوئری رو یه‌جا می‌سازی.
+ولی وقتی بخوای کوئری رو پویا بسازی یه مشکل می‌شه، یعنی اگه یه تابع مشترک داشته باشی که یه کوئری‌بیلدر می‌گیره و تقویتش می‌کنه.
+برای حل این مشکل، Drizzle یه حالت ویژه‌ی «پویا» برای کوئری‌بیلدرها فراهم می‌کنه که محدودیت صدا زدن متدها فقط یک‌بار رو برمی‌داره.
+برای فعال‌کردنش باید `.$dynamic()` رو روی کوئری‌بیلدر صدا بزنی.
+
+بیا ببینیم چطور کار می‌کنه: با پیاده‌سازی یه تابع ساده‌ی `withPagination` که بر اساس شماره‌ی صفحه‌ی داده‌شده و یه اندازه‌ی صفحه‌ی اختیاری، بندهای `OFFSET` و `FETCH` رو به کوئری اضافه می‌کنه:
+
+```ts
+function withPagination<T extends MsSqlSelect>(
+	qb: T,
+	page: number = 1,
+	pageSize: number = 10,
+) {
+	return qb.offset((page - 1) * pageSize).fetch(pageSize);
+}
+
+const query = db.select().from(users).where(eq(users.id, 1)).orderBy(users.id);
+withPagination(query, 1); // ❌ Type error - the query builder is not in dynamic mode
+
+const dynamicQuery = query.$dynamic();
+withPagination(dynamicQuery, 1); // ✅ OK
+```
+
+دقت کن که تابع `withPagination` جنریکه، و همین بهت اجازه می‌ده نوع نتیجه‌ی کوئری‌بیلدر رو داخلش تغییر بدی، مثلاً با اضافه‌کردن یه join:
+
+```ts
+function withFriends<T extends MsSqlSelect>(qb: T) {
+	return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+let query = db.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+این کار ممکنه چون `MsSqlSelect` و بقیه‌ی تایپ‌های مشابه مخصوص استفاده توی ساخت پویای کوئری طراحی شدن. فقط توی حالت پویا می‌شه ازشون استفاده کرد.
+
+اینم لیست همه‌ی تایپ‌هایی که می‌شه به‌عنوان پارامتر جنریک توی ساخت پویای کوئری ازشون استفاده کرد:
+
+| کوئری  | تایپ                              |
+|:--------|:-----------------------------------|
+| Select | `MsSqlSelect` / `MsSqlSelectQueryBuilder` |
+| Insert | `MsSqlInsert`                        |
+| Update | `MsSqlUpdate`                        |
+| Delete | `MsSqlDelete`                        |
+
+<Callout type='info'>
+	تایپ‌های `...QueryBuilder` برای استفاده با [نمونه‌های کوئری‌بیلدر
+	مستقل](/drizzle/mssql/goodies#standalone-query-builder) هستن. کوئری‌بیلدرهای DB
+	زیرکلاس‌های اون‌ها هستن، پس می‌تونی از اون‌ها هم استفاده کنی.
+
+```ts
+import { QueryBuilder } from 'drizzle-orm/mssql-core';
+
+function withFriends<T extends MsSqlSelectQueryBuilder>(qb: T) {
+	return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+const qb = new QueryBuilder();
+let query = qb.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+</Callout>

@@ -1,0 +1,528 @@
+---
+title: 'امنیت سطح ردیف (RLS)'
+---
+
+با Drizzle می‌تونی امنیت سطح ردیف (RLS) رو برای هر جدول Postgres فعال کنی، policyها رو با گزینه‌های مختلف بسازی و نقش‌هایی که این policyها بهشون اعمال می‌شن رو تعریف و مدیریت کنی.
+
+Drizzle از یه نمایش خام از policyها و نقش‌های Postgres پشتیبانی می‌کنه که می‌تونی به هر شکلی که می‌خوای ازش استفاده کنی. این با providerهای محبوب دیتابیس Postgres مثل `Neon` و `Supabase` کار می‌کنه.
+
+توی Drizzle، نقش‌ها و توابع از پیش‌تعریف‌شدهٔ مخصوص RLS برای هر دو provider دیتابیس داریم، ولی می‌تونی منطق خودت رو هم تعریف کنی.
+
+## فعال‌سازی RLS [#enable-rls]
+
+برای فعال‌کردن RLS روی یه جدول، جدول رو با `pgTable.withRLS(...)` تعریف کن. هم برای جدول‌های دارای policy و هم جدول‌های بدون policy ازش استفاده کن.
+
+<Callout type="warning">
+توی v1، متد جدول `.enableRLS()` منسوخ شده. به جاش از `pgTable.withRLS(...)` استفاده کن.
+</Callout>
+
+```ts
+import { sql } from 'drizzle-orm';
+import { integer, pgPolicy, pgTable } from 'drizzle-orm/pg-core';
+
+// RLS without policies
+export const users = pgTable.withRLS('users', {
+	id: integer(),
+});
+
+// RLS with policies
+export const posts = pgTable.withRLS('posts', {
+	id: integer(),
+}, () => [
+	pgPolicy('read posts', { for: 'select', to: 'public', using: sql`true` }),
+]);
+```
+
+همون‌طور که توی مستندات PostgreSQL گفته شده:
+
+> اگه هیچ policyای برای جدول وجود نداشته باشه، یه policy پیش‌فرض مبتنی بر رد کردن استفاده می‌شه؛ یعنی هیچ ردیفی قابل دیدن یا تغییر نیست. 
+عملیاتی که روی کل جدول اعمال می‌شن، مثل TRUNCATE و REFERENCES، مشمول امنیت سطح ردیف نمی‌شن.
+
+<Callout title='مهم'>
+اگه جدولی policy داشته باشه ولی با `pgTable(...)` تعریفش کنی، drizzle-kit باز هم RLS رو روی اون جدول فعال می‌کنه.
+اگه بعدش آخرین policy رو حذف کنی، drizzle-kit RLS رو روی اون جدول غیرفعال هم می‌کنه.
+با `pgTable.withRLS(...)`، وقتی جدول هیچ policyای نداره، RLS فعال می‌مونه.
+</Callout>
+
+## نقش‌ها [#roles]
+
+در حال حاضر، Drizzle از تعریف نقش‌ها با چند گزینهٔ مختلف پشتیبانی می‌کنه، همون‌طور که پایین‌تر می‌بینی. پشتیبانی از گزینه‌های بیشتر توی یه نسخهٔ آینده اضافه می‌شه.
+
+```ts
+import { pgRole } from 'drizzle-orm/pg-core';
+
+export const admin = pgRole('admin', { createRole: true, createDb: true, inherit: true });
+```
+
+اگه یه نقش از قبل توی دیتابیست وجود داره و نمی‌خوای drizzle-kit «ببینتش» یا توی migrationها بیارش، می‌تونی نقش رو به‌عنوان از قبل موجود علامت بزنی.
+
+```ts
+import { pgRole } from 'drizzle-orm/pg-core';
+
+export const admin = pgRole('admin').existing();
+```
+
+## Policyها [#policies]
+
+برای اینکه کامل از RLS استفاده کنی، می‌تونی policyها رو داخل یه جدول Drizzle تعریف کنی.
+
+<Callout title='اطلاعات'>
+توی PostgreSQL، policyها باید به یه جدول موجود لینک بشن. چون policyها همیشه به یه جدول مشخص مربوط‌ان، تصمیم گرفتیم policyها رو به‌عنوان پارامتری از `pgTable` تعریف کنیم
+</Callout>
+
+**نمونه‌ای از pgPolicy با همهٔ ویژگی‌های موجود**
+```ts
+import { sql } from 'drizzle-orm';
+import { integer, pgPolicy, pgRole, pgTable } from 'drizzle-orm/pg-core';
+
+export const admin = pgRole('admin');
+
+export const users = pgTable('users', {
+	id: integer(),
+}, (t) => [
+	pgPolicy('policy', {
+		as: 'permissive',
+		to: admin,
+		for: 'delete',
+		using: sql``,
+		withCheck: sql``,
+	}),
+]);
+```
+
+**گزینه‌های policy**
+|                          |                                                                                                                                           |
+| :----------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| `as`                     | مقادیر ممکن `permissive` یا `restrictive` هستن                                                                                         |
+| `to`                     | نقشی رو مشخص می‌کنه که policy بهش اعمال می‌شه. مقادیر ممکن شامل `public`، `current_role`، `current_user`، `session_user` یا هر اسم نقش دیگه‌ای به‌صورت رشته هست. می‌تونی به یه آبجکت `pgRole` هم ارجاع بدی. |
+| `for`                    | دستوراتی رو تعریف می‌کنه که این policy بهشون اعمال می‌شه. مقادیر ممکن `all`، `select`، `insert`، `update`، `delete` هستن.                   |
+| `using`                  | دستور SQLی که به بخش `USING` از دستور ساخت policy اعمال می‌شه.                                              |
+| `withCheck`              | یه دستور SQL که به بخش `WITH CHECK` از دستور ساخت policy اعمال می‌شه.                                          |
+
+**لینک‌کردن policy به یه جدول موجود**
+
+بعضی وقت‌ها لازمه یه policy رو به یه جدول موجود توی دیتابیست لینک کنی. 
+رایج‌ترین مورد استفاده با providerهای دیتابیسی مثل `Neon` یا `Supabase`ه، جایی که باید یه policy به جدول‌های موجودشون اضافه کنی. 
+توی این حالت، می‌تونی از API `.link()` استفاده کنی
+
+```ts
+import { sql } from "drizzle-orm";
+import { pgPolicy } from "drizzle-orm/pg-core";
+import { authenticatedRole, realtimeMessages } from "drizzle-orm/supabase";
+
+export const policy = pgPolicy("authenticated role insert policy", {
+  for: "insert",
+  to: authenticatedRole,
+  using: sql``,
+}).link(realtimeMessages);
+```
+
+{/* <Callout title='مهم'>
+<Callout> */}
+
+## مایگریشن‌ها [#migrations]
+
+اگه از drizzle-kit برای مدیریت اسکیما و رول‌هات استفاده می‌کنی، ممکنه موقعیت‌هایی پیش بیاد که بخوای به رول‌هایی اشاره کنی که توی اسکیمای Drizzle تعریف نشدن. توی این موارد، ممکنه بخوای drizzle-kit از مدیریت این رول‌ها صرف‌نظر کنه بدون اینکه لازم باشه هر رول رو توی اسکیمای drizzle تعریف کنی و با `.existing()` علامت‌گذاری‌اش کنی.
+
+توی این موارد، می‌تونی از `entities.roles` توی `drizzle.config.ts` استفاده کنی. برای مرجع کامل، به مستندات [drizzle.config.ts](/drizzle/drizzle-config-file) سر بزن.
+
+به‌صورت پیش‌فرض، `drizzle-kit` رول‌ها رو برات مدیریت نمی‌کنه، پس باید این قابلیت رو توی `drizzle.config.ts` فعال کنی.
+
+```ts {12-14}
+// drizzle.config.ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  dialect: 'postgresql',
+  schema: "./drizzle/schema.ts",
+  dbCredentials: {
+    url: process.env.DATABASE_URL!
+  },
+  verbose: true,
+  strict: true,
+  entities: {
+    roles: true
+  }
+});
+```
+
+اگه به گزینه‌های کانفیگ بیشتری نیاز داشتی، بیا چند مثال دیگه رو هم ببینیم.
+
+**یه رول `admin` داری و می‌خوای از لیست رول‌های قابل‌مدیریت حذفش کنی**
+
+```ts
+// drizzle.config.ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  ...
+  entities: {
+    roles: {
+      exclude: ['admin']
+    }
+  }
+});
+```
+
+**یه رول `admin` داری و می‌خوای به لیست رول‌های قابل‌مدیریت اضافه‌اش کنی**
+
+```ts
+// drizzle.config.ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  ...
+  entities: {
+    roles: {
+      include: ['admin']
+    }
+  }
+});
+```
+
+**اگه از `Neon` استفاده می‌کنی و می‌خوای رول‌های تعریف‌شده توسط Neon رو حذف کنی، می‌تونی از گزینه‌ی provider استفاده کنی**
+
+```ts
+// drizzle.config.ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  ...
+  entities: {
+    roles: {
+      provider: 'neon'
+    }
+  }
+});
+```
+
+**اگه از `Supabase` استفاده می‌کنی و می‌خوای رول‌های تعریف‌شده توسط Supabase رو حذف کنی، می‌تونی از گزینه‌ی provider استفاده کنی**
+
+```ts
+// drizzle.config.ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  ...
+  entities: {
+    roles: {
+      provider: 'supabase'
+    }
+  }
+});
+```
+
+<Callout title='مهم'>
+ممکنه موقعیت‌هایی پیش بیاد که Drizzle در مقایسه با رول‌های جدیدی که پروایدر دیتابیست مشخص کرده، یه‌کم قدیمی‌تر باشه. 
+توی این موارد، می‌تونی از گزینه‌ی `provider` استفاده کنی و `exclude` رول اضافه هم اضافه کنی:
+
+```ts
+// drizzle.config.ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  ...
+  entities: {
+    roles: {
+      provider: 'supabase',
+      exclude: ['new_supabase_role']
+    }
+  }
+});
+```
+</Callout>
+
+## RLS روی ویوها [#rls-on-views]
+
+با Drizzle می‌تونی پالیسی‌های RLS رو روی ویوها هم مشخص کنی. برای این کار، باید از `security_invoker` توی آپشن‌های WITH ویو استفاده کنی. این یه مثال کوچیکه:
+
+```ts {5}
+...
+
+export const roomsUsersProfiles = pgView("rooms_users_profiles")
+  .with({
+    securityInvoker: true,
+  })
+  .as((qb) =>
+    qb
+      .select({
+        ...getColumns(roomsUsers),
+        email: profiles.email,
+      })
+      .from(roomsUsers)
+      .innerJoin(profiles, eq(roomsUsers.userId, profiles.id))
+  );
+```
+
+## استفاده با Neon [#using-with-neon]
+
+تیم Neon بهمون کمک کرد تا ایده‌شون از یه رَپر روی API خام پالیسی‌هامون رو پیاده‌سازی کنیم. ما یه ایمپورت خاص 
+`/neon` با تابع `crudPolicy` تعریف کردیم که شامل توابع از پیش تعریف‌شده و رول‌های پیش‌فرض Neon می‌شه.
+
+اینم یه مثال از نحوه‌ی استفاده از تابع `crudPolicy`:
+
+```ts
+import { crudPolicy } from 'drizzle-orm/neon';
+import { integer, pgRole, pgTable } from 'drizzle-orm/pg-core';
+
+export const admin = pgRole('admin');
+
+export const users = pgTable('users', {
+	id: integer(),
+}, (t) => [
+	crudPolicy({ role: admin, read: true, modify: false }),
+]);
+```
+
+این پالیسی معادل اینه:
+
+```ts
+import { sql } from 'drizzle-orm';
+import { integer, pgPolicy, pgRole, pgTable } from 'drizzle-orm/pg-core';
+
+export const admin = pgRole('admin');
+
+export const users = pgTable('users', {
+	id: integer(),
+}, (t) => [
+	pgPolicy(`crud-${admin.name}-policy-insert`, {
+		for: 'insert',
+		to: admin,
+		withCheck: sql`false`,
+	}),
+	pgPolicy(`crud-${admin.name}-policy-update`, {
+		for: 'update',
+		to: admin,
+		using: sql`false`,
+		withCheck: sql`false`,
+	}),
+	pgPolicy(`crud-${admin.name}-policy-delete`, {
+		for: 'delete',
+		to: admin,
+		using: sql`false`,
+	}),
+	pgPolicy(`crud-${admin.name}-policy-select`, {
+		for: 'select',
+		to: admin,
+		using: sql`true`,
+	}),
+]);
+```
+
+`Neon` رول‌های از پیش تعریف‌شده‌ی `authenticated` و `anaonymous` و توابع مرتبطشون رو در دسترس قرار می‌ده. اگه برای RLS از `Neon` استفاده می‌کنی، می‌تونی توی کوئری‌های RLSت از این رول‌ها که به‌عنوان existing علامت‌گذاری شدن و توابع مرتبطشون استفاده کنی.
+
+```ts
+// drizzle-orm/neon
+export const authenticatedRole = pgRole('authenticated').existing();
+export const anonymousRole = pgRole('anonymous').existing();
+
+export const authUid = (userIdColumn: AnyPgColumn) => sql`(select auth.user_id() = ${userIdColumn})`;
+
+export const neonIdentitySchema = pgSchema('neon_identity');
+
+export const usersSync = neonIdentitySchema.table('users_sync', {
+  rawJson: jsonb('raw_json').notNull(),
+  id: text().primaryKey().notNull(),
+  name: text(),
+  email: text(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true, mode: 'string' }),
+});
+```
+
+برای مثال، می‌تونی از رول‌ها و توابع از پیش تعریف‌شده‌ی `Neon` این‌طوری استفاده کنی:
+
+```ts
+import { sql } from 'drizzle-orm';
+import { authenticatedRole } from 'drizzle-orm/neon';
+import { integer, pgPolicy, pgRole, pgTable } from 'drizzle-orm/pg-core';
+
+export const admin = pgRole('admin');
+
+export const users = pgTable('users', {
+	id: integer(),
+}, (t) => [
+	pgPolicy(`policy-insert`, {
+		for: 'insert',
+		to: authenticatedRole,
+		withCheck: sql`false`,
+	}),
+]);
+```
+
+## استفاده با Supabase [#using-with-supabase]
+
+یه ایمپورت `/supabase` هم داریم با یه سری رول از پیش تعریف‌شده که به‌عنوان existing علامت‌گذاری شدن و می‌تونی توی اسکیمات ازشون استفاده کنی. 
+این ایمپورت توی نسخه‌های آینده با توابع و هلپرهای بیشتری گسترش پیدا می‌کنه تا استفاده از RLS و `Supabase` ساده‌تر بشه.
+
+```ts
+// drizzle-orm/supabase
+export const anonRole = pgRole('anon').existing();
+export const authenticatedRole = pgRole('authenticated').existing();
+export const serviceRole = pgRole('service_role').existing();
+export const postgresRole = pgRole('postgres_role').existing();
+export const supabaseAuthAdminRole = pgRole('supabase_auth_admin').existing();
+```
+
+برای مثال، می‌تونی از رول‌های از پیش تعریف‌شده‌ی `Supabase` این‌طوری استفاده کنی:
+
+```ts
+import { sql } from 'drizzle-orm';
+import { serviceRole } from 'drizzle-orm/supabase';
+import { integer, pgPolicy, pgRole, pgTable } from 'drizzle-orm/pg-core';
+
+export const admin = pgRole('admin');
+
+export const users = pgTable('users', {
+	id: integer(),
+}, (t) => [
+	pgPolicy(`policy-insert`, {
+		for: 'insert',
+		to: serviceRole,
+		withCheck: sql`false`,
+	}),
+]);
+```
+
+ایمپورت `/supabase` همچنین شامل جدول‌ها و تابع‌های از پیش تعریف‌شده‌ایه که می‌تونی توی اپلیکیشنت ازشون استفاده کنی
+
+```ts
+// drizzle-orm/supabase
+
+const auth = pgSchema('auth');
+export const authUsers = auth.table('users', {
+	id: uuid().primaryKey().notNull(),
+});
+
+const realtime = pgSchema('realtime');
+export const realtimeMessages = realtime.table(
+	'messages',
+	{
+		id: bigserial({ mode: 'bigint' }).primaryKey(),
+		topic: text().notNull(),
+		extension: text({
+			enum: ['presence', 'broadcast', 'postgres_changes'],
+		}).notNull(),
+	},
+);
+
+export const authUid = sql`(select auth.uid())`;
+export const realtimeTopic = sql`realtime.topic()`;
+```
+
+این بهت اجازه می‌ده توی کدت ازش استفاده کنی، و Drizzle Kit هم باهاشون مثل دیتابیس‌های موجود رفتار می‌کنه،
+و فقط به‌عنوان اطلاعاتی برای اتصال به موجودیت‌های دیگه ازشون استفاده می‌کنه
+
+```ts
+import { foreignKey, pgPolicy, pgTable, text, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm/sql";
+import { authenticatedRole, authUsers } from "drizzle-orm/supabase";
+
+export const profiles = pgTable(
+  "profiles",
+  {
+    id: uuid().primaryKey().notNull(),
+    email: text().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.id],
+	  // reference to the auth table from Supabase
+      foreignColumns: [authUsers.id],
+      name: "profiles_id_fk",
+    }).onDelete("cascade"),
+    pgPolicy("authenticated can view all profiles", {
+      for: "select",
+	  // using predefined role from Supabase
+      to: authenticatedRole,
+      using: sql`true`,
+    }),
+  ]
+);
+```
+
+بیا یه مثال از اضافه کردن پالیسی به جدولی که توی `Supabase` وجود داره رو ببینیم
+
+```ts
+import { sql } from "drizzle-orm";
+import { pgPolicy } from "drizzle-orm/pg-core";
+import { authenticatedRole, realtimeMessages } from "drizzle-orm/supabase";
+
+export const policy = pgPolicy("authenticated role insert policy", {
+  for: "insert",
+  to: authenticatedRole,
+  using: sql``,
+}).link(realtimeMessages);
+```
+
+یه مثال عالی هم داریم که نشون می‌ده چطور از Drizzle RLS با Supabase استفاده کنی و چطور کوئری‌های واقعی باهاش بزنی. 
+همچنین یه رپر عالی هم داره، `createDrizzle`، که می‌تونه همه‌ی کارهای تراکنشی با Supabase رو برات انجام بده. 
+توی نسخه‌های بعدی، به drizzle-orm/supabase منتقل می‌شه و می‌تونی به‌صورت بومی ازش استفاده کنی
+
+یه نگاهی به [ریپوی Drizzle SupaSecureSlack](https://github.com/rphlmr/drizzle-supabase-rls) بنداز
+
+اینم یه مثال از پیاده‌سازی توی همین ریپو
+```ts
+type SupabaseToken = {
+  iss?: string;
+  sub?: string;
+  aud?: string[] | string;
+  exp?: number;
+  nbf?: number;
+  iat?: number;
+  jti?: string;
+  role?: string;
+};
+
+export function createDrizzle(token: SupabaseToken, { admin, client }: { admin: PgDatabase<any>; client: PgDatabase<any> }) {
+  return {
+    admin,
+    rls: (async (transaction, ...rest) => {
+      return await client.transaction(async (tx) => {
+        // Supabase exposes auth.uid() and auth.jwt()
+        // https://supabase.com/docs/guides/database/postgres/row-level-security#helper-functions
+        try {
+          await tx.execute(sql`
+          -- auth.jwt()
+          select set_config('request.jwt.claims', '${sql.raw(
+            JSON.stringify(token)
+          )}', TRUE);
+          -- auth.uid()
+          select set_config('request.jwt.claim.sub', '${sql.raw(
+            token.sub ?? ""
+          )}', TRUE);												
+          -- set local role
+          set local role ${sql.raw(token.role ?? "anon")};
+          `);
+          return await transaction(tx);
+        } finally {
+          await tx.execute(sql`
+            -- reset
+            select set_config('request.jwt.claims', NULL, TRUE);
+            select set_config('request.jwt.claim.sub', NULL, TRUE);
+            reset role;
+            `);
+        }
+      }, ...rest);
+    }) as typeof client.transaction,
+  };
+}
+```
+
+و می‌شه ازش به‌عنوان 
+
+```ts
+// https://github.com/orgs/supabase/discussions/23224
+// Should be secure because we use the access token that is signed, and not the data read directly from the storage
+export async function createDrizzleSupabaseClient() {
+  const {
+    data: { session },
+  } = await createClient().auth.getSession();
+  return createDrizzle(decode(session?.access_token ?? ""), { admin, client });
+}
+
+async function getRooms() {
+  const db = await createDrizzleSupabaseClient();
+  return db.rls((tx) => tx.select().from(rooms));
+}
+```

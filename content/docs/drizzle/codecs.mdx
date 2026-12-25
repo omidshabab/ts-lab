@@ -1,0 +1,238 @@
+---
+title: "کدک‌ها"
+---
+
+## کدک‌ها چی‌ان؟ [#what-are-codecs]
+
+کدک‌ها یه لایه‌ی تبدیل driver-aware هستن که بین مقادیر JavaScript تو و دیتابیس می‌شینن. مشکل **برگردوندن و گرفتن داده در فرمت‌های مختلف توسط driverهای مختلف** برای همون تیپ ستون‌ها رو حل می‌کنن.
+
+## چرا لازم‌شون داریم؟ [#why-are-they-needed]
+
+1. **تفاوت driverها** — هر driver PG (`node-postgres`، `postgres-js`، `pglite` و...) تیپ‌ها رو یه جور دیگه parse و serialize می‌کنه. کدک‌ها این تفاوت‌ها رو نرمال می‌کنن تا کد اپت دیگه کاری نداشته باشه با کدوم driver کار می‌کنی.
+
+2. **کانتکس JSON** — وقتی یه ستون داخل یه فانکشن JSON انتخاب می‌شه (مثل `jsonAgg`، `jsonBuildObject` یا کوئری‌های relational)، دیتابیس مقادیر رو به فرمت JSON برمی‌گردونه که ممکنه با فرمت معمولی فرق کنه. مثلاً `bigint` توی JSON می‌شه یه عدد (و دقتش از دست می‌ره). کدک‌ها این رو این‌طوری حل می‌کنن: قبل از JSON-ify شدن به text cast می‌کنن (`castInJson`) و بعد توی JS دوباره parse‌ش می‌کنن (`normalizeInJson`).
+
+## کدک‌ها چطور کار می‌کنن [#how-codecs-work]
+
+کدک‌ها دو تا لایه دارن: **cast** و **normalize**.
+
+```
+
+          ┌───────────────────────────────────────┐
+          │  Cast layer (DB level)                │
+          │  SELECT "bigint"::text FROM "users"   │
+          └───────────────────────────────────────┘
+ 
+          ┌────────────────────────────────────┐
+          │  Normalize layer (Code level)      │
+          │  "123" → BigInt("123") → 123n      │
+          └────────────────────────────────────┘
+```
+
+<br />
+
+**Cast** در سطح دیتابیس کار می‌کنه — ستون رو توی یه SQL `::type` می‌پیچه
+
+**Normalize** در سطح کد کار می‌کنه — مقدار خام رو به تیپی که تو/driver انتظار داری تبدیل می‌کنه
+
+<br />
+
+هر دو لایه می‌تونن برای کانتکس‌های مختلف کوئری واریانت جدا داشته باشن:
+
+برای خوندن (SELECT):
+
+```
+SQL generation:      SELECT "col"::text FROM ...     ← cast layer modifies SQL
+                            ▼
+Database executes:   returns text representation
+                            ▼
+JS result mapping:   parseLineABC(rawValue)          ← normalize layer transforms in JS
+                            ▼
+Your code gets:      { a: 1, b: 2, c: 3 }
+```
+
+برای نوشتن (INSERT/UPDATE):
+
+```
+Your JS value:       { key: "val" }
+                            ▼
+JS param building:   JSON.stringify(value)            ← normalize layer transforms in JS
+                            ▼
+SQL generation:      INSERT ... VALUES ($1::jsonb)    ← cast layer modifies SQL
+                            ▼
+Database receives:   '{"key":"val"}' with type hint
+```
+
+<br />
+
+هر لایه توی ۳ کانتکس کار می‌کنه، هر کدوم هم واریانت scalar و array دارن:
+
+```
+                        Cast (SQL)              Normalize (JS)
+                   ┌──────────────────┐    ┌──────────────────────┐
+  Regular SELECT   │ cast             │    │ normalize            │
+                   │ castArray        │    │ normalizeArray       │
+                   ├──────────────────┤    ├──────────────────────┤
+  Inside JSON      │ castInJson       │    │ normalizeInJson      │
+  (jsonAgg, RQB)   │ castArrayInJson  │    │ normalizeArrayInJson │
+                   ├──────────────────┤    ├──────────────────────┤
+  Params           │ castParam        │    │ normalizeParam       │
+  (INSERT/UPDATE)  │ castArrayParam   │    │ normalizeParamArray  │
+                   └──────────────────┘    └──────────────────────┘
+```
+
+کانتکس JSON وجود داره چون دیتابیس‌ها مقادیر رو داخل JSON یه جور دیگه serialize می‌کنن — یه `bigint` که معمولاً از driver به صورت string برمی‌گرده، داخل یه آبجکت JSON به صورت یه عدد با افت دقت برمی‌گرده. پس کدک‌ها به handling جدا نیاز دارن: توی SQL قبل از wrap شدن توی JSON به `::text` cast کن، بعدش هم توی JS متن رو دوباره parse کن.
+
+<br />
+
+| متد | چه زمانی | مثال SQL |
+|---|---|:---:|
+| `cast` | ستون توی SELECT | `"col"::text` |
+| `castArray` | ستون array توی SELECT | `"col"::text[]` |
+| `castInJson` | ستون داخل فانکشن‌های JSON | `"col"::text` (داخل `json_agg`) |
+| `castArrayInJson` | ستون array داخل JSON | |
+| `castParam` | پلیس‌هولدر پارام در INSERT/UPDATE/WHERE | `$1::date` |
+| `castArrayParam` | پلیس‌هولدر پارام array | `$1::date[]` |
+
+<br />
+
+| متد | چه زمانی | مثال |
+|---|---|:---:|
+| `normalize` | نتیجه‌ی SELECT → مقدار JS | `"123"` → `123n` |
+| `normalizeArray` | نتیجه‌ی array از SELECT → آرایه‌ی JS | `["123", "456"]` → `[123n, 456n]` |
+| `normalizeInJson` | نتیجه‌ی SELECT داخل JSON → JS | JSON `bigint` → `BigInt` |
+| `normalizeArrayInJson` | array داخل JSON از SELECT → JS | |
+| `normalizeParam` | مقدار JS → پارام driver (INSERT/UPDATE/WHERE) | `{ key: "val" }` → `'{"key":"val"}'` |
+| `normalizeParamArray` | آرایه‌ی JS → پارام array برای driver | `[1, 2]` → `{1,2}` (array literal در PG) |
+
+<br />
+
+## به‌صورت پیش‌فرض فعالن؟ [#are-they-enabled-by-default]
+
+آره. هر driver کدک‌های پیش‌فرض خودش رو داره. وقتی `drizzle(client)` رو صدا می‌زنی، کدک‌های driver خودکار استفاده می‌شن.  
+برای فعال کردنشون لازم نیست کاری بکنی.
+
+## کدک‌ها توی تیپ‌های ستون built-in چطور کار می‌کنن [#how-codecs-work-in-built-in-column-types]
+
+هر کلاس ستون PG built-in یه شناسه‌ی string به اسم `codec` تعریف می‌کنه:
+
+```ts {3,8,11,14,19,22,27}
+// pg-core/columns/integer.ts
+class PgInteger extends PgColumn {
+  override readonly codec = 'int';
+}
+
+// pg-core/columns/bigint.ts  
+class PgBigInt53 extends PgColumn {
+  override readonly codec = 'bigint:number';
+}
+class PgBigInt64 extends PgColumn {
+  override readonly codec = 'bigint';
+}
+class PgBigIntString extends PgColumn {
+  override readonly codec = 'bigint:string';
+}
+
+// pg-core/columns/line.ts
+class PgLineABC extends PgColumn {
+  override readonly codec = 'line';
+}
+class PgLineTuple extends PgColumn {
+  override readonly codec = 'line:tuple'
+}
+
+...
+```
+
+این شناسه یه کلید lookup توی codec map درایوره. اگه driver برای اون کلید transform تعریف کرده باشه، اعمال می‌شن. اگه نه، مقدار دست‌نخورده رد می‌شه.
+
+مثلاً `integer` کدکش `'int'` هست. codec map مربوط به `node-postgres` **هیچ entryای** برای `'int'` نداره — عدد صحیح نیازی به هیچ تبدیلی نداره. ولی `bigint` کدکش `'bigint'` هست و node-postgres این رو تعریف می‌کنه:
+
+```ts
+// node-postgres/codecs.ts
+bigint: {
+  normalize: BigInt,                           // SELECT: "123" → 123n
+  normalizeArray: arrayCompatNormalize(BigInt), // SELECT array: ["123"] → [123n]
+}
+```
+
+## override کردن کدک‌ها برای تیپ‌های built-in [#overriding-codecs-for-built-in-types]
+
+ستون‌های built-in (مثل `integer()`، `bigint()`، `date()`، `text()` و...) یه string هاردکد شده‌ی `codec` دارن — نمی‌تونی عوض کنی که ستون از کدوم شناسه‌ی کدک استفاده کنه. ولی **می‌تونی** با override کردن codec map درایور عوض کنی که اون شناسه‌ی کدک چی کار کنه.
+
+هر driver PG یه آپشن `codecs` توی `drizzle()` قبول می‌کنه:
+
+```ts {3-6}
+const db = drizzle(client, {
+  codecs: {
+    "bigint:number": {
+      cast: (name) => sql`${name}::text`,
+      normalize: BigInt,
+    },
+  },
+});
+```
+
+## کدک‌ها توی `customType()` چطور کار می‌کنن [#how-codecs-work-in-customtype]
+
+<Callout type='info' title='نکته'>
+`toDriver`/`fromDriver` روی `customType` و کدک‌ها **لایه‌های جدا** هستن. 
+`toDriver`/`fromDriver` تبدیل‌های هر اینستنس ستومن. کدک‌ها تبدیل‌های سطح driver هستن و هر دو اعمال می‌شن  
+موقع خوندن - اول `codec normalize` → بعد `fromDriver`
+موقع نوشتن - اول `toDriver` → بعد `codec normalizeParam`
+</Callout>
+
+درباره تیپ‌های کاستوم بیشتر بخون [اینجا](/drizzle/custom-types)
+
+وقتی یه تیپ ستون کاستوم تعریف می‌کنی، می‌تونی با پراپرتی `codec` مشخص کنی کدوم کدک استفاده بشه:
+
+```ts
+import { customType } from 'drizzle-orm/pg-core';
+
+// Use an existing codec by name
+const customBigint = customType<{ data: bigint; driverData: string }>({
+  dataType() {
+    return "bigint";
+  },
+  fromDriver(value: string) {
+    return BigInt(Number(value) * 1000); // ← extra column mapping logic
+  },
+  codec: "bigint", // ← uses the driver's bigint codec
+});
+
+// Codec as a function (useful when codec depends on config)
+const customDataType = customType<{
+  data: number;
+  driverData: bigint | number;
+  config?: { mode: "bigint" | "number" };
+  configRequired: true;
+}>({
+  dataType() {
+    return `custom_type`;
+  },
+  fromDriver(value: bigint | number) {
+    return Number(value) / 1000; // ← extra column mapping logic
+  },
+  codec: (config) => {
+    // ← can be dynamic based on config
+    if (!config || config.mode === "bigint") {
+      return "bigint";
+    }
+
+    return "bigint:number";
+  },
+});
+
+// No codec — skip codec transforms entirely
+const rawCustom = customType<{ data: string; driverData: string }>({
+  dataType() {
+    return 'my_type';
+  },
+  // codec is undefined by default — no codec transforms applied
+});
+```
+
+فیلد `codec` اینا رو قبول می‌کنه:
+- یه `string` — یکی از شناسه‌های تیپ PostgreSQL (مثلاً `'bigint'`، `'date'`، `'json'`، `'text'` و...)
+- یه `function` `(config) => string | undefined` — کدک رو بر اساس کانفیگ ستون به‌صورت داینامیک resolve می‌کنه
+- `undefined` (پیش‌فرض) — بدون کدک، مقادیر همون‌جوری که هستن رد می‌شن

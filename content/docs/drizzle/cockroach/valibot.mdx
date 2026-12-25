@@ -1,0 +1,132 @@
+---
+title: 'valibot [#valibot]'
+---
+
+### نصب وابستگی‌ها [#install-the-dependencies]
+
+<Npm>
+drizzle-orm@rc valibot
+</Npm>
+
+### اسکیمای انتخاب [#select-schema]
+
+شکل داده‌هایی که از دیتابیس کوئری گرفته می‌شه رو تعریف می‌کنه - می‌شه ازش برای اعتبارسنجی پاسخ‌های API استفاده کرد.
+
+```ts copy
+import { int4, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createSelectSchema } from 'drizzle-orm/valibot';
+import { parse } from 'valibot';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  age: int4().notNull()
+});
+
+const userSelectSchema = createSelectSchema(users);
+
+const rows = await db.select({ id: users.id, name: users.name }).from(users).limit(1);
+const parsed: { id: number; name: string; age: number } = parse(userSelectSchema, rows[0]); // Error: `age` is not returned in the above query
+
+const rows = await db.select().from(users).limit(1);
+const parsed: { id: number; name: string; age: number } = parse(userSelectSchema, rows[0]); // Will parse successfully
+```
+
+ویوها و enumها هم پشتیبانی می‌شن.
+
+```ts copy
+import { cockroachEnum, cockroachView } from 'drizzle-orm/cockroach-core';
+import { createSelectSchema } from 'drizzle-orm/valibot';
+import { parse } from 'valibot';
+
+const roles = cockroachEnum('roles', ['admin', 'basic']);
+const rolesSchema = createSelectSchema(roles);
+const parsed: 'admin' | 'basic' = parse(rolesSchema, ...);
+
+const usersView = cockroachView('users_view').as((qb) => qb.select().from(users).where(gt(users.age, 18)));
+const usersViewSchema = createSelectSchema(usersView);
+const parsed: { id: number; name: string; age: number } = parse(usersViewSchema, ...);
+```
+
+### اسکیمای درج [#insert-schema]
+
+شکل داده‌هایی که باید در دیتابیس درج بشن رو تعریف می‌کنه - می‌شه ازش برای اعتبارسنجی درخواست‌های API استفاده کرد.
+
+```ts copy
+import { int4, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createInsertSchema } from 'drizzle-orm/valibot';
+import { parse } from 'valibot';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  age: int4().notNull()
+});
+
+const userInsertSchema = createInsertSchema(users);
+
+const user = { name: 'John' };
+const parsed: { name: string, age: number } = parse(userInsertSchema, user); // Error: `age` is not defined
+
+const user = { name: 'Jane', age: 30 };
+const parsed: { name: string, age: number } = parse(userInsertSchema, user); // Will parse successfully
+await db.insert(users).values(parsed);
+```
+
+### اسکیمای به‌روزرسانی [#update-schema]
+
+شکل داده‌هایی که باید در دیتابیس به‌روزرسانی بشن رو تعریف می‌کنه - می‌شه ازش برای اعتبارسنجی درخواست‌های API استفاده کرد.
+
+```ts copy
+import { int4, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createUpdateSchema } from 'drizzle-orm/valibot';
+import { parse } from 'valibot';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  age: int4().notNull()
+});
+
+const userUpdateSchema = createUpdateSchema(users);
+
+const user = { age: 35 };
+const parsed: { name?: string | undefined, age?: number | undefined } = parse(userUpdateSchema, user); // Will parse successfully
+await db.update(users).set(parsed).where(eq(users.name, 'Jane'));
+```
+
+### اصلاحات [#refinements]
+
+هر تابع create schema یه پارامتر اختیاری اضافه هم قبول می‌کنه که می‌تونی باهاش اسکیمای یه فیلد رو گسترش بدی، تغییر بدی یا کاملاً بازنویسی کنی. تعریف کردن یه تابع callback اون رو گسترش می‌ده یا تغییر می‌ده، در حالی که دادن یه اسکیمای Valibot اون رو بازنویسی می‌کنه.
+
+```ts copy
+import { int4, jsonb, cockroachTable, text } from 'drizzle-orm/cockroach-core';
+import { createSelectSchema } from 'drizzle-orm/valibot';
+import { parse, pipe, maxLength, object, string } from 'valibot';
+
+const users = cockroachTable('users', {
+  id: int4().primaryKey().generatedAlwaysAsIdentity(),
+  name: text().notNull(),
+  bio: text(),
+  preferences: jsonb()
+});
+
+const userSelectSchema = createSelectSchema(users, {
+  name: (schema) => pipe(schema, maxLength(20)), // Extends schema
+  bio: (schema) => pipe(schema, maxLength(1000)), // Extends schema before becoming nullable/optional
+  preferences: object({ theme: string() }) // Overwrites the field, including its nullability
+});
+
+const parsed: {
+  id: number;
+  name: string,
+  bio: string | null;
+  preferences: {
+    theme: string;
+  };
+} = parse(userSelectSchema, ...);
+```
+
+### مرجع انواع داده [#data-type-reference]
+
+نگاشت‌های نوع داده‌ی CockroachDB از column builderهای CockroachDB پیروی می‌کنن. برای مرجع کامل ستون‌ها، صفحه‌ی [انواع داده‌ی CockroachDB](/drizzle/cockroach/column-types) رو ببین.

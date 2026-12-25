@@ -1,0 +1,185 @@
+---
+title: 'Goodies'
+---
+
+## تایپ‌های API [#type-api]
+از هلپرهای تایپ Drizzle استفاده کن تا مدل‌های `select` و `insert` رو از اسکیمای جدول CockroachDB استنتاج کنی.
+
+```ts
+import { string, int4, cockroachTable } from 'drizzle-orm/cockroach-core';
+import { type InferSelectModel, type InferInsertModel } from 'drizzle-orm';
+
+const users = cockroachTable('users', {
+  id: int4('id').primaryKey(),
+  name: string('name').notNull(),
+});
+
+type SelectUser = typeof users.$inferSelect;
+type InsertUser = typeof users.$inferInsert;
+
+type SelectUserAlt = InferSelectModel<typeof users>;
+type InsertUserAlt = InferInsertModel<typeof users>;
+```
+
+## لاگ‌گیری [#logging]
+با پاس دادن `{ logger: true }` به `drizzle`، لاگ‌گیری پیش‌فرض کوئری رو فعال کن.
+
+```ts
+import { drizzle } from "drizzle-orm/cockroach";
+
+const db = drizzle(process.env.DB_URL, { logger: true });
+```
+
+می‌تونی مقصد لاگ‌ها رو با ساختن یک نمونهٔ `DefaultLogger` و دادن یک `writer` سفارشی بهش عوض کنی:
+```typescript copy
+import { DefaultLogger, type LogWriter } from "drizzle-orm/logger";
+import { drizzle } from "drizzle-orm/...";
+
+class MyLogWriter implements LogWriter {
+  write(message: string) {
+    // Write to file, stdout, etc.
+  }
+}
+
+const logger = new DefaultLogger({ writer: new MyLogWriter() });
+const db = drizzle(process.env.DB_URL, { logger });
+```
+
+همچنین می‌تونی یک لاگر سفارشی هم بدی.
+
+```ts
+import type { Logger } from 'drizzle-orm/logger';
+import { drizzle } from "drizzle-orm/cockroach";
+
+class MyLogger implements Logger {
+  logQuery(query: string, params: unknown[]): void {
+    console.log({ query, params });
+  }
+}
+
+const db = drizzle(process.env.DB_URL, { logger: new MyLogger() });
+```
+
+## اسکیمای چندپروژه‌ای [#multi-project-schema]
+وقتی چند پروژه از یک دیتابیس مشترک استفاده می‌کنن، از `cockroachTableCreator` برای سفارشی‌سازی اسم جدول‌ها استفاده کن.
+
+```ts
+import { int4, string, cockroachTableCreator } from 'drizzle-orm/cockroach-core';
+
+const cockroachTable = cockroachTableCreator((name) => `project1_${name}`);
+
+export const users = cockroachTable('users', {
+  id: int4().primaryKey(),
+  name: string().notNull(),
+});
+```
+
+```ts
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  schema: './src/schema/*',
+  out: './drizzle',
+  dialect: 'cockroach',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+  tablesFilter: ['project1_*'],
+});
+```
+```sql
+CREATE TABLE "project1_users" (
+        "id" int4 PRIMARY KEY,
+        "name" string NOT NULL
+);
+```
+
+## چاپ کوئری SQL [#printing-sql-query]
+SQL تولیدشده از یک کوئری رو با `.toSQL()` چاپ کن.
+
+```ts
+const query = db
+  .select({ id: users.id, name: users.name })
+  .from(users)
+  .groupBy(users.id)
+  .toSQL();
+```
+
+## کوئری‌های SQL خام [#raw-sql-queries]
+برای SQL پارامتری خام از `db.execute` استفاده کن.
+
+```ts
+import { sql } from 'drizzle-orm';
+
+const statement = sql`select * from ${users} where ${users.id} = ${userId}`;
+const result = await db.execute(statement);
+```
+
+## کوئری‌بیلدر مستقل [#standalone-query-builder]
+از کوئری‌بیلدر CockroachDB بدون ساختن نمونهٔ دیتابیس استفاده کن.
+
+```ts
+import { QueryBuilder } from 'drizzle-orm/cockroach-core';
+
+const qb = new QueryBuilder();
+const query = qb.select().from(users).where(eq(users.name, 'Dan'));
+const { sql, params } = query.toSQL();
+```
+
+## گرفتن ستون‌های تایپ‌دار [#get-typed-columns]
+از `getColumns` استفاده کن تا یک نقشهٔ ستون تایپ‌دار بگیری؛ این وقتی فیلدها رو از یک سلکشن حذف می‌کنی به کارت میاد.
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+```ts
+import { getColumns } from 'drizzle-orm';
+import { users } from './schema';
+
+const { password, role, ...rest } = getColumns(users);
+
+await db.select({ ...rest }).from(users);
+```
+```ts
+import { int4, string, pgTable } from "drizzle-orm/pg-core";
+
+export const user = pgTable("user", {
+  id: int4().primaryKey(),
+  name: string(),
+  email: string(),
+  password: string(),
+  role: string().$type<"admin" | "customer">(),
+});
+```
+</CodeTabs>
+
+## گرفتن اطلاعات جدول [#get-table-information]
+از `getTableConfig` برای بررسی متادیتای جدول CockroachDB استفاده کن.
+
+```ts
+import { getTableConfig, cockroachTable } from 'drizzle-orm/cockroach-core';
+
+export const table = cockroachTable(...);
+
+const { columns, indexes, foreignKeys, checks, primaryKeys, name, schema } =
+  getTableConfig(table);
+```
+
+## مقایسهٔ تایپ‌های آبجکت [#compare-object-types]
+برای چک کردن تایپ‌های آبجکت Drizzle، از `is()` به‌جای `instanceof` استفاده کن.
+
+```ts
+import { Column, is } from 'drizzle-orm';
+
+if (is(value, Column)) {
+  // value is narrowed to Column
+}
+```
+
+## درایور ماک [#mock-driver]
+وقتی بدون اتصال واقعی به CockroachDB به یک آبجکت دیتابیس تایپ‌دار نیاز داری، از `drizzle.mock()` استفاده کن.
+
+```ts
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from './schema';
+
+const db = drizzle.mock({ schema });
+```

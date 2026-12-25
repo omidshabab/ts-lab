@@ -1,0 +1,403 @@
+---
+title: 'روابط soft در Drizzle [#drizzle-soft-relations]'
+---
+
+تنها هدف روابط Drizzle اینه که بتونی داده‌های رابطه‌ای‌ت رو به ساده‌ترین و مختصرترین شکل کوئری بزنی:
+
+<CodeTabs items={["Relational queries", "Select with joins"]}>
+<Section>
+```ts
+import * as schema from './schema';
+import { drizzle } from 'drizzle-orm/node-mssql';
+
+const db = drizzle({ client, schema });
+
+const result = db._query.users.findMany({
+  with: {
+    posts: true,
+  },
+});
+```
+```ts
+[{
+  id: 10,
+  name: "Dan",
+  posts: [
+    {
+      id: 1,
+      content: "SQL is awesome",
+      authorId: 10,
+    },
+    {
+      id: 2,
+      content: "But check relational queries",
+      authorId: 10,
+    }
+  ]
+}]
+```
+</Section>
+<Section>
+```ts
+import { drizzle } from 'drizzle-orm/node-mssql';
+import { eq } from 'drizzle-orm';
+import { posts, users } from './schema';
+
+const db = drizzle(client);
+
+const res = await db.select()
+                    .from(users)
+                    .leftJoin(posts, eq(posts.authorId, users.id))
+                    .orderBy(users.id)
+const mappedResult =  
+```
+</Section>
+</CodeTabs>
+
+
+### یک‌به‌یک [#one-to-one]
+Drizzle ORM یه API بهت می‌ده تا بتونی روابط `one-to-one` بین جدول‌ها رو با اپراتور `relations` تعریف کنی.
+
+یه مثال از رابطه‌ی `one-to-one` بین users و users، که یه کاربر می‌تونه یکی دیگه رو دعوت کنه (این مثال از self reference استفاده می‌کنه):
+
+```typescript copy {10-15}
+import { mssqlTable, ntext, int } from 'drizzle-orm/mssql-core';
+import { relations } from 'drizzle-orm/_relations';
+
+export const users = mssqlTable('users', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+	invitedBy: int('invited_by'),
+});
+
+export const usersRelations = relations(users, ({ one }) => ({
+	invitee: one(users, {
+		fields: [users.invitedBy],
+		references: [users.id],
+	}),
+}));
+```
+
+یه مثال دیگه این که یه کاربر اطلاعات پروفایلش توی یه جدول جدا ذخیره شده باشه. توی این حالت، چون کلید خارجی توی جدول "profile_info" ذخیره شده، رابطه‌ی user نه فیلد داره نه reference. این به Typescript می‌گه که `user.profileInfo` می‌تونه null باشه:
+
+```typescript copy {9-17}
+import { mssqlTable, ntext, int } from 'drizzle-orm/mssql-core';
+import { relations } from 'drizzle-orm/_relations';
+
+export const users = mssqlTable('users', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+});
+
+export const usersRelations = relations(users, ({ one }) => ({
+	profileInfo: one(profileInfo),
+}));
+
+export const profileInfo = mssqlTable('profile_info', {
+	id: int().identity().primaryKey(),
+	userId: int('user_id').references(() => users.id),
+	metadata: ntext(),
+});
+
+export const profileInfoRelations = relations(profileInfo, ({ one }) => ({
+	user: one(users, { fields: [profileInfo.userId], references: [users.id] }),
+}));
+
+const user = await queryUserWithProfileInfo();
+//____^? type { id: number, profileInfo: string | null  }
+```
+
+### یک‌به‌چند [#one-to-many]
+Drizzle ORM یه API بهت می‌ده تا بتونی روابط `one-to-many` بین جدول‌ها رو با اپراتور `relations` تعریف کنی. 
+
+مثال از رابطه‌ی `one-to-many` بین users و پست‌هایی که نوشتن:
+
+```typescript copy {9-11, 19-24}
+import { mssqlTable, ntext, int } from 'drizzle-orm/mssql-core';
+import { relations } from 'drizzle-orm/_relations';
+
+export const users = mssqlTable('users', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+});
+
+export const usersRelations = relations(users, ({ many }) => ({
+	posts: many(posts),
+}));
+
+export const posts = mssqlTable('posts', {
+	id: int().identity().primaryKey(),
+	content: ntext(),
+	authorId: int('author_id'),
+});
+
+export const postsRelations = relations(posts, ({ one }) => ({
+	author: one(users, {
+		fields: [posts.authorId],
+		references: [users.id],
+	}),
+}));
+```
+
+حالا بیا کامنت‌ها رو به پست‌ها اضافه کنیم:
+```typescript copy {14,17-22,24-29}
+...
+
+export const posts = mssqlTable('posts', {
+	id: int().identity().primaryKey(),
+	content: ntext(),
+	authorId: int('author_id'),
+});
+
+export const postsRelations = relations(posts, ({ one, many }) => ({
+	author: one(users, {
+		fields: [posts.authorId],
+		references: [users.id],
+	}),
+	comments: many(comments)
+}));
+
+export const comments = mssqlTable('comments', {
+	id: int().identity().primaryKey(),
+	text: ntext(),
+	authorId: int('author_id'),
+	postId: int('post_id'),
+});
+
+export const commentsRelations = relations(comments, ({ one }) => ({
+	post: one(posts, {
+		fields: [comments.postId],
+		references: [posts.id],
+	}),
+}));
+```
+
+
+### چند‌به‌چند [#many-to-many]
+Drizzle ORM یه API بهت می‌ده تا روابط `many-to-many` بین جدول‌ها رو از طریق به‌اصطلاح جدول‌های `junction` یا `join` تعریف کنی،
+این جدول‌ها باید صریحاً تعریف بشن و ارتباط بین جدول‌های مرتبط رو ذخیره کنن.  
+  
+مثال از رابطه‌ی `many-to-many` بین users و groups:
+```typescript copy {9-11, 18-20, 37-46}
+import { relations } from 'drizzle-orm/_relations';
+import { int, mssqlTable, primaryKey, ntext } from 'drizzle-orm/mssql-core';
+
+export const users = mssqlTable('users', {
+  id: int().identity().primaryKey(),
+  name: ntext(),
+});
+
+export const usersRelations = relations(users, ({ many }) => ({
+  usersToGroups: many(usersToGroups),
+}));
+
+export const groups = mssqlTable('groups', {
+  id: int().identity().primaryKey(),
+  name: ntext(),
+});
+
+export const groupsRelations = relations(groups, ({ many }) => ({
+  usersToGroups: many(usersToGroups),
+}));
+
+export const usersToGroups = mssqlTable(
+  'users_to_groups',
+  {
+    userId: int('user_id')
+      .notNull()
+      .references(() => users.id),
+    groupId: int('group_id')
+      .notNull()
+      .references(() => groups.id),
+  },
+  (t) => [
+		primaryKey({ columns: [t.userId, t.groupId] })
+	],
+);
+
+export const usersToGroupsRelations = relations(usersToGroups, ({ one }) => ({
+  group: one(groups, {
+    fields: [usersToGroups.groupId],
+    references: [groups.id],
+  }),
+  user: one(users, {
+    fields: [usersToGroups.userId],
+    references: [users.id],
+  }),
+}));
+```
+
+### کلیدهای خارجی [#foreign-keys]
+
+شاید متوجه شده باشی که `relations` شبیه کلیدهای خارجی به نظر می‌رسن — حتی یه پراپرتی `references` هم دارن. پس فرقشون چیه؟
+
+با اینکه کلیدهای خارجی هم هدف مشابهی دارن، یعنی تعریف روابط بین جدول‌ها، ولی توی یه سطح متفاوت نسبت به `relations` کار می‌کنن.
+
+کلیدهای خارجی یه محدودیت در سطح دیتابیس هستن، توی هر عملیات `insert`/`update`/`delete` چک می‌شن و اگه محدودیت نقض بشه خطا می‌دن.
+از طرف دیگه، `relations` یه انتزاع سطح بالاترن و فقط برای تعریف روابط بین جدول‌ها در سطح اپلیکیشن استفاده می‌شن.
+هیچ تأثیری روی اسکیمای دیتابیس ندارن و به‌صورت ضمنی کلید خارجی نمی‌سازن.
+
+معنیش اینه که `relations` و کلیدهای خارجی می‌تونن با هم استفاده بشن، ولی به هم وابسته نیستن.
+می‌تونی `relations` رو بدون استفاده از کلیدهای خارجی تعریف کنی (و برعکس)، که این اجازه می‌ده با دیتابیس‌هایی که از کلیدهای خارجی پشتیبانی نمی‌کنن هم استفاده بشن.
+
+دو مثال بعدی از نظر کوئری زدن داده‌ها با Drizzle relational queries دقیقاً یه جور کار می‌کنن.
+<CodeTabs items={["schema1.ts", "schema2.ts"]}>
+<CodeTab>
+```ts {15}
+export const users = mssqlTable('users', {
+  id: int().identity().primaryKey(),
+  name: ntext(),
+});
+
+export const profileInfo = mssqlTable('profile_info', {
+  id: int().identity().primaryKey(),
+  userId: int('user_id'),
+  metadata: nvarchar({ mode: 'json' }),
+});
+
+export const profileInfoRelations = relations(profileInfo, ({ one }) => ({
+  user: one(users, {
+    fields: [profileInfo.userId],
+    references: [users.id],
+  }),
+}));
+```
+</CodeTab>
+<CodeTab>
+```ts {15}
+export const users = mssqlTable('users', {
+  id: int().identity().primaryKey(),
+  name: ntext(),
+});
+
+export const profileInfoRelations = relations(profileInfo, ({ one }) => ({
+  user: one(users, {
+    fields: [profileInfo.userId],
+    references: [users.id],
+  }),
+}));
+
+export const profileInfo = mssqlTable('profile_info', {
+  id: int().identity().primaryKey(),
+  userId: int('user_id').references(() => users.id),
+  metadata: nvarchar({ mode: 'json' }),
+});
+```
+</CodeTab>
+</CodeTabs>
+
+### اکشن‌های کلید خارجی [#foreign-key-actions]
+
+برای اطلاعات بیشتر [مستندات کلیدهای خارجی MSSQL](https://learn.microsoft.com/en-us/sql/relational-databases/tables/create-foreign-key-relationships?view=sql-server-ver17) رو ببین
+
+می‌تونی اکشن‌هایی رو مشخص کنی که وقتی داده‌ی ارجاع‌شده توی جدول والد تغییر می‌کنه باید اجرا بشن. این اکشن‌ها به اسم «foreign key actions» شناخته می‌شن. MSSQL چندین گزینه برای این اکشن‌ها داره.
+
+اکشن‌های On Delete/ Update
+
+- `CASCADE`: وقتی یه ردیف توی جدول والد حذف می‌شه، همه‌ی ردیف‌های متناظر توی جدول فرزند هم حذف می‌شن. این باعث می‌شه هیچ ردیف یتیمی توی جدول فرزند نمونه.
+
+- `NO ACTION`: این اکشن پیش‌فرضه. اگه ردیف‌های مرتبطی توی جدول فرزند باشن، جلوی حذف ردیف توی جدول والد رو می‌گیره. عملیات DELETE توی جدول والد شکست می‌خوره.
+
+- `SET DEFAULT`: اگه یه ردیف توی جدول والد حذف بشه، ستون کلید خارجی توی جدول فرزند، اگه مقدار پیش‌فرض داشته باشه، روی همون مقدار پیش‌فرض تنظیم می‌شه. اگه مقدار پیش‌فرض نداشته باشه، عملیات DELETE شکست می‌خوره.
+
+- `SET NULL`: وقتی یه ردیف توی جدول والد حذف می‌شه، ستون کلید خارجی توی جدول فرزند روی NULL تنظیم می‌شه. این اکشن فرض می‌کنه که ستون کلید خارجی توی جدول فرزند مقدار NULL رو قبول می‌کنه.
+
+> مشابه ON DELETE یه ON UPDATE هم هست که وقتی ستون ارجاع‌شده تغییر (آپدیت) می‌کنه اجرا می‌شه. اکشن‌های ممکن همون‌ها هستن، فقط با این تفاوت که برای SET NULL و SET DEFAULT نمی‌شه لیست ستون مشخص کرد. توی این حالت، CASCADE یعنی مقادیر به‌روزرسانی‌شده‌ی ستون(های) ارجاع‌شده باید توی ردیف(های) ارجاع‌دهنده کپی بشن.
+توی Drizzle می‌تونی اکشن کلید خارجی رو با استفاده از `references()` به‌عنوان آرگومان دوم اضافه کنی.
+
+نوع اکشن‌ها
+
+```typescript
+export type UpdateDeleteAction = 'cascade' | 'no action' | 'set null' | 'set default';
+
+// second argument of references interface
+actions?: {
+		onUpdate?: UpdateDeleteAction;
+		onDelete?: UpdateDeleteAction;
+	} | undefined
+```
+
+توی مثال بعدی، اضافه کردن `onDelete: 'cascade'` به فیلد author روی اسکیمای `posts` یعنی حذف کردن `user` همه‌ی رکوردهای Post مرتبط رو هم حذف می‌کنه.
+
+
+```typescript {11}
+import { mssqlTable, ntext, int } from 'drizzle-orm/mssql-core';
+
+export const users = mssqlTable('users', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+});
+
+export const posts = mssqlTable('posts', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+	author: int().references(() => users.id, {onDelete: 'cascade'}).notNull(),
+});
+```
+
+برای محدودیت‌هایی که با اپراتور `foreignKey` مشخص می‌شن، اکشن‌های کلید خارجی با این سینتکس تعریف می‌شن:
+
+```typescript {18-19}
+import { foreignKey, mssqlTable, ntext, int } from 'drizzle-orm/mssql-core';
+
+export const users = mssqlTable('users', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+});
+
+export const posts = mssqlTable('posts', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+	author: int().notNull(),
+}, (table) => [
+	foreignKey({
+		name: "author_fk",
+		columns: [table.author],
+		foreignColumns: [users.id],
+	})
+		.onDelete('cascade')
+		.onUpdate('cascade')
+]);
+```
+
+### رفع ابهام روابط [#disambiguating-relations]
+
+Drizzle همچنین آپشن `relationName` رو به‌عنوان راهی برای رفع ابهام
+روابط فراهم می‌کنه، وقتی چند تا از اون‌ها رو بین همون دو جدول تعریف می‌کنی. برای
+مثال، اگه یه جدول `posts` تعریف کنی که روابط `author` و `reviewer` رو داره.
+روابط.
+
+```ts {9-12, 21-32}
+import { mssqlTable, ntext, int } from 'drizzle-orm/mssql-core';
+import { relations } from 'drizzle-orm/_relations';
+ 
+export const users = mssqlTable('users', {
+	id: int().identity().primaryKey(),
+	name: ntext(),
+});
+ 
+export const usersRelations = relations(users, ({ many }) => ({
+	author: many(posts, { relationName: 'author' }),
+	reviewer: many(posts, { relationName: 'reviewer' }),
+}));
+ 
+export const posts = mssqlTable('posts', {
+	id: int().identity().primaryKey(),
+	content: ntext(),
+	authorId: int('author_id'),
+	reviewerId: int('reviewer_id'),
+});
+ 
+export const postsRelations = relations(posts, ({ one }) => ({
+	author: one(users, {
+		fields: [posts.authorId],
+		references: [users.id],
+		relationName: 'author',
+	}),
+	reviewer: one(users, {
+		fields: [posts.reviewerId],
+		references: [users.id],
+		relationName: 'reviewer',
+	}),
+}));
+```

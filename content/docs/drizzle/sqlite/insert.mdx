@@ -1,0 +1,235 @@
+---
+title: 'SQL Insert [#sql-insert]'
+---
+
+<Callout type='info'>
+همهٔ مقادیری که به `.values()` داده می‌شن، به‌صورت خودکار پارامتری می‌شن.
+مثلاً این کوئری:
+```ts
+await db.insert(users).values({ id: 1, name: 'Andrew' });
+```
+به این ترجمه می‌شه:
+```sql
+insert into "users" ("id", "name") values (?, ?) -- params: ['Andrew']
+```
+</Callout>
+
+<br/>
+
+Drizzle ORM نزدیک‌ترین راه به SQL رو برای درج ردیف‌ها توی جدول‌های دیتابیس بهت می‌ده.
+
+درج داده با Drizzle خیلی سرراست و شبیه SQLه. خودت ببین:
+
+<Section>
+```typescript copy 
+await db.insert(users).values({ name: 'Andrew' });
+```
+```sql
+insert into "users" ("name") values ('Andrew');
+```
+</Section>
+
+اگه به تایپ insert برای یه جدول خاص نیاز داری، می‌تونی از سینتکس `typeof usersTable.$inferInsert` استفاده کنی.
+```typescript copy 
+type NewUser = typeof users.$inferInsert;
+
+const insertUser = async (user: NewUser) => {
+  return db.insert(users).values(user);
+}
+
+const newUser: NewUser = { name: "Alef" };
+await insertUser(newUser);
+```
+
+## returning [#returning]
+می‌تونی توی SQLite یه ردیف درج کنی و این‌طوری پسش بگیری:
+```typescript copy
+await db.insert(users).values({ name: "Dan" }).returning();
+
+// partial return
+await db.insert(users).values({ name: "Partial Dan" }).returning({ insertedId: users.id });
+```
+
+## Insert چند ردیف [#insert-multiple-rows]
+```typescript copy
+await db.insert(users).values([{ name: 'Andrew' }, { name: 'Dan' }]);
+```
+
+## آپسرت‌ها و تضادها [#upserts-and-conflicts]
+Drizzle ORM اینترفیس‌های ساده‌ای برای هندل کردن آپسرت‌ها و تضادها فراهم می‌کنه.
+
+### On conflict do nothing [#on-conflict-do-nothing]
+`onConflictDoNothing` اگه تضادی باشه، درج رو لغو می‌کنه:
+
+```typescript copy
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onConflictDoNothing();
+
+// explicitly specify conflict target
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onConflictDoNothing({ target: users.id });
+```
+
+### On conflict do update [#on-conflict-do-update]
+`onConflictDoUpdate` اگه تضادی باشه، ردیف رو آپدیت می‌کنه:
+```typescript
+await db.insert(users)
+  .values({ id: 1, name: 'Dan' })
+  .onConflictDoUpdate({ target: users.id, set: { name: 'John' } });
+```
+
+#### بندهای `where` [#4-clauses]
+
+`on conflict do update` می‌تونه یه بند `where` رو در دو جای مختلف داشته باشه -
+به‌عنوان بخشی از هدف تضاد (یعنی برای ایندکس‌های partial) یا به‌عنوان بخشی از بند `update`:
+
+```sql
+insert into "employees" ("employee_id", "name") 
+values (123, 'John Doe') 
+on conflict ("employee_id") where name <> 'John Doe' 
+do update set "name" = excluded.name;
+
+insert into "employees" ("employee_id", "name") 
+values (123, 'John Doe') 
+on conflict ("employee_id") do update set "name" = 'John Doe' 
+where name <> 'John Doe';
+```
+
+برای مشخص کردن این شرایط در Drizzle، می‌تونی از بندهای `setWhere` و `targetWhere` استفاده کنی:
+
+```typescript
+await db.insert(employees)
+  .values({ employeeId: 123, name: 'John Doe' })
+  .onConflictDoUpdate({
+    target: employees.employeeId,
+    targetWhere: sql`name <> 'John Doe'`,
+    set: { name: sql`excluded.name` }
+  });
+
+await db.insert(employees)
+  .values({ employeeId: 123, name: 'John Doe' })
+  .onConflictDoUpdate({
+    target: employees.employeeId,
+    set: { name: 'John Doe' },
+    setWhere: sql`name <> 'John Doe'`
+  });
+```
+
+آپسرت با ایندکس‌های ترکیبی، یا کلیدهای اصلی ترکیبی برای `onConflictDoUpdate`:
+
+```typescript
+await db.insert(users)
+  .values({ firstName: 'John', lastName: 'Doe' })
+  .onConflictDoUpdate({
+    target: [users.firstName, users.lastName],
+    set: { firstName: 'John1' }
+  });
+```
+
+## بند `with insert` [#11-clause]
+
+<Callout>
+  ببین چطور از دستور WITH با [select](/drizzle/sqlite/select#with-clause)، [update](https://orm.drizzle.team/docs/sqlite/update#with-update-clause)، [delete](/drizzle/sqlite/delete#with-delete-clause) استفاده کنی
+</Callout>
+
+استفاده از بند `with` می‌تونه بهت کمک کنه کوئری‌های پیچیده رو با تقسیم‌کردنشون به زیرکوئری‌های کوچیک‌تر به اسم common table expressions (CTEs) ساده‌تر کنی:
+<Section>
+```typescript copy
+const userCount = db.$with('user_count').as(
+	db.select({ value: sql`count(*)`.as('value') }).from(users)
+);
+
+const result = await db.with(userCount)
+	.insert(users)
+	.values([
+		{ username: 'user1', admin: sql`((select * from ${userCount}) = 0)` }
+	])
+	.returning({
+		admin: users.admin
+	});
+```
+```sql
+with "user_count" as (select count(*) as "value" from "users")
+insert into "users" ("username", "admin")
+values ('user1' ((select * from "user_count") = 0))
+returning "admin"
+```
+</Section>
+
+## Insert into ... select [#insert-into-select]
+
+همون‌طور که مستندات SQLite می‌گه:
+<Callout>
+شکل دوم دستور INSERT به‌جای یه بند VALUES، یه دستور SELECT داره.
+برای هر ردیف داده‌ای که با اجرای دستور SELECT برگرده، یه ورودی جدید توی جدول درج می‌شه.
+اگه لیست ستون‌ها مشخص شده باشه، تعداد ستون‌های نتیجهٔ SELECT باید برابر باشه با
+تعداد آیتم‌های توی لیست ستون‌ها. در غیر این صورت، اگه لیست ستون‌ها مشخص نشده باشه، تعداد
+ستون‌های نتیجهٔ SELECT باید برابر باشه با تعداد ستون‌های جدول.
+هر دستور SELECT، از جمله SELECTهای ترکیبی و دستورهای SELECT با بندهای ORDER BY و/یا LIMIT،
+می‌تونه توی یه دستور INSERT به این شکل استفاده بشه.
+</Callout>
+<Callout type='warning'>
+برای جلوگیری از ابهام در پارس کردن، اگه upsert-clause وجود داره، دستور SELECT باید همیشه یه بند WHERE داشته باشه، حتی اگه اون بند فقط "WHERE true" باشه. بدون بند WHERE، پارسر نمی‌دونه توکن "ON" بخشی از یه join constraint روی SELECT هست یا شروع upsert-clause.
+</Callout>
+
+Drizzle از سینتکس فعلی برای همهٔ دیالکت‌ها پشتیبانی می‌کنه، و همه‌شون سینتکس یکسانی دارن. بیا چند تا سناریوی رایج و نحوهٔ استفاده از API رو مرور کنیم.
+چند راه مختلف برای استفاده از select داخل دستورهای insert وجود داره، که می‌تونی روش دلخواهت رو انتخاب کنی:
+
+- می‌تونی یه query builder رو داخل تابع select پاس بدی.
+- می‌تونی از یه query builder داخل یه callback استفاده کنی.
+- می‌تونی یه SQL template tag رو با هر کوئری select سفارشی که می‌خوای استفاده کنی، پاس بدی
+
+
+<Tabs items={["Query Builder", "Callback", "SQL template tag"]}>
+<Tab>
+<Section>
+```ts
+const insertedEmployees = await db
+  .insert(employees)
+  .select(
+    db.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+  )
+  .returning({
+    id: employees.id,
+    name: employees.name
+  });
+```
+```ts
+const qb = new QueryBuilder();
+await db.insert(employees).select(
+    qb.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    () => db.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+```ts
+await db.insert(employees).select(
+    (qb) => qb.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    sql`select "users"."id" as "id", "users"."name" as "name" from "users" where "users"."role" = 'employee'`
+);
+```
+```ts
+await db.insert(employees).select(
+    () => sql`select "users"."id" as "id", "users"."name" as "name" from "users" where "users"."role" = 'employee'`
+);
+```
+</Section>
+</Tab>
+</Tabs>

@@ -1,0 +1,112 @@
+---
+title: 'Gel auth extension'
+---
+
+<Prerequisites>
+- شروع کن با [Gel](/drizzle/get-started-gel)
+- استفاده از [drizzle-kit pull](https://orm.drizzle.team/docs/drizzle-kit-pull)
+</Prerequisites>
+
+#### گام ۱ - تعریف اسکیمای احراز هویت Gel [#step-1-define-gel-auth-schema]
+
+توی فایل `dbschema/default.esdl` یه اسکیمای Gel با یه افزونه‌ی auth اضافه کن
+
+```plaintext
+using extension auth;
+
+module default {
+  global current_user := (
+    assert_single((
+      select User { id, username, email }
+      filter .identity = global ext::auth::ClientTokenIdentity
+    ))
+  );
+
+  type User {
+    required identity: ext::auth::Identity;
+    required username: str;
+    required email: str;
+  }
+}
+```
+
+#### گام ۲ - پوش کردن اسکیمای Gel به دیتابیس [#step-2-push-gel-schema-to-the-database]
+
+فایل مایگریشن Gel رو بساز:
+```bash
+gel migration create
+```
+
+مایگریشن‌های Gel رو روی دیتابیس اعمال کن
+```bash
+gel migration apply
+```
+
+#### گام ۳ - تنظیم فایل کانفیگ Drizzle [#step-3-setup-drizzle-config-file]
+
+**کانفیگ Drizzle** - یه فایل تنظیماته که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و تمام اطلاعات مربوط به اتصال دیتابیس، پوشه‌ی مایگریشن و فایل‌های اسکیما رو توش داره.
+
+یه فایل `drizzle.config.ts` توی روت پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  dialect: 'gel',
+  // Enable auth schema for drizzle-kit
+  schemaFilter: ['ext::auth', 'public']
+});
+```
+
+#### گام ۴ - پول کردن تایپ‌های Gel به اسکیمای Drizzle [#step-4-pull-gel-types-to-drizzle-schema]
+
+اسکیمای دیتابیس‌ت رو پول کن:
+<Npx>
+drizzle-kit pull
+</Npx>
+
+اینم یه نمونه از فایل schema.ts تولیدشده:
+
+<Callout type="warning">
+تو بیشتر از فقط جدول `Identity` رو از `ext::auth` می‌گیری. Drizzle همه‌ی 
+`auth` جدولی که می‌تونی ازشون استفاده کنی رو پول می‌کنه. مثال زیر فقط یکی‌شون رو نشون می‌ده.
+</Callout>
+
+```ts
+import { gelTable, uniqueIndex, uuid, text, gelSchema, timestamptz, foreignKey } from "drizzle-orm/gel-core"
+import { sql } from "drizzle-orm"
+
+export const extauth = gelSchema('ext::auth');
+
+export const identityInExtauth = extauth.table('Identity', {
+	id: uuid().default(sql`uuid_generate_v4()`).primaryKey().notNull(),
+	createdAt: timestamptz('created_at').default(sql`(clock_timestamp())`).notNull(),
+	issuer: text().notNull(),
+	modifiedAt: timestamptz('modified_at').notNull(),
+	subject: text().notNull(),
+}, (table) => [
+	uniqueIndex('6bc2dd19-bce4-5810-bb1b-7007afe97a11;schemaconstr').using(
+		'btree',
+		table.id.asc().nullsLast().op('uuid_ops'),
+	),
+]);
+
+export const user = gelTable('User', {
+	id: uuid().default(sql`uuid_generate_v4()`).primaryKey().notNull(),
+	email: text().notNull(),
+	identityId: uuid('identity_id').notNull(),
+	username: text().notNull(),
+}, (table) => [
+	uniqueIndex('d504514c-26a7-11f0-b836-81aa188c0abe;schemaconstr').using(
+		'btree',
+		table.id.asc().nullsLast().op('uuid_ops'),
+	),
+	foreignKey({
+		columns: [table.identityId],
+		foreignColumns: [identityInExtauth.id],
+		name: 'User_fk_identity',
+	}),
+]);
+```
+
+🎉 حالا می‌تونی از جدول‌های `auth` توی کوئری‌هات استفاده کنی!

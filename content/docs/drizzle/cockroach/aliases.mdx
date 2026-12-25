@@ -1,0 +1,128 @@
+---
+title: 'نام‌های مستعار (Aliases)'
+---
+
+Drizzle از نام مستعار برای جدول‌ها، ستون‌ها، زیرکوئری‌ها و CTEها پشتیبانی می‌کنه؛ که مستقیم به کلمه‌ی کلیدی SQL `AS` نگاشت می‌شه.
+
+### نام مستعار جدول
+می‌تونی با تابع `alias` به جدول‌ها نام مستعار بدی. این کار وقتی به دردت می‌خوره که بخوای چند بار یه جدول رو join کنی، 
+مثلاً توی رابطه‌های خودارجاع مثل کارمندها و مدیرهاشون:
+
+<Section>
+```ts copy {9}
+import { alias, cockroachTable, int4, string } from "drizzle-orm/cockroach-core";
+
+const employees = cockroachTable("employees", {
+  id: int4().primaryKey(),
+  name: string(),
+  managerId: int4("manager_id"),
+});
+
+const manager = alias(employees, "manager");
+
+await db.select({
+  employeeName: employees.name,
+  managerName: manager.name,
+})
+  .from(employees)
+  .leftJoin(manager, eq(employees.managerId, manager.id));
+```
+```sql
+select "employees"."name", "manager"."name"
+from "employees"
+left join "employees" as "manager" on "employees"."manager_id" = "manager"."id";
+```
+</Section>
+
+### نام مستعار ستون
+می‌تونی با متد `.as()` روی ستون‌ها و `sql` روی عبارت‌ها به ستون‌ها نام مستعار بدی.
+این مستقیم به کلمه‌ی کلیدی SQL `AS` نگاشت می‌شه و بهت اجازه می‌ده اسم ستون رو توی نتیجه‌ی کوئری کنترل کنی:
+
+<Section>
+```ts {3}
+const result = await db.select({
+  id: users.id,
+  lowerName: users.name.as("lower_name"),
+}).from(users);
+```
+```sql
+select "id", "name" as "lower_name" from "users";
+```
+</Section>
+
+همچنین می‌تونی از `.as()` همراه با عبارت‌های `sql` استفاده کنی:
+
+<Section>
+```ts {3}
+const result = await db.select({
+  id: users.id,
+  lowerName: sql<string>`lower(${users.name})`.as("lower_name"),
+}).from(users);
+```
+```sql
+select "id", lower("name") as "lower_name" from "users";
+```
+</Section>
+
+### نام مستعار زیرکوئری
+وقتی از یه زیرکوئری به‌عنوان منبع داده استفاده می‌کنی، باید با `.as()` یه نام مستعار براش تعیین کنی. 
+این کار بهت اجازه می‌ده ستون‌های زیرکوئری رو توی کوئری بیرونی ارجاع بدی:
+
+<Section>
+```ts
+const sq = db.select().from(users).where(eq(users.id, 42)).as('sq');
+
+const result = await db.select().from(sq);
+```
+```sql
+select "id", "name", "age" from (select "id", "name", "age" from "users" where "users"."id" = 42) "sq";
+```
+</Section>
+
+زیرکوئری‌ها رو می‌شه توی joinها هم استفاده کرد:
+
+<Section>
+```ts
+const sq = db.select().from(users).where(eq(users.id, 42)).as('sq');
+
+const result = await db.select().from(users).leftJoin(sq, eq(users.id, sq.id));
+```
+```sql
+select "users"."id", "users"."name", "users"."age", "sq"."id", "sq"."name", "sq"."age"
+  from "users"
+  left join (select "id", "name", "age" from "users" where "users"."id" = 42) "sq"
+    on "users"."id" = "sq"."id";
+```
+</Section>
+
+### نام مستعار CTE
+عبارت‌های جدول مشترک (CTEها) با `db.$with('alias')` نام مستعار می‌گیرن. 
+از اسم مستعار برای ارجاع به CTE توی کوئری اصلی استفاده می‌شه:
+
+<Section>
+```ts
+const sq = db.$with('sq').as(db.select().from(users).where(eq(users.id, 42)));
+
+const result = await db.with(sq).select().from(sq);
+```
+```sql
+with "sq" as (select "id", "name", "age" from "users" where "users"."id" = 42)
+select "id", "name", "age" from "sq";
+```
+</Section>
+
+وقتی از عبارت‌های `sql` داخل یه CTE استفاده می‌کنی، باید با `.as()` بهشون نام مستعار بدی تا بتونی توی کوئری بیرونی بهشون ارجاع بدی:
+
+<Section>
+```ts
+const sq = db.$with('sq').as(db.select({
+  name: sql<string>`upper(${users.name})`.as('name'),
+}).from(users));
+
+const result = await db.with(sq).select({ name: sq.name }).from(sq);
+```
+```sql
+with "sq" as (select upper("name") as "name" from "users")
+select "name" from "sq";
+```
+</Section>

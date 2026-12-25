@@ -1,0 +1,370 @@
+---
+title: 'کش [#cache]'
+---
+
+Drizzle به‌طور پیش‌فرض هر کوئری رو مستقیم به دیتابیس تو می‌فرسته. هیچ کار مخفی‌ای وجود نداره، هیچ کش خودکار 
+یا باطل‌سازی خودکاری هم نیست - همیشه دقیقاً می‌بینی چی اجرا می‌شه. اگه کش می‌خوای، باید خودت فعالش کنی.
+
+به‌طور پیش‌فرض، Drizzle از استراتژی کش `explicit` استفاده می‌کنه (یعنی `global: false`)، پس هیچ‌چیز کش نمی‌شه مگه خودت بخوای. 
+این جلوی سورپرایزها یا تله‌های پرفورمنس پنهان در اپت رو می‌گیره. 
+از طرف دیگه، می‌تونی کش `all` رو روشن کنی (`global: true`) تا هر کوئری select و رابطه‌ای اول بره سراغ کش.
+
+## شروع سریع [#quickstart]
+
+### یکپارچه‌سازی Upstash [#upstash-integration]
+
+Drizzle یه هلپر `upstashCache()` آماده ارائه می‌ده. به‌طور پیش‌فرض، این از Upstash Redis با کانفیگ خودکار استفاده می‌کنه، اگه متغیرهای محیطی ست شده باشن.
+
+```ts
+import { upstashCache } from "drizzle-orm/cache/upstash";
+import { drizzle } from "drizzle-orm/...";
+
+const db = drizzle(process.env.DB_URL!, {
+  cache: upstashCache({ token: process.env.UPSTASH_TOKEN, url: process.env.UPSTASH_URL }),
+});
+```
+
+همچنین می‌تونی کریدنشیال‌های Upstash خودت رو صریحاً تعریف کنی، کش سراسری برای همه کوئری‌ها رو به‌طور پیش‌فرض فعال کنی، یا آپشن‌های کش سفارشی پاس بدی:
+
+```ts
+import { upstashCache } from "drizzle-orm/cache/upstash";
+import { drizzle } from "drizzle-orm/...";
+
+const db = drizzle(process.env.DB_URL!, {
+  cache: upstashCache({
+    // 👇 Redis credentials (optional — can also be pulled from env vars)
+    url: '<UPSTASH_URL>',
+    token: '<UPSTASH_TOKEN>',
+
+    // 👇 Enable caching for all queries by default (optional)
+    global: true,
+
+    // 👇 Default cache behavior (optional)
+    config: { ex: 60 }
+  })
+});
+```
+
+## مرجع تنظیمات کش [#cache-config-reference]
+
+Drizzle از این آپشن‌های کانفیگ کش برای Upstash پشتیبانی می‌کنه:
+
+```ts
+export type CacheConfig = {
+  /**
+   * Expiration in seconds (positive integer)
+   */
+  ex?: number;
+  /**
+   * Set an expiration (TTL or time to live) on one or more fields of a given hash key.
+   * Used for HEXPIRE command
+   */
+  hexOptions?: "NX" | "nx" | "XX" | "xx" | "GT" | "gt" | "LT" | "lt";
+};
+```
+
+## نمونه‌های استفاده از کش [#cache-usage-examples]
+
+وقتی کش رو کانفیگ کردی، رفتار کش این‌طوریه:
+
+**حالت ۱: Drizzle با `global: false` (پیش‌فرض، کش اختیاری)**
+
+```ts
+import { upstashCache } from "drizzle-orm/cache/upstash";
+import { drizzle } from "drizzle-orm/...";
+
+const db = drizzle(process.env.DB_URL!, {
+  // 👇 `global: true` is not passed, false by default
+  cache: upstashCache({ url: "", token: "" }),
+});
+```
+
+در این حالت، کوئری زیر از کش نمی‌خونه
+
+```ts
+const res = await db.select().from(users);
+
+// Any mutate operation will still trigger the cache's onMutate handler
+// and attempt to invalidate any cached queries that involved the affected tables
+await db.insert(users).value({ email: "cacheman@upstash.com" });
+```
+
+برای اینکه این کوئری از کش بخونه، `.$withCache()` رو صدا بزن
+
+```ts
+const res = await db.select().from(users).$withCache();
+```
+
+`.$withCache` یه سری آپشن داره که می‌تونی باهاش این استراتژی خاص کوئری رو مدیریت و کانفیگ کنی
+
+```ts
+// rewrite the config for this specific query
+.$withCache({ config: {} })
+
+// give this query a custom cache key (instead of hashing query+params under the hood)
+.$withCache({ tag: 'custom_key' })
+
+// turn off auto-invalidation for this query
+// note: this leads to eventual consistency (explained below)
+.$withCache({ autoInvalidate: false })
+```
+
+<Callout>
+**مثال سازگاری نهایی**
+
+این مثال فقط وقتی مربوطه که `autoInvalidate: false` رو دستی ست کرده باشی. به‌طور پیش‌فرض، `autoInvalidate` فعاله. 
+
+ممکنه بخوای `autoInvalidate` رو خاموش کنی اگه:
+- دیتات زیاد تغییر نمی‌کنه، و یه کم قدیمی بودنش قابل قبوله (مثلاً لیست محصولات، پست‌های بلاگ)
+- خودت دستی باطل‌سازی کش رو انجام می‌دی
+
+در این موارد، خاموش کردنش می‌تونه باطل‌سازی‌های غیرضروری کش رو کم کنه. با این حال، در بیشتر موارد توصیه می‌کنیم پیش‌فرض رو فعال نگه داری.
+
+مثال: تصور کن کوئری زیر رو روی `usersTable` با TTL سه‌ثانیه‌ای کش می‌کنی:
+
+``` ts
+const recent = await db
+  .select().from(usersTable)
+  .$withCache({ config: { ex: 3 }, autoInvalidate: false });
+```
+
+اگه کسی `db.insert(usersTable)...` رو اجرا کنه، کش فوراً باطل نمی‌شه. تا سه ثانیه، همچنان دیتای قدیمی رو می‌بینی تا بالاخره سازگار بشه.
+</Callout>
+
+**حالت ۲: Drizzle با آپشن `global: true`**
+
+```ts
+import { upstashCache } from "drizzle-orm/cache/upstash";
+import { drizzle } from "drizzle-orm/...";
+
+const db = drizzle(process.env.DB_URL!, {
+  cache: upstashCache({ url: "", token: "", global: true }),
+});
+```
+
+در این حالت، کوئری زیر از کش می‌خونه
+
+```ts
+const res = await db.select().from(users);
+```
+
+اگه می‌خوای کش رو برای این کوئری خاص غیرفعال کنی، `.$withCache(false)` رو صدا بزن
+
+```ts
+// disable cache for this query
+const res = await db.select().from(users).$withCache(false);
+```
+
+همچنین می‌تونی از یه اینستنس کش از `db` برای باطل کردن جدول‌ها یا تگ‌های خاص استفاده کنی
+
+```ts
+// Invalidate all queries that use the `users` table. You can do this with the Drizzle instance.
+await db.$cache.invalidate({ tables: users });
+// or
+await db.$cache.invalidate({ tables: [users, posts] });
+
+// Invalidate all queries that use the `usersTable`. You can do this by using just the table name.
+await db.$cache.invalidate({ tables: "usersTable" });
+// or
+await db.$cache.invalidate({ tables: ["usersTable", "postsTable"] });
+
+// You can also invalidate custom tags defined in any previously executed select queries.
+await db.$cache.invalidate({ tags: "custom_key" });
+// or
+await db.$cache.invalidate({ tags: ["custom_key", "custom_key1"] });
+```
+
+## کوئری‌های رابطه‌ای [#relational-queries]
+
+کوئری‌های رابطه‌ای از همین کش استفاده می‌کنن. `withCache` رو در کانفیگ ریشه‌ی `findMany` یا `findFirst` ست کن.
+
+با `global: false` (پیش‌فرض)، `withCache: true` رو پاس بده تا این کوئری از کش بخونه:
+
+```ts
+const res = await db.query.users.findMany({
+  with: { posts: true },
+  withCache: true,
+});
+```
+
+با `global: true`، کوئری‌های رابطه‌ای به‌طور پیش‌فرض از کش می‌خونن. `withCache: false` رو پاس بده تا این کوئری بره به دیتابیس:
+
+```ts
+const res = await db.query.users.findMany({
+  with: { posts: true },
+  withCache: false,
+});
+```
+
+یه کوئری رابطه‌ای کش‌شده هم مثل یه select کش‌شده باطل می‌شه: هر مودیشنی روی هر جدولی که کوئری ازش می‌خونه، از جمله جدول‌های رابطه‌های تودرتو، اون رو از کش حذف می‌کنه.
+
+`withCache` فقط `true` یا `false` رو می‌گیره. برای ست کردن یه `tag` سفارشی، `config` یا `autoInvalidate` برای یه کوئری، از یه کوئری select با `.$withCache()` استفاده کن.
+
+## کش سفارشی [#custom-cache]
+
+این مثال نشون می‌ده چطور یه `cache` سفارشی رو در Drizzle وصل کنی: تو فانکشن‌هایی ارائه می‌دی که دیتا رو از کش بگیرن، نتیجه‌ها رو برگردونن به کش، و هر وقت مودیشنی اجرا شد، ورودی‌ها رو باطل کنن.
+
+افزونه‌ی کش این مجموعه آپشن‌های کانفیگ رو فراهم می‌کنه
+```ts
+export type CacheConfig = {
+  /** expire time, in seconds */
+  ex?: number;
+  /** expire time, in milliseconds */
+  px?: number;
+  /** Unix time (sec) at which the key will expire */
+  exat?: number;
+  /** Unix time (ms) at which the key will expire */
+  pxat?: number;
+  /** retain existing TTL when updating a key */
+  keepTtl?: boolean;
+  /** options for HEXPIRE (hash-field TTL) */
+  hexOptions?: 'NX' | 'XX' | 'GT' | 'LT' | 'nx' | 'xx' | 'gt' | 'lt';
+};
+```
+
+```ts
+const db = drizzle(process.env.DB_URL!, { cache: new TestGlobalCache() });
+```
+
+```ts
+import Keyv from "keyv";
+
+export class TestGlobalCache extends Cache {
+  private globalTtl: number = 1000;
+  // This object will be used to store which query keys were used
+  // for a specific table, so we can later use it for invalidation.
+  private usedTablesPerKey: Record<string, string[]> = {};
+
+  constructor(private kv: Keyv = new Keyv()) {
+    super();
+  }
+
+  // For the strategy, we have two options:
+  // - 'explicit': The cache is used only when .$withCache() is added to a query.
+  // - 'all': All queries are cached globally.
+  // The default behavior is 'explicit'.
+  override strategy(): "explicit" | "all" {
+    return "all";
+  }
+
+  // This function accepts query and parameters that cached into key param,
+  // allowing you to retrieve response values for this query from the cache.
+  override async get(key: string): Promise<any[] | undefined> {
+    const res = (await this.kv.get(key)) ?? undefined;
+    return res;
+  }
+
+  // This function accepts several options to define how cached data will be stored:
+  // - 'key': A hashed query and parameters.
+  // - 'response': An array of values returned by Drizzle from the database.
+  // - 'tables': An array of tables involved in the select queries. This information is needed for cache invalidation.
+  // - 'isTag': A boolean flag indicating whether this cache entry represents a tag-based query.
+  //    When true, the entry is associated with a specific tag rather than table-level invalidation,
+  //    allowing you to invalidate cached queries by tag name. See the UpstashCache:
+  //    https://github.com/drizzle-team/drizzle-orm/blob/beta/drizzle-orm/src/cache/upstash/cache.ts for an example
+  //
+  // For example, if a query uses the "users" and "posts" tables, you can store this information. Later, when the app executes
+  // any mutation statements on these tables, you can remove the corresponding key from the cache.
+  // If you're okay with eventual consistency for your queries, you can skip this option.
+  override async put(
+    key: string,
+    response: any,
+    tables: string[],
+    isTag: boolean = false,
+    config?: CacheConfig,
+  ): Promise<void> {
+    const ttl = config?.px ?? (config?.ex ? config.ex * 1000 : this.globalTtl);
+
+    await this.kv.set(key, response, ttl);
+
+    for (const table of tables) {
+      const keys = this.usedTablesPerKey[table];
+      if (keys === undefined) {
+        this.usedTablesPerKey[table] = [key];
+      } else {
+        keys.push(key);
+      }
+    }
+  }
+
+  // This function is called when insert, update, or delete statements are executed.
+  // You can either skip this step or invalidate queries that used the affected tables.
+  //
+  // The function receives an object with two keys:
+  // - 'tags': Used for queries labeled with a specific tag, allowing you to invalidate by that tag.
+  // - 'tables': The actual tables affected by the insert, update, or delete statements,
+  //   helping you track which tables have changed since the last cache update.
+  override async onMutate(params: {
+    tags: string | string[];
+    tables: string | string[] | Table<any> | Table<any>[];
+  }): Promise<void> {
+    const tagsArray = params.tags
+      ? Array.isArray(params.tags)
+        ? params.tags
+        : [params.tags]
+      : [];
+    const tablesArray = params.tables
+      ? Array.isArray(params.tables)
+        ? params.tables
+        : [params.tables]
+      : [];
+
+    const keysToDelete = new Set<string>();
+
+    for (const table of tablesArray) {
+      const tableName = is(table, Table)
+        ? getTableName(table)
+        : (table as string);
+      const keys = this.usedTablesPerKey[tableName] ?? [];
+      for (const key of keys) keysToDelete.add(key);
+    }
+
+    if (keysToDelete.size > 0 || tagsArray.length > 0) {
+      for (const tag of tagsArray) {
+        await this.kv.delete(tag);
+      }
+
+      for (const key of keysToDelete) {
+        await this.kv.delete(key);
+        for (const table of tablesArray) {
+          const tableName = is(table, Table)
+            ? getTableName(table)
+            : (table as string);
+          this.usedTablesPerKey[tableName] = [];
+        }
+      }
+    }
+  }
+}
+```
+
+## محدودیت‌ها [#limitations]
+
+#### کوئری‌هایی که افزونه `cache` هندلشون نمی‌کنه: [#queries-that-wont-be-handled-by-the-31-extension]
+
+- استفاده از کش با کوئری‌های خام، مثل:
+
+```ts
+db.execute(sql`select 1`);
+```
+
+- استفاده از کش با قابلیت `batch` در `d1` و `libsql`
+
+```ts
+db.batch([
+    db.insert(users).values(...),
+    db.update(users).set(...).where()
+])
+```
+
+- استفاده از کش در تراکنش‌ها
+```ts
+await db.transaction(async (tx) => {
+  await tx.update(accounts).set(...).where(...);
+  await tx.update...
+});
+```
+
+#### محدودیت‌هایی که موقتی‌ان و به‌زودی حل می‌شن: [#limitations-that-are-temporary-and-will-be-handled-soon]
+
+- استفاده از کش با ویوها

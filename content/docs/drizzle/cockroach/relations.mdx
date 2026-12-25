@@ -1,0 +1,405 @@
+---
+title: 'روابط نرم Drizzle [#drizzle-soft-relations]'
+---
+
+تنها هدف روابط Drizzle اینه که بتونی داده‌های رابطه‌ای‌ت رو به ساده‌ترین و مختصرترین شکل کوئری بگیری:
+
+<CodeTabs items={["Relational queries", "Select with joins"]}>
+<Section>
+```ts
+import * as schema from './schema';
+import { drizzle } from 'drizzle-orm/cockroach';
+
+const db = drizzle({ client, schema });
+
+const result = await db._query.users.findMany({
+  with: {
+    posts: true,
+  },
+});
+```
+```ts
+[{
+  id: 10,
+  name: "Dan",
+  posts: [
+    {
+      id: 1,
+      content: "SQL is awesome",
+      authorId: 10,
+    },
+    {
+      id: 2,
+      content: "But check relational queries",
+      authorId: 10,
+    }
+  ]
+}]
+```
+</Section>
+<Section>
+```ts
+import { drizzle } from 'drizzle-orm/cockroach';
+import { eq } from 'drizzle-orm';
+import { posts, users } from './schema';
+
+const db = drizzle(client);
+
+const res = await db.select()
+                    .from(users)
+                    .leftJoin(posts, eq(posts.authorId, users.id))
+                    .orderBy(users.id)
+const mappedResult =  
+```
+</Section>
+</CodeTabs>
+
+
+### یک‌به‌یک [#one-to-one]
+Drizzle ORM یه API بهت می‌ده تا بتونی با اپراتور `relations` روابط `one-to-one` بین جدول‌ها رو تعریف کنی.
+
+یه مثال از رابطهٔ `one-to-one` بین users و users، که توش یه کاربر می‌تونه یکی دیگه رو دعوت کنه (این مثال از self reference استفاده می‌کنه):
+
+```typescript copy {10-15}
+import { cockroachTable, int4, text, } from 'drizzle-orm/cockroach-core';
+import { relations } from 'drizzle-orm/_relations';
+
+export const users = cockroachTable('users', {
+	id: int4().primaryKey(),
+	name: text(),
+	invitedBy: int4('invited_by'),
+});
+
+export const usersRelations = relations(users, ({ one }) => ({
+	invitee: one(users, {
+		fields: [users.invitedBy],
+		references: [users.id],
+	}),
+}));
+```
+
+یه مثال دیگه هم اینه که اطلاعات پروفایل یه کاربر توی یه جدول جدا ذخیره شده باشه. این‌جا چون کلید خارجی توی جدول «profile_info» ذخیره می‌شه، رابطهٔ user نه فیلد داره نه رفرنس. این به Typescript می‌گه که `user.profileInfo` می‌تونه null باشه:
+
+```typescript copy {9-17}
+import { cockroachTable, int4, text, jsonb } from 'drizzle-orm/cockroach-core';
+import { relations } from 'drizzle-orm/_relations';
+
+export const users = cockroachTable('users', {
+	id: int4('id').primaryKey(),
+	name: text('name'),
+});
+
+export const usersRelations = relations(users, ({ one }) => ({
+	profileInfo: one(profileInfo),
+}));
+
+export const profileInfo = cockroachTable('profile_info', {
+	id: int4('id').primaryKey(),
+	userId: int4('user_id').references(() => users.id),
+	metadata: jsonb('metadata'),
+});
+
+export const profileInfoRelations = relations(profileInfo, ({ one }) => ({
+	user: one(users, { fields: [profileInfo.userId], references: [users.id] }),
+}));
+
+const user = await queryUserWithProfileInfo();
+//____^? type { id: number, profileInfo: { ... } | null  }
+```
+
+### یک‌به‌چند [#one-to-many]
+Drizzle ORM یه API بهت می‌ده تا بتونی با اپراتور `relations` روابط `one-to-many` بین جدول‌ها رو تعریف کنی. 
+
+مثال رابطهٔ `one-to-many` بین users و posts که نوشتن:
+
+```typescript copy {9-11, 19-24}
+import { cockroachTable, int4, text } from 'drizzle-orm/cockroach-core';
+import { relations } from 'drizzle-orm/_relations';
+
+export const users = cockroachTable('users', {
+	id: int4('id').primaryKey(),
+	name: text('name'),
+});
+
+export const usersRelations = relations(users, ({ many }) => ({
+	posts: many(posts),
+}));
+
+export const posts = cockroachTable('posts', {
+	id: int4('id').primaryKey(),
+	content: text('content'),
+	authorId: int4('author_id'),
+});
+
+export const postsRelations = relations(posts, ({ one }) => ({
+	author: one(users, {
+		fields: [posts.authorId],
+		references: [users.id],
+	}),
+}));
+```
+
+حالا بیایم کامنت‌ها رو به posts اضافه کنیم:
+```typescript copy {14,17-22,24-29}
+...
+
+export const posts = cockroachTable('posts', {
+	id: int4('id').primaryKey(),
+	content: text('content'),
+	authorId: int4('author_id'),
+});
+
+export const postsRelations = relations(posts, ({ one, many }) => ({
+	author: one(users, {
+		fields: [posts.authorId],
+		references: [users.id],
+	}),
+	comments: many(comments)
+}));
+
+export const comments = cockroachTable('comments', {
+	id: int4('id').primaryKey(),
+	text: text('text'),
+	authorId: int4('author_id'),
+	postId: int4('post_id'),
+});
+
+export const commentsRelations = relations(comments, ({ one }) => ({
+	post: one(posts, {
+		fields: [comments.postId],
+		references: [posts.id],
+	}),
+}));
+```
+
+
+### چندبه‌چند [#many-to-many]
+Drizzle ORM یه API بهت می‌ده تا روابط `many-to-many` بین جدول‌ها رو از طریق جدول‌های به‌اصطلاح `junction` یا `join` تعریف کنی،
+این جدول‌ها باید صریحاً تعریف بشن و ارتباط‌های بین جدول‌های مرتبط رو ذخیره کنن.  
+  
+مثال رابطهٔ `many-to-many` بین users و groups:
+```typescript copy {9-11, 18-20, 37-46}
+import { relations } from 'drizzle-orm/_relations';
+import { int4, cockroachTable, primaryKey, text } from 'drizzle-orm/cockroach-core';
+
+export const users = cockroachTable('users', {
+  id: int4('id').primaryKey(),
+  name: text('name'),
+});
+
+export const usersRelations = relations(users, ({ many }) => ({
+  usersToGroups: many(usersToGroups),
+}));
+
+export const groups = cockroachTable('groups', {
+  id: int4('id').primaryKey(),
+  name: text('name'),
+});
+
+export const groupsRelations = relations(groups, ({ many }) => ({
+  usersToGroups: many(usersToGroups),
+}));
+
+export const usersToGroups = cockroachTable(
+  'users_to_groups',
+  {
+    userId: int4('user_id')
+      .notNull()
+      .references(() => users.id),
+    groupId: int4('group_id')
+      .notNull()
+      .references(() => groups.id),
+  },
+  (t) => [
+		primaryKey({ columns: [t.userId, t.groupId] })
+	],
+);
+
+export const usersToGroupsRelations = relations(usersToGroups, ({ one }) => ({
+  group: one(groups, {
+    fields: [usersToGroups.groupId],
+    references: [groups.id],
+  }),
+  user: one(users, {
+    fields: [usersToGroups.userId],
+    references: [users.id],
+  }),
+}));
+```
+
+### کلیدهای خارجی [#foreign-keys]
+
+شاید متوجه شده باشی که `relations` شبیه کلیدهای خارجی به نظر می‌رسن؛ حتی یه پراپرتی `references` هم دارن. پس تفاوتشون چیه؟
+
+کلیدهای خارجی هم هدف مشابهی دارن، یعنی تعریف رابطه بین جدول‌ها، ولی در سطح متفاوتی نسبت به `relations` کار می‌کنن.
+
+کلیدهای خارجی یه محدودیت در سطح دیتابیس هستن، توی هر عملیات `insert`/`update`/`delete` چک می‌شن و اگه محدودیت نقض بشه، خطا می‌دن.
+از طرف دیگه، `relations` یه انتزاع سطح بالاترن و فقط برای تعریف رابطه بین جدول‌ها در سطح اپلیکیشن استفاده می‌شن.
+اون‌ها به هیچ شکلی روی اسکیمای دیتابیس تأثیر نمی‌ذارن و کلید خارجی رو به‌صورت ضمنی نمی‌سازن.
+
+معنیش اینه که `relations` و کلیدهای خارجی می‌تونن با هم استفاده بشن، ولی به هم وابسته نیستن.
+می‌تونی `relations` رو بدون استفاده از کلیدهای خارجی تعریف کنی (و برعکس)، که این اجازه می‌ده با دیتابیس‌هایی استفاده بشن که از کلیدهای خارجی پشتیبانی نمی‌کنن.
+
+دو مثال بعدی از نظر کوئری گرفتن از داده‌ها با کوئری‌های رابطه‌ای Drizzle دقیقاً یکسان کار می‌کنن.
+<CodeTabs items={["schema1.ts", "schema2.ts"]}>
+<CodeTab>
+```ts {15}
+export const users = cockroachTable('users', {
+	id: int4('id').primaryKey(),
+	name: text('name'),
+});
+
+export const profileInfo = cockroachTable('profile_info', {
+	id: int4('id').primaryKey(),
+	userId: int4("user_id"),
+	metadata: jsonb("metadata"),
+});
+
+export const profileInfoRelations = relations(profileInfo, ({ one }) => ({
+  user: one(users, {
+    fields: [profileInfo.userId],
+    references: [users.id],
+  }),
+}));
+```
+</CodeTab>
+<CodeTab>
+```ts {15}
+export const users = cockroachTable('users', {
+	id: int4('id').primaryKey(),
+	name: text('name'),
+});
+
+export const profileInfo = cockroachTable('profile_info', {
+	id: int4('id').primaryKey(),
+	userId: int4("user_id").references(() => users.id),
+	metadata: jsonb("metadata"),
+});
+
+export const profileInfoRelations = relations(profileInfo, ({ one }) => ({
+  user: one(users, {
+    fields: [profileInfo.userId],
+    references: [users.id],
+  }),
+}));
+```
+</CodeTab>
+</CodeTabs>
+
+### اکشن‌های کلید خارجی [#foreign-key-actions]
+
+برای اطلاعات بیشتر، [مستندات کلیدهای خارجی CockroachDB](https://www.cockroachlabs.com/docs/v26.2/foreign-key.html) رو ببین
+
+می‌تونی اکشن‌هایی رو مشخص کنی که وقتی دادهٔ ارجاع‌شده توی جدول والد تغییر می‌کنه باید اتفاق بیفتن. به این اکشن‌ها می‌گن «اکشن‌های کلید خارجی». CockroachDB چندین گزینه برای این اکشن‌ها ارائه می‌ده.
+
+اکشن‌های On Delete/Update
+
+- `CASCADE`: وقتی یه ردیف توی جدول والد حذف می‌شه، همهٔ ردیف‌های متناظر توی جدول فرزند هم حذف می‌شن. این باعث می‌شه هیچ ردیف یتیمی توی جدول فرزند باقی نمونه.
+
+- `NO ACTION`: این اکشن پیش‌فرضه. اگه ردیف‌های مرتبطی توی جدول فرزند باشن، جلوی حذف یه ردیف توی جدول والد رو می‌گیره. عملیات DELETE توی جدول والد شکست می‌خوره.
+
+- `RESTRICT`: مشابه NO ACTION، اگه ردیف‌های وابسته‌ای توی جدول فرزند باشن، جلوی حذف ردیف والد رو می‌گیره. عملاً با NO ACTION یکیه و برای سازگاری اضافه شده.
+
+- `SET DEFAULT`: اگه یه ردیف توی جدول والد حذف بشه، ستون کلید خارجی توی جدول فرزند، اگه مقدار پیش‌فرض داشته باشه، روی همون مقدار پیش‌فرض تنظیم می‌شه. اگه مقدار پیش‌فرض نداشته باشه، عملیات DELETE شکست می‌خوره.
+
+- `SET NULL`: وقتی یه ردیف توی جدول والد حذف می‌شه، ستون کلید خارجی توی جدول فرزند روی NULL تنظیم می‌شه. این اکشن فرض می‌کنه که ستون کلید خارجی توی جدول فرزند مقدارهای NULL رو قبول می‌کنه.
+
+> مشابه ON DELETE، یه ON UPDATE هم وجود داره که وقتی ستون ارجاع‌شده تغییر (به‌روزرسانی) می‌کنه اجرا می‌شه. اکشن‌های ممکن همون‌ها هستن، با این تفاوت که برای SET NULL و SET DEFAULT نمی‌شه لیست ستون‌ها رو مشخص کرد. در این حالت، CASCADE یعنی مقدارهای به‌روزرسانی‌شدهٔ ستون(های) ارجاع‌شده باید توی ردیف(های) ارجاع‌دهنده کپی بشن.
+توی drizzle می‌تونی اکشن کلید خارجی رو با استفاده از `references()` به‌عنوان آرگومان دوم اضافه کنی.
+
+نوع اکشن‌ها
+
+```typescript
+export type UpdateDeleteAction = 'cascade' | 'restrict' | 'no action' | 'set null' | 'set default';
+
+// second argument of references interface
+actions?: {
+		onUpdate?: UpdateDeleteAction;
+		onDelete?: UpdateDeleteAction;
+	} | undefined
+```
+
+توی مثال زیر، اضافه کردن `onDelete: 'cascade'` به فیلد author توی اسکیمای `posts` یعنی حذف کردن `user` باعث می‌شه همهٔ رکوردهای Post مرتبط هم حذف بشن.
+
+
+```typescript {11}
+import { cockroachTable, int4, text } from 'drizzle-orm/cockroach-core';
+
+export const users = cockroachTable('users', {
+	id: int4().primaryKey(),
+	name: text(),
+});
+
+export const posts = cockroachTable('posts', {
+	id: int4().primaryKey(),
+	name: text(),
+	author: int4().references(() => users.id, { onDelete: 'cascade' }).notNull(),
+});
+```
+
+برای محدودیت‌هایی که با اپراتور `foreignKey` مشخص می‌شن، اکشن‌های کلید خارجی با این سینتکس تعریف می‌شن:
+
+```typescript {18-19}
+import { foreignKey, cockroachTable, int4, text } from 'drizzle-orm/cockroach-core';
+
+export const users = cockroachTable('users', {
+	id: int4().primaryKey(),
+	name: text(),
+});
+
+export const posts = cockroachTable('posts', {
+	id: int4().primaryKey(),
+	name: text(),
+	author: int4().notNull(),
+}, (table) => [
+	foreignKey({
+		name: "author_fk",
+		columns: [table.author],
+		foreignColumns: [users.id],
+	})
+		.onDelete('cascade')
+		.onUpdate('cascade')
+]);
+```
+
+### رفع ابهام از روابط [#disambiguating-relations]
+
+Drizzle یه گزینهٔ `relationName` هم ارائه می‌ده به‌عنوان راهی برای رفع ابهام
+روابط، وقتی چندتا از اون‌ها رو بین همون دو جدول تعریف می‌کنی. برای
+مثال، اگه یه جدول `posts` تعریف کنی که `author` و `reviewer`
+روابط رو داره.
+
+```ts {9-12, 21-32}
+import { cockroachTable, int4, text } from 'drizzle-orm/cockroach-core';
+import { relations } from 'drizzle-orm/_relations';
+ 
+export const users = cockroachTable('users', {
+	id: int4().primaryKey(),
+	name: text(),
+});
+ 
+export const usersRelations = relations(users, ({ many }) => ({
+	author: many(posts, { relationName: 'author' }),
+	reviewer: many(posts, { relationName: 'reviewer' }),
+}));
+ 
+export const posts = cockroachTable('posts', {
+	id: int4().primaryKey(),
+	content: text(),
+	authorId: int4('author_id'),
+	reviewerId: int4('reviewer_id'),
+});
+ 
+export const postsRelations = relations(posts, ({ one }) => ({
+	author: one(users, {
+		fields: [posts.authorId],
+		references: [users.id],
+		relationName: 'author',
+	}),
+	reviewer: one(users, {
+		fields: [posts.reviewerId],
+		references: [users.id],
+		relationName: 'reviewer',
+	}),
+}));
+```

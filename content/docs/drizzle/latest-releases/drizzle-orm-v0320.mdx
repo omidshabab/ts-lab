@@ -1,0 +1,225 @@
+---
+title: 'DrizzleORM v0.32.0 release'
+description: 'Generated columns, identity columns, sequences and more'
+---
+
+# یادداشت‌های انتشار برای `drizzle-orm@0.32.0` و `drizzle-kit@0.23.0` [#release-notes-for-0-and-1]
+
+> اجباری نیست که هر دو پکیج رو آپدیت کنی، ولی اگه می‌خوای از قابلیت‌های جدید هم توی کوئری‌ها و هم توی مایگریشن‌ها استفاده کنی، باید هر دو پکیج رو آپدیت کنی
+
+## قابلیت‌های جدید [#new-features]
+
+### 🎉 تابع `$returningId()` در MySQL [#mysql-2-function]
+
+خود MySQL پشتیبانی بومی برای `RETURNING` بعد از استفاده از `INSERT` نداره. فقط یه راه برای انجامش برای `primary keys` با تایپ‌های `autoincrement` (یا `serial`) وجود داره، که توش می‌تونی به فیلدهای `insertId` و `affectedRows` دسترسی پیدا کنی. ما یه راه خودکار برات آماده کردیم تا اینجور موارد رو با Drizzle مدیریت کنی و به‌صورت خودکار همه‌ی IDهای درج‌شده رو به‌عنوان آبجکت‌های جداگانه بگیری
+
+```ts
+import { boolean, int, text, mysqlTable } from 'drizzle-orm/mysql-core';
+
+const usersTable = mysqlTable('users', {
+  id: int('id').primaryKey(),
+  name: text('name').notNull(),
+  verified: boolean('verified').notNull().default(false),
+});
+
+
+const result = await db.insert(usersTable).values([{ name: 'John' }, { name: 'John1' }]).$returningId();
+//    ^? { id: number }[]
+```
+
+همچنین با Drizzle می‌تونی یه `primary key` رو با تابع `$default` مشخص کنی که موقع اجرا primary keyهای سفارشی می‌سازه. ما اون کلیدهای تولیدشده رو هم توی فراخوانی `$returningId()` برات برمی‌گردونیم
+
+```ts
+import { varchar, text, mysqlTable } from 'drizzle-orm/mysql-core';
+import { createId } from '@paralleldrive/cuid2';
+
+const usersTableDefFn = mysqlTable('users_default_fn', {
+  customId: varchar('id', { length: 256 }).primaryKey().$defaultFn(createId),
+  name: text('name').notNull(),
+});
+
+
+const result = await db.insert(usersTableDefFn).values([{ name: 'John' }, { name: 'John1' }]).$returningId();
+//  ^? { customId: string }[]
+```
+
+> اگه primary key وجود نداشته باشه -> تایپ برای اینجور کوئری‌ها `{}[]` می‌شه
+
+### 🎉 سکوئنس‌های PostgreSQL [#postgresql-sequences]
+
+از این به بعد می‌تونی توی Postgres، توی هر schema که لازم داری sequence تعریف کنی و همه‌ی پراپرتی‌های موجود رو مشخص کنی
+
+##### **مثال** [#example]
+
+```ts
+import { pgSchema, pgSequence } from "drizzle-orm/pg-core";
+
+// No params specified
+export const customSequence = pgSequence("name");
+
+// Sequence with params
+export const customSequence = pgSequence("name", {
+      startWith: 100,
+      maxValue: 10000,
+      minValue: 100,
+      cycle: true,
+      cache: 10,
+      increment: 2
+});
+
+// Sequence in custom schema
+export const customSchema = pgSchema('custom_schema');
+
+export const customSequence = customSchema.sequence("name");
+```
+
+### 🎉 ستون‌های Identity در PostgreSQL [#postgresql-identity-columns]
+
+[منبع](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_serial): همون‌طور که گفته شد، تایپ `serial` توی Postgres قدیمی شده و باید deprecate بشه. در حالت ایده‌آل نباید ازش استفاده کنی. `Identity columns` راه توصیه‌شده برای مشخص کردن sequenceها توی schema هستن، برای همین داریم قابلیت `identity columns` رو معرفی می‌کنیم
+
+##### **مثال** [#example]
+
+```ts
+import { pgTable, integer, text } from 'drizzle-orm/pg-core' 
+
+export const ingredients = pgTable("ingredients", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity({ startWith: 1000 }),
+  name: text("name").notNull(),
+  description: text("description"),
+});
+```
+
+می‌تونی همه‌ی پراپرتی‌های موجود برای sequenceها رو توی تابع `.generatedAlwaysAsIdentity()` مشخص کنی. علاوه بر این، می‌تونی اسم‌های سفارشی هم برای این sequenceها تعیین کنی
+
+مستندات PostgreSQL [مرجع](https://www.postgresql.org/docs/current/sql-createtable.html#SQL-CREATETABLE-PARMS-GENERATED-IDENTITY).
+
+### 🎉 ستون‌های Generated در PostgreSQL [#postgresql-generated-columns]
+
+از این به بعد می‌تونی روی هر ستونی که PostgreSQL پشتیبانی می‌کنه generated column تعریف کنی
+
+##### **مثال** با generated column برای `tsvector` [#example-with-generated-column-for-20]
+
+> نکته: قبل از آخرین انتشار، تایپ ستون `tsVector` رو اضافه می‌کنیم
+
+```ts
+import { SQL, sql } from "drizzle-orm";
+import { customType, index, integer, pgTable, text } from "drizzle-orm/pg-core";
+
+const tsVector = customType<{ data: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
+
+export const test = pgTable(
+  "test",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    content: text("content"),
+    contentSearch: tsVector("content_search", {
+      dimensions: 3,
+    }).generatedAlwaysAs(
+      (): SQL => sql`to_tsvector('english', ${test.content})`
+    ),
+  },
+  (t) => ({
+    idx: index("idx_content_search").using("gin", t.contentSearch),
+  })
+);
+```
+
+اگه لازم نیست به هیچ ستونی از جدولت رفرنس بدی، می‌تونی فقط از تمپلیت `sql` یا یه `string` استفاده کنی
+
+```ts
+export const users = pgTable("users", {
+  id: integer("id"),
+  name: text("name"),
+  generatedName: text("gen_name").generatedAlwaysAs(sql`hello world!`),
+  generatedName1: text("gen_name1").generatedAlwaysAs("hello world!"),
+}),
+```
+
+### 🎉 ستون‌های Generated در MySQL [#mysql-generated-columns]
+
+از این به بعد می‌تونی روی هر ستونی که MySQL پشتیبانی می‌کنه generated column تعریف کنی
+
+می‌تونی هر دو گزینه‌ی `stored` و `virtual` رو مشخص کنی؛ برای اطلاعات بیشتر می‌تونی [مستندات MySQL](https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html) رو ببینی
+
+همچنین MySQL برای استفاده از اینجور ستون‌ها چند تا محدودیت داره که [اینجا](https://dev.mysql.com/doc/refman/8.4/en/alter-table-generated-columns.html) توضیح داده شده
+
+Drizzle Kit هم برای دستور `push` محدودیت‌هایی خواهد داشت:
+
+1. نمی‌تونی expression و type محدودیت generated رو با `push` عوض کنی. Drizzle-kit این تغییر رو نادیده می‌گیره. برای اینکه کار کنه، باید `drop the column` کنی، `push` کنی، و بعد `add a column with a new expression` کنی. این کار به‌خاطر مپینگ پیچیده‌ای که از سمت دیتابیس هست انجام شده؛ جایی که expression توی schema از سمت دیتابیس تغییر می‌کنه و موقع introspection یه رشته‌ی متفاوت می‌گیریم. نمی‌تونیم مطمئن باشیم که تو این expression رو تغییر دادی یا خود دیتابیس تغییرش داده و فرمتش کرده. تا وقتی که این‌ها generated column هستن و `push` بیشتر برای پروتوتایپ‌زدن روی دیتابیس لوکال استفاده می‌شه، باید سریع باشه که generated columnها رو `drop` و `create` کنی. چون این ستون‌ها `generated` هستن، همه‌ی داده‌ها بازیابی می‌شن
+
+2. `generate` نباید محدودیتی داشته باشه
+
+##### **مثال** [#example]
+
+```ts
+export const users = mysqlTable("users", {
+  id: int("id"),
+  id2: int("id2"),
+  name: text("name"),
+  generatedName: text("gen_name").generatedAlwaysAs(
+    (): SQL => sql`${schema2.users.name} || 'hello'`,
+    { mode: "stored" }
+  ),
+  generatedName1: text("gen_name1").generatedAlwaysAs(
+    (): SQL => sql`${schema2.users.name} || 'hello'`,
+    { mode: "virtual" }
+  ),
+}),
+```
+
+اگه لازم نیست به هیچ ستونی از جدولت رفرنس بدی، می‌تونی فقط از تمپلیت `sql` یا یه `string` توی `.generatedAlwaysAs()` استفاده کنی
+
+### 🎉 ستون‌های Generated در SQLite [#sqlite-generated-columns]
+
+از این به بعد می‌تونی روی هر ستونی که SQLite پشتیبانی می‌کنه generated column تعریف کنی
+
+می‌تونی هر دو گزینه‌ی `stored` و `virtual` رو مشخص کنی؛ برای اطلاعات بیشتر می‌تونی [مستندات SQLite](https://www.sqlite.org/gencol.html) رو ببینی
+
+همچنین SQLite برای استفاده از اینجور ستون‌ها چند تا محدودیت داره که [اینجا](https://www.sqlite.org/gencol.html) توضیح داده شده
+
+Drizzle Kit هم برای دستور `push` و `generate` محدودیت‌هایی خواهد داشت:
+
+1. نمی‌تونی expression محدودیت generated رو با تایپ stored توی یه جدول موجود عوض کنی. باید این جدول رو حذف کنی و دوباره بسازیش. این به‌خاطر محدودیت‌های SQLite برای این کارهاست. توی ریلیزهای بعدی این مورد رو مدیریت می‌کنیم (شامل ساختن یه جدول جدید با مایگریشن داده‌ها می‌شه).
+
+2. نمی‌تونی به یه ستون موجود، expression generated از نوع `stored` اضافه کنی، به همون دلیل بالا. ولی می‌تونی یه expression از نوع `virtual` به یه ستون موجود اضافه کنی.
+
+3. به همون دلیل بالا نمی‌تونی expression generated از نوع `stored` رو توی یه ستون موجود عوض کنی. ولی می‌تونی expression از نوع `virtual` رو عوض کنی.
+
+4. به همون دلیل بالا نمی‌تونی تایپ محدودیت generated رو از `virtual` به `stored` عوض کنی. ولی می‌تونی از `stored` به `virtual` عوض کنی.
+
+## قابلیت‌های جدید Drizzle Kit [#new-drizzle-kit-features]
+
+### 🎉 پشتیبانی مایگریشن‌ها از همه‌ی قابلیت‌های جدید ORM [#migrations-support-for-all-the-new-orm-features]
+
+دنباله‌های PostgreSQL (sequences)، ستون‌های identity و ستون‌های generated برای همه‌ی dialectها
+
+### 🎉 فلگ جدید `--force` برای `drizzle-kit push`
+
+می‌تونی همه‌ی statementهای data-loss رو با دستور push به‌صورت خودکار قبول کنی. این قابلیت فقط توی پارامترهای CLI در دسترسه. حواست باشه اگه اجرای statementهای data-loss روی دیتابیست برات اوکیه، همیشه ازش استفاده کن
+
+### 🎉 جدید `migrations` فلگ `prefix`
+
+حالا می‌تونی پیشوند فایل‌های migration رو سفارشی‌سازی کنی تا فرمتش برای ابزارهای migrationت مناسب باشه:
+
+- `index` نوع پیش‌فرضه و اسم فایل‌ها به شکل `0001_name.sql` درمی‌آد؛
+- `supabase` و `timestamp` برابرن و اسم فایل‌ها به شکل `20240627123900_name.sql` درمی‌آد؛
+- `unix` باعث می‌شه پیشوند ثانیه‌ی unix `1719481298_name.sql` برای اسم فایل‌ها باشه؛
+- `none` پیشوند رو کاملاً حذف می‌کنه؛
+
+
+##### **مثال**: فرمت migrationهای Supabase [#example-supabase-migrations-format]
+```ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  dialect: "postgresql",
+  migrations: {
+    prefix: 'supabase'
+  }
+});
+
+```

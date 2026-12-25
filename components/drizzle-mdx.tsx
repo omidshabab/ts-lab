@@ -36,6 +36,24 @@ export function Callout({
   void emoji;
   void highlighted;
 
+  // Upstream pages put a rich title (inline code, links) in a
+  // `<Fragment slot="collapsed-title">` child instead of the `collapsed` prop,
+  // because a prop carries only plain text.
+  const items = Children.toArray(children);
+  const slotTitle = items.find(
+    (child) =>
+      typeof child === "object" &&
+      child !== null &&
+      "props" in child &&
+      (child as { props?: { slot?: string } }).props?.slot ===
+        "collapsed-title",
+  );
+  const body = items.filter((child) => child !== slotTitle);
+  const slotOf = (child: ReactNode) =>
+    typeof child === "object" && child !== null && "props" in child
+      ? (child as { props?: { children?: ReactNode } }).props?.children
+      : null;
+
   const mapped =
     type === "error"
       ? "error"
@@ -49,11 +67,12 @@ export function Callout({
   // label becomes the title so nothing is hidden behind a click.
   const label =
     title ??
+    (slotTitle ? slotOf(slotTitle) : null) ??
     (type === "warning" ? "مهم" : type === "error" ? "هشدار" : collapsed);
 
   return (
     <FumadocsCallout type={mapped} title={label}>
-      {children}
+      {body}
     </FumadocsCallout>
   );
 }
@@ -81,6 +100,66 @@ export function CodeTabs({
         </Tab>
       ))}
     </Tabs>
+  );
+}
+
+/** Upstream `CodeTab.astro`: one pane inside `CodeTabs` (the Tab is its parent). */
+export function CodeTab({ children }: { children: ReactNode }) {
+  return <>{children}</>;
+}
+
+/**
+ * Upstream `YoutubeCards.astro`: a scrollable row of video cards.
+ */
+export function YoutubeCards({
+  cards,
+}: {
+  cards: {
+    id: string;
+    imageUrl?: string;
+    title: string;
+    description?: string;
+    time: string;
+  }[];
+}) {
+  return (
+    <div className="not-prose my-6 flex gap-4 overflow-x-auto pb-2">
+      {cards.map((card) => (
+        <a
+          key={card.id}
+          href={`https://driz.link/yt/${card.id}`}
+          target="_blank"
+          rel="nofollow noreferrer"
+          className="w-72 shrink-0 overflow-hidden rounded-lg border bg-fd-card transition-colors hover:bg-fd-accent"
+        >
+          <div className="relative">
+            {/* biome-ignore lint/performance/noImgElement: external thumbnail */}
+            <img
+              src={
+                card.imageUrl ??
+                `https://img.youtube.com/vi/${card.id}/maxresdefault.jpg`
+              }
+              alt={card.title}
+              width={560}
+              height={314}
+              loading="lazy"
+              className="aspect-video w-full object-cover"
+            />
+            <span className="absolute right-1.5 bottom-1.5 rounded bg-black/80 px-1.5 py-0.5 text-xs text-white">
+              {card.time}
+            </span>
+          </div>
+          <div className="p-3">
+            <div className="text-sm font-semibold">{card.title}</div>
+            {card.description && (
+              <p className="mt-1 text-xs text-fd-muted-foreground">
+                {card.description}
+              </p>
+            )}
+          </div>
+        </a>
+      ))}
+    </div>
   );
 }
 
@@ -131,6 +210,222 @@ export function LinksList({
   );
 }
 
+/** Upstream `Breadcrumbs.astro`: the quick-start switcher above a guide. */
+export function Breadcrumbs({ slug }: { slug?: string }) {
+  return (
+    <nav className="not-prose my-3 flex flex-wrap items-center gap-2 text-sm font-medium text-fd-muted-foreground">
+      <span>Meet Drizzle</span>
+      <span aria-hidden="true">·</span>
+      <a className="hover:underline" href="/drizzle/get-started">
+        شروع کار
+      </a>
+      {slug && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span className="text-fd-foreground">{slug}</span>
+        </>
+      )}
+    </nav>
+  );
+}
+
+/** Split a whitespace-separated key list into keyboard caps. */
+function keys(value: string) {
+  return value
+    .trim()
+    .split(/\s+/)
+    .map((key, index) => (
+      <kbd
+        key={`${key}-${index}`}
+        className="inline-block min-w-5 rounded-sm border border-b-2 bg-fd-secondary px-1.5 py-px text-center text-xs font-semibold leading-[18px] text-fd-secondary-foreground"
+      >
+        {key}
+      </kbd>
+    ));
+}
+
+/** Upstream `Shortcut.astro`: macOS keys first, the rest of the world after. */
+export function Shortcut({ mac, other }: { mac: string; other: string }) {
+  return (
+    <span className="inline-flex gap-1 align-baseline">
+      <span className="hidden gap-1 [@supports(-webkit-touch-callout:none)]:inline-flex">
+        {keys(mac)}
+      </span>
+      <span className="inline-flex gap-1">{keys(other)}</span>
+    </span>
+  );
+}
+
+/** Upstream `Npx.astro`: package-runner tabs around a command. */
+export function Npx({ children }: { children?: ReactNode }) {
+  const lines = textOf(children)
+    .replace(/—/g, "--")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const runners: [string, string][] = [
+    ["npm", "npx"],
+    ["yarn", "yarn"],
+    ["pnpm", "pnpm"],
+    ["bun", "bunx"],
+  ];
+
+  return (
+    <Tabs items={runners.map(([name]) => name)}>
+      {runners.map(([name, command]) => (
+        <Tab key={name} value={name}>
+          <CodeBlock>
+            <Pre>
+              <code>
+                {lines.map((line) => `${command} ${line}`).join("\n")}
+              </code>
+            </Pre>
+          </CodeBlock>
+        </Tab>
+      ))}
+    </Tabs>
+  );
+}
+
+/** Upstream `IsSupportedChip.astro`: one dialect support chip. */
+function IsSupportedChip({
+  text,
+  supported,
+}: {
+  text: string;
+  supported: boolean;
+}) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs font-medium ${
+        supported
+          ? "bg-fd-secondary text-fd-secondary-foreground"
+          : "bg-fd-secondary/40 text-fd-muted-foreground line-through"
+      }`}
+    >
+      <span aria-hidden="true">{supported ? "✓" : "✗"}</span>
+      {text}
+    </span>
+  );
+}
+
+/** Upstream `IsSupportedChipGroup.astro`: chips per dialect. */
+export function IsSupportedChipGroup({
+  chips,
+  joined,
+}: {
+  chips: Record<string, boolean>;
+  joined?: boolean;
+}) {
+  return (
+    <div
+      className={`not-prose my-3 flex flex-wrap items-center ${
+        joined ? "gap-0" : "gap-1.5"
+      }`}
+    >
+      {Object.entries(chips).map(([text, supported]) => (
+        <IsSupportedChip key={text} text={text} supported={supported} />
+      ))}
+    </div>
+  );
+}
+
+/** Upstream `TableWrapper.astro`: full-width tables that can scroll. */
+export function TableWrapper({
+  fit,
+  children,
+}: {
+  fit?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      className={
+        fit
+          ? "not-prose my-6 overflow-x-auto [&_table]:w-full [&_td]:whitespace-nowrap [&_td:last-child]:whitespace-normal [&_th]:whitespace-nowrap [&_th:last-child]:whitespace-normal"
+          : "not-prose my-6 overflow-x-auto"
+      }
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Upstream `Steps.astro`: a numbered walk-through list. */
+export function Steps({ children }: { children?: ReactNode }) {
+  return (
+    <div className="my-4 ms-1 border-s-2 ps-5 [&>h3]:mt-4 [&>h4]:mt-3 [&>h3]:mb-1 [&>p]:my-2">
+      {children}
+    </div>
+  );
+}
+
+/** Upstream `Stepper.astro`: an ordered list with a drawn rail. */
+export function Stepper({ children }: { children?: ReactNode }) {
+  return (
+    <ol className="not-prose my-4 list-none space-y-7 ps-0 [counter-reset:step] [&>li]:relative [&>li]:ps-11 [&>li]:before:absolute [&>li]:before:start-0 [&>li]:before:top-0 [&>li]:before:grid [&>li]:before:size-7 [&>li]:before:place-items-center [&>li]:before:rounded-lg [&>li]:before:border [&>li]:before:bg-fd-secondary [&>li]:before:text-xs [&>li]:before:font-semibold [&>li]:before:[content:counter(step)] [&>li]:before:[counter-increment:step] [&>li>h3:first-child]:my-0 [&>li>h3:first-child]:text-lg">
+      {children}
+    </ol>
+  );
+}
+
+/** Upstream `ExternalLinkArrows.astro`: a marker on links that leave the docs. */
+export function ExternalLinkArrows() {
+  return null;
+}
+
+/** Upstream `AgentSetupPrompt.astro`: the copyable agent prompt box. */
+export function AgentSetupPrompt({
+  placement = "docs",
+  prompt = "Set up my coding agent for Drizzle in this project. Fetch and follow the instructions at https://orm.drizzle.team/agent-setup/prompt.md",
+  instructionsHref = "/agent-setup/prompt.md",
+  instructionsLabel = "Read setup instructions",
+  promptLabel = "Agent setup prompt",
+}: {
+  placement?: "docs" | "hero";
+  prompt?: string;
+  instructionsHref?: string;
+  instructionsLabel?: string;
+  promptLabel?: string;
+}) {
+  return (
+    <div
+      className={`not-prose my-3 rounded-lg border bg-fd-card p-3 ${
+        placement === "hero" ? "inline-block p-2" : ""
+      }`}
+    >
+      <details className="group">
+        <summary className="cursor-pointer list-none text-sm font-semibold text-fd-primary">
+          {placement === "hero"
+            ? "دستور راه‌اندازی ایجنت"
+            : "دستور راه‌اندازی ایجنت"}
+          <span
+            aria-hidden="true"
+            className="ms-1 inline-block transition-transform group-open:rotate-90"
+          >
+            ›
+          </span>
+        </summary>
+        <pre
+          aria-label={promptLabel}
+          className="mt-2 whitespace-pre-wrap rounded bg-fd-secondary p-2 text-xs"
+        >
+          <code>{prompt}</code>
+        </pre>
+        <a
+          className="mt-1 inline-block text-xs text-fd-muted-foreground underline"
+          href={instructionsHref}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {instructionsLabel} <span aria-hidden="true">↗</span>
+        </a>
+      </details>
+    </div>
+  );
+}
+
 /** Upstream `SimpleLinkCards.astro`: `cards` maps a label to its href. */
 export function SimpleLinkCards({ cards }: { cards: Record<string, string> }) {
   return (
@@ -146,6 +441,34 @@ export function SimpleLinkCards({ cards }: { cards: Record<string, string> }) {
         </a>
       ))}
     </div>
+  );
+}
+
+/** Upstream Astro `Image`: an asset import rendered as a plain image. */
+export function Image({
+  src,
+  alt,
+  width,
+  height,
+  class: className,
+}: {
+  src?: string;
+  alt?: string;
+  width?: number;
+  height?: number;
+  class?: string;
+}) {
+  if (!src) return null;
+  return (
+    // biome-ignore lint/performance/noImgElement: docs images are static assets
+    <img
+      src={src}
+      alt={alt ?? ""}
+      width={width}
+      height={height}
+      loading="lazy"
+      className={className}
+    />
   );
 }
 

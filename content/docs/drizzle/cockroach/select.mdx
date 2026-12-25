@@ -1,0 +1,829 @@
+---
+title: 'انتخاب SQL [#sql-select]'
+---
+
+Drizzle بیشترین شبیه‌به‌SQL بودن رو برای گرفتن داده از دیتابیس بهت می‌ده، در حالی که type-safe و composable می‌مونه.
+به‌صورت native تقریباً همه‌ی قابلیت‌ها و امکانات query هر dialect رو پشتیبانی می‌کنه،
+و هر چیزی که هنوز پشتیبانی نمی‌کنه رو کاربر می‌تونه با operator قدرتمند [sql](/drizzle/cockroach/sql) اضافه کنه.
+
+برای مثال‌های بعدی، فرض کن یه جدول `users` به این شکل تعریف کردی:
+
+```typescript
+import { cockroachTable, serial, string } from 'drizzle-orm/cockroach-core';
+
+export const users = cockroachTable('users', {
+  id: int4().primaryKey(),
+  name: string().notNull(),
+  age: int4(),
+});
+```
+
+### انتخاب پایه [#basic-select]
+همه‌ی ردیف‌های یه جدول رو همراه با همه‌ی ستون‌ها انتخاب کن:
+
+<Section>
+```typescript
+const result = await db.select().from(users);
+/*
+  {
+    id: number;
+    name: string;
+    age: number | null;
+  }[]
+*/
+```
+```sql
+select "id", "name", "age" from "users";
+```
+</Section>
+
+دقت کن که نوع نتیجه به‌صورت خودکار بر اساس تعریف جدول استنتاج می‌شه، از جمله nullable بودن ستون‌ها.
+
+<Callout type="info">
+Drizzle همیشه ستون‌ها رو به‌صورت صریح توی clause `select` لیست می‌کنه به جای اینکه از `select *` استفاده کنه.<br />
+این کار در داخل لازمه تا ترتیب فیلدها توی نتیجه‌ی query تضمین بشه، و به‌طور کلی هم یه good practice محسوب می‌شه.
+</Callout>
+
+### انتخاب جزئی [#partial-select]
+توی بعضی موارد ممکنه بخوای فقط زیرمجموعه‌ای از ستون‌های یه جدول رو انتخاب کنی.
+می‌تونی این کارو با دادن یه selection object به متد `.select()` انجام بدی:
+<Section>
+```typescript copy
+const result = await db.select({
+  field1: users.id,
+  field2: users.name,
+}).from(users);
+
+const { field1, field2 } = result[0];
+```
+```sql
+select "id", "name" from "users";
+```
+</Section>
+
+مثل SQL، می‌تونی از expressionهای دلخواه به‌عنوان فیلدهای selection استفاده کنی، نه فقط ستون‌های جدول:
+
+<Section>
+```typescript
+const result = await db.select({
+  id: users.id,
+  lowerName: sql<string>`lower(${users.name})`,
+}).from(users);
+```
+```sql
+select "id", lower("name") from "users";
+```
+</Section>
+
+برای انتخاب همه‌ی ستون‌های یه جدول و اضافه کردن فیلدهای بیشتر، `getColumns(table)` رو توی selection object spread کن.
+توی v1، `getTableColumns` deprecate شده. به جاش از `getColumns` استفاده کن:
+
+<Section>
+```typescript
+import { getColumns, sql } from 'drizzle-orm';
+
+const result = await db.select({
+  ...getColumns(users),
+  lowerName: sql<string>`lower(${users.name})`,
+}).from(users);
+```
+```sql
+select "id", "name", "age", lower("name") from "users";
+```
+</Section>
+
+<Callout type="warning">
+با مشخص کردن `sql<string>`، به Drizzle می‌گی که نوع **expected** فیلد `string` هست.<br />
+اگه اشتباه مشخصش کنی (مثلاً `sql<number>` رو برای فیلدی که به‌صورت string برگرده استفاده کنی)، مقدار runtime با نوع expected جور درنمیاد.
+Drizzle نمی‌تونه بر اساس type generic داده‌شده هیچ type castی انجام بده، چون اون اطلاعات توی runtime در دسترس نیست.
+
+اگه لازم داری روی مقدار برگشتی transformation در زمان اجرا اعمال کنی، می‌تونی از متد [`.mapWith()`](/drizzle/cockroach/sql#sqlmapwith) استفاده کنی.
+</Callout>
+
+### انتخاب شرطی [#conditional-select]
+
+می‌تونی یه selection object پویا بر اساس یه شرط داشته باشی:
+
+```typescript
+async function selectUsers(withName: boolean) {
+  return db
+    .select({
+      id: users.id,
+      ...(withName ? { name: users.name } : {}),
+    })
+    .from(users);
+}
+
+const result = await selectUsers(true);
+```
+
+### انتخاب متمایز [#distinct-select]
+
+می‌تونی به جای `.select()` از `.selectDistinct()` استفاده کنی تا فقط ردیف‌های یکتا رو از dataset بگیری:
+<Section>
+```ts
+await db.selectDistinct().from(users).orderBy(users.id, users.name);
+
+await db.selectDistinct({ id: users.id }).from(users).orderBy(users.id);
+```
+```sql
+select distinct "id", "name", "age" from "users" order by "users"."id", "users"."name";
+
+select distinct "id" from "users" order by "users"."id";
+```
+</Section>
+
+توی CockroachDB، می‌تونی از clause `distinct on` هم استفاده کنی تا مشخص کنی ردیف‌های یکتا چطور تعیین می‌شن:
+<Section>
+```ts
+await db.selectDistinctOn([users.id]).from(users).orderBy(users.id);
+await db.selectDistinctOn([users.name], { name: users.name }).from(users).orderBy(users.name);
+```
+```sql
+select distinct on ("users"."id") "id", "name", "age" from "users" order by "users"."id";
+select distinct on ("users"."name") "name" from "users" order by "users"."name";
+```
+</Section>
+
+### انتخاب پیشرفته [#advanced-select]
+Drizzle APIها با تکیه بر TypeScript بهت اجازه می‌دن queryهای selectت رو به کلی روش انعطاف‌پذیر بسازی.
+
+یه پیش‌نمایش از partial select پیشرفته؛ برای مثال‌های دقیق‌تر و پیشرفته‌تر، [راهنمای اختصاصی](https://orm.drizzle.team/docs/cockroach/guides/include-or-exclude-columns) ما رو ببین.
+
+<CodeTabs items={["example 1", "example 2", "example 3", "example 4"]}>
+```ts
+import { getColumns, sql } from 'drizzle-orm';
+
+await db.select({
+    ...getColumns(posts),
+    titleLength: sql<number>`length(${posts.title})`,
+  }).from(posts);
+```
+```ts
+import { getColumns } from 'drizzle-orm';
+
+const { content, ...rest } = getColumns(posts); // exclude "content" column
+await db.select({ ...rest }).from(posts); // select all other columns
+```
+```ts
+await db.query.posts.findMany({
+  columns: {
+    title: true,
+  },
+});
+```
+```ts
+await db.query.posts.findMany({
+  columns: {
+    content: false,
+  },
+});
+```
+</CodeTabs>
+
+## ---
+
+### فیلترها [#filters]
+
+می‌تونی نتایج query رو با [filter operatorها](/drizzle/cockroach/operators) توی متد `.where()` فیلتر کنی:
+
+<Section>
+```typescript copy
+import { eq, lt, gte, ne } from 'drizzle-orm';
+
+await db.select().from(users).where(eq(users.id, 42));
+await db.select().from(users).where(lt(users.id, 42));
+await db.select().from(users).where(gte(users.id, 42));
+await db.select().from(users).where(ne(users.id, 42));
+...
+```
+```sql
+select "id", "name", "age" from "users" where "users"."id" = 42;
+select "id", "name", "age" from "users" where "users"."id" < 42;
+select "id", "name", "age" from "users" where "users"."id" >= 42;
+select "id", "name", "age" from "users" where "users"."id" <> 42;
+```
+</Section>
+
+همه‌ی filter operatorها با استفاده از تابع [`sql`](/drizzle/cockroach/sql) پیاده‌سازی شدن.
+می‌تونی خودت ازش استفاده کنی تا فیلترهای SQL دلخواه بنویسی، یا operatorهای خودت رو بسازی.
+برای الهام گرفتن، می‌تونی ببینی operatorهایی که Drizzle می‌ده [چطور پیاده‌سازی شدن](https://github.com/drizzle-team/drizzle-orm/blob/main/drizzle-orm/src/sql/expressions/conditions.ts).
+<Section>
+```typescript copy
+import { sql } from 'drizzle-orm';
+import type { CockroachColumn } from "drizzle-orm/cockroach-core";
+
+function equals42(col: CockroachColumn) {
+  return sql`${col} = 42`;
+}
+
+await db.select().from(users).where(sql`${users.id} < 42`);
+await db.select().from(users).where(sql`${users.id} = 42`);
+await db.select().from(users).where(equals42(users.id));
+await db.select().from(users).where(sql`${users.id} >= 42`);
+await db.select().from(users).where(sql`${users.id} <> 42`);
+await db.select().from(users).where(sql`lower(${users.name}) = 'aaron'`);
+```
+```sql
+select "id", "name", "age" from "users" where "users"."id" < 42;
+select "id", "name", "age" from "users" where "users"."id" = 42;
+select "id", "name", "age" from "users" where "users"."id" = 42;
+select "id", "name", "age" from "users" where "users"."id" >= 42;
+select "id", "name", "age" from "users" where "users"."id" <> 42;
+select "id", "name", "age" from "users" where lower("users"."name") = 'aaron';
+```
+</Section>
+
+<Callout type='info'>
+همه‌ی مقادیری که به filter operatorها و به تابع `sql` داده می‌شن به‌صورت خودکار parameterize می‌شن.
+برای مثال، این query:
+```ts
+await db.select().from(users).where(eq(users.id, 42));
+```
+به این ترجمه می‌شه:
+```sql
+select "id", "name", "age" from "users" where "users"."id" = $1; -- params: [42]
+```
+</Callout>
+
+برگردوندن شرط با operator `not`:
+<Section>
+```typescript copy
+import { eq, not, sql } from 'drizzle-orm';
+
+await db.select().from(users).where(not(eq(users.id, 42)));
+await db.select().from(users).where(sql`not ${users.id} = 42`);
+```
+```sql
+select "id", "name", "age" from "users" where not ("users"."id" = 42);
+select "id", "name", "age" from "users" where not "users"."id" = 42;
+```
+</Section>
+
+<Callout type="info">
+می‌تونی با خیال راحت schema رو تغییر بدی، اسم جدول‌ها و ستون‌ها رو عوض کنی
+و به خاطر template interpolation به‌صورت خودکار توی queryهات منعکس می‌شه،
+برخلاف اینکه موقع نوشتن SQL خام اسم ستون یا جدول رو hardcode کنی.
+</Callout>
+
+### ترکیب فیلترها [#combining-filters]
+می‌تونی filter operatorها رو با operatorهای `and()` و `or()` به‌صورت منطقی ترکیب کنی:
+<Section>
+```typescript copy
+import { eq, and, sql } from 'drizzle-orm';
+
+await db.select().from(users).where(
+  and(
+    eq(users.id, 42),
+    eq(users.name, 'Dan')
+  )
+);
+await db.select().from(users).where(sql`${users.id} = 42 and ${users.name} = 'Dan'`);
+```
+```sql
+select "id", "name", "age" from "users" where (("users"."id" = 42) and ("users"."name" = 'Dan'));
+select "id", "name", "age" from "users" where "users"."id" = 42 and "users"."name" = 'Dan';
+```
+</Section>
+
+<Section>
+```typescript copy
+import { eq, or, sql } from 'drizzle-orm';
+
+await db.select().from(users).where(
+  or(
+    eq(users.id, 42), 
+    eq(users.name, 'Dan')
+  )
+);
+await db.select().from(users).where(sql`${users.id} = 42 or ${users.name} = 'Dan'`);
+```
+```sql
+select "id", "name", "age" from "users" where (("users"."id" = 42) or ("users"."name" = 'Dan'));
+select "id", "name", "age" from "users" where "users"."id" = 42 or "users"."name" = 'Dan';
+```
+</Section>
+
+### فیلترهای پیشرفته [#advanced-filters]
+Drizzle APIها در ترکیب با TypeScript راه‌های قدرتمند و انعطاف‌پذیری برای ترکیب فیلترها توی queryها بهت می‌دن.
+
+یه پیش‌نمایش از فیلتر شرطی؛ برای مثال‌های دقیق‌تر و پیشرفته‌تر، [راهنمای اختصاصی](https://orm.drizzle.team/docs/cockroach/guides/conditional-filters-in-query) ما رو ببین.
+<CodeTabs items={["example 1", "example 2"]}>
+```ts
+const searchPosts = async (term?: string) => {
+  await db
+    .select()
+    .from(posts)
+    .where(term ? ilike(posts.title, term) : undefined);
+};
+await searchPosts();
+await searchPosts('AI');
+```
+```ts
+const searchPosts = async (filters: SQL[]) => {
+  await db
+    .select()
+    .from(posts)
+    .where(and(...filters));
+};
+const filters: SQL[] = [];
+filters.push(ilike(posts.title, 'AI'));
+filters.push(inArray(posts.category, ['Tech', 'Art', 'Science']));
+filters.push(gt(posts.views, 200));
+await searchPosts(filters);
+```
+</CodeTabs>
+
+## ---
+
+### Limit و offset [#limit-offset]
+از `.limit()` و `.offset()` استفاده کن تا clauseهای limit و offset رو به query اضافه کنی؛ مثلاً برای پیاده‌سازی pagination:
+
+```ts
+await db.select().from(users).limit(10);
+await db.select().from(users).limit(10).offset(10);
+```
+
+```sql
+select "id", "name", "age" from "users" limit 10;
+select "id", "name", "age" from "users" limit 10 offset 10;
+```
+
+### مرتب‌سازی [#order-by]
+از `.orderBy()` استفاده کن تا clause `order by` رو به query اضافه کنی و نتایج رو بر اساس فیلدهای مشخص‌شده مرتب کنی:
+<Section>
+```typescript
+import { asc, desc } from 'drizzle-orm';
+
+await db.select().from(users).orderBy(users.name);
+await db.select().from(users).orderBy(desc(users.name));
+
+// order by multiple fields
+await db.select().from(users).orderBy(users.name, users.name2);
+await db.select().from(users).orderBy(asc(users.name), desc(users.name2));
+```
+```sql
+select "id", "name", "name2", "age" from "users" order by "users"."name";
+select "id", "name", "name2", "age" from "users" order by "users"."name" desc;
+
+select "id", "name", "name2", "age" from "users" order by "users"."name", "users"."name";
+select "id", "name", "name2", "age" from "users" order by "users"."name" asc, "users"."name2" desc;
+```
+</Section>
+
+### صفحه‌بندی پیشرفته [#advanced-pagination]
+Drizzle APIها با تکیه بر TypeScript بهت اجازه می‌دن همه‌ی روش‌های ممکن صفحه‌بندی و مرتب‌سازی SQL رو پیاده کنی.
+
+یه پیش‌نمایش از صفحه‌بندی پیشرفته؛ برای مثال‌های پیشرفته‌تر و دقیق‌تر
+راهنمای اختصاصی [صفحه‌بندی limit offset](https://orm.drizzle.team/docs/cockroach/guides/limit-offset-pagination)
+و [صفحه‌بندی cursor](https://orm.drizzle.team/docs/cockroach/guides/cursor-based-pagination) ما رو ببین.
+
+<CodeTabs items={["example 1", "example 2", "example 3", "example 4"]}>
+```ts
+await db
+  .select()
+  .from(users)
+  .orderBy(asc(users.id)) // order by is mandatory
+  .limit(4) // the number of rows to return
+  .offset(4); // the number of rows to skip
+```
+```ts
+const getUsers = async (page = 1, pageSize = 3) => {
+  return await db.query.users.findMany({
+    orderBy: (users, { asc }) => asc(users.id),
+    limit: pageSize,
+    offset: (page - 1) * pageSize,
+  });
+};
+await getUsers();
+```
+```ts
+const getUsers = async (page = 1, pageSize = 10) => {
+   const sq = db
+    .select({ id: users.id })
+    .from(users)
+    .orderBy(users.id)
+    .limit(pageSize)
+    .offset((page - 1) * pageSize)
+    .as('subquery');
+   return await db.select().from(users).innerJoin(sq, eq(users.id, sq.id)).orderBy(users.id);
+};
+```
+```ts
+const nextUserPage = async (cursor?: number, pageSize = 3) => {
+  return await db
+    .select()
+    .from(users)
+    .where(cursor ? gt(users.id, cursor) : undefined) // if cursor is provided, get rows after it
+    .limit(pageSize) // the number of rows to return
+    .orderBy(asc(users.id)); // ordering
+};
+// pass the cursor of the last row of the previous page (id)
+await nextUserPage(3);
+```
+</CodeTabs>
+
+## ---
+
+### clause WITH [#with-clause]
+
+<Callout>
+  ببین چطور از دستور WITH با [insert](https://orm.drizzle.team/docs/cockroach/insert#with-insert-clause)، [update](https://orm.drizzle.team/docs/cockroach/update#with-update-clause)، [delete](/drizzle/cockroach/delete#with-delete-clause) استفاده کنی
+</Callout>
+
+استفاده از clause `with` می‌تونه بهت کمک کنه queryهای پیچیده رو ساده‌تر کنی، با تقسیم کردنشون به subqueryهای کوچک‌تر به اسم common table expressionها (CTEها):
+<Section>
+```typescript copy
+const sq = db.$with('sq').as(db.select().from(users).where(eq(users.id, 42)));
+
+const result = await db.with(sq).select().from(sq);
+```
+```sql
+with "sq" as (select "id", "name", "age" from "users" where "users"."id" = 42)
+select "id", "name", "age" from "sq";
+```
+</Section>
+
+همچنین می‌تونی دستورهای `insert`، `update` و `delete` رو داخل `with` بذاری
+
+<Section>
+```typescript copy
+const sq = db.$with('sq').as(
+    db.insert(users).values({ name: 'John' }).returning(),
+);
+
+const result = await db.with(sq).select().from(sq);
+```
+```sql
+with "sq" as (insert into "users" ("id", "name", "age") values (default, 'John', default) returning "id", "name", "age")
+select "id", "name", "age" from "sq";
+```
+</Section>
+
+<Section>
+```typescript copy
+const sq = db.$with('sq').as(
+    db.update(users).set({ age: 25 }).where(eq(users.name, 'John')).returning(),
+);
+const result = await db.with(sq).select().from(sq);
+```
+```sql
+with "sq" as (update "users" set "age" = 25 where "users"."name" = 'John' returning "id", "name", "age") 
+select "id", "name", "age" from "sq";
+```
+</Section>
+
+<Section>
+```typescript copy
+const sq = db.$with('sq').as(
+  db.delete(users).where(eq(users.name, 'John')).returning(),
+);
+
+const result = await db.with(sq).select().from(sq);
+```
+```sql
+with "sq" as (delete from "users" where "users"."name" = $1 returning "id", "name", "age") 
+select "id", "name", "age" from "sq";
+```
+</Section>
+
+برای انتخاب مقادیر SQL دلخواه به‌عنوان فیلد توی یه CTE و ارجاع دادن بهشون توی CTEهای دیگه یا توی query اصلی،
+باید بهشون alias اضافه کنی:
+```typescript copy
+
+const sq = db.$with('sq').as(db.select({ 
+  name: sql<string>`upper(${users.name})`.as('name'),
+})
+.from(users));
+
+const result = await db.with(sq).select({ name: sq.name }).from(sq);
+```
+اگه alias تعیین نکنی، نوع فیلد می‌شه `DrizzleTypeError` و نمی‌تونی توی بقیه‌ی کوئری‌ها بهش ارجاع بدی.
+اگه خطای تایپ رو نادیده بگیری و باز هم بخوای از اون فیلد استفاده کنی،
+یه خطای runtime می‌گیری، چون راهی برای ارجاع به اون فیلد بدون alias وجود نداره.
+
+### انتخاب از subquery [#select-from-subquery]
+درست مثل SQL، می‌تونی با استفاده از API مربوط به subquery، کوئری‌ها رو داخل کوئری‌های دیگه جا بدی:
+<Section>
+```typescript copy
+const sq = db.select().from(users).where(eq(users.id, 42)).as('sq');
+const result = await db.select().from(sq);
+```
+```sql
+select "id", "name", "age" from (select "id", "name", "age" from "users" where "users"."id" = 42) "sq";
+```
+</Section>
+
+از subquery‌ها می‌شه هر جایی که می‌شه از جدول استفاده کرد استفاده کرد، مثلاً توی joinها:
+<Section>
+```typescript copy
+const sq = db.select().from(users).where(eq(users.id, 42)).as('sq');
+const result = await db.select().from(users).leftJoin(sq, eq(users.id, sq.id));
+```
+```sql
+select "users"."id", "users"."name", "users"."age", "sq"."id", "sq"."name", "sq"."age" from "users"
+  left join (select "id", "name", "age" from "users" where "users"."id" = 42) "sq"
+    on "users"."id" = "sq"."id";
+```
+</Section>
+
+## ---
+
+### تجمیع‌ها [#aggregations]
+با Drizzle، می‌تونی با استفاده از توابعی مثل `sum`، `count`، `avg` و غیره تجمیع انجام بدی با
+گروه‌بندی و فیلتر کردن با `.groupBy()` و `.having()` به ترتیب، همون‌طور که توی SQL خام انجام می‌دی:
+
+<Section>
+```typescript
+import { gt, sql } from "drizzle-orm";
+
+await db.select({
+  age: users.age,
+  count: sql<number>`cast(count(${users.id}) as int)`,
+})
+  .from(users)
+  .groupBy(users.age);
+
+await db.select({
+  age: users.age,
+  count: sql<number>`cast(count(${users.id}) as int)`,
+})
+  .from(users)
+  .groupBy(users.age)
+  .having(({ count }) => gt(count, 1));
+```
+```sql
+select "age", cast(count("id") as int)
+  from "users"
+  group by "users"."age";
+
+select "age", cast(count("id") as int)
+  from "users"
+  group by "users"."age"
+  having cast(count("users"."id") as int) > 1;
+```
+</Section>
+
+<Callout type="info">
+به‌طور جایگزین، می‌تونی از [`.mapWith(Number)`](/drizzle/cockroach/sql#sqlmapwith) استفاده کنی تا مقدار رو در زمان اجرا به عدد cast کنی.
+
+اگه به تجمیع count نیاز داری، پیشنهاد می‌کنیم از API مربوط به [$count](/drizzle/cockroach/select#count) استفاده کنی
+</Callout>
+
+### کمک‌کننده‌های تجمیع [#aggregations-helpers]
+
+Drizzle یه سری تابع wrapped شده‌ی `sql` داره، پس لازم نیست
+تمپلیت‌های `sql` رو برای حالت‌های رایج توی اپت بنویسی
+
+<Callout type="info">
+ یادت باشه، توابع تجمیع معمولاً همراه با بند GROUP BY توی دستور SELECT استفاده می‌شن. 
+ پس اگه توی یه کوئری هم از توابع تجمیع و هم از ستون‌های دیگه استفاده می‌کنی، 
+ حتماً از بند `.groupBy` استفاده کن
+</Callout>
+
+**count**
+
+تعداد مقادیر توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { count } from 'drizzle-orm'
+
+await db.select({ value: count() }).from(users);
+await db.select({ value: count(users.id) }).from(users);
+```
+```sql
+select count(*) from "users";
+select count("id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`count(*)`.mapWith(Number) 
+}).from(users);
+
+await db.select({ 
+  value: sql`count(${users.id})`.mapWith(Number) 
+}).from(users);
+```
+</Section>
+
+**countDistinct**
+
+تعداد مقادیر غیرتکراری توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { countDistinct } from 'drizzle-orm'
+
+await db.select({ value: countDistinct(users.id) }).from(users);
+```
+```sql
+select count(distinct "id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`count(distinct ${users.id})`.mapWith(Number) 
+}).from(users);
+```
+</Section>
+
+**avg**
+
+میانگین (میانگین حسابی) همه‌ی مقادیر غیر null توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { avg } from 'drizzle-orm'
+
+await db.select({ value: avg(users.id) }).from(users);
+```
+```sql
+select avg("id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`avg(${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**avgDistinct**
+
+میانگین (میانگین حسابی) همه‌ی مقادیر غیر null توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { avgDistinct } from 'drizzle-orm'
+
+await db.select({ value: avgDistinct(users.id) }).from(users);
+```
+```sql
+select avg(distinct "id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`avg(distinct ${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**sum**
+
+مجموع همه‌ی مقادیر غیر null توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { sum } from 'drizzle-orm'
+
+await db.select({ value: sum(users.id) }).from(users);
+```
+```sql
+select sum("id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`sum(${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**sumDistinct**
+
+مجموع همه‌ی مقادیر غیر null و غیرتکراری توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { sumDistinct } from 'drizzle-orm'
+
+await db.select({ value: sumDistinct(users.id) }).from(users);
+```
+```sql
+select sum(distinct "id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`sum(distinct ${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**max**
+
+بیشترین مقدار توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { max } from 'drizzle-orm'
+
+await db.select({ value: max(users.id) }).from(users);
+```
+```sql
+select max("id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`max(${expression})`.mapWith(users.id) 
+}).from(users);
+```
+</Section>
+
+**min**
+
+کمترین مقدار توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { min } from 'drizzle-orm'
+
+await db.select({ value: min(users.id) }).from(users);
+```
+```sql
+select min("id") from "users";
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`min(${users.id})`.mapWith(users.id) 
+}).from(users);
+```
+</Section>
+
+یه مثال پیشرفته‌تر:
+
+```typescript copy
+const orders = cockroachTable("order", {
+  id: int4().primaryKey(),
+  orderDate: timestamp("order_date", { withTimezone: true }).notNull(),
+  requiredDate: timestamp("required_date", { withTimezone: true }).notNull(),
+  shippedDate: timestamp("shipped_date", { withTimezone: true }),
+  shipVia: int4("ship_via").notNull(),
+  freight: numeric("freight").notNull(),
+  shipName: string("ship_name").notNull(),
+  shipCity: string("ship_city").notNull(),
+  shipRegion: string("ship_region"),
+  shipPostalCode: string("ship_postal_code"),
+  shipCountry: string("ship_country").notNull(),
+  customerId: string("customer_id").notNull(),
+  employeeId: int4("employee_id").notNull(),
+});
+
+const details = cockroachTable("order_detail", {
+  unitPrice: numeric("unit_price").notNull(),
+  quantity: int4("quantity").notNull(),
+  discount: numeric("discount").notNull(),
+  orderId: int4("order_id").notNull(),
+  productId: int4("product_id").notNull(),
+});
+
+
+await db
+  .select({
+    id: orders.id,
+    shippedDate: orders.shippedDate,
+    shipName: orders.shipName,
+    shipCity: orders.shipCity,
+    shipCountry: orders.shipCountry,
+    productsCount: sql<number>`cast(count(${details.productId}) as int)`,
+    quantitySum: sql<number>`sum(${details.quantity})`,
+    totalPrice: sql<number>`sum(${details.quantity} * ${details.unitPrice})`,
+  })
+  .from(orders)
+  .leftJoin(details, eq(orders.id, details.orderId))
+  .groupBy(orders.id)
+  .orderBy(asc(orders.id))
+```
+
+### $count [#count]
+
+
+`db.$count()` یه wrapper کمکی برای `count(*)` هست؛ اپراتور خیلی انعطاف‌پذیریه که می‌شه همون‌طور خالی یا به‌عنوان subquery ازش استفاده کرد، جزئیات بیشتر توی [بحث GitHub](https://github.com/drizzle-team/drizzle-orm/discussions/3119) ما.
+
+<Section>
+```ts
+const count = await db.$count(users);
+//    ^? number
+
+const count = await db.$count(users, eq(users.name, "Dan")); // works with filters
+```
+```sql
+select count(*) from "users";
+select count(*) from "users" where "users"."name" = 'Dan';
+```
+</Section>
+
+توی [subqueryها](/drizzle/cockroach/select#select-from-subquery) خیلی به کار میاد:
+
+```ts
+const users = await db.select({
+  ...users,
+  postsCount: db.$count(posts, eq(posts.authorId, users.id)),
+}).from(users);
+```
+
+مثال استفاده با [کوئری‌های relational](/drizzle/cockroach/rqb)
+```ts 
+const users = await db._query.users.findMany({
+  extras: {
+    postsCount: db.$count(schema.users).as('posts_count'),
+  },
+});
+```

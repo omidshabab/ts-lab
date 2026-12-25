@@ -1,0 +1,330 @@
+---
+title: 'جوین‌ها [SQL]'
+---
+
+از جوین (Join) در SQL برای ترکیب دو یا چند جدول بر اساس ستون‌های مرتبط بین آن‌ها استفاده می‌شود.
+سینتکس جوین در Drizzle ORM یه تعادل بین شبیه‌بودن به SQL و تایپ‌سیفتی هست.
+
+## انواع جوین
+Drizzle ORM برای `INNER JOIN`، `LEFT JOIN`، `RIGHT JOIN` و `FULL JOIN` API داره.
+بیا یه نگاه سریع به مثال‌ها بر اساس اسکیمای جدول‌های زیر بندازیم:
+```typescript copy
+export const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: varchar({ length: 255 }).notNull(),
+});
+
+export const pets = mssqlTable('pets', {
+  id: int().primaryKey().identity(),
+  name: varchar({ length: 255 }).notNull(),
+  ownerId: int('owner_id').notNull().references(() => users.id),
+})
+```
+
+### جوین چپ
+<Section>
+```typescript copy
+const result = await db.select().from(users).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from [users] left join [pets] on [users].[id] = [pets].[owner_id]
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    } | null;
+}[];
+```
+</Section>
+
+
+### جوین راست
+<Section>
+```typescript copy
+const result = await db.select().from(users).rightJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from [users] right join [pets] on [users].[id] = [pets].[owner_id]
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    } | null;
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+### جوین داخلی
+<Section>
+```typescript copy
+const result = await db.select().from(users).innerJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from [users] inner join [pets] on [users].[id] = [pets].[owner_id]
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+
+
+### جوین کامل
+<Section>
+```typescript copy
+const res = await db.select().from(users).fullJoin(pets, eq(users.id, pets.ownerId));
+```
+```sql
+select ... from [users] full join [pets] on [users].[id] = [pets].[owner_id]
+```
+```typescript
+// result type
+const result: {
+    users: {
+        id: number;
+        name: string;
+    } | null;
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    } | null;
+}[];
+```
+</Section>
+
+
+## انتخاب جزئی
+اگه بخوای یه زیرمجموعه‌ی خاص از فیلدها رو انتخاب کنی یا یه تایپ پاسخ تخت داشته باشی، Drizzle ORM
+از جوین‌ها با انتخاب جزئی پشتیبانی می‌کنه و به‌طور خودکار تایپ برگشتی رو بر اساس ساختار `.select({ ... })` استنتاج می‌کنه.
+<Section>
+```typescript copy
+await db.select({
+  userId: users.id,
+  petId: pets.id,
+}).from(users).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select [users].[id], [pets].[id] from [users] left join [pets] on [users].[id] = [pets].[owner_id]
+```
+```typescript
+// result type
+const result: {
+  userId: number;
+  petId: number | null;
+}[];
+```
+</Section>
+شاید متوجه شده باشی که `petId` الان می‌تونه null باشه؛ چون داریم جوین چپ می‌زنیم و ممکنه کاربرهایی بدون پت وجود داشته باشن.
+
+خیلی مهمه که وقتی از عملگر `sql` برای انتخاب جزئی فیلدها و تجمیع‌ها (در صورت نیاز) استفاده می‌کنی اینو یادت باشه،
+برای استنتاج درست تایپ نتیجه باید از `sql<type | null>` استفاده کنی، این یکی دیگه با خودته!
+<Section>
+```typescript copy
+const result = await db.select({
+  userId: users.id,
+  petId: pets.id,
+  petName1: sql`upper(${pets.name})`,
+  petName2: sql<string | null>`upper(${pets.name})`,
+  //˄we should explicitly tell 'string | null' in type, since we're left joining that field
+}).from(users).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select [users].[id], [pets].[id], upper([pets].[name])... from [users] left join [pets] on [users].[id] = [pets].[owner_id]
+```
+```typescript
+// result type
+const result: {
+  userId: number;
+  petId: number | null;
+  petName1: unknown;
+  petName2: string | null;
+}[];
+```
+</Section>
+برای اینکه موقع جوین‌زدن جدول‌هایی با کلی ستون از انبوه فیلدهای nullable جلوگیری کنیم، می‌تونیم از **سینتکس آبجکت انتخاب تودرتو** استفاده کنیم،
+استنتاج تایپ هوشمند ما کل آبجکت رو nullable می‌کنه به جای اینکه همه‌ی فیلدهای جدول رو nullable کنه!
+<Section>
+```typescript copy
+await db.select({
+  userId: users.id,
+  userName: users.name,
+  pet: {
+    id: pets.id,
+    name: pets.name,
+    upperName: sql<string>`upper(${pets.name})`
+  }
+}).from(users).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from [users] left join [pets] on [users].[id] = [pets].[owner_id]
+```
+```typescript
+// result type
+const result: {
+    userId: number;
+    userName: string;
+    pet: {
+        id: number;
+        name: string;
+        upperName: string;
+    } | null;
+}[];
+```
+</Section>
+
+## مستعارها و سلف‌جوین‌ها
+Drizzle ORM از مستعارهای جدول (alias) پشتیبانی می‌کنه که وقتی نیاز به سلف‌جوین داری خیلی به کارت میاد.
+
+فرض کن می‌خوای کاربرهایی رو همراه با والدینشون بگیریم:
+<CodeTabs items={["index.ts", "schema.ts"]}>
+<CodeTab>
+```typescript copy
+import { user } from "./schema";
+
+const parent = alias(user, "parent");
+const result = await db
+  .select()
+  .from(user)
+  .leftJoin(parent, eq(parent.id, user.parentId));
+```
+```sql
+select ... from [user] left join [user] [parent] on [parent].[id] = [user].[parent_id]
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+        parentId: number;
+    };
+    parent: {
+        id: number;
+        name: string;
+        parentId: number;
+    } | null;
+}[];
+```
+</CodeTab>
+
+```typescript
+export const user = mssqlTable("user", {
+  id: int().primaryKey().identity(),
+  name: varchar({ length: 255 }).notNull(),
+  parentId: int("parent_id").notNull().references((): MsSqlColumn => user.id)
+});
+```
+
+</CodeTabs>
+
+## تجمیع نتایج
+Drizzle ORM نتایج name-mapped رو از درایور تحویل می‌ده بدون اینکه ساختارش رو تغییر بده.
+
+آزادی که با نتایج هرطور که می‌خوای کار کنی؛ اینم یه مثال از مپ‌کردن داده‌های رابطه‌ای many-to-one:
+```typescript
+type User = typeof users.$inferSelect;
+type Pet = typeof pets.$inferSelect;
+
+const rows = await db.select({
+    user: users,
+    pet: pets,
+  }).from(users).leftJoin(pets, eq(users.id, pets.ownerId));
+
+const result = rows.reduce<Record<number, { user: User; pets: Pet[] }>>(
+  (acc, row) => {
+    const user = row.user;
+    const pet = row.pet;
+
+    if (!acc[user.id]) {
+      acc[user.id] = { user, pets: [] };
+    }
+
+    if (pet) {
+      acc[user.id]!.pets.push(pet);
+    }
+
+    return acc;
+  },
+  {}
+);
+
+// result type
+const result: Record<number, {
+    user: User;
+    pets: Pet[];
+}>;
+```
+
+## مثال many-to-one
+```typescript
+import { mssqlTable, varchar, int } from 'drizzle-orm/mssql-core';
+import { drizzle } from 'drizzle-orm/node-mssql';
+
+const cities = mssqlTable('cities', {
+  id: int().primaryKey().identity(),
+  name: varchar({ length: 255 }),
+});
+
+const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: varchar({ length: 255 }),
+  cityId: int('city_id').references(() => cities.id)
+});
+
+const db = drizzle();
+
+const result = await db.select().from(cities).leftJoin(users, eq(cities.id, users.cityId));
+```
+## مثال many-to-many
+```typescript
+const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: varchar({ length: 255 }),
+});
+
+const chatGroups = mssqlTable('chat_groups', {
+  id: int().primaryKey().identity(),
+  name: varchar({ length: 255 }),
+});
+
+const usersToChatGroups = mssqlTable('usersToChatGroups', {
+  userId: int('user_id').notNull().references(() => users.id),
+  groupId: int('group_id').notNull().references(() => chatGroups.id),
+});
+
+
+// querying user group with id 1 and all the participants(users)
+await db.select()
+  .from(usersToChatGroups)
+  .leftJoin(users, eq(usersToChatGroups.userId, users.id))
+  .leftJoin(chatGroups, eq(usersToChatGroups.groupId, chatGroups.id))
+  .where(eq(chatGroups.id, 1))
+```

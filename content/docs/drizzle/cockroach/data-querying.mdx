@@ -1,0 +1,164 @@
+---
+title: 'کوئری‌های Drizzle + CRUD [#drizzle-queries--crud]'
+---
+
+<Prerequisites>
+  - چطور اسکیمات رو تعریف کنی - [مبانی اسکیما](/drizzle/cockroach/sql-schema-declaration)
+  - چطور به دیتابیس وصل شی - [مبانی اتصال](/drizzle/cockroach/connect-overview)
+</Prerequisites>
+
+Drizzle چند تا راه برای کوئری زدن به دیتابیست بهت می‌ده و خودت تصمیم می‌گیری که توی پروژه‌ی بعدیت کدومش رو لازم داری.
+می‌تونه سینتکس شبیه SQL باشه یا سینتکس رابطه‌ای. بیا ببینیمشون:
+
+## چرا شبیه SQL؟ [#why-sql-like]
+\
+**اگه SQL بلد باشی، Drizzle هم بلدی.**
+
+بقیه‌ی ORMها و فریم‌ورک‌های داده معمولاً از SQL فاصله می‌گیرن یا روش یه لایه‌ی انتزاعی می‌کشن، که باعث می‌شه دو تا منحنی یادگیری داشته باشی: هم باید SQL یاد بگیری و هم API اون فریم‌ورک رو.
+
+Drizzle دقیقاً برعکسه.
+ما SQL رو در آغوش می‌کشیم و Drizzle رو طوری ساختیم که توی هسته‌اش شبیه SQL باشه، پس تقریباً هیچ چیزی برای یاد گرفتن نداری و به همه‌ی قدرت SQL دسترسی کامل داری.
+
+<Section>
+```typescript copy
+// Access your data
+await db
+  .select()
+	.from(posts)
+	.leftJoin(comments, eq(posts.id, comments.post_id))
+	.where(eq(posts.id, 10))
+```
+```sql
+SELECT *
+FROM "posts"
+LEFT JOIN "comments" ON "posts"."id" = "comments"."post_id"
+WHERE "posts"."id" = 10
+```
+</Section>
+
+با سینتکس شبیه SQL، می‌تونی خیلی از کارهایی رو که با SQL خالص می‌شه کرد انجام بدی و بدونی 
+دقیقاً Drizzle چه کاری می‌خواد بکنه و چه کوئری‌ای تولید می‌شه. می‌تونی طیف گسترده‌ای از کوئری‌ها رو اجرا کنی، 
+از جمله select، insert، update، delete، و همین‌طور استفاده از aliasها، بندهای WITH، ساب‌کوئری‌ها، prepared statementها، 
+و موارد بیشتر. بیا مثال‌های بیشتری ببینیم
+
+<CodeTabs items={['insert', 'update', 'delete']}>
+<Section>
+```ts
+await db.insert(users).values({ email: 'user@gmail.com' })
+```
+```sql
+INSERT INTO "users" ("email") VALUES ('user@gmail.com')
+```
+</Section>
+<Section>
+```ts
+await db.update(users)
+        .set({ email: 'user@gmail.com' })
+        .where(eq(users.id, 1))
+```
+```sql
+UPDATE "users"
+SET "email" = 'user@gmail.com'
+WHERE "users"."id" = 1
+```
+</Section>
+<Section>
+```ts
+await db.delete(users).where(eq(users.id, 1))
+```
+```sql
+DELETE FROM "users" WHERE "users"."id" = 1
+```
+</Section>
+</CodeTabs>
+
+## چرا شبیه SQL نه؟ [#why-not-sql-like]
+
+ما همیشه دنبال یه راه‌حل کاملاً متعادل هستیم. با اینکه کوئری‌های شبیه SQL ۱۰۰٪ نیازهات رو پوشش می‌دن، 
+بعضی سناریوهای رایج هستن که می‌شه توشون داده رو بهینه‌تر کوئری کرد.
+
+ما Queries API رو ساختیم تا بتونی داده‌های رابطه‌ای و تودرتورو از دیتابیس به راحت‌ترین 
+و سریع‌ترین شکل بگیری، بدون اینکه نگران joinها یا mapping داده باشی.
+
+**Drizzle همیشه دقیقاً یک کوئری SQL خروجی می‌ده**. راحت با دیتابیس‌های serverless استفاده‌اش کن،
+و هیچ‌وقت نگران performance یا هزینه‌های roundtrip نباش!
+
+<Section>
+```ts
+const result = await db._query.users.findMany({
+	with: {
+		posts: true
+	},
+});
+```
+{/* ```sql
+SELECT * FROM users ...
+``` */}
+</Section>
+
+## Advanced
+With Drizzle, queries can be composed and partitioned in any way you want. You can compose filters 
+independently from the main query, separate subqueries or conditional statements, and much more. 
+Let's check a few advanced examples:
+
+#### Compose a WHERE statement and then use it in a query
+```ts
+async function getProductsBy({
+  name,
+  category,
+  maxPrice,
+}: {
+  name?: string;
+  category?: string;
+  maxPrice?: number;
+}) {
+  const filters: SQL[] = [];
+
+  if (name) filters.push(ilike(products.name, name));
+  if (category) filters.push(eq(products.category, category));
+  if (maxPrice) filters.push(lte(products.price, maxPrice));
+
+  return db
+    .select()
+    .from(products)
+    .where(and(...filters));
+}
+```
+
+#### Separate subqueries into different variables, and then use them in the main query
+```ts
+const subquery = db
+	.select()
+	.from(internalStaff)
+	.leftJoin(customUser, eq(internalStaff.userId, customUser.id))
+	.as('internal_staff');
+
+const mainQuery = await db
+	.select()
+	.from(ticket)
+	.leftJoin(subquery, eq(subquery.internal_staff.userId, ticket.staffId));
+```
+
+#### What's next?
+<br/>
+<Flex>
+  <LinksList 
+    title='Access your data'
+    links={[
+        ["Query", "/docs/cockroach/rqb"], 
+        ["Select", "/docs/cockroach/select"],
+        ["Insert", "/docs/cockroach/insert"],
+        ["Update", "/docs/cockroach/update"],
+        ["Delete", "/docs/cockroach/delete"],
+        ["Filters", "/docs/cockroach/operators"],
+        ["Joins", "/docs/cockroach/joins"],
+        ["sql`` operator", "/docs/cockroach/sql"],
+      ]}
+  />
+  <LinksList 
+    title='Zero to Hero'
+    links={[
+        ["Migrations", "/docs/cockroach/migrations"], 
+      ]}
+  />
+</Flex>

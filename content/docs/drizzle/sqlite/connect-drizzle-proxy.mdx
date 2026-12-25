@@ -1,0 +1,110 @@
+---
+title: 'پروکسی HTTP در Drizzle [#drizzle-http-proxy]'
+---
+
+<Prerequisites>
+- [مبانی اتصال](/drizzle/sqlite/connect-overview) به دیتابیس با Drizzle
+</Prerequisites>
+
+پروکسی HTTP چطور کار می‌کنه و چرا ممکنه بهش نیاز داشته باشی
+
+از Drizzle Proxy وقتی استفاده می‌شه که بخوای ارتباط درایور خودت با دیتابیس رو پیاده‌سازی کنی. 
+می‌تونه در چندین حالت استفاده بشه، مثلاً اضافه کردن منطق سفارشی در مرحله‌ی کوئری با درایورهای موجود. 
+رایج‌ترین کاربردش با یه درایور HTTP هست، که کوئری‌ها رو به سرور خودت که دیتابیس روش هست می‌فرسته، کوئری رو 
+روی دیتابیس خودت اجرا می‌کنه، و با داده‌ی خام جواب می‌ده که Drizzle ORM بعدش می‌تونه به نتیجه نگاشتش کنه
+
+<Callout collapsed="How it works under the hood?">
+```                                  
+┌───────────────────────────┐                 ┌─────────────────────────────┐              
+│       Drizzle ORM         │                 │  HTTP Server with Database  │             
+└─┬─────────────────────────┘                 └─────────────────────────┬───┘             
+  │                                                ^                    │
+  │-- 1. Build query         2. Send built query --│                    │
+  │                                                │                    │
+  │              ┌───────────────────────────┐     │                    │
+  └─────────────>│                           │─────┘                    │ 
+                 │      HTTP Proxy Driver    │                          │
+  ┌──────────────│                           │<─────────────┬───────────┘
+  │              └───────────────────────────┘              │
+  │                                                  3. Execute a query + send raw results back
+  │-- 4. Map data and return        
+  │                   
+  v
+```
+</Callout>
+
+Drizzle ORM همچنین از استفاده‌ی ساده از تابع کالبک async برای اجرای SQL هم پشتیبانی می‌کنه.
+
+- `sql` یه رشته‌ی کوئری با placeholderهاست.
+- `params` یه آرایه از پارامترهاست.
+- یکی از مقادیر زیر بسته به دستور SQL برای `method` تنظیم می‌شه - `run`، `all`، `values` یا `get`.
+
+Drizzle همیشه برای مقدار برگشتی منتظر `{rows: string[][]}` یا `{rows: string[]}` می‌مونه.
+
+- وقتی `method` برابر `get` هست، باید یه مقدار به‌صورت `{rows: string[]}` برگردونی.
+- در غیر این صورت، باید `{rows: string[][]}` رو برگردونی.
+
+<br/>
+
+<Section>
+```typescript copy
+import { drizzle } from 'drizzle-orm/sqlite-proxy';
+import axios from 'axios';
+
+const db = drizzle(async (sql, params, method) => {
+  try {
+    const rows = await axios.post('http://localhost:3000/query', { sql, params, method });
+
+    return { rows: rows.data };
+  } catch (e: any) {
+    console.error('Error from sqlite proxy server: ', e.response.data)
+    return { rows: [] };
+  }
+});
+```
+
+**پشتیبانی از batch**
+
+Sqlite Proxy از درخواست‌های batch پشتیبانی می‌کنه، همون‌طور که برای همه‌ی درایورهای دیگه این کار انجام می‌شه. [مستندات](/drizzle/sqlite/batch-api) کامل رو ببین
+
+باید یه کالبک مشخص برای کوئری‌های batch تعیین کنی و درخواست‌ها به سرور پروکسی رو هندل کنی:
+
+```ts
+import { drizzle } from 'drizzle-orm/sqlite-proxy';
+import axios from 'axios';
+
+type ResponseType = { rows: any[][] | any[] }[];
+
+const db = drizzle(async (sql, params, method) => {
+  // single queries logic. Same as in code above
+}, async (queries: { sql: string, params: any[], method: 'all' | 'run' | 'get' | 'values'}[]) => {
+    try {
+      const result: ResponseType = await axios.post('http://localhost:3000/batch', { queries });
+
+      return result;
+    } catch (e: any) {
+      console.error('Error from sqlite proxy server:', e);
+      throw e;
+    }
+  });
+```
+
+و بعدش می‌تونی از متد `db.batch([])` استفاده کنی، که همه‌ی کوئری‌ها رو پروکسی می‌کنه
+
+<Callout>
+  جواب batch باید یه آرایه از مقادیر خام باشه (یه آرایه داخل یه آرایه)، به همون ترتیبی که به سرور پروکسی فرستاده شدن
+</Callout>
+
+مگر اینکه قصد داشته باشی هر کوئری SQL رو دستی بنویسی، تعریف جدول کمک‌کننده‌ست:
+```typescript copy
+import { sql } from "drizzle-orm";
+import { text, integer, sqliteTable } from "drizzle-orm/sqlite-core";
+
+const users = sqliteTable('users', {
+  id: text('id'),
+  textModifiers: text('text_modifiers').notNull().default(sql`CURRENT_TIMESTAMP`),
+  intModifiers: integer('int_modifiers', { mode: 'boolean' }).notNull().default(false),
+});
+```
+برای جزئیات بیشتر درباره‌ی نوع ستون‌ها، **[نوع‌های ستون SQLite در Drizzle.](/drizzle/sqlite/column-types)** رو ببین
+</Section>

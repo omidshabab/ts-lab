@@ -1,0 +1,224 @@
+---
+title: "شروع کار با Drizzle و OP-SQLite"
+---
+
+<Breadcrumbs/>
+
+
+<Prerequisites>  
+  - **OP-SQLite** - کتابخونه‌ی SQLite برای react-native - [اینجا بخون](https://github.com/OP-Engineering/op-sqlite)
+</Prerequisites>
+
+#### قدم ۱ - راه‌اندازی یه پروژه از قالب Expo [#step-1---setup-a-project-from-expo-template]
+<Npx>
+create expo-app --template blank-typescript
+</Npx>
+
+می‌تونی درباره‌ی این قالب بیشتر [اینجا](https://docs.expo.dev/more/create-expo/#create-a-new-project) بخونی.
+
+#### ساختار پایه‌ی فایل‌ها [#basic-file-structure]
+
+بعد از نصب قالب و اضافه‌کردن پوشه‌ی `db`، محتوای زیر رو می‌بینی: توی فایل `db/schema.ts` با تعریف‌های جدول drizzle. پوشه‌ی `drizzle` شامل فایل‌های مهاجرت SQL و اسنپ‌شات‌هاست.
+
+```plaintext
+📦 <project root>
+ ├ 📂 assets
+ ├ 📂 drizzle
+ ├ 📂 db
+ │  └ 📜 schema.ts
+ ├ 📜 .gitignore
+ ├ 📜 .npmrc
+ ├ 📜 app.json
+ ├ 📜 App.tsx
+ ├ 📜 babel.config.ts
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+#### قدم ۲ - نصب پکیج‌های موردنیاز [#step-2---install-required-packages]
+<Npm>
+    drizzle-orm@rc @op-engineering/op-sqlite
+    -D drizzle-kit@rc
+</Npm>
+
+#### قدم ۳ - وصل کردن Drizzle ORM به دیتابیس [#step-3---connect-drizzle-orm-to-the-database]
+
+یه فایل `App.tsx` توی دایرکتوری ریشه بساز و کانکشن رو راه‌اندازی کن:
+
+```ts
+import { open } from '@op-engineering/op-sqlite';
+import { drizzle } from 'drizzle-orm/op-sqlite';
+
+const opsqliteDb = open({
+  name: 'db',
+});
+
+const db = drizzle(opsqliteDb);
+```
+
+#### قدم ۴ - ساخت یه جدول [#step-4---create-a-table]
+
+یه فایل `schema.ts` توی دایرکتوری `db` بساز و جدولت رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { int, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const usersTable = sqliteTable("users_table", {
+  id: int().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+  age: int().notNull(),
+  email: text().notNull().unique(),
+});
+```
+
+#### قدم ۵ - راه‌اندازی فایل کانفیگ Drizzle [#step-5---setup-drizzle-config-file]
+
+**کانفیگ Drizzle** - یه فایل کانفیگه که [Drizzle Kit](/drizzle/kit-overview) ازش استفاده می‌کنه و شامل همه‌ی اطلاعات مربوط به کانکشن دیتابیس، پوشه‌ی مهاجرت و فایل‌های اسکیماست.
+
+یه فایل `drizzle.config.ts` توی روت پروژه‌ت بساز و محتوای زیر رو بهش اضافه کن:
+
+```ts
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  dialect: 'sqlite',
+  driver: 'expo',
+  schema: './db/schema.ts',
+  out: './drizzle',
+});
+```
+
+#### قدم ۶ - راه‌اندازی کانفیگ `metro` [#step-6---setup-metro-config]
+
+یه فایل `metro.config.js` توی پوشه‌ی روت بساز و این کد رو داخلش بذار:
+
+```js copy filename="metro.config.js"
+const { getDefaultConfig } = require('expo/metro-config');
+/** @type {import('expo/metro-config').MetroConfig} */
+const config = getDefaultConfig(__dirname);
+config.resolver.sourceExts.push('sql');
+module.exports = config;
+```
+
+#### قدم ۷ - آپدیت کانفیگ `babel` [#step-7---update-babel-config]
+```js copy filename="babel.config.js"
+module.exports = function(api) {
+  api.cache(true);
+  return {
+    presets: ['babel-preset-expo'],
+    plugins: [["inline-import", { "extensions": [".sql"] }]] // <-- add this
+  };
+};
+```
+
+#### قدم ۸ - اعمال تغییرات روی دیتابیس [#step-8---applying-changes-to-the-database]
+
+توی Expo، باید مهاجرت‌ها رو با دستور `drizzle-kit generate` بسازی و بعد موقع اجرا با فانکشن `drizzle-orm` `migrate()` اعمالشون کنی.
+
+مهاجرت‌ها رو بساز:
+```bash copy
+npx drizzle-kit generate
+```
+
+#### قدم ۹ - اعمال مهاجرت‌ها و کوئری زدن به دیتابیس: [#step-9---apply-migrations-and-query-your-db]
+
+بیا فایل **App.tsx** رو با مهاجرت‌ها و کوئری‌ها برای ساختن، خوندن، آپدیت کردن و حذف کاربران بنویسیم.
+
+```ts copy
+import { Text, View } from 'react-native';
+import { open } from '@op-engineering/op-sqlite';
+import { useEffect, useState } from 'react';
+import { drizzle } from 'drizzle-orm/op-sqlite';
+import { usersTable } from './db/schema';
+import { useMigrations } from 'drizzle-orm/op-sqlite/migrator';
+import migrations from './drizzle/migrations';
+
+const opsqliteDb = open({
+  name: 'db',
+});
+
+const db = drizzle(opsqliteDb);
+
+export default function App() {
+  const { success, error } = useMigrations(db, migrations);
+  const [items, setItems] = useState<typeof usersTable.$inferSelect[] | null>(null);
+
+  useEffect(() => {
+    if (!success) return;
+
+    (async () => {
+      await db.delete(usersTable);
+
+      await db.insert(usersTable).values([
+        {
+            name: 'John',
+            age: 30,
+            email: 'john@example.com',
+        },
+      ]);
+
+      const users = await db.select().from(usersTable);
+      setItems(users);
+    })();
+  }, [success]);
+
+  if (error) {
+    return (
+      <View>
+        <Text>Migration error: {error.message}</Text>
+      </View>
+    );
+  }
+
+  if (!success) {
+    return (
+      <View>
+        <Text>Migration is in progress...</Text>
+      </View>
+    );
+  }
+
+  if (items === null || items.length === 0) {
+    return (
+      <View>
+        <Text>Empty</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        width: '100%',
+        height: '100%',
+        justifyContent: 'center',
+      }}
+    >
+      {items.map((item) => (
+        <Text key={item.id}>{item.email}</Text>
+      ))}
+    </View>
+  );
+}
+```
+
+#### قدم ۱۰ - Prebuild کردن و اجرای اپ expo [#step-10---prebuild-and-run-expo-app]
+
+<CodeTabs items={['npm', 'yarn', 'pnpm', 'bun']}>
+```bash copy
+npx expo run:ios
+```
+```bash copy
+yarn expo run:ios
+```
+```bash copy
+pnpm expo run:ios
+```
+```bash copy
+bun expo run:ios
+```
+</CodeTabs>

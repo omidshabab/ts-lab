@@ -1,0 +1,358 @@
+---
+title: 'Drizzle with Nile Database'
+---
+
+یه API آگاه به tenant با Express و Drizzle ORM و کاندید انتشار Drizzle Kit v1 بساز. [Nile](https://thenile.dev) دیتابیس PostgreSQL رو فراهم می‌کنه و کوئری‌ها رو با استفاده از tenant contextی که اپلیکیشنت تنظیم می‌کنه، به دیتابیس مجازی هر tenant مسیردهی می‌کنه.
+
+می‌تونی [نمونه‌ی Drizzle نیل](https://github.com/niledatabase/niledatabase/tree/main/examples/quickstart/drizzle) رو هم ببینی.
+
+<Prerequisites>
+- باید Drizzle ORM و [Drizzle kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کرده باشی. می‌تونی این کار رو با اجرای دستور زیر انجام بدی:
+<Npm>
+  drizzle-orm@rc
+  -D drizzle-kit@rc
+</Npm>
+- باید پکیج `dotenv` رو برای مدیریت متغیرهای محیطی نصب کرده باشی. درباره‌ی این پکیج بیشتر [اینجا](https://www.npmjs.com/package/dotenv) بخون
+<Npm>
+  dotenv
+</Npm>
+- باید پکیج `pg` رو برای اتصال به دیتابیس Postgres نصب کرده باشی. درباره‌ی این پکیج بیشتر [اینجا](https://node-postgres.com/) بخون
+<Npm>
+  pg
+  -D @types/pg
+</Npm>
+- باید پکیج `express` رو برای وب فریم‌ورک نصب کرده باشی. این مثال از سینتکس روتینگ Express 4 استفاده می‌کنه. درباره‌ی Express بیشتر [اینجا](https://expressjs.com/) بخون
+<Npm>
+  express@4
+  -D @types/express@4
+  -D tsx
+  -D typescript
+  -D @types/node
+</Npm>
+
+- این راهنما از [AsyncLocalStorage](https://nodejs.org/api/async_context.html) برای مدیریت tenant context استفاده می‌کنه. اگه فریم‌ورک یا رانتایمت از `AsyncLocalStorage` پشتیبانی نمی‌کنه، می‌تونی برای گزینه‌های جایگزین به داکیومنت [Drizzle\<\>Nile](https://orm.drizzle.team/docs/connect-nile) سر بزنی.
+</Prerequisites>
+
+## راه‌اندازی Nile و Drizzle ORM [#setup-nile-and-drizzle-orm]
+
+<Steps>
+#### ثبت‌نام در Nile و ساختن یه دیتابیس [#signup-to-nile-and-create-a-database]
+
+اگه هنوز ثبت‌نام نکردی، توی [Nile](https://console.thenile.dev) ثبت‌نام کن و دستورالعمل‌های اپ رو برای ساختن یه دیتابیس جدید دنبال کن.
+
+#### گرفتن connection string دیتابیس [#get-database-connection-string]
+
+توی منوی سایدبار سمت چپ، گزینه‌ی «Settings» رو انتخاب کن، روی لوگوی Postgres کلیک کن و بعد «generate credentials» رو بزن. connection string رو کپی کن و به فایل `.env` توی پروژه‌ات اضافه کن:
+
+```plaintext copy
+NILEDB_URL=postgres://youruser:yourpassword@us-west-2.db.thenile.dev:5432/your_db_name
+```
+
+#### اتصال Drizzle ORM به دیتابیست [#connect-drizzle-orm-to-your-database]
+
+یه فایل `db.ts` توی دایرکتوری `src/db` بساز و کانفیگ دیتابیست رو تنظیم کن:
+
+```typescript copy filename="src/db/db.ts"
+import { drizzle } from 'drizzle-orm/node-postgres';
+import "dotenv/config";
+import { sql } from "drizzle-orm";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+export const db = drizzle(process.env.NILEDB_URL!);
+export const tenantContext = new AsyncLocalStorage<string | undefined>();
+
+export function tenantDB<T>(cb: (tx: any) => T | Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    const tenantId = tenantContext.getStore();
+    console.log("executing query with tenant: " + tenantId);
+    // if there's a tenant ID, set it in the transaction context
+    if (tenantId) {
+      await tx.execute(sql`select set_config('nile.tenant_id', ${tenantId}, true)`);
+    }
+
+    return cb(tx);
+  }) as Promise<T>;
+}
+```
+
+#### راه‌اندازی فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگ که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همه‌ی اطلاعات مربوط به اتصال دیتابیس، پوشه‌ی migration و فایل‌های schema رو توش داره.
+
+یه فایل `drizzle.config.ts` توی روت پروژه‌ات بساز و محتوای زیر رو بهش اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import 'dotenv/config';
+import { defineConfig } from 'drizzle-kit';
+export default defineConfig({
+  out: './drizzle',
+  schema: './src/db/schema.ts',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.NILEDB_URL!,
+  },
+});
+```
+
+#### شناسایی (introspect) دیتابیس Nile [#introspect-nile-database]
+
+دیتابیس جدید Nile تو از قبل شامل جدول‌های built-in هست، از جمله `tenants` که برای ساختن و لیست کردن tenantها ازش استفاده می‌کنی. دستور `pull --init` رو اجرا کن تا تعریف‌های Drizzle اون‌ها تولید بشه و schema موجود به‌عنوان baseline اعمال‌شده ثبت بشه. این کار اطلاعات دفترداری migration رو توی دیتابیس آموزشی‌ت می‌نویسه، تا migrationهای بعدی دوباره سعی نکنن جدول‌های built-in رو بسازن.
+
+```bash copy
+npx drizzle-kit pull --init
+```
+
+توی v1، اولین pull فایل‌های `drizzle/schema.ts`، `drizzle/relations.ts` و یه پوشه‌ی دارای timestamp رو می‌نویسه که `migration.sql` و `snapshot.json` توش هستن. اون پوشه‌ی migration رو نگه دار: تولیدهای بعدی از snapshot اون به‌عنوان baseline استفاده می‌کنن.
+
+فایل `drizzle/schema.ts` رو به `src/db/schema.ts` کپی کن. وقتی جدول‌های اپلیکیشنت رو پایین‌تر اضافه می‌کنی، هر جدول و declarationی که introspection برگردونده رو نگه دار. این آموزش از کوئری‌های SQL استفاده می‌کنه و به فایل `relations.ts` تولیدشده نیازی نداره.
+
+این یه بخش از خروجی هست که جدول `tenants` رو نشون می‌ده. defaultهای دقیق و بقیه‌ی جدول‌های built-in به دیتابیس Nile تو بستگی دارن. تعریف‌هایی که pull خودت برمی‌گردونه رو نگه دار:
+
+```typescript copy filename="src/db/schema.ts"
+// table schema generated by introspection
+import { pgTable, uuid, text, timestamp } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+
+export const tenants = pgTable("tenants", {
+	id: uuid().default(sql`uuid_generate_v7()`).primaryKey(),
+	name: text(),
+	created: timestamp().default(sql`LOCALTIMESTAMP`).notNull(),
+	updated: timestamp().default(sql`LOCALTIMESTAMP`).notNull(),
+	deleted: timestamp(),
+});
+```
+
+#### ساختن جدول‌های اضافه [#create-additional-tables]
+
+جدول `todos` رو به `src/db/schema.ts` اضافه کن و همه‌ی تعریف‌های introspectشده رو حفظ کن. بخش زیر `tenants` و جدول جدید اپلیکیشن رو نشون می‌ده:
+
+```typescript copy filename="src/db/schema.ts"
+// table schema generated by introspection
+import { pgTable, uuid, text, timestamp, varchar, vector, boolean } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+
+export const tenants = pgTable("tenants", {
+	id: uuid().default(sql`uuid_generate_v7()`).primaryKey(),
+	name: text(),
+	created: timestamp().default(sql`LOCALTIMESTAMP`).notNull(),
+	updated: timestamp().default(sql`LOCALTIMESTAMP`).notNull(),
+	deleted: timestamp(),
+});
+
+export const todos = pgTable("todos", {
+	id: uuid().defaultRandom(),
+	tenantId: uuid("tenant_id"),
+	title: varchar({ length: 256 }),
+	estimate: varchar({ length: 256 }),
+	embedding: vector({ dimensions: 3 }),
+	complete: boolean(),
+});
+```
+
+#### اعمال تغییرات روی دیتابیس [#apply-changes-to-the-database]
+
+برای جدول جدید اپلیکیشن یه migration بساز:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+فایل `migration.sql` جدید رو بررسی کن. باید `todos` رو بسازه بدون اینکه جدول‌های built-in نیل رو drop یا دوباره ایجاد کنه. بعد اعمالش کن:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+هر دو پوشه‌ی migration و snapshotهاشون رو توی version control نگه دار.
+
+#### راه‌اندازی اولیه‌ی وب‌اپ [#initialize-the-webapp]
+
+فایل `src/app.ts` رو برای راه‌اندازی اولیه‌ی اپلیکیشن Express بساز. اسنیپت‌های زیر middleware و routeها رو به همین فایل اضافه می‌کنن:
+
+```typescript copy filename="src/app.ts"
+import express from "express";
+import { tenantDB, tenantContext } from "./db/db";
+import {
+  tenants as tenantSchema,
+  todos as todoSchema,
+} from "./db/schema";
+import { eq } from "drizzle-orm";
+
+const PORT = process.env.PORT || 3001;
+
+const app = express();
+app.listen(PORT, () => console.log(`Server is running on port ${PORT}`));
+app.use(express.json());
+```
+
+#### راه‌اندازی اولیه‌ی middleware آگاه به tenant [#initialize-the-tenant-aware-middleware]
+
+حالا یه middleware به مثال اضافه می‌کنیم. این middleware شناسه‌ی tenant رو از پارامترهای مسیر برمی‌داره و توی `AsyncLocalStorage` ذخیره‌ش می‌کنه.
+رَپر `tenantDB` که توی `src/db/db.ts` ساختیم از این tenant ID استفاده می‌کنه تا موقع اجرای کوئری‌ها `nile.tenant_id` رو تنظیم کنه،
+که این باعث می‌شه مطمئن باشیم کوئری‌ها روی دیتابیس مجازی همین tenant اجرا می‌شن.
+
+```typescript copy filename="src/app.ts"
+// set the tenant ID in the context based on the URL parameter
+app.use('/api/tenants/:tenantId/*', (req, res, next) => {
+  const tenantId = req.params.tenantId;
+  console.log("setting context to tenant: " + tenantId);
+  tenantContext.run(tenantId, next);
+});
+```
+
+<Callout>
+این مثال tenant ID رو از URL می‌خونه. قبل از استفاده توی production، فراخوان رو authenticate کن و عضویتش توی اون tenant رو بررسی کن. tenant IDای که خود فراخوان می‌ده به‌تنهایی مجوز دسترسی نیست.
+</Callout>
+
+#### اضافه کردن routeها [#add-routes]
+
+routeهایی برای ساختن و لیست کردن tenantها، و برای ساختن، آپدیت و لیست کردن todoهاشون اضافه کن. هر کوئری داخل `tenantDB` اجرا می‌شه. برای routeهای todo، middleware خودش tenant context رو تأمین می‌کنه، پس کوئری لیست به فیلتر `where tenant_id = ...` نیازی نداره. کوئری آپدیت هنوز بر اساس todo ID فیلتر می‌کنه تا ردیفی که باید تغییر کنه انتخاب بشه.
+
+```typescript copy filename="src/app.ts"
+// create new tenant
+app.post("/api/tenants", async (req, res) => {
+  try {
+    const name = req.body.name;
+    const tenants = await tenantDB(async (tx) => {
+        return await tx.insert(tenantSchema).values({ name }).returning();
+    });
+    res.json(tenants);
+  } catch (error: any) {
+    console.log("error creating tenant: " + error.message);
+    res.status(500).json({message: "Internal Server Error",});
+  }
+});
+
+// return list of tenants
+app.get("/api/tenants", async (req, res) => {
+  let tenants: any = [];
+  try {
+      tenants = await tenantDB(async (tx) => {
+        return await tx.select().from(tenantSchema);
+      });
+    res.json(tenants);
+  } catch (error: any) {
+    console.log("error listing tenants: " + error.message);
+    res.status(500).json({message: "Internal Server Error",});
+  }
+});
+
+// add new task for tenant
+app.post("/api/tenants/:tenantId/todos", async (req, res) => {
+  try {
+    const { title, complete } = req.body;
+    if (!title) {
+      res.status(400).json({message: "No task title provided",});
+      return;
+    }
+    const tenantId = req.params.tenantId;
+
+    const newTodo = await tenantDB(async (tx) => {
+      return await tx
+        .insert(todoSchema)
+        .values({ tenantId, title, complete })
+        .returning();
+    });
+    res.json(newTodo);
+  } catch (error: any) {
+    console.log("error adding task: " + error.message);
+    res.status(500).json({message: "Internal Server Error",});
+  }
+});
+
+// update tasks for tenant
+// The tenant context scopes the query, and the todo ID selects the row to update.
+app.put("/api/tenants/:tenantId/todos", async (req, res) => {
+  try {
+    const { id, complete } = req.body;
+    await tenantDB(async (tx) => {
+      return await tx
+        .update(todoSchema)
+        .set({ complete })
+        .where(eq(todoSchema.id, id));
+    });
+    res.sendStatus(200);
+  } catch (error: any) {
+    console.log("error updating tasks: " + error.message);
+    res.status(500).json({message: "Internal Server Error",});
+  }
+});
+
+// get all tasks for tenant
+app.get("/api/tenants/:tenantId/todos", async (req, res) => {
+  try {
+    // No need for a "where" clause here because we are setting the tenant ID in the context
+    const todos = await tenantDB(async (tx) => {
+      return await tx
+        .select({
+          id: todoSchema.id,
+          tenant_id: todoSchema.tenantId,
+          title: todoSchema.title,
+          estimate: todoSchema.estimate,
+        })
+        .from(todoSchema);
+    });
+    res.json(todos);
+  } catch (error: any) {
+    console.log("error listing tasks: " + error.message);
+    res.status(500).json({message: error.message,});
+  }
+});
+```
+
+#### امتحانش کن! [#try-it-out]
+
+حالا می‌تونی اپلیکیشن وب جدیدت رو اجرا کنی:
+
+```bash copy
+npx tsx src/app.ts
+```
+
+و از `curl` استفاده کنی تا روت‌هایی که همین الان ساختی رو امتحان کنی:
+
+```bash
+# create a tenant
+curl --location --request POST 'localhost:3001/api/tenants' \
+--header 'Content-Type: application/json' \
+--data-raw '{"name":"my first customer"}'
+
+# get tenants
+curl  -X GET 'http://localhost:3001/api/tenants'
+
+# create a todo (don't forget to use a real tenant-id in the URL)
+curl  -X POST \
+  'http://localhost:3001/api/tenants/108124a5-2e34-418a-9735-b93082e9fbf2/todos' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{"title": "feed the cat", "complete": false}'
+
+# list todos for tenant (don't forget to use a real tenant-id in the URL)
+curl  -X GET \
+  'http://localhost:3001/api/tenants/108124a5-2e34-418a-9735-b93082e9fbf2/todos'
+```
+</Steps>
+
+## ساختار فایل‌های پروژه [#project-file-structure]
+
+این ساختار فایل‌های پروژه‌ست. توی دایرکتوری `src/db` فایل‌های مربوط به دیتابیس داریم، از جمله اتصال توی `db.ts` و تعریف‌های اسکیما
+توی `schema.ts`. فایل‌هایی که با مایگریشن‌ها و اینترسپکشن‌ها تولید شدن توی `./drizzle` هستن. تایم‌استمپ‌ها و اسم‌های مایگریشن زیر فقط نمونه‌ان. مال تو فرق می‌کنه.
+
+```plaintext
+📦 <project root>
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  ├ 📜 db.ts
+ │   │  └ 📜 schema.ts
+ │   └ 📜 app.ts
+ ├ 📂 drizzle
+ │   ├ 📂 20261117000000_baseline
+ │   │  ├ 📜 migration.sql
+ │   │  └ 📜 snapshot.json
+ │   ├ 📂 20261117000100_add_todos
+ │   │  ├ 📜 migration.sql
+ │   │  └ 📜 snapshot.json
+ │   ├ 📜 relations.ts
+ │   └ 📜 schema.ts
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ └ 📜 package.json
+```

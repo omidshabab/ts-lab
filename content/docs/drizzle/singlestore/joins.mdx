@@ -1,0 +1,331 @@
+---
+title: 'جوین‌ها [SQL] [#joins-sql]'
+---
+
+از عبارت join توی SQL برای ترکیب ۲ تا یا بیشتر جدول، بر اساس ستون‌های مرتبط بینشون استفاده می‌شه.
+سینتکس جوین‌های Drizzle ORM یه تعادل بین شبیه‌سازی به SQL و تایپ‌سیفتیه.
+
+## انواع جوین [#join-types]
+Drizzle ORM برای `INNER JOIN`، `LEFT JOIN`، `RIGHT JOIN` و `CROSS JOIN` API داره.
+بیا یه نگاه سریع به مثال‌های بر اساس اسکیماهای جدول زیر بندازیم:
+```typescript copy
+export const users = singlestoreTable('users', {
+  id: int('id').primaryKey().autoincrement(),
+  name: varchar('name', { length: 255 }).notNull(),
+});
+
+export const pets = singlestoreTable('pets', {
+  id: int('id').primaryKey().autoincrement(),
+  name: varchar('name', { length: 255 }).notNull(),
+  ownerId: int('owner_id').notNull().references(() => users.id),
+})
+```
+
+### جوین چپ (Left Join) [#left-join]
+<Section>
+```typescript copy
+const result = await db.select().from(users).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from `users` left join `pets` on `users`.`id` = `pets`.`owner_id`
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    } | null;
+}[];
+```
+</Section>
+
+
+### جوین راست (Right Join) [#right-join]
+<Section>
+```typescript copy
+const result = await db.select().from(users).rightJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from `users` right join `pets` on `users`.`id` = `pets`.`owner_id`
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    } | null;
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+### جوین داخلی (Inner Join) [#inner-join]
+<Section>
+```typescript copy
+const result = await db.select().from(users).innerJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from `users` inner join `pets` on `users`.`id` = `pets`.`owner_id`
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+
+
+### جوین ضربدری (Cross Join) [#cross-join]
+<Section>
+```typescript copy
+const result = await db.select().from(users).crossJoin(pets)
+```
+```sql
+select ... from `users` cross join `pets`
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+
+## سلکت جزئی (Partial select) [#partial-select]
+اگه لازم داری زیرمجموعه خاصی از فیلدها رو سلکت کنی یا یه تایپ ریسپانس فلت داشته باشی، Drizzle ORM
+از جوین همراه با سلکت جزئی پشتیبانی می‌کنه و تایپ برگشتی رو خودکار بر اساس ساختار `.select({ ... })` استنتاج می‌کنه.
+<Section>
+```typescript copy
+await db.select({
+  userId: users.id,
+  petId: pets.id,
+}).from(user).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select `users`.`id`, `pets`.`id` from `users` left join `pets` on `users`.`id` = `pets`.`owner_id`
+```
+```typescript
+// result type
+const result: {
+  userId: number;
+  petId: number | null;
+}[];
+```
+</Section>
+ممکنه متوجه شده باشی که `petId` الان می‌تونه null باشه، چون داریم left join می‌زنیم و ممکنه کاربرهایی بدون پت وجود داشته باشن.
+
+خیلی مهمه یادت باشه وقتی از اپراتور `sql` برای سلکت جزئی فیلدها و در صورت نیاز برای تجمیع‌ها استفاده می‌کنی،
+باید از `sql<type | null>` برای استنتاج درست تایپ نتیجه استفاده کنی، این یکی دیگه با خودته!
+<Section>
+```typescript copy
+const result = await db.select({
+  userId: users.id,
+  petId: pets.id,
+  petName1: sql`upper(${pets.name})`,
+  petName2: sql<string | null>`upper(${pets.name})`,
+  //˄we should explicitly tell 'string | null' in type, since we're left joining that field
+}).from(user).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select `users`.`id`, `pets`.`id`, upper(`pets`.`name`)... from `users` left join `pets` on `users`.`id` = `pets`.`owner_id`
+```
+```typescript
+// result type
+const result: {
+  userId: number;
+  petId: number | null;
+  petName1: unknown;
+  petName2: string | null;
+}[];
+```
+</Section>
+برای اینکه از شر کلی فیلد nullable وقتی جدول‌های پرستون رو جوین می‌کنیم خلاص بشیم، می‌تونیم از **سینتکس آبجکت سلکت تودرتو** خودمون استفاده کنیم،
+استنتاج تایپ هوشمند ما کل آبجکت رو nullable می‌کنه به جای اینکه همه فیلدهای جدول رو nullable کنه!
+<Section>
+```typescript copy
+await db.select({
+  userId: users.id,
+  userName: users.name,
+  pet: {
+    id: pets.id,
+    name: pets.name,
+    upperName: sql<string>`upper(${pets.name})`
+  }
+}).from(user).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from `users` left join `pets` on `users`.`id` = `pets`.`owner_id`
+```
+```typescript
+// result type
+const result: {
+    userId: number;
+    userName: string;
+    pet: {
+        id: number;
+        name: string;
+        upperName: string;
+    } | null;
+}[];
+```
+</Section>
+
+## الیاس‌ها و سلف‌جوین‌ها [#aliases-selfjoins]
+Drizzle ORM از الیاس جدول پشتیبانی می‌کنه که وقتی لازم داری self join بزنی خیلی به کارت میاد.
+
+فرض کن لازمه کاربرهایی همراه با والدینشون رو بگیری:
+<CodeTabs items={["index.ts", "schema.ts"]}>
+<CodeTab>
+```typescript copy
+import { user } from "./schema";
+
+const parent = alias(user, "parent");
+const result = db
+  .select()
+  .from(user)
+  .leftJoin(parent, eq(parent.id, user.parentId));
+```
+```sql
+select ... from `user` left join `user` `parent` on `parent`.`id` = `user`.`parent_id`
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+        parentId: number;
+    };
+    parent: {
+        id: number;
+        name: string;
+        parentId: number;
+    } | null;
+}[];
+```
+</CodeTab>
+
+```typescript
+export const user = singlestoreTable("user", {
+  id: int("id").primaryKey().autoincrement(),
+  name: varchar("name", { length: 255 }).notNull(),
+  parentId: int("parent_id").notNull().references((): AnyColumn => user.id)
+});
+```
+
+</CodeTabs>
+
+## تجمیع نتایج [#aggregating-results]
+Drizzle ORM نتایج name-mapped رو از درایور تحویل می‌ده بدون اینکه ساختار رو تغییر بده.
+
+آزادی هرطور که بخوای با نتایج کار کنی، این یه مثال از مپ کردن داده‌های رابطه‌ای many-to-one هست:
+```typescript
+type User = typeof users.$inferSelect;
+type Pet = typeof pets.$inferSelect;
+
+const rows = db.select({
+    user: users,
+    pet: pets,
+  }).from(users).leftJoin(pets, eq(users.id, pets.ownerId)).all();
+
+const result = rows.reduce<Record<number, { user: User; pets: Pet[] }>>(
+  (acc, row) => {
+    const user = row.user;
+    const pet = row.pet;
+
+    if (!acc[user.id]) {
+      acc[user.id] = { user, pets: [] };
+    }
+
+    if (pet) {
+      acc[user.id].pets.push(pet);
+    }
+
+    return acc;
+  },
+  {}
+);
+
+// result type
+const result: Record<number, {
+    user: User;
+    pets: Pet[];
+}>;
+```
+
+## مثال چند به یک [#many-to-one-example]
+```typescript
+import { singlestoreTable, text, integer } from 'drizzle-orm/singlestore-core';
+import { drizzle } from 'drizzle-orm/singlestore';
+
+const cities = singlestoreTable('cities', {
+  id: int('id').primaryKey().autoincrement(),
+  name: varchar('name', { length: 255 }),
+});
+
+const users = singlestoreTable('users', {
+  id: int('id').primaryKey().autoincrement(),
+  name: varchar('name', { length: 255 }),
+  cityId: int('city_id').references(() => cities.id)
+});
+
+const db = drizzle();
+
+const result = db.select().from(cities).leftJoin(users, eq(cities.id, users.cityId)).all();
+```
+## مثال چند به چند [#many-to-many-example]
+```typescript
+const users = singlestoreTable('users', {
+  id: int('id').primaryKey().autoincrement(),
+  name: varchar('name', { length: 255 }),
+});
+
+const chatGroups = singlestoreTable('chat_groups', {
+  id: int('id').primaryKey().autoincrement(),
+  name: varchar('name', { length: 255 }),
+});
+
+const usersToChatGroups = singlestoreTable('usersToChatGroups', {
+  userId: int('user_id').notNull().references(() => users.id),
+  groupId: int('group_id').notNull().references(() => chatGroups.id),
+});
+
+
+// querying user group with id 1 and all the participants(users)
+db.select()
+  .from(usersToChatGroups)
+  .leftJoin(users, eq(usersToChatGroups.userId, users.id))
+  .leftJoin(chatGroups, eq(usersToChatGroups.groupId, chatGroups.id))
+  .where(eq(chatGroups.id, 1))
+  .all();
+```

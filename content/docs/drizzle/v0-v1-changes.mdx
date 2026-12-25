@@ -1,0 +1,365 @@
+---
+title: "تغییرات در v1"
+---
+
+این صفحه همه‌چیزهایی رو نشون می‌ده که از `drizzle-orm@0.x`، `drizzle-kit@0.x`، `drizzle-seed@0.x` تا آخرین `drizzle-orm@1.0`، `drizzle-kit@1.0`، `drizzle-seed@1.0` تغییر کرده
+
+<Callout type="info">
+دربارهٔ نحوهٔ ارتقا [اینجا](/drizzle/upgrade-v1) بیشتر بخون
+</Callout>
+
+## تغییرات ناسازگار [#breaking-changes]
+
+#### فیلترهای رابطه‌ای `undefined` صریح رو رد می‌کنن [#relational-filters-reject-explicit-undefined]
+
+در Relational Queries v2، یه فیلد فیلتر اختیاری رو حذف کن یا از `EmptyFilter` از `drizzle-orm/relations` استفاده کن. اگه `undefined` رو صریح پاس بدی، خطا می‌ده. فیلتر رابطه‌ای خالی مثل `where: { posts: {} }` نادیده گرفته می‌شه. از `posts: true` استفاده کن تا ردیف‌های مرتبط الزامی بشن و از `posts: false` تا نبودنشون الزامی بشه.
+
+[مثال‌های مهاجرت فیلتر](/drizzle/relations-v1-v2#handle-optional-filters-explicitly) رو ببین، مخصوصاً اگه از یه نسخهٔ کاندید انتشار قدیمی‌تر v1 ارتقا می‌دی.
+
+#### ریپلیکاهای خواندن نیاز به مسیریابی صریح دارن [#read-replicas-require-explicit-routing]
+
+با `withReplicas(primary, replicas)`، کوئری‌ها به‌طور پیش‌فرض از دیتابیس اصلی استفاده می‌کنن. در 0.x، خواندن‌هایی مثل `select()` و `db.query` به‌طور خودکار به یه ریپلیکا مسیر داده می‌شدن. از `db.$replica` برای خواندن‌هایی استفاده کن که می‌خوای به ریپلیکا بفرستی:
+
+```ts
+// After: drizzle-orm@rc, with db created by withReplicas()
+await db.select().from(users); // primary
+await db.$replica.select().from(users); // replica
+```
+
+#### خطاهای کوئری به‌طور پیش‌فرض پارامترها رو حذف می‌کنن [#query-errors-omit-parameters-by-default]
+
+`DrizzleQueryError` دیگه به‌طور پیش‌فرض پارامترهای کوئری رو شامل نمی‌شه. اگه برای دیباگ بهشون نیاز داری، `paramsInErrors: true` رو در تنظیمات `drizzle()` خودت تنظیم کن. این تنظیم مقادیر پارامترها رو هم در پیام خطا قرار می‌ده، پس حواست باشه لاگ‌های خطات چی رو نگه می‌دارن.
+
+#### Relational Queries v1 حذف شد [#relational-queries-v1-removed]
+
+RQBv1 حذف شده. به‌جاش از [Relational Queries v2](/drizzle/relations) با API جدید `defineRelations()` و قابلیت‌های جدید استفاده کن. جزئیات بیشتر دربارهٔ مهاجرت از rqb v1 به v2 رو [اینجا](/drizzle/relations-v1-v2) پیدا می‌کنی
+
+یه سیستم روابط جدید که حول `defineRelations()` ساخته شده:
+
+```ts
+import { defineRelations } from 'drizzle-orm';
+import * as schema from './schema';
+
+const relations = defineRelations(schema, (r) => ({
+  users: {
+    posts: r.many.posts(),
+  },
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  },
+}));
+```
+
+#### حذف راه‌حل‌های موقت سریال‌سازی JSON با `postgres-js` [#remove-postgres-js-json-serialization-workarounds]
+
+اگه برای دور زدن بازنویسی‌های درایور Drizzle، به‌صورت دستی دور مقادیر JSON در SQL خام یا فراخوانی‌های مستقیم `postgres-js` `JSON.stringify()` گذاشته بودی، اون راه‌حل موقت رو حذف کن. خود درایور پارامترهای JSON رو سریال‌سازی می‌کنه، پس نگه‌داشتنش می‌تونه مقدار رو دو بار به رشته تبدیل کنه. در یه تمپلیت `sql`، یه آرایهٔ JSON رو داخل `sql.param(jsonArrayValue)` بذار تا به‌عنوان یه پارامتر واحد در نظر گرفته بشه، نه لیست مقادیر SQL.
+
+#### کوئری‌های رابطه‌ای از یه ساختار SQL بهینه‌شده استفاده می‌کنن [#relational-queries-use-an-optimized-sql-shape]
+
+SQL خامی که مستقیماً به نام‌های مستعار رابطه‌ای تولیدشده اشاره می‌کنه ممکنه نیاز به آپدیت داشته باشه. فیلترهای رابطه‌ای و ترتیب‌دهی رو ترجیح بده، یا `strategy: 'basic'` رو روی کوئری مربوطه تنظیم کن. [مثال مهاجرت](/drizzle/relations-v1-v2#check-raw-sql-references-to-relations) رو ببین.
+
+#### API جدید Casing [#new-casing-api]
+
+`drizzle({ casing: 'camelCase' })` قدیمی با یه API در سطح جدول/ویو/اسکیما جایگزین شده:
+
+```ts
+import { snakeCase, camelCase } from 'drizzle-orm/pg-core';
+
+export const users = snakeCase.table('users', {
+  id: serial().primaryKey(),
+  fullName: text(),        // → full_name in DB
+  createdAt: timestamp(),  // → created_at in DB
+});
+
+// Available on all entity types:
+snakeCase.table / snakeCase.view / snakeCase.materializedView / snakeCase.schema
+camelCase.table / camelCase.view / camelCase.materializedView / camelCase.schema
+```
+
+#### پکیج‌های اعتبارسنجی در `drizzle-orm` ادغام شدن [#validator-packages-consolidated-into-drizzle-orm]
+
+<Callout type="warning">
+هنوز می‌تونی از پکیج‌های اعتبارسنجی drizzle-zod/valibot/typebox/arktype استفاده کنی، ولی همهٔ آپدیت‌های جدید مستقیماً به خود Drizzle ORM اضافه می‌شن
+</Callout>
+
+- drizzle-zod -> [drizzle-orm/zod](/drizzle/zod)
+- drizzle-valibot -> [drizzle-orm/valibot](/drizzle/valibot)
+- drizzle-typebox -> [drizzle-orm/typebox-legacy](/drizzle/typebox-legacy) (با استفاده از @sinclair/typebox)
+- drizzle-typebox -> [drizzle-orm/typebox](/drizzle/typebox) (با استفاده از typebox)
+- drizzle-arktype -> [drizzle-orm/arktype](/drizzle/arktype)
+- پکیج جدید `drizzle-orm/effect-schema` اضافه شد
+
+#### `.array()` دیگه قابل زنجیره‌کردن نیست [#array-is-no-longer-chainable]
+
+برای آرایه‌های چندبعدی از سینتکس رشته‌ای استفاده کن:
+
+```ts
+// ❌ Before
+column.array().array()
+
+// ✅ After
+column.array('[][]')
+column.array('[][][]')
+```
+
+#### `.enableRLS()` منسوخ شد [#enablerls-deprecated]
+
+متد `.enableRLS()` روی جدول‌ها منسوخ شده. به‌جاش از `pgTable.withRLS()` استفاده کن:
+
+```ts
+// ❌ Before
+const users = pgTable('users', { ... }).enableRLS();
+
+// ✅ After
+const users = pgTable.withRLS('users', { ... });
+```
+
+#### `.generatedAlwaysAs()` فقط SQL قبول می‌کنه [#generatedalwaysas-only-accepts-sql]
+
+```ts
+// ❌ Before — accepted raw values
+.generatedAlwaysAs('some expression')
+
+// ✅ After — only sql`` or () => sql``
+.generatedAlwaysAs(sql`some expression`)
+.generatedAlwaysAs(() => sql`some expression`)
+```
+
+#### منسوخ‌شدن `getTableColumns` [#gettablecolumns-deprecation]
+
+به‌جاش از `getColumns` استفاده کن
+
+```ts
+// ❌ Before
+import { getTableColumns } from 'drizzle-orm';
+
+const columns = getTableColumns(users);
+
+// ✅ After
+import { getColumns } from 'drizzle-orm';
+
+const columns = getColumns(users);
+```
+
+#### ساختار جدید پوشهٔ مهاجرت (v3) [#new-migration-folder-structure-v3]
+
+**بحث مرتبط**: [#2832](https://github.com/drizzle-team/drizzle-orm/discussions/2832)
+
+<br />
+
+- دیگه `journal.json` نداریم
+- فایل‌های SQL و اسنپ‌شات‌ها توی پوشه‌های جداگانهٔ مهاجرت دسته‌بندی می‌شن
+- دستور `drizzle-kit drop` حذف شد
+
+این تغییرات تداخل‌های احتمالی Git با فایل ژورنال رو حذف می‌کنن و روند حذف یا درست‌کردن مهاجرت‌های دچار تداخل رو ساده‌تر می‌کنن
+
+<Callout type="info">
+دربارهٔ نحوهٔ ارتقا [اینجا](/drizzle/upgrade-v1) بیشتر بخون
+</Callout>
+
+#### `.concurrently()` از ایندکس‌های PostgreSQL حذف شد [#concurrently-removed-from-postgresql-indexes]
+
+اگه اسکیمات از `.concurrently()` روی یه ایندکس استفاده می‌کنه، قبل از تولید مهاجرت بعدی اون فراخوانی رو حذف کن. `drizzle-kit up` اسنپ‌شات‌های فرمت ۹ از پیش‌انتشارهای قدیمی‌تر v1 رو به فرمت ۱۰ تبدیل می‌کنه و `concurrently` رو از متادیتای ایندکس حذف می‌کنه، در حالی که SQL مهاجرت رو حفظ می‌کنه.
+
+#### رفتار پیش‌فرض `schemaFilter` تغییر کرد [#schemafilter-default-behavior-changed]
+
+`drizzle-kit push` و `drizzle-kit pull` حالا به‌طور پیش‌فرض **همهٔ اسکیماها** رو مدیریت می‌کنن، نه فقط `public` رو. حالا از الگوهای glob هم پشتیبانی می‌کنه.
+
+<Callout type='warning' title='نحوهٔ کارش در نسخه‌های 0.x'>
+در 0.x، `drizzle-kit push` و `drizzle-kit pull` به‌طور پیش‌فرض فقط جدول‌های اسکیمای `public` رو مدیریت می‌کردن. باید صریحاً `schemaFilter` رو تنظیم می‌کردی تا اسکیماهای دیگه رو مدیریت کنه.
+</Callout>
+
+```ts
+// ❌ Before (0.x) — only `public` by default, explicit list only
+export default defineConfig({
+  schemaFilter: ['public', 'analytics'],
+});
+
+// ✅ After (1.0) — all schemas by default, glob patterns supported
+export default defineConfig({
+  // no schemaFilter needed if you want all schemas managed
+});
+
+// To limit to specific schemas, you can still use schemaFilter:
+export default defineConfig({
+  schemaFilter: ['public', 'app_*'], // glob patterns supported
+});
+```
+
+#### منسوخ‌شدن `drizzle-kit push --strict` [#drizzle-kit-push---strict-deprecation]
+
+فلگ `--strict` حذف شده — رفتارش حالا پیش‌فرضه. `drizzle-kit push` همیشه برای دستورات دارای ریسک از دست رفتن داده تأیید می‌خواد، مگه اینکه فلگ `--force` پاس داده بشه. از [drizzle-kit push --explain](/drizzle/drizzle-kit-push) استفاده کن تا قبل از اجرا، SQLی که قراره اجرا بشه رو پیش‌نمایش ببینی.
+
+{/* #### Drizzle seed: ارتقای ژنراتور UUID به v4
+
+ژنراتور UUID حالا UUIDهای منطبق با RFC 4122 v4 تولید می‌کنه که سازگاری با اعتبارسنجی Zod v4 رو تضمین می‌کنه. از `{ version: '1' }` استفاده کن تا رفتار قدیمی حفظ بشه، یا از `{ version: '2' | '3' }` برای ژنراتورهای جدیدتر. */}
+
+## قابلیت‌های دیگه [#other-features]
+
+#### Drizzle Kit برای اسکریپت‌ها و ایجنت‌ها [#drizzle-kit-for-scripts-and-agents]
+
+اگه برای آپگرید از یه ایجنت کدنویس استفاده می‌کنی، Drizzle Kit دو راه برای کمک بهش داره تا با پروژه‌ت کار کنه:
+
+- [مهارت Drizzle](/drizzle/drizzle-kit-skills) به ایجنتت راهنمایی می‌ده دربارهٔ ورک‌فلوهای مایگریشن، تصمیم‌های تغییر نام و تفسیر نتایج دستورها.
+- [سرور MCP](/drizzle/drizzle-kit-mcp) به ایجنتت اجازه می‌ده Drizzle Kit پروژه‌ت رو صدا بزنه تا تاریخچهٔ مایگریشن رو چک کنه، مایگریشن بسازه و اسکیمای یه دیتابیس موجود رو بخونه.
+
+می‌تونی ازشون با هم استفاده کنی، یا از مهارت همراه CLI استفاده کنی. بعد از راه‌اندازی، امتحان کن:
+
+```text
+Use the Drizzle skill to check this project's migration history.
+Use the Drizzle MCP server if connected. Explain any conflicts or warnings
+before changing files or applying anything to the database.
+```
+
+از `--output json` همراه با `generate`، `push`، `pull`، `up`، `export` یا `check` استفاده کن تا یه پاسخ ساخت‌یافته بگیری. حالت JSON غیرتعاملیه. وقتی یه دستور به تصمیم تغییر نام یا از دست رفتن داده نیاز داره، اون رو از طریق `--hints` یا `--hints-file` مشخص کن و دستور رو دوباره اجرا کن.
+
+[SDK برنامه‌نویسی](https://github.com/drizzle-team/drizzle-orm/blob/beta/drizzle-kit/SDK.md) این عملیات‌ها رو از `drizzle-kit` در دسترس قرار می‌ده، با `exportSql()` برای `export`.
+
+#### ترتیب‌دهی و کش کوئری‌های رابطه‌ای [#relational-query-ordering-and-caching]
+
+Relational Queries v2 می‌تونه بر اساس ردیف‌های مرتبط مرتب کنه، از جمله تجمیع‌هایی مثل `orderBy: { posts: 'desc(count)' }`. هر دو شکل شیء و کال‌بک `orderBy` پشتیبانی می‌شن. [مرتب‌سازی بر اساس روابط](/drizzle/relations-v1-v2#order-by-related-rows) رو ببین.
+
+وقتی کش با استراتژی `all` تنظیم شده باشه، کوئری‌های رابطه‌ای به‌طور پیش‌فرض کش می‌شن. برای اینکه یه کوئری از کش خارج بشه `withCache: false` رو روش بذار، یا برای اینکه با یه استراتژی کش صریح وارد کش بشه `withCache: true` رو بذار.
+
+#### مپرهای JIT (اختیاری) [#jit-mappers-opt-in]
+
+مپرهای ردیفی کامپایل‌شده در لحظه که مپینگ رو به سرعت درایور خام می‌کنن.
+می‌تونی اطلاعات بیشتر رو [اینجا](/drizzle/jit-mappers) پیدا کنی
+
+```ts {1}
+const db = drizzle({ ..., jit: true });
+```
+
+#### کدک‌ها [#codecs]
+
+این یه لایهٔ تبدیل آگاه به درایوره که درخواست‌ها/پاسخ‌های به/از DB رو نرمال می‌کنه. ناسازگاری‌های مپینگ داده رو بین کانتکست‌های select معمولی، شیء JSON و آرایه حل می‌کنه.
+می‌تونی اطلاعات بیشتر رو [اینجا](/drizzle/codecs) پیدا کنی
+
+#### دیالکت جدید MSSQL [#new-mssql-dialect]
+
+پشتیبانی از دیالکت جدید MSSQL اضافه شد. می‌تونی بیشتر [اینجا](/drizzle/mssql/get-started-mssql) بخونی
+
+#### دیالکت جدید CockroachDB [#new-cockroachdb-dialect]
+
+پشتیبانی از دیالکت جدید CockroachDB اضافه شد. می‌تونی بیشتر [اینجا](/drizzle/cockroach/get-started-cockroach) بخونی
+
+#### درایور جدید NetlifyDB [#new-netlifydb-driver]
+
+پشتیبانی از درایور جدید NetlifyDB اضافه شد. می‌تونی بیشتر [اینجا](/drizzle/connect-netlify-db) بخونی
+
+<Callout>
+نکته: درایور Netlify Database توسط تیم Netlify توسعه داده می‌شه و نگهداری می‌شه.
+</Callout>
+
+#### یکپارچه‌سازی با Effect [#effect-integration]
+
+- **پشتیبانی جدید از درایور `@effect/sql-pg`**. می‌تونی بیشتر [اینجا](/drizzle/connect-effect-postgres) بخونی
+- **اعتبارسنجی Effect Schema** از طریق `drizzle-orm/effect-schema`. می‌تونی بیشتر [اینجا](/drizzle/effect-schema) بخونی
+
+#### پشتیبانی از SQLcommenter [#sqlcommenter-support]
+
+تگ‌های سفارشی به کوئری‌ها اضافه کن. تگ‌ها به‌صورت کامنت‌های SQL در انتهای هر کوئری اضافه می‌شن. می‌تونی بیشتر [اینجا](/drizzle/sql-comments) بخونی
+
+```ts
+db.select().from(users).comment("my_first_tag");
+// select "id", "name" from "users" /*my_first_tag*/
+```
+
+#### نام‌های مستعار ستون‌ها از طریق `.as()` [#column-aliases-via-as]
+
+می‌تونی اطلاعات بیشتر دربارهٔ نام‌های مستعار رو [اینجا](/drizzle/aliases) پیدا کنی
+```ts
+const query = db
+  .select({ age: users.age.as('ageOfUser'), id: users.id.as('userId') })
+  .from(users)
+  .orderBy(asc(users.id.as('userId')));
+```
+
+#### کوئری‌های آماده [#prepared-queries]
+
+اسم `.prepare(name)` حالا اختیاریه
+
+#### بازنویسی کامل `drizzle-kit` [#full-drizzle-kit-rewrite]
+
+کیت از نظر معماری بازطراحی شده:
+- از اسنپ‌شات‌های دیتابیس به اسنپ‌شات‌های DDL مهاجرت کرده
+- تشخیص و اعمال diff بازنگری شده
+- اینتروسپکشن اسکیما از حدود ۱۰ ثانیه به کمتر از ۱ ثانیه کاهش پیدا کرده
+- هایت‌های کوئری و پشتیبانی از explain برای push اضافه شده
+
+#### `drizzle-kit pull --init` [#drizzle-kit-pull---init]
+
+جدول مایگریشن drizzle رو می‌سازه و اولین مایگریشن pull‌شده رو به‌عنوان اعمال‌شده علامت می‌زنه. می‌تونی بیشتر [اینجا](/drizzle/drizzle-kit-pull) بخونی
+
+#### `drizzle-kit push --explain` [#drizzle-kit-push---explain]
+
+SQLی که قراره اجرا بشه رو بدون اینکه واقعاً اجراش کنه نشون می‌ده. می‌تونی بیشتر [اینجا](/drizzle/drizzle-kit-push) بخونی
+
+#### `drizzle-kit check` — بررسی جابه‌جایی‌پذیری [#drizzle-kit-check--commutativity-check]
+
+مایگریشن‌های غیرجابه‌جایی‌پذیر رو در بین برنچ‌ها تشخیص می‌ده — مثلاً دو برنچ که یه ستون مشترک رو تغییر می‌دن، یا یکی اسم جدولی رو عوض می‌کنه که اون یکی داره تغییرش می‌ده.
+
+چطور کار می‌کنه:
+- از روی اسنپ‌شات `prevIds` یه DAG می‌سازه تا ساختار برنچ‌ها رو بفهمه
+- نقاط انشعابی که برنچ‌ها از هم جدا شدن رو پیدا می‌کنه
+- diff مربوط به DDL رو از اسنپ‌شات والد تا برگ هر برنچ محاسبه می‌کنه
+- تعارض‌ها رو با یه نقشهٔ footprint بررسی می‌کنه که نشون می‌ده کدوم نوع دستورهای DDL می‌تونن تداخل پیدا کنن
+
+اگه تعارضی پیدا بشه، گزارش دقیقاً بهت می‌گه کدوم مایگریشن‌ها روی کدوم برنچ‌ها با هم ناسازگارن
+
+#### اسنپ‌شات‌های PostgreSQL و تعارض‌های مایگریشن [#postgresql-snapshots-and-migration-conflicts]
+
+اسنپ‌شات اولیهٔ PostgreSQL کل اسکیما رو داره. اسنپ‌شات‌های بعدی diffهای ساخت‌یافته رو ذخیره می‌کنن. پوشه‌های مایگریشن و اسنپ‌شات‌هاشون رو کنار هم توی ورژن کنترل نگه دار.
+
+`--ignore-conflicts` رو از اسکریپت‌های PostgreSQL خودت حذف کن. اگه `generate` برنچ‌های مایگریشن متعارض رو گزارش داد، تعمیر پیشنهادی رو پیش‌نمایش بگیر:
+
+```shell
+drizzle-kit generate --fix-conflicts --explain
+```
+
+این SQL و پوشه‌های مایگریشنی رو نشون می‌ده که تعمیر حذفشون می‌کنه، بدون اینکه فایل‌ها رو تغییر بده. قبل از اینکه بدون `--explain` اجراش کنی، اون خروجی رو بررسی کن: تعمیر مایگریشن‌های متعارض و فرزندانشون رو حذف می‌کنه، بعد یه مایگریشن جایگزین می‌سازه. هر دیتابیسی که یه مایگریشن حذف‌شده رو اجرا کرده باید ریست بشه.
+
+#### آپدیت‌های جدول مایگریشن [#updates-to-the-migration-table]
+
+وقتی `drizzle-kit up` رو اجرا کنی، جدول مایگریشن به‌طور خودکار آپگرید می‌شه. دو ستون جدید اضافه می‌شه:
+
+- **`name`** — اسم کامل پوشه مهاجرت (مثلاً `20250220153045_brave_wolverine`)
+- **`applied_at`** — زمانی که مهاجرت اجرا شده (ردیف‌های از قبل موجود با `NULL` پر می‌شن)
+
+| ستون | نوع | v0 | v1 |
+| --- | --- | --- |:---:|
+| `id` | serial | بله | بله |
+| `hash` | text | بله | بله |
+| `created_at` | bigint | بله | بله (قدیمی) |
+| `name` | text | — | جدید |
+| `applied_at` | timestamp with time zone | — | جدید |
+
+مهاجرت‌ها حالا با اسم کامل پوشه‌شون تطبیق داده می‌شن، نه با برچسب‌های زمانی. حتی اگه دو مهاجرت توی یک ثانیه ساخته بشن، پسوند اسم یکتایی‌شون رو تضمین می‌کنه.
+
+هنگام ارتقا، ردیف‌های موجود با یه استراتژی چندمرحله‌ای پر می‌شن:
+1. **تطبیق میلی‌ثانیه** — میلی‌ثانیه‌های ذخیره‌شده رو به ثانیه کوتاه کن، با برچسب‌های زمانی پوشه محلی تطبیق بده
+2. **تفکیک با هش** — اگه چند مهاجرت یک ثانیه مشترک دارن، با هش SQL از هم جداشون کن
+3. **جایگزین فقط-هش** — اگه تطبیق میلی‌ثانیه کلاً شکست بخوره، فقط با هش تطبیق بده
+
+<br />
+یعنی ارتقا همه حالت‌های مرزی رو پوشش می‌ده: پروژه‌های عادی تک‌توسعه‌دهنده، تیم‌هایی که مهاجرت‌هاشون فاصله زمانی خیلی کمی دارن، و حتی مواردی که داده‌های قدیمی journal دقیقاً با اسم‌های جدید پوشه‌ها هم‌خوانی ندارن.
+
+#### Migrator همه مهاجرت‌های جامانده رو اعمال می‌کنه [#migrator-applies-all-missing-migrations]
+
+قبلاً migrator فقط دنبال مهاجرت‌های محلی‌ای می‌گشت که تاریخ ساختشون از آخرین مهاجرت اعمال‌شده جلوتر باشه. حالا **همه مهاجرت‌های جامانده** رو تشخیص می‌ده و اعمال می‌کنه، بدون توجه به ترتیب زمانی. همه مهاجرت‌ها با اسم کامل پوشه تطبیق داده می‌شن (برچسب زمانی UTC چهارده‌رقمی + پسوند اسم).
+
+#### `await` در سطح بالا توی فایل‌های کانفیگ drizzle [#top-level-await-in-drizzle-config-files]
+
+حالا `await` در سطح بالا توی `drizzle.config.ts` و فایل‌های schema روی Node.js پشتیبانی می‌شه.
+
+#### Drizzle-kit: بهبودهای سیستم بیلد [#drizzle-kit-build-system-improvements]
+
+- از loader `esbuild-register` به `tsx` مهاجرت کردیم — پشتیبانی بی‌دردسر از ESM و CJS
+- پشتیبانی بومی از اجرای Bun و Deno
+
+#### پردازش فایل‌های Schema در TS [#ts-schema-file-processing]
+
+فقط فایل‌هایی با پسوندهای زیر پردازش می‌شن: `.js`، `.mjs`، `.cjs`، `.jsx`، `.ts`، `.mts`، `.cts`، `.tsx`. بقیه انواع فایل نادیده گرفته می‌شن.

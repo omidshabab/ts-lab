@@ -1,0 +1,168 @@
+---
+title: 'ویوها [#views]'
+---
+
+راه‌های مختلفی هست که می‌تونی با Drizzle ORM ویو تعریف کنی.  
+
+می‌تونی ویوهایی رو تعریف کنی که باید ساخته بشن یا ویوهایی رو که از قبل توی دیتابیس وجود دارن. 
+
+می‌تونی دستورات ویو رو با سینتکس inline `query builder`، با `standalone query builder` و با اپراتورهای raw `sql` تعریف کنی. 
+
+وقتی ویوها با query builderهای inlined یا standalone ساخته می‌شن، اسکیمای ستون‌های ویو به‌صورت خودکار استنتاج می‌شه، 
+اما وقتی از `sql` استفاده می‌کنی، باید اسکیمای ستون‌های ویو رو صریحاً تعریف کنی.
+
+### تعریف ویوها [#declaring-views]
+
+<Section>
+      ```ts filename="schema.ts" copy {14-15}
+      import { int, mssqlTable, mssqlView, nvarchar, datetime2 } from "drizzle-orm/mssql-core";
+      import { eq } from "drizzle-orm";
+
+      export const user = mssqlTable("user", {
+        id: int().identity().primaryKey(),
+        name: nvarchar({ length: 256 }),
+        email: nvarchar({ length: 256 }),
+        password: nvarchar({ length: 256 }),
+        role: nvarchar({ length: 256 }).$type<"admin" | "customer">(),
+        createdAt: datetime2("created_at"),
+        updatedAt: datetime2("updated_at"),
+      });
+
+      export const userView = mssqlView("user_view").as((qb) => qb.select().from(user));
+      export const customersView = mssqlView("customers_view").as((qb) => qb.select().from(user).where(eq(user.role, "customer")));
+      ```
+      ```sql
+      CREATE VIEW [customers_view] AS select ... from [user] where [user].[role] = 'customer';
+      CREATE VIEW [user_view] AS select ... from [user];
+      ```
+    </Section>
+
+می‌تونی ویوها رو با `standalone query builder` هم تعریف کنی، دقیقاً همین‌طور کار می‌کنه:
+
+<Section>
+      ```ts filename="schema.ts" copy {4,16-17}
+      import { int, mssqlTable, mssqlView, nvarchar, datetime2, QueryBuilder } from "drizzle-orm/mssql-core";
+      import { eq } from "drizzle-orm";
+
+      const qb = new QueryBuilder();
+
+      export const user = mssqlTable("user", {
+        id: int().identity().primaryKey(),
+        name: nvarchar({ length: 256 }),
+        email: nvarchar({ length: 256 }),
+        password: nvarchar({ length: 256 }),
+        role: nvarchar({ length: 256 }).$type<"admin" | "customer">(),
+        createdAt: datetime2("created_at"),
+        updatedAt: datetime2("updated_at"),
+      });
+
+      export const userView = mssqlView("user_view").as(qb.select().from(user));
+      export const customersView = mssqlView("customers_view").as(qb.select().from(user).where(eq(user.role, "customer")));
+      ```
+      ```sql
+      CREATE VIEW [customers_view] AS select ... from [user] where [user].[role] = 'customer';
+      CREATE VIEW [user_view] AS select ... from [user];
+      ```
+    </Section>
+
+### تعریف ویوها با SQL خام [#declaring-views-with-raw-sql]
+هر وقت لازم شد ویو رو با سینتکسی تعریف کنی که query builder ازش پشتیبانی نمی‌کنه، 
+می‌تونی مستقیم از اپراتور `sql` استفاده کنی و اسکیمای ستون‌های ویو رو صریحاً مشخص کنی.
+
+```ts copy
+import { eq, sql } from "drizzle-orm";
+import { int, mssqlTable, mssqlView, nvarchar } from "drizzle-orm/mssql-core";
+
+export const users = mssqlTable("users", {
+  id: int().identity().primaryKey(),
+  name: nvarchar({ length: 256 }),
+  cityId: int("city_id"),
+});
+
+export const newYorkers = mssqlView("new_yorkers", {
+  id: int().primaryKey(),
+  name: nvarchar({ length: 256 }).notNull(),
+  cityId: int("city_id").notNull(),
+}).as(sql`select * from ${users} where ${eq(users.cityId, 1)}`);
+```
+```sql
+CREATE VIEW [new_yorkers] AS select * from [users] where [users].[city_id] = 1;
+```
+
+### تعریف ویوهای موجود [#declaring-existing-views]
+وقتی دسترسی فقط‌خواندنی به یک ویوی موجود توی دیتابیس بهت داده شده، باید از پیکربندی ویوی `.existing()` استفاده کنی، 
+`drizzle-kit` نادیده می‌گیره و دستور `create view` رو توی migration تولیدشده نمی‌سازه.
+
+```ts {17}
+import { int, mssqlTable, mssqlView, nvarchar, datetime2 } from "drizzle-orm/mssql-core";
+
+export const user = mssqlTable("user", {
+  id: int().identity().primaryKey(),
+  name: nvarchar({ length: 256 }),
+  email: nvarchar({ length: 256 }),
+  password: nvarchar({ length: 256 }),
+  role: nvarchar({ length: 256 }).$type<"admin" | "customer">(),
+  createdAt: datetime2("created_at"),
+  updatedAt: datetime2("updated_at"),
+});
+
+export const trimmedUser = mssqlView("trimmed_user", {
+  id: int("id"),
+  name: nvarchar("name", { length: 256 }),
+  email: nvarchar("email", { length: 256 }),
+}).existing();
+```
+
+### مثال کامل [#extended-example]
+<Callout type="info" emoji="ℹ️">
+همه پارامترهای داخل query به‌جای پارامتری شدن، inline می‌شن.
+</Callout>
+
+```ts copy
+export const newYorkers = mssqlView('new_yorkers')
+  .with({
+    encryption: true,
+    schemaBinding: false,
+    viewMetadata: true,
+    checkOption: true,
+  })
+  .as((qb) => {
+    const sq = qb.$with('sq').as(
+      qb
+        .select({
+          userId: users.id.as('user_id'),
+          cityId: cities.id.as('city_id'),
+        })
+        .from(users)
+        .leftJoin(cities, eq(cities.id, users.homeCity))
+        .where(sql`${users.age1} > 18 and ${users.homeCity} = 1`),
+    );
+
+    return qb.with(sq).select().from(sq);
+  });
+```
+```sql
+CREATE VIEW [new_yorkers]
+WITH ENCRYPTION, VIEW_METADATA 
+AS
+WITH
+	[sq] AS (
+		SELECT
+			[users].[id] AS [user_id],
+			[cities].[id] AS [city_id]
+		FROM
+			[users]
+			LEFT JOIN [cities] ON [cities].[id] = [users].[home_city]
+		WHERE
+			[users].[age1] > 18
+			AND [users].[home_city] = 1
+	)
+SELECT
+	[user_id],
+	[city_id]
+FROM
+	[sq]
+WITH
+	CHECK
+OPTION;
+```

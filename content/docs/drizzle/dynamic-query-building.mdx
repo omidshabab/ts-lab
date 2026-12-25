@@ -1,0 +1,80 @@
+---
+title: "ساخت کوئری داینامیک"
+---
+
+به‌صورت پیش‌فرض، چون همه‌ی کوئری‌بیلدرهای Drizzle تلاش می‌کنن تا حد امکان به SQL نزدیک باشن، بیشتر متدها رو فقط یه بار می‌تونی صدا بزنی.
+مثلاً توی یه دستور `SELECT` ممکنه فقط یه کلاز `WHERE` وجود داشته باشه، پس `.where()` رو فقط یه بار می‌تونی صدا بزنی:
+
+```ts
+const query = db
+	.select()
+	.from(users)
+	.where(eq(users.id, 1))
+	.where(eq(users.name, 'John')); // ❌ Type error - where() can only be invoked once
+```
+
+توی نسخه‌های قبلی ORM، وقتی این محدودیت‌ها پیاده‌سازی نشده بودن، دقیقاً همین مثال برای خیلی از کاربرا گیج‌کننده بود، چون انتظار داشتن کوئری‌بیلدر چند تا فراخوانی `.where()` رو «ادغام» کنه توی یه شرط واحد.
+
+این رفتار برای ساخت کوئری به‌روش معمول مفیده، یعنی وقتی کل کوئری رو یه‌جا می‌سازی.
+ولی وقتی می‌خوای کوئری رو داینامیک بسازی به مشکل می‌خوری، یعنی وقتی یه تابع مشترک داری که یه کوئری‌بیلدر می‌گیره و بهبودش می‌ده.
+برای حل این مشکل، Drizzle یه حالت ویژه‌ی «داینامیک» برای کوئری‌بیلدرها داره که محدودیت صدا زدن متدها فقط یه بار رو برمی‌داره.
+برای فعال کردنش، باید `.$dynamic()` رو روی یه کوئری‌بیلدر صدا بزنی.
+
+بذار ببینیم چطور کار می‌کنه؛ با پیاده‌سازی یه تابع ساده‌ی `withPagination` که بر اساس شماره‌ی صفحه‌ی داده‌شده و یه سایز صفحه‌ی اختیاری، کلازهای `LIMIT` و `OFFSET` رو به کوئری اضافه می‌کنه:
+
+```ts
+function withPagination<T extends PgSelect>(
+	qb: T,
+	page: number = 1,
+	pageSize: number = 10,
+) {
+	return qb.limit(pageSize).offset((page - 1) * pageSize);
+}
+
+const query = db.select().from(users).where(eq(users.id, 1));
+withPagination(query, 1); // ❌ Type error - the query builder is not in dynamic mode
+
+const dynamicQuery = query.$dynamic();
+withPagination(dynamicQuery, 1); // ✅ OK
+```
+
+دقت کن که تابع `withPagination` جنریکه، و این اجازه رو می‌ده که تایپ نتیجه‌ی کوئری‌بیلدر رو داخلش تغییر بدی، مثلاً با اضافه کردن یه join:
+
+```ts
+function withFriends<T extends PgSelect>(qb: T) {
+	return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+let query = db.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+این امکان‌پذیره، چون `PgSelect` و تایپ‌های مشابهش مخصوصاً برای استفاده توی ساخت کوئری داینامیک طراحی شدن. فقط توی حالت داینامیک می‌شه ازشون استفاده کرد.
+
+اینم لیست همه‌ی تایپ‌هایی که می‌شه به‌عنوان پارامتر جنریک توی ساخت کوئری داینامیک استفاده کرد:
+
+| کوئری  | تایپ                              |
+|:--------|:-----------------------------------|
+| Select | `PgSelect` / `PgSelectQueryBuilder` |
+| Insert | `PgInsert`                        |
+| Update | `PgUpdate`                        |
+| Delete | `PgDelete`                        |
+
+<Callout type='info'>
+	تایپ‌های `...QueryBuilder` برای استفاده با [نمونه‌های مستقل کوئری‌بیلدر
+	](/drizzle/goodies#standalone-query-builder) هستن. کوئری‌بیلدرهای DB
+	زیرکلاس اونان، پس می‌تونی ازشون استفاده کنی.
+
+    ```ts
+    	import { QueryBuilder } from 'drizzle-orm/pg-core';
+
+    	function withFriends<T extends PgSelectQueryBuilder>(qb: T) {
+    		return qb.leftJoin(friends, eq(friends.userId, users.id));
+    	}
+
+    	const qb = new QueryBuilder();
+    	let query = qb.select().from(users).where(eq(users.id, 1)).$dynamic();
+    	query = withFriends(query);
+    ```
+
+</Callout>

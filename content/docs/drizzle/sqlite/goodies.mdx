@@ -1,0 +1,202 @@
+---
+title: 'Goodies'
+---
+
+## تایپ API [#type-api]
+از type helperهای Drizzle استفاده کن تا مدل‌های `select` و `insert` رو از یه اسکیمای جدول SQLite استنتاج کنی.
+
+```ts
+import { integer, text, sqliteTable } from 'drizzle-orm/sqlite-core';
+import { type InferSelectModel, type InferInsertModel } from 'drizzle-orm'
+
+const users = sqliteTable('users', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+});
+
+type SelectUser = typeof users.$inferSelect;
+type InsertUser = typeof users.$inferInsert;
+
+type SelectUserAlt = InferSelectModel<typeof users>;
+type InsertUserAlt = InferInsertModel<typeof users>;
+```
+
+## لاگ‌گیری [#logging]
+با پاس دادن `{ logger: true }` به `drizzle`، لاگ‌گیری پیش‌فرض کوئری رو فعال کن.
+```typescript copy
+import { drizzle } from 'drizzle-orm/...'; // driver specific
+
+const db = drizzle({ logger: true });
+```
+
+می‌تونی با ساختن یه نمونهٔ `DefaultLogger` و پاس دادن یه `writer` سفارشی بهش، مقصد لاگ‌ها رو عوض کنی:
+```typescript copy
+import { DefaultLogger, type LogWriter } from 'drizzle-orm/logger';
+import { drizzle } from 'drizzle-orm/...'; // driver specific
+
+class MyLogWriter implements LogWriter {
+  write(message: string) {
+    // Write to file, stdout, etc.
+  }
+}
+
+const logger = new DefaultLogger({ writer: new MyLogWriter() });
+const db = drizzle(process.env.DB_URL, { logger });
+```
+
+همچنین می‌تونی یه لاگر سفارشی هم بدی.
+
+```ts
+import type { Logger } from 'drizzle-orm/logger';
+import { drizzle } from 'drizzle-orm/...';
+
+class MyLogger implements Logger {
+  logQuery(query: string, params: unknown[]): void {
+    console.log({ query, params });
+  }
+}
+
+const db = drizzle(process.env.DB_URL, { logger: new MyLogger() });
+```
+
+## اسکیمای چندپروژه‌ای [#multi-project-schema]
+وقتی چند پروژه از یه دیتابیس مشترک استفاده می‌کنن، از `sqliteTableCreator` برای سفارشی‌سازی اسم جدول‌ها استفاده کن.
+
+```ts {3}
+import { integer, text, sqliteTableCreator } from 'drizzle-orm/sqlite-core';
+
+const sqliteTable = sqliteTableCreator((name) => `project1_${name}`);
+
+const users = sqliteTable('users', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+});
+```
+```ts {10}
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/schema/*",
+  out: "./drizzle",
+  dialect: "sqlite", 
+  dbCredentials: {
+    url: process.env.DATABASE_URL,
+  }
+  tablesFilter: ["project1_*"],
+});
+```
+
+```sql
+CREATE TABLE `project1_users` (
+	`id` integer PRIMARY KEY AUTOINCREMENT,
+	`name` text NOT NULL
+);
+```
+
+## چاپ کوئری SQL [#printing-sql-query]
+SQL تولیدشده از یه کوئری رو با `.toSQL()` چاپ کن.
+
+```ts
+const query = db
+  .select({ id: users.id, name: users.name })
+  .from(users)
+  .groupBy(users.id)
+  .toSQL();
+// query:
+{
+  sql: 'select "id", "name" from "users" group by "users"."id"',
+  params: [],
+}
+```
+
+## کوئری‌های SQL خام [#raw-sql-queries]
+اگه چند تا کوئری پیچیده برای اجرا داری که `drizzle-orm` هنوز نمی‌تونه از پسشون بربیاد،
+می‌تونی از متدهای `db.run`، `db.all`، `db.values`، `db.get` برای اجرای کوئری‌های خام `parametrized` استفاده کنی.
+
+```ts
+import { sql } from 'drizzle-orm';
+
+const statement = sql`select * from ${users} where ${users.id} = ${userId}`;
+
+const res: unknown[] = db.all(statement)
+const res: unknown = db.get(statement)
+const res: unknown[][] = db.values(statement)
+const res: Database.RunResult = db.run(statement)
+```
+
+## کوئری بیلدر مستقل [#standalone-query-builder]
+از کوئری بیلدر SQLite بدون ساختن یه نمونه دیتابیس استفاده کن.
+
+```ts
+import { QueryBuilder } from 'drizzle-orm/sqlite-core';
+
+const qb = new QueryBuilder();
+
+const query = qb.select().from(users).where(eq(users.name, 'Dan'));
+const { sql, params } = query.toSQL();
+```
+
+## گرفتن ستون‌های تایپ‌دار [#get-typed-columns]
+از `getColumns` برای گرفتن یه نقشهٔ ستون تایپ‌دار استفاده کن، که وقتی می‌خوای فیلدها رو از یه انتخاب حذف کنی به کارت میاد.
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+```ts
+import { getColumns } from "drizzle-orm";
+import { users } from "./schema";
+
+const { password, role, ...rest } = getColumns(users);
+
+await db.select({ ...rest }).from(users);
+```
+```ts
+import { integer, text, sqliteTable } from "drizzle-orm/sqlite-core";
+
+export const users = sqliteTable("users", {
+  id: integer().primaryKey({ autoIncrement: true }),
+  name: text(),
+  email: text(),
+  password: text(),
+  role: text().$type<"admin" | "customer">(),
+});
+```
+</CodeTabs>
+
+## گرفتن اطلاعات جدول [#get-table-information]
+از `getTableConfig` برای بررسی متادیتای جدول SQLite استفاده کن.
+
+```ts
+import { getTableConfig, sqliteTable } from 'drizzle-orm/sqlite-core';
+
+export const table = sqliteTable(...);
+
+const {
+  columns,
+  indexes,
+  foreignKeys,
+  checks,
+  primaryKeys,
+  name,
+  uniqueConstraints,
+} = getTableConfig(table);
+```
+
+## مقایسهٔ تایپ‌های آبجکت [#compare-object-types]
+برای چک کردن تایپ‌های آبجکت Drizzle، از `is()` به جای `instanceof` استفاده کن.
+
+```ts
+import { Column, is } from 'drizzle-orm';
+
+if (is(value, Column)) {
+  // value's type is narrowed to Column
+}
+```
+
+## درایور ماک [#mock-driver]
+وقتی یه آبجکت دیتابیس تایپ‌دار بدون یه اتصال واقعی PostgreSQL می‌خوای، از `drizzle.mock()` استفاده کن.
+
+```ts
+import { drizzle } from "drizzle-orm/...";
+import { relations } from "./relations";
+
+const db = drizzle.mock({ relations });
+```

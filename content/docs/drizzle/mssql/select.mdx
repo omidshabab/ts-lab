@@ -1,0 +1,775 @@
+---
+title: "انتخاب SQL"
+---
+
+Drizzle شبیه‌ترین راه به SQL رو برات فراهم می‌کنه تا داده‌ها رو از دیتابیست بگیری، در حالی که type-safe و قابل ترکیب می‌مونه.
+به‌صورت بومی تقریباً از همهٔ ویژگی‌ها و قابلیت‌های کوئری هر دیالکت پشتیبانی می‌کنه،
+و هر چیزی که هنوز پشتیبانی نمی‌شه رو کاربر می‌تونه با اپراتور قدرتمند [sql](https://orm.drizzle.team/docs/mssql/sql) اضافه کنه.
+
+برای مثال‌های زیر، فرض کن یه جدول `users` داری که به این شکله:
+
+```typescript
+import { mssqlTable, text, int } from 'drizzle-orm/mssql-core';
+
+export const users = mssqlTable('users', {
+  id: int().primaryKey().identity(),
+  name: text().notNull(),
+  age: int(),
+});
+```
+
+### انتخاب پایه [#basic-select]
+همهٔ ردیف‌های یه جدول رو همراه با همهٔ ستون‌ها انتخاب کن:
+
+<Section>
+```typescript
+const result = await db.select().from(users);
+/*
+  {
+    id: number;
+    name: string;
+    age: number | null;
+  }[]
+*/
+```
+```sql
+select [id], [name], [age] from [users];
+```
+</Section>
+
+توجه کن که نوع نتیجه به‌صورت خودکار بر اساس تعریف جدول استنتاج می‌شه، از جمله null بودن ستون‌ها.
+
+<Callout type="info">
+Drizzle همیشه ستون‌ها رو به‌صراحت در بند `select` لیست می‌کنه، به‌جای اینکه از `select *` استفاده کنه.<br />
+این کار از نظر داخلی لازمه تا ترتیب فیلدها در نتیجهٔ کوئری تضمین بشه، و معمولاً هم یه روش خوب در نظر گرفته می‌شه.
+</Callout>
+
+### انتخاب جزئی [#partial-select]
+در بعضی موارد، ممکنه بخوای فقط زیرمجموعه‌ای از ستون‌های یه جدول رو انتخاب کنی.
+می‌تونی این کار رو با دادن یه آبجکت selection به متد `.select()` انجام بدی:
+<Section>
+```typescript copy
+const result = await db.select({
+  field1: users.id,
+  field2: users.name,
+}).from(users);
+
+const { field1, field2 } = result[0];
+```
+```sql
+select [id], [name] from [users];
+```
+</Section>
+
+مثل SQL، می‌تونی از عبارت‌های دلخواه به‌عنوان فیلدهای انتخاب استفاده کنی، نه فقط ستون‌های جدول:
+
+<Section>
+```typescript
+const result = await db.select({
+  id: users.id,
+  lowerName: sql<string>`lower(${users.name})`,
+}).from(users);
+```
+```sql
+select [id], lower([name]) from [users];
+```
+</Section>
+
+برای اینکه همهٔ ستون‌های یه جدول رو انتخاب کنی و فیلدهای بیشتری هم اضافه کنی، `getColumns(table)` رو داخل آبجکت selection spread کن.
+در v1، `getTableColumns` منسوخ شده. به‌جاش از `getColumns` استفاده کن:
+
+<Section>
+```typescript
+import { getColumns, sql } from 'drizzle-orm';
+
+const result = await db.select({
+  ...getColumns(users),
+  lowerName: sql<string>`lower(${users.name})`,
+}).from(users);
+```
+```sql
+select [id], [name], [age], lower([name]) from [users];
+```
+</Section>
+
+<Callout type="warning">
+با مشخص کردن `sql<string>`، به Drizzle می‌گی که نوع **مورد انتظار** این فیلد `string` هست.<br />
+اگه اشتباه مشخصش کنی (مثلاً `sql<number>` رو برای فیلدی استفاده کنی که به‌صورت رشته برمی‌گرده)، مقدار زمان اجرا با نوع مورد انتظار جور درنمی‌آد.
+Drizzle نمی‌تونه هیچ type castی بر اساس نوع جنریک داده‌شده انجام بده، چون اون اطلاعات در زمان اجرا در دسترس نیست.
+
+اگه لازمه روی مقدار برگشتی تبدیل‌های زمان اجرا اعمال کنی، می‌تونی از متد [`.mapWith()`](https://orm.drizzle.team/docs/mssql/sql#sqlmapwith) استفاده کنی.
+</Callout>
+
+### انتخاب شرطی [#conditional-select]
+
+می‌تونی یه آبجکت selection داینامیک بر اساس یه شرط داشته باشی:
+
+```typescript
+async function selectUsers(withName: boolean) {
+  return db
+    .select({
+      id: users.id,
+      ...(withName ? { name: users.name } : {}),
+    })
+    .from(users);
+}
+
+const result = await selectUsers(true);
+```
+
+### انتخاب متمایز [#distinct-select]
+
+می‌تونی `.selectDistinct()` رو به‌جای `.select()` به کار ببری تا فقط ردیف‌های یکتا رو از یه مجموعه‌داده بگیری:
+<Section>
+```ts
+await db.selectDistinct().from(users).orderBy(users.id, users.name);
+
+await db.selectDistinct({ id: users.id }).from(users).orderBy(users.id);
+```
+```sql
+select distinct [id], [name] from [users] order by [id], [name];
+
+select distinct [id] from [users] order by [id];
+```
+</Section>
+
+### انتخاب پیشرفته [#advanced-select]
+APIهای Drizzle با پشتیبانی TypeScript بهت این امکان رو می‌دن که کوئری‌های selectت رو به شکل‌های مختلف و انعطاف‌پذیر بسازی.
+
+یه پیش‌نمایش از انتخاب جزئی پیشرفته؛ برای نمونه‌های کاربردی پیشرفته‌تر و جزئی‌تر، [راهنمای اختصاصی](https://orm.drizzle.team/docs/guides/include-or-exclude-columns) ما رو ببین.
+
+<CodeTabs items={["example 1", "example 2", "example 3", "example 4"]}>
+```ts
+import { getColumns, sql } from 'drizzle-orm';
+
+await db.select({
+    ...getColumns(posts),
+    titleLength: sql<number>`length(${posts.title})`,
+  }).from(posts);
+```
+```ts
+import { getColumns } from 'drizzle-orm';
+
+const { content, ...rest } = getColumns(posts); // exclude "content" column
+await db.select({ ...rest }).from(posts); // select all other columns
+```
+```ts
+await db._query.posts.findMany({
+  columns: {
+    title: true,
+  },
+});
+```
+```ts
+await db._query.posts.findMany({
+  columns: {
+    content: false,
+  },
+});
+```
+</CodeTabs>
+
+<hr />
+
+### فیلترها [#filters]
+
+می‌تونی نتایج کوئری رو با [اپراتورهای فیلتر](https://orm.drizzle.team/docs/mssql/operators) در متد `.where()` فیلتر کنی:
+
+<Section>
+```typescript copy
+import { eq, lt, gte, ne } from 'drizzle-orm';
+
+await db.select().from(users).where(eq(users.id, 42));
+await db.select().from(users).where(lt(users.id, 42));
+await db.select().from(users).where(gte(users.id, 42));
+await db.select().from(users).where(ne(users.id, 42));
+...
+```
+```sql
+select [id], [name], [age] from [users] where [users].[id] = 42;
+select [id], [name], [age] from [users] where [users].[id] < 42;
+select [id], [name], [age] from [users] where [users].[id] >= 42;
+select [id], [name], [age] from [users] where [users].[id] <> 42;
+```
+</Section>
+
+همهٔ اپراتورهای فیلتر با تابع [`sql`](https://orm.drizzle.team/docs/mssql/sql) پیاده‌سازی شدن.
+می‌تونی خودت ازش استفاده کنی تا فیلترهای دلخواه SQL بنویسی، یا اپراتورهای خودت رو بسازی.
+برای الهام گرفتن، می‌تونی ببینی اپراتورهایی که Drizzle ارائه می‌ده چطور [پیاده‌سازی شدن](https://github.com/drizzle-team/drizzle-orm/blob/main/drizzle-orm/src/sql/expressions/conditions.ts).
+<Section>
+```typescript copy
+import { sql } from 'drizzle-orm';
+import type { MsSqlColumn } from 'drizzle-orm/mssql-core';
+
+function equals42(col: MsSqlColumn) {
+  return sql`${col} = 42`;
+}
+
+await db.select().from(users).where(sql`${users.id} < 42`);
+await db.select().from(users).where(sql`${users.id} = 42`);
+await db.select().from(users).where(equals42(users.id));
+await db.select().from(users).where(sql`${users.id} >= 42`);
+await db.select().from(users).where(sql`${users.id} <> 42`);
+await db.select().from(users).where(sql`lower(${users.name}) = 'aaron'`);
+```
+```sql
+select [id], [name], [age] from [users] where [users].[id] < 42;
+select [id], [name], [age] from [users] where [users].[id] = 42;
+select [id], [name], [age] from [users] where [users].[id] = 42;
+select [id], [name], [age] from [users] where [users].[id] >= 42;
+select [id], [name], [age] from [users] where [users].[id] <> 42;
+select [id], [name], [age] from [users] where lower([users].[name]) = 'aaron';
+```
+</Section>
+
+<Callout type='info'>
+همهٔ مقدارهایی که به اپراتورهای فیلتر و تابع `sql` داده می‌شن به‌صورت خودکار پارامتری می‌شن.
+برای مثال، این کوئری:
+```ts
+await db.select().from(users).where(eq(users.id, 42));
+```
+به این ترجمه می‌شه:
+```sql
+select [id], [name], [age] from [users] where [users].[id] = @par0; -- params: [42]
+```
+</Callout>
+
+معکوس کردن شرط با اپراتور `not`:
+<Section>
+```typescript copy
+import { eq, not, sql } from 'drizzle-orm';
+
+await db.select().from(users).where(not(eq(users.id, 42)));
+await db.select().from(users).where(sql`not ${users.id} = 42`);
+```
+```sql
+select [id], [name], [age] from [users] where not ([users].[id] = 42);
+select [id], [name], [age] from [users] where not [users].[id] = 42;
+```
+</Section>
+
+<Callout type="info">
+می‌تونی بدون نگرانی schema رو تغییر بدی، اسم جدول‌ها و ستون‌ها رو عوض کنی
+و به‌خاطر template interpolation این تغییرات به‌صورت خودکار در کوئری‌هات منعکس می‌شن،
+برخلاف هاردکد کردن اسم ستون‌ها یا جدول‌ها وقتی SQL خام می‌نویسی.
+</Callout>
+
+### ترکیب فیلترها [#combining-filters]
+می‌تونی اپراتورهای فیلتر رو به‌صورت منطقی با اپراتورهای `and()` و `or()` ترکیب کنی:
+<Section>
+```typescript copy
+import { eq, and, sql } from 'drizzle-orm';
+
+await db.select().from(users).where(
+  and(
+    eq(users.id, 42),
+    eq(users.name, 'Dan')
+  )
+);
+await db.select().from(users).where(sql`${users.id} = 42 and ${users.name} = 'Dan'`);
+```
+```sql
+select [id], [name], [age] from [users] where (([users].[id] = 42) and ([users].[name] = 'Dan'));
+select [id], [name], [age] from [users] where [users].[id] = 42 and [users].[name] = 'Dan';
+```
+</Section>
+
+<Section>
+```typescript copy
+import { eq, or, sql } from 'drizzle-orm';
+
+await db.select().from(users).where(
+  or(
+    eq(users.id, 42), 
+    eq(users.name, 'Dan')
+  )
+);
+await db.select().from(users).where(sql`${users.id} = 42 or ${users.name} = 'Dan'`);
+```
+```sql
+select [id], [name], [age] from [users] where (([users].[id] = 42) or ([users].[name] = 'Dan'));
+select [id], [name], [age] from [users] where [users].[id] = 42 or [users].[name] = 'Dan';
+```
+</Section>
+
+### فیلترهای پیشرفته [#advanced-filters]
+APIهای Drizzle در ترکیب با TypeScript روش‌های قدرتمند و انعطاف‌پذیری برای ترکیب فیلترها در کوئری‌ها بهت می‌دن.
+
+یه پیش‌نمایش از فیلتر کردن شرطی؛ برای نمونه‌های کاربردی پیشرفته‌تر و جزئی‌تر، [راهنمای اختصاصی](https://orm.drizzle.team/docs/guides/conditional-filters-in-query) ما رو ببین.
+<CodeTabs items={["example 1", "example 2"]}>
+```ts
+const searchPosts = async (term?: string) => {
+  await db
+    .select()
+    .from(posts)
+    .where(term ? like(posts.title, term) : undefined);
+};
+await searchPosts();
+await searchPosts('AI');
+```
+```ts
+const searchPosts = async (filters: SQL[]) => {
+  await db
+    .select()
+    .from(posts)
+    .where(and(...filters));
+};
+const filters: SQL[] = [];
+filters.push(like(posts.title, 'AI'));
+filters.push(inArray(posts.category, ['Tech', 'Art', 'Science']));
+filters.push(gt(posts.views, 200));
+await searchPosts(filters);
+```
+</CodeTabs>
+
+<hr />
+
+### واکشی و offset [#fetch--offset]
+
+در MSSQL، `FETCH` و `OFFSET` بخشی از بند `ORDER BY` هستن، پس فقط بعد از تابع `.orderBy()` می‌شه ازشون استفاده کرد
+
+```ts
+await db.select().from(users).orderBy(asc(users.id)).offset(5);
+await db.select().from(users).orderBy(asc(users.id)).offset(5).fetch(10);
+```
+```sql
+select [id], [name], [age] from [users] offset 5 rows;
+select [id], [name], [age] from [users] offset 5 rows fetch next 10 rows;
+```
+
+### Top [#top]
+
+تعداد ردیف‌های برگشتی در مجموعه‌نتیجهٔ کوئری رو به یه تعداد مشخص محدود می‌کنه
+
+```ts
+await db.select().top(10).from(users);
+```
+```sql
+select top (10) [id], [name], [age] from [users];
+```
+
+### مرتب‌سازی بر اساس [#order-by]
+از `.orderBy()` استفاده کن تا بند `order by` رو به کوئری اضافه کنی و نتایج رو بر اساس فیلدهای مشخص مرتب کنی:
+<Section>
+```typescript
+import { asc, desc } from 'drizzle-orm';
+
+await db.select().from(users).orderBy(users.name);
+await db.select().from(users).orderBy(desc(users.name));
+
+// order by multiple fields
+await db.select().from(users).orderBy(users.name, users.name2);
+await db.select().from(users).orderBy(asc(users.name), desc(users.name2));
+```
+```sql
+select [id], [name], [name2], [age] from [users] order by [users].[name];
+select [id], [name], [name2], [age] from [users] order by [users].[name] desc;
+
+select [id], [name], [name2], [age] from [users] order by [users].[name], [users].[name];
+select [id], [name], [name2], [age] from [users] order by [users].[name] asc, [users].[name2] desc;
+```
+</Section>
+
+### صفحه‌بندی پیشرفته [#advanced-pagination]
+APIهای Drizzle با پشتیبانی TypeScript بهت اجازه می‌دن همهٔ روش‌های ممکن صفحه‌بندی و مرتب‌سازی SQL رو پیاده‌سازی کنی.
+
+یه پیش‌نمایش از صفحه‌بندی پیشرفته؛ برای نمونه‌های کاربردی پیشرفته‌تر و جزئی‌تر،
+راهنماهای اختصاصی [صفحه‌بندی limit offset](https://orm.drizzle.team/docs/guides/limit-offset-pagination)
+و [صفحه‌بندی cursor](https://orm.drizzle.team/docs/guides/cursor-based-pagination) ما رو ببین.
+
+<CodeTabs items={["example 1", "example 2", "example 3", "example 4"]}>
+```ts
+await db
+  .select()
+  .from(users)
+  .orderBy(asc(users.id)) // order by is mandatory
+  .offset(4) // the number of rows to skip
+  .fetch(4) // the number of rows to fetch
+```
+```ts
+const getUsers = async (page = 1, pageSize = 3) => {
+  return await db._query.users.findMany({
+    orderBy: (users, { asc }) => asc(users.id),
+    limit: pageSize,
+    offset: (page - 1) * pageSize,
+  });
+};
+await getUsers();
+```
+```ts
+const getUsers = async (page = 1, pageSize = 10) => {
+   const sq = db
+    .select({ id: users.id })
+    .from(users)
+    .orderBy(asc(users.id)) // order by is mandatory
+    .offset(pageSize) // the number of rows to skip
+    .fetch((page - 1) * pageSize) // the number of rows to fetch
+    .as('subquery');
+   return await db.select().from(users).innerJoin(sq, eq(users.id, sq.id)).orderBy(users.id);
+};
+```
+```ts
+const nextUserPage = async (cursor?: number, pageSize = 3) => {
+  return await db
+    .select()
+	.top(pageSize)
+    .from(users)
+    .where(cursor ? gt(users.id, cursor) : undefined) // if cursor is provided, get rows after it
+    .orderBy(asc(users.id)); // ordering
+};
+// pass the cursor of the last row of the previous page (id)
+await nextUserPage(3);
+```
+</CodeTabs>
+
+<hr />
+
+### بند WITH [#with-clause]
+
+استفاده از بند `with` می‌تونه کمکت کنه کوئری‌های پیچیده رو با تقسیم کردنشون به زیرکوئری‌های کوچک‌تر به اسم common table expressions (CTEs) ساده‌تر کنی:
+<Section>
+```typescript copy
+const sq = db.$with('sq').as(db.select().from(users).where(eq(users.id, 42)));
+
+const result = await db.with(sq).select().from(sq);
+```
+```sql
+with [sq] as (select [id], [name], [age] from [users] where [users].[id] = 42)
+select [id], [name], [age] from [sq];
+```
+</Section>
+
+برای اینکه مقدارهای دلخواه SQL رو به‌عنوان فیلد در یه CTE انتخاب کنی و توی CTEهای دیگه یا کوئری اصلی بهشون ارجاع بدی،
+باید بهشون alias اضافه کنی:
+```typescript copy
+
+const sq = db.$with('sq').as(db.select({ 
+  name: sql<string>`upper(${users.name})`.as('name'),
+})
+.from(users));
+
+const result = await db.with(sq).select({ name: sq.name }).from(sq);
+```
+اگه alias ندی، نوع فیلد `DrizzleTypeError` می‌شه و نمی‌تونی توی کوئری‌های دیگه بهش ارجاع بدی.
+اگه خطای نوع رو نادیده بگیری و همچنان بخوای از فیلد استفاده کنی،
+یه خطای زمان اجرا می‌گیری، چون راهی برای ارجاع به اون فیلد بدون alias وجود نداره.
+
+### انتخاب از زیرکوئری [#select-from-subquery]
+دقیقاً مثل SQL، می‌تونی با API زیرکوئری، کوئری‌ها رو داخل کوئری‌های دیگه جاسازی کنی:
+<Section>
+```typescript copy
+const sq = db.select().from(users).where(eq(users.id, 42)).as('sq');
+const result = await db.select().from(sq);
+```
+```sql
+select [id], [name], [age] from (select [id], [name], [age] from [users] where [users].[id] = 42) [sq];
+```
+</Section>
+
+زیرکوئری‌ها رو هر جایی که می‌شه از یه جدول استفاده کرد می‌شه به کار برد، مثلاً توی joinها:
+<Section>
+```typescript copy
+const sq = db.select().from(users).where(eq(users.id, 42)).as('sq');
+const result = await db.select().from(users).leftJoin(sq, eq(users.id, sq.id));
+```
+```sql
+select [users].[id], [users].[name], [users].[age], [sq].[id], [sq].[name], [sq].[age] from [users]
+  left join (select [id], [name], [age] from [users] where [users].[id] = 42) [sq]
+    on [users].[id] = [sq].[id];
+```
+</Section>
+
+<hr />
+
+### تجمیع‌ها [#aggregations]
+با Drizzle می‌تونی تجمیع رو با توابعی مثل `sum`، `count`، `avg` و غیره انجام بدی، با گروه‌بندی و فیلتر کردن به‌ترتیب با `.groupBy()` و `.having()`، همون‌طور که توی SQL خام انجام می‌دادی:
+
+<Section>
+```typescript
+import { gt, sql } from "drizzle-orm";
+
+await db.select({
+  age: users.age,
+  count: sql<number>`cast(count(${users.id}) as int)`,
+})
+  .from(users)
+  .groupBy(users.age);
+
+await db.select({
+  age: users.age,
+  count: sql<number>`cast(count(${users.id}) as int)`,
+})
+  .from(users)
+  .groupBy(users.age)
+  .having(({ count }) => gt(count, 1));
+```
+```sql
+select [age], cast(count([id]) as int)
+  from [users]
+  group by [users].[age];
+
+select [age], cast(count([id]) as int)
+  from [users]
+  group by [users].[age]
+  having cast(count([users].[id]) as int) > 1;
+```
+</Section>
+
+<Callout type="info">
+به‌عنوان جایگزین `cast(... as int)`، می‌تونی از [`.mapWith(Number)`](https://orm.drizzle.team/docs/mssql/sql#sqlmapwith) استفاده کنی تا مقدار رو موقع اجرا به عدد تبدیل کنی.
+
+اگه به تجمیع count نیاز داری، پیشنهاد می‌کنیم از API [$count](/drizzle/mssql/select#count) ما استفاده کنی
+</Callout>
+
+### هلپرهای تجمیع [#aggregations-helpers]
+
+Drizzle یه سری تابع `sql` رَپ‌شده داره، پس لازم نیست برای موارد رایج توی اپت تمپلیت `sql` بنویسی
+
+<Callout type="info">
+ یادت باشه، توابع تجمیع معمولاً همراه با بند GROUP BY توی دستور SELECT استفاده می‌شن.
+ پس اگه توی یه کوئری هم از توابع تجمیعی استفاده می‌کنی و هم از ستون‌های دیگه،
+ حتماً از بند `.groupBy` استفاده کن
+</Callout>
+
+**count**
+
+تعداد مقادیر توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { count } from 'drizzle-orm'
+
+await db.select({ value: count() }).from(users);
+await db.select({ value: count(users.id) }).from(users);
+```
+```sql
+select count(*) from [users];
+select count([id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`count(*)`.mapWith(Number) 
+}).from(users);
+
+await db.select({ 
+  value: sql`count(${users.id})`.mapWith(Number) 
+}).from(users);
+```
+</Section>
+
+**countDistinct**
+
+تعداد مقادیر غیرتکراری توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { countDistinct } from 'drizzle-orm'
+
+await db.select({ value: countDistinct(users.id) }).from(users);
+```
+```sql
+select count(distinct [id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`count(distinct ${users.id})`.mapWith(Number) 
+}).from(users);
+```
+</Section>
+
+**avg**
+
+میانگین (میانگین حسابی) همه‌ی مقادیر غیر null توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { avg } from 'drizzle-orm'
+
+await db.select({ value: avg(users.id) }).from(users);
+```
+```sql
+select avg([id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`avg(${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**avgDistinct**
+
+میانگین (میانگین حسابی) همه‌ی مقادیر غیر null توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { avgDistinct } from 'drizzle-orm'
+
+await db.select({ value: avgDistinct(users.id) }).from(users);
+```
+```sql
+select avg(distinct [id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`avg(distinct ${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**sum**
+
+مجموع همه‌ی مقادیر غیر null توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { sum } from 'drizzle-orm'
+
+await db.select({ value: sum(users.id) }).from(users);
+```
+```sql
+select sum([id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`sum(${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**sumDistinct**
+
+مجموع همه‌ی مقادیر غیر null و غیرتکراری توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { sumDistinct } from 'drizzle-orm'
+
+await db.select({ value: sumDistinct(users.id) }).from(users);
+```
+```sql
+select sum(distinct [id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`sum(distinct ${users.id})`.mapWith(String) 
+}).from(users);
+```
+</Section>
+
+**max**
+
+بیشترین مقدار توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { max } from 'drizzle-orm'
+
+await db.select({ value: max(users.id) }).from(users);
+```
+```sql
+select max([id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`max(${expression})`.mapWith(users.id) 
+}).from(users);
+```
+</Section>
+
+**min**
+
+کمترین مقدار توی `expression` رو برمی‌گردونه.
+<Section>
+```ts
+import { min } from 'drizzle-orm'
+
+await db.select({ value: min(users.id) }).from(users);
+```
+```sql
+select min([id]) from [users];
+```
+```ts
+// It's equivalent to writing
+await db.select({ 
+  value: sql`min(${users.id})`.mapWith(users.id) 
+}).from(users);
+```
+</Section>
+
+یه مثال پیشرفته‌تر:
+
+```typescript copy
+const orders = mssqlTable('order', {
+  id: int('id').primaryKey(),
+  orderDate: datetime2('order_date').notNull(),
+  requiredDate: datetime2('required_date').notNull(),
+  shippedDate: datetime2('shipped_date'),
+  shipVia: int('ship_via').notNull(),
+  freight: numeric('freight').notNull(),
+  shipName: nvarchar('ship_name', { length: 256 }).notNull(),
+  shipCity: nvarchar('ship_city', { length: 256 }).notNull(),
+  shipRegion: nvarchar('ship_region', { length: 256 }),
+  shipPostalCode: nvarchar('ship_postal_code', { length: 256 }),
+  shipCountry: nvarchar('ship_country', { length: 256 }).notNull(),
+  customerId: nvarchar('customer_id', { length: 256 }).notNull(),
+  employeeId: int('employee_id').notNull(),
+});
+
+const details = mssqlTable('order_detail', {
+  unitPrice: numeric('unit_price').notNull(),
+  quantity: int('quantity').notNull(),
+  discount: numeric('discount').notNull(),
+  orderId: int('order_id').notNull(),
+  productId: int('product_id').notNull(),
+});
+await db.select({
+  id: orders.id,
+  shippedDate: orders.shippedDate,
+  shipName: orders.shipName,
+  shipCity: orders.shipCity,
+  shipCountry: orders.shipCountry,
+  productsCount: sql<number>`cast(count(${details.productId}) as int)`,
+  quantitySum: sql<number>`sum(${details.quantity})`,
+  totalPrice: sql<number>`sum(${details.quantity} * ${details.unitPrice})`,
+})
+  .from(orders)
+  .leftJoin(details, eq(orders.id, details.orderId))
+  .groupBy(
+    orders.id,
+    orders.shipName,
+    orders.shippedDate,
+    orders.shipCity,
+    orders.shipCountry,
+  )
+  .orderBy(asc(orders.id));
+```
+
+### $count [#count]
+
+فعلاً پشتیبانی نمی‌شه
+
+<hr />
+
+### Iterator [#iterator]
+
+اگه لازمه تعداد خیلی زیادی ردیف از یه کوئری برگردونی و نمی‌خوای همه‌شون رو توی حافظه لود کنی، می‌تونی از `.iterator()` استفاده کنی تا کوئری رو به یه async iterator تبدیل کنی:
+
+```ts copy
+const iterator = db.select().from(users).iterator();
+
+for await (const row of iterator) {
+  console.log(row);
+}
+```
+
+با prepared statementها هم کار می‌کنه:
+
+```ts copy
+const query = db.select().from(users).prepare();
+const iterator = query.iterator();
+
+for await (const row of iterator) {
+  console.log(row);
+}
+```

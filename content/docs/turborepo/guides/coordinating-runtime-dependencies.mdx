@@ -1,0 +1,137 @@
+---
+title: '''Coordinating development runtime dependencies'''
+description: '''Learn how to coordinate development services that depend on each other at runtime.'''
+---
+
+بعضی از تسک‌های توسعه نیاز دارن یه سرویس دیگه قبل از شروع‌شون در دسترس باشه. مثلاً یه فرانت‌اند ممکنه نیاز داشته باشه API قبل از بالا اومدن سرور توسعه‌اش، درخواست‌ها رو قبول کنه.
+
+<Callout type="info">
+  این الگو برای هماهنگ‌کردن سرویس‌ها موقع توسعه لوکال در نظر گرفته شده. برای CI و پروداکشن، از قابلیت‌های ارکستراسیون سرویس و آماده‌بودن (readiness) که ارائه‌دهنده CI یا پلتفرم دیپلوی‌تانت فراهم می‌کنه استفاده کن.
+</Callout>
+
+Turborepo می‌تونه این ورک‌فلو رو با ترکیب این‌ها هماهنگ کنه:
+
+- [`with`](https://turborepo.dev/docs/reference/configuration#with) برای اینکه سرویس رو همراه با تسکی که بهش نیاز داره استارت کنی
+- [`dependsOn`](https://turborepo.dev/docs/reference/configuration#dependson) برای انتظار تا موفق شدن یه readiness probe محدود
+- [`persistent`](https://turborepo.dev/docs/reference/configuration#persistent) برای علامت‌زدن سرویس به‌عنوان long-running
+
+این راهنما پکیج‌هایی به اسم `web` و `api` رو کانفیگ می‌کنه، که سرور توسعه API یه health endpoint رو روی `http://localhost:3001/health` expose می‌کنه.
+
+## ساخت readiness probe [#create-a-readiness-probe]
+
+readiness probe باید تا وقتی سرویس در دسترس بشه retry کنه، وقتی آماده شد با موفقیت exit کنه، و بعد از یه timeout فِیل بشه. شرط readiness رو مخصوص سرویس خودت نگه دار تا بتونه همه‌چیزهایی که تسک وابسته نیاز داره رو چک کنه، مثل یه اتصال دیتابیس یا initialization کامل‌شده.
+
+```js title="./apps/api/scripts/wait-for-ready.mjs"
+const healthUrl = "http://localhost:3001/health";
+const deadline = Date.now() + 60_000;
+
+while (Date.now() < deadline) {
+  try {
+    const response = await fetch(healthUrl, {
+      signal: AbortSignal.timeout(1_000),
+    });
+
+    if (response.ok) {
+      console.log(`API is ready at ${healthUrl}`);
+      process.exit(0);
+    }
+  } catch {
+    // The service may still be starting. Try again until the deadline.
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+
+console.error(`API did not become ready at ${healthUrl} within 60 seconds`);
+process.exit(1);
+```
+
+اسکریپت‌هایی برای سرویس long-running و readiness probe محدودش اضافه کن:
+
+```json title="./apps/api/package.json"
+{
+  "name": "api",
+  "scripts": {
+    "dev": "node ./server.mjs",
+    "dev:ready": "node ./scripts/wait-for-ready.mjs"
+  }
+}
+```
+
+اسکریپت `api#dev:ready` API رو استارت نمی‌کنه. فقط گزارش می‌ده که API‌ای که `api#dev` استارتش کرده آماده هست یا نه.
+
+اپلیکیشن `web` هم به یه اسکریپت `dev` نیاز داره:
+
+```json title="./apps/web/package.json"
+{
+  "name": "web",
+  "scripts": {
+    "dev": "start-web"
+  }
+}
+```
+
+## ثبت تسک‌ها [#register-the-tasks]
+
+اسم هر دو تسک رو توی `turbo.json` ریشه ثبت کن. readiness probe نباید کش بشه چون نتیجه‌اش به وضعیت یه سرویس در حال اجرا بستگی داره نه به فایل‌های توی ریپازیتوری.
+
+```json title="./turbo.json"
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "tasks": {
+    "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "dev:ready": {
+      "cache": false
+    }
+  }
+}
+```
+
+بعدش، از یه [Package Configuration](https://turborepo.dev/docs/reference/package-configurations) استفاده کن تا نیازمندی‌های runtime اپلیکیشن `web` رو توصیف کنی:
+
+```json title="./apps/web/turbo.json"
+{
+  "extends": ["//"],
+  "tasks": {
+    "dev": {
+      "with": ["api#dev"],
+      "dependsOn": ["api#dev:ready"]
+    }
+  }
+}
+```
+
+وقتی `web#dev` انتخاب بشه، Turborepo:
+
+1. تسک persistent `api#dev` رو به خاطر `with` به اجرا اضافه می‌کنه.
+2. `api#dev` و probe غیر-persistent `api#dev:ready` رو استارت می‌کنه.
+3. بعد از اینکه probe با موفقیت exit کرد، `web#dev` رو استارت می‌کنه.
+4. به مانیتور کردن `api#dev` و `web#dev` ادامه می‌ده تا وقتی که Turborepo رو متوقف کنی یا یکی از تسک‌ها exit کنه.
+
+`api#dev` رو به `dependsOn` اضافه نکن. یه تسک persistent exit نمی‌کنه، پس نمی‌تونه کامل بشه و یه تسک وابسته رو آنبلاک کنه. probe محدود `api#dev:ready` به جاش اون سیگنال تکمیل رو فراهم می‌کنه.
+
+## اجرای اپلیکیشن [#run-the-application]
+
+اپلیکیشن `web` رو انتخاب کن تا کل ورک‌فلو استارت بشه:
+
+```bash title="Terminal"
+turbo run dev --filter=web
+```
+
+کانکارنسی پیش‌فرض برای این ورک‌فلو ظرفیت کافی داره. اگه [`--concurrency`](https://turborepo.dev/docs/reference/run#--concurrency-number--percentage) رو ست کنی، حداقل `3` رو استفاده کن تا Turborepo برای هر تسک persistent یه اسلات و یه اسلات دیگه هم برای readiness probe داشته باشه.
+
+اگه API قبل از timeout پروب آماده نشه، پروب با خطا exit می‌کنه و `web#dev` استارت نمی‌شه. Turborepo وقتی اجرا رو متوقف کنی همه تسک‌ها رو استاپ می‌کنه.
+
+## پروب‌کردن شرایط readiness دیگه [#probe-other-readiness-conditions]
+
+یه HTTP endpoint فقط یه راه برای تشخیص readiness هست. اسکریپت probe می‌تونه منتظر هر شرایطی که سرویست expose می‌کنه بمونه، از جمله:
+
+- یه پورت TCP که اتصال‌ها رو قبول می‌کنه
+- ساخته‌شدن یه فایل یا Unix socket
+- دیتابیسی که کوئری‌ها رو قبول می‌کنه
+- موفق شدن یه چک initialization مشخص
+
+می‌تونی probe رو خودت پیاده‌سازی کنی، همون‌طور که بالا نشون داده شد، یا از یه ابزاری مثل [`wait-on`](https://www.npmjs.com/package/wait-on) استفاده کنی. در هر صورت، مطمئن شو که probe خطاهای موقت رو retry می‌کنه، timeout داره، و وقتی سرویس آماده نمی‌شه با status غیر صفر exit می‌کنه.

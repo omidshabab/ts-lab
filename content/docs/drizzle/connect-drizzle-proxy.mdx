@@ -1,0 +1,101 @@
+---
+title: "پروکسی HTTP در Drizzle"
+---
+
+<Prerequisites>
+- [مبانی اتصال](/drizzle/connect-overview) به دیتابیس با Drizzle
+</Prerequisites>
+
+پروکسی HTTP چطور کار می‌کنه و چرا ممکنه بهش نیاز داشته باشی
+
+از Drizzle Proxy وقتی استفاده می‌شه که بخوای ارتباط درایور خودت با دیتابیس رو پیاده‌سازی کنی.
+می‌تونه تو چند حالت استفاده بشه، مثلاً اضافه‌کردن منطق سفارشی تو مرحله‌ی کوئری با درایورهای موجود.
+رایج‌ترین کاربردش با یه درایور HTTP هست که کوئری‌ها رو به سرورت که دیتابیس رو داره می‌فرسته، کوئری رو روی دیتابیست اجرا می‌کنه، و با داده‌ی خام جواب می‌ده که Drizzle ORM بعداً می‌تونه به نتیجه‌ها مپشون کنه
+
+<Callout collapsed="How it works under the hood?">
+```                                  
+┌───────────────────────────┐                 ┌─────────────────────────────┐              
+│       Drizzle ORM         │                 │  HTTP Server with Database  │             
+└─┬─────────────────────────┘                 └─────────────────────────┬───┘             
+  │                                                ^                    │
+  │-- 1. Build query         2. Send built query --│                    │
+  │                                                │                    │
+  │              ┌───────────────────────────┐     │                    │
+  └─────────────>│                           │─────┘                    │ 
+                 │      HTTP Proxy Driver    │                          │
+  ┌──────────────│                           │<─────────────┬───────────┘
+  │              └───────────────────────────┘              │
+  │                                                  3. Execute a query + send raw results back
+  │-- 4. Map data and return        
+  │                   
+  v
+```
+</Callout>
+
+Drizzle ORM از این هم پشتیبانی می‌کنه که برای اجرای SQL فقط از یه تابع callback غیرهمزمان استفاده کنی.
+
+- `sql` یه رشته‌ی کوئری با جای‌نگهدارهاست.
+- `params` یه آرایه از پارامترهاست.
+- بسته به دستور SQL، یکی از مقدارهای زیر برای `method` تنظیم می‌شه - `all`، `execute`.
+
+Drizzle همیشه برای مقدار برگشتی منتظر `{rows: string[][]}` یا `{rows: string[]}` می‌مونه.
+
+- وقتی `method` برابر `execute` هست، باید یه مقدار رو به شکل `{rows: string[]}` برگردونی.
+- وگرنه، باید `{rows: string[][]}` رو برگردونی.
+
+<br />
+
+<Section>
+```typescript copy
+// Example of driver implementation
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import axios from "axios";
+
+const db = drizzle(async (sql, params, method) => {
+  try {
+    const rows = await axios.post('http://localhost:3000/query', { sql, params, method });
+
+    return { rows: rows.data };
+  } catch (e: any) {
+    console.error('Error from pg proxy server: ', e.response.data)
+    return { rows: [] };
+  }
+});
+```
+```ts
+// Example of server implementation
+import { Client } from 'pg';
+import express from 'express';
+
+const app = express();
+
+app.use(express.json());
+const port = 3000;
+
+const client = new Client('postgres://postgres:postgres@localhost:5432/postgres');
+
+app.post('/query', async (req, res) => {
+  const { sql, params, method } = req.body;
+
+  // prevent multiple queries
+  const sqlBody = sql.replace(/;/g, '');
+
+  try {
+    const result = await client.query({
+      text: sqlBody,
+      values: params,
+      rowMode: method === 'all' ? 'array': undefined,
+    });
+    res.send(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e });
+  }
+
+  res.status(500).json({ error: 'Unknown method value' });
+});
+
+app.listen(port, () => {
+  console.log(`Example app listening on port ${port}`);
+});
+```
+</Section>

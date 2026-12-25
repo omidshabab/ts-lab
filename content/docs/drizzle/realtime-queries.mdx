@@ -1,0 +1,164 @@
+---
+title: 'کوئری‌ها'
+---
+
+<Prerequisites>
+- [نمای کلی Drizzle Pulse](/drizzle/realtime-overview)
+- [تعریف اسکیما](/drizzle/sql-schema-declaration)
+</Prerequisites>
+
+کوئری یعنی ردیف‌هایی که Drizzle Pulse همگام‌شون نگه می‌داره، مثلاً «همه سفارش‌ها» یا «سفارش‌های یک راننده». کوئری‌ها را یک بار تعریف می‌کنی، به [runtime](/drizzle/realtime-server-setup) می‌دی و بعد برای‌شون [لایو کالکشن‌ها و استریم‌های رویداد CDC](/drizzle/realtime-live-collections) می‌سازی.
+
+## جدول‌های Pulse [#pulse-tables]
+
+**جدول مبدأ** یک جدول معمولی Drizzle هست که تغییرات ردیف‌هایش را می‌خوای دنبال کنی. با `pulse(table)` آن را بپیچ تا به **جدول Pulse** تبدیل بشه.
+
+```ts copy
+import { integer, pgTable, serial, text } from 'drizzle-orm/pg-core';
+import { pulse } from 'drizzle-pulse';
+
+export const orders = pgTable('orders', {
+  id: serial('id').primaryKey(),
+  driverId: integer('driver_id'),
+  status: text('status', { enum: ['requested', 'accepted', 'completed', 'cancelled'] }).notNull(),
+  price: integer('price').notNull(),
+});
+
+export const ordersPulse = pulse(orders);
+```
+
+جدول Pulse خودش یک کوئری هست که همه ردیف‌های آن جدول را چک می‌کنه. همین‌طوری که هست به runtime بده تا همه سفارش‌ها را دنبال کنی:
+
+```ts
+const runtime = createRuntime({
+  queries: { allOrders: ordersPulse },
+  // ...
+});
+```
+
+هر جدول را فقط یک بار بپیچ و همه کوئری‌های آن جدول را از همان جدول Pulse بساز. هر فراخوانی متد یک کوئری جدید برمی‌گردونه و جدول Pulse را دست نمی‌زنه، پس یک جدول Pulse می‌تونه شروع خیلی از کوئری‌ها باشه.
+
+جدول مبدأ باید دقیقاً یک ستون کلید اصلی داشته باشه. Drizzle Pulse کلید اصلی مرکب را قبول نداره. نوع کلید اصلی باید یکی از `smallint`، `integer`، `bigint`، `smallserial`، `serial`، `bigserial`، `text`، `varchar`، `char` یا `uuid` باشه.
+
+## فیلترها [#filters]
+
+برای انتخاب ردیف‌ها، `.query()` را با یک تابع صدا بزن. تابع یک context `ctx` می‌گیره و یک شرط where برمی‌گردونه که با `ctx.query()` می‌سازیش. هر کوئری یک جدول را می‌خونه.
+
+```ts copy
+export const acceptedOrders = ordersPulse.query((ctx) => ctx.query({ status: 'accepted' }));
+```
+
+شرط where همان سینتکس شیئی فیلترهای `where` در [Drizzle relational queries](/drizzle/rqb#select-filters) را داره، با یک زیرمجموعه از اپراتورهایش. هر کلید، کلید ستون از تعریف جدوله، مثل `driverId`. اسم ستون داخل دیتابیس، مثل `driver_id`، یک خطای تایپی حساب می‌شه. هر مقدار یا یک مقدار برای مقایسه برابریه، یا یک شیء با اپراتورها. یک ردیف باید همه ستون‌های داخل شیء را داشته باشه، پس Drizzle Pulse آن‌ها را با `AND` ترکیب می‌کنه.
+
+```ts copy
+export const bigOpenOrders = ordersPulse.query((ctx) =>
+  ctx.query({
+    price: { gte: 100, lt: 1000 },
+    status: { in: ['requested', 'accepted'] },
+    driverId: { isNotNull: true },
+  })
+);
+
+export const cheapOrders = ordersPulse.query((ctx) =>
+  ctx.query({
+    price: { gt: 0, lte: 20 },
+    status: { ne: 'cancelled' },
+  })
+);
+```
+
+اپراتورهای پشتیبانی‌شده `eq`، `ne`، `gt`، `gte`، `lt`، `lte`، `in`، `isNull` و `isNotNull` هستن. برای ترکیب شرط‌ها از `AND`، `OR` و `NOT` استفاده کن. شیئی که `AND`، `OR` یا `NOT` داشته باشه، نمی‌تونه کلید ستون هم داشته باشه:
+
+```ts copy
+export const urgentOrders = ordersPulse.query((ctx) =>
+  ctx.query({
+    OR: [
+      { status: 'requested' },
+      { AND: [{ status: { eq: 'accepted' } }, { driverId: { isNull: true } }] },
+    ],
+  })
+);
+
+export const activeOrders = ordersPulse.query((ctx) =>
+  ctx.query({
+    NOT: { status: { in: ['completed', 'cancelled'] } },
+  })
+);
+```
+
+## آرگومان‌ها [#arguments]
+
+خیلی وقت‌ها ردیف‌ها به مقداری وابسته‌ان که فقط موقع runtime مشخص می‌شه، مثل کاربر فعلی یا وضعیتی که کلاینت انتخاب می‌کنه. برای دادن آرگومان به یک کوئری `.args(schema)` را صدا بزن. اسکیما می‌تونه از هر کتابخانه‌ای بیاد که [Standard Schema](https://standardschema.dev) را پشتیبانی کنه. این مثال از zod استفاده می‌کنه:
+
+```ts copy
+import { z } from 'zod';
+
+export const ordersByStatus = ordersPulse
+  .args(z.object({ status: z.enum(['requested', 'accepted', 'completed', 'cancelled']) }))
+  .query((ctx) => ctx.query({ status: ctx.args.status }));
+```
+
+وقتی برای این کوئری یک لایو کالکشن می‌سازی یا به استریم رویداد CDC مشترک می‌شی، آرگومان‌ها را پاس می‌دی، مثلاً `{ status: 'accepted' }`. Drizzle Pulse آن‌ها را با اسکیما اعتبارسنجی می‌کنه و اگه نامعتبر باشن، خطا را با پیام‌های خود اسکیما پرت می‌کنه.
+
+<Callout type="warning">
+اسکیما باید به‌صورت synchronous اعتبارسنجی بشه. اسکیما با چک‌های غیرهمزمان، مثل اسکیما zod با یک async refinement، موقع استفاده از کوئری خطا می‌ده.
+</Callout>
+
+`.args()` را قبل از `.query()` صدا بزن. صدا زدن `.args()` بعد از `.query()` خطا می‌ده، و صدا زدن `.query()` دو بار در یک زنجیره هم همین‌طور. بدون `.args()`، `ctx.args` خالیه.
+
+اگه تابع `null` را برگردونه، کوئری همه ردیف‌ها را برمی‌داره. برای یک آرگومان اختیاری ازش استفاده کن:
+
+```ts copy
+export const ordersWithOptionalStatus = ordersPulse
+  .args(z.object({ status: z.enum(['requested', 'accepted', 'completed', 'cancelled']).optional() }))
+  .query((ctx) => (ctx.args.status ? ctx.query({ status: ctx.args.status }) : null));
+```
+
+### مقدارها از روی request [#values-from-a-request]
+
+همه کوئری‌ها را موقع شروع اپلیکیشن به `createRuntime()` پاس می‌دی. کوئری‌ای که بعداً بسازی، مثلاً داخل یک request handler، برای runtime ناشناخته‌ست. برای گرفتن ردیف‌های یک مقدار از request، مثل کاربر فعلی، به کوئری یک آرگومان بده و موقع ساخت لایو کالکشن آن مقدار را پاس کن:
+
+```ts copy
+// queries.ts: defined once, next to your schema.
+export const ordersByDriver = ordersPulse
+  .args(z.object({ driverId: z.number().int() }))
+  .query((ctx) => ctx.query({ driverId: ctx.args.driverId }));
+```
+
+```ts copy
+// In a request handler.
+const orders = await runtime.client.ordersByDriver({ driverId: req.user.id });
+```
+
+اسکیما هر مقدار را قبل از اینکه تابع where بخونه اعتبارسنجی می‌کنه. مقداری که کلاینت می‌فرسته، مثل پارامتر query string، فقط از طریق `ctx.args` به شرط where می‌رسه.
+
+## ستون‌ها و ترتیب [#columns-and-order]
+
+`.columns()` را صدا بزن تا ستون‌هایی را انتخاب کنی که کوئری برمی‌گردونه. برای اینکه فقط همان ستون‌ها را داشته باشی، ستون‌ها را روی `true` بذار، و برای حذفشان و نگه داشتن بقیه، روی `false`. ردیف‌های کوئری فقط ستون‌های انتخاب‌شده را دارن.
+
+```ts copy
+export const orderStatuses = ordersPulse.columns({ id: true, status: true });
+```
+
+اگه کوئری از `.columns()` استفاده کنه، شرط where فقط می‌تونه از ستون‌های انتخاب‌شده استفاده کنه. اگه کوئری روی ستون دیگه‌ای فیلتر کنه، نمی‌تونی براش لایو کالکشن بسازی.
+
+برای مرتب کردن ردیف‌های لایو کالکشن بر اساس کلید اصلی، `.order('asc')` یا `.order('desc')` را صدا بزن. پیش‌فرض `'asc'` هست.
+
+```ts copy
+export const newestOrders = ordersPulse.order('desc');
+```
+
+می‌تونی `.columns()`، `.args()`، `.order()` و `.query()` را در یک تعریف زنجیره‌ای ببندی. هر فراخوانی یک کوئری جدید برمی‌گردونه و اصلی را دست نمی‌زنه، پس می‌تونی از یک پایه چند کوئری بسازی:
+
+```ts copy
+export const ordersByStatusSummary = ordersPulse
+  .columns({ id: true, status: true })
+  .args(z.object({ status: z.enum(['requested', 'accepted', 'completed', 'cancelled']) }))
+  .order('desc')
+  .query((ctx) => ctx.query({ status: ctx.args.status }));
+```
+
+## قدم‌های بعدی [#next-steps]
+
+- [راه‌اندازی سرور](/drizzle/realtime-server-setup): کوئری‌هایت را به runtime بده و آن را استارت بزن.
+- [لایو کالکشن‌ها](/drizzle/realtime-live-collections): ردیف‌های یک کوئری را بخون.

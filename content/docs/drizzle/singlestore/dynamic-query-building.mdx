@@ -1,0 +1,169 @@
+---
+title: 'ساخت داینامیک کوئری [#dynamic-query-building]'
+---
+
+به‌طور پیش‌فرض، چون همه‌ی query builderهای Drizzle سعی می‌کنن تا جای ممکن به SQL نزدیک باشن، می‌تونی بیشتر متدها رو فقط یه بار صدا بزنی.
+مثلاً توی یه دستور `SELECT` ممکنه فقط یه بند `WHERE` وجود داشته باشه، پس می‌تونی `.where()` رو فقط یه بار صدا بزنی:
+
+```ts
+const query = db
+	.select()
+	.from(users)
+	.where(eq(users.id, 1))
+	.where(eq(users.name, 'John')); // ❌ Type error - where() can only be invoked once
+```
+
+توی نسخه‌های قبلی ORM، وقتی این‌جور محدودیت‌ها پیاده‌سازی نشده بود، دقیقاً همین مثال باعث سردرگمی خیلی از کاربرا می‌شد، چون انتظار داشتن query builder چند تا فراخوانی `.where()` رو «ادغام» کنه و تبدیلش کنه به یه شرط واحد.
+
+این رفتار برای ساخت کوئری به‌روش معمول مفیده، یعنی وقتی کل کوئری رو یه‌جا می‌سازی.
+ولی وقتی بخوای کوئری رو داینامیک بسازی، یعنی یه تابع مشترک داشته باشی که یه query builder می‌گیره و ارتقاش می‌ده، این می‌شه یه مشکل.
+برای حل این مشکل، Drizzle یه مود ویژه‌ی «داینامیک» برای query builderها فراهم می‌کنه که محدودیت صدا زدن هر متد فقط یه بار رو برمی‌داره.
+برای فعال کردنش، باید روی query builder متد `.$dynamic()` رو صدا بزنی.
+
+بیا ببینیم چطور کار می‌کنه، با پیاده‌سازی یه تابع ساده‌ی `withPagination` که بندهای `LIMIT` و `OFFSET` رو بر اساس شماره صفحه‌ی داده‌شده و یه اندازه‌ی صفحه‌ی اختیاری به کوئری اضافه می‌کنه:
+
+```ts
+function withPagination<T extends PgSelect>(
+	qb: T,
+	page: number = 1,
+	pageSize: number = 10,
+) {
+	return qb.limit(pageSize).offset((page - 1) * pageSize);
+}
+
+const query = db.select().from(users).where(eq(users.id, 1));
+withPagination(query, 1); // ❌ Type error - the query builder is not in dynamic mode
+
+const dynamicQuery = query.$dynamic();
+withPagination(dynamicQuery, 1); // ✅ OK
+```
+
+توجه کن که تابع `withPagination` جنریکه، و این اجازه رو می‌ده که توی خودش نوع نتیجه‌ی query builder رو تغییر بدی، مثلاً با اضافه کردن یه join:
+
+```ts
+function withFriends<T extends PgSelect>(qb: T) {
+	return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+let query = db.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+این کار ممکنه چون `PgSelect` و تایپ‌های مشابهش مخصوصاً برای استفاده توی ساخت کوئری داینامیک طراحی شدن. این‌ها فقط توی مود داینامیک قابل استفاده‌ست.
+
+اینجا لیست همه‌ی تایپ‌هایی که می‌شه به‌عنوان پارامتر جنریک توی ساخت کوئری داینامیک استفاده کرد اومده:
+
+{
+
+<table>
+	<thead align='center'>
+		<tr>
+			<td>
+				<b>Dialect</b>
+			</td>
+			<td colspan='4'>
+				<b>Type</b>
+			</td>
+		</tr>
+		<tr>
+			<td>
+				<b>Query</b>
+			</td>
+			<td>
+				<b>Select</b>
+			</td>
+			<td>
+				<b>Insert</b>
+			</td>
+			<td>
+				<b>Update</b>
+			</td>
+			<td>
+				<b>Delete</b>
+			</td>
+		</tr>
+	</thead>
+	<tbody>
+		<tr align='center'>
+			<td rowspan='2'>Postgres</td>
+			<td>
+				<code>PgSelect</code>
+			</td>
+			<td rowspan='2'>
+				<code>PgInsert</code>
+			</td>
+			<td rowspan='2'>
+				<code>PgUpdate</code>
+			</td>
+			<td rowspan='2'>
+				<code>PgDelete</code>
+			</td>
+		</tr>
+		<tr align='center'>
+			<td>
+				<code>PgSelectQueryBuilder</code>
+			</td>
+		</tr>
+		<tr align='center'>
+			<td rowspan='2'>MySQL</td>
+			<td>
+				<code>MySqlSelect</code>
+			</td>
+			<td rowspan='2'>
+				<code>MySqlInsert</code>
+			</td>
+			<td rowspan='2'>
+				<code>MySqlUpdate</code>
+			</td>
+			<td rowspan='2'>
+				<code>MySqlDelete</code>
+			</td>
+		</tr>
+		<tr align='center'>
+			<td>
+				<code>MySqlSelectQueryBuilder</code>
+			</td>
+		</tr>
+		<tr align='center'>
+			<td rowspan='2'>SQLite</td>
+			<td>
+				<code>SQLiteSelect</code>
+			</td>
+			<td rowspan='2'>
+				<code>SQLiteInsert</code>
+			</td>
+			<td rowspan='2'>
+				<code>SQLiteUpdate</code>
+			</td>
+			<td rowspan='2'>
+				<code>SQLiteDelete</code>
+			</td>
+		</tr>
+		<tr align='center'>
+			<td>
+				<code>SQLiteSelectQueryBuilder</code>
+			</td>
+		</tr>
+	</tbody>
+</table>
+
+}
+
+<Callout type='info'>
+	تایپ‌های `...QueryBuilder` برای استفاده با [query builder مستقل
+	(نمونه‌ها)](https://orm.drizzle.team/docs/goodies#standalone-query-builder) هستن. DB query builderها
+	زیرکلاس اون‌ها هستن، پس می‌تونی از اون‌ها هم استفاده کنی.
+
+    ```ts
+    	import { QueryBuilder } from 'drizzle-orm/pg-core';
+
+    	function withFriends<T extends PgSelectQueryBuilder>(qb: T) {
+    		return qb.leftJoin(friends, eq(friends.userId, users.id));
+    	}
+
+    	const qb = new QueryBuilder();
+    	let query = qb.select().from(users).where(eq(users.id, 1)).$dynamic();
+    	query = withFriends(query);
+    ```
+
+</Callout>

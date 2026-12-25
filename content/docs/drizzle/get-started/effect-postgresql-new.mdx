@@ -1,0 +1,224 @@
+---
+title: "شروع کار با Drizzle و Effect PostgreSQL"
+---
+
+<Breadcrumbs/>
+
+
+<Prerequisites>
+  - **Effect** - Effect یک کتابخونه‌ی قدرتمند TS هست که کمک می‌کنه توسعه‌دهنده‌ها راحت برنامه‌های پیچیده، همگام و ناهمگام بسازن. - [بیشتر بخون](https://effect.website/docs)
+  - **dotenv** - پکیجی برای مدیریت متغیرهای محیطی - [اینجا بخون](https://www.npmjs.com/package/dotenv)
+  - **tsx** - پکیجی برای اجرای فایل‌های TypeScript - [اینجا بخون](https://tsx.hirok.io/)
+  - **@effect/sql-pg** - یک مجموعه‌ابزار PostgreSQL برای Effect - [اینجا بخون](https://effect-ts.github.io/effect/docs/sql-pg)
+</Prerequisites>
+
+Drizzle پشتیبانی بومی از اتصال‌های Effect PostgreSQL با درایور `@effect/sql-pg` داره.
+
+#### ساختار پایه‌ی فایل‌ها [#basic-file-structure]
+
+این ساختار پایه‌ی فایل‌های پروژه‌ست. توی دایرکتوری `src/db`، تعریف جدول رو توی `schema.ts` داریم. توی پوشه‌ی `drizzle` هم فایل مهاجرت sql و اسنپ‌شات‌ها هستن.
+
+```plaintext
+📦 <project root>
+ ├ 📂 drizzle
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  └ 📜 schema.ts
+ │   └ 📜 index.ts
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+#### مرحله ۱ - نصب پکیج‌های لازم [#step-1---install-required-packages]
+<Npm>
+    drizzle-orm@rc effect @effect/sql-pg pg dotenv
+    -D drizzle-kit@rc tsx @types/pg
+</Npm>
+
+#### مرحله ۲ - تنظیم متغیرهای اتصال [#step-2---setup-connection-variables]
+
+یک فایل `.env` توی ریشه‌ی پروژه‌ت بساز و متغیر اتصال دیتابیس رو اضافه کن:
+
+```plaintext copy
+DATABASE_URL=
+```
+
+<Callout title='نکته‌ها'>
+اگه هنوز دیتابیس PostgreSQL نداری و می‌خوای یکی برای تست بسازی، می‌تونی از راهنمای ما برای راه‌اندازی PostgreSQL توی Docker استفاده کنی.
+
+راهنمای PostgreSQL توی Docker از [اینجا](https://orm.drizzle.team/docs/guides/postgresql-local-setup) در دسترسه. برو راه‌اندازیش کن، یه URL دیتابیس بساز (توی راهنما توضیح داده شده)، و برگرد برای مرحله‌های بعدی
+</Callout>
+
+#### مرحله ۳ - اتصال Drizzle ORM به دیتابیس [#step-3---connect-drizzle-orm-to-the-database]
+
+یک فایل `index.ts` توی دایرکتوری `src` بساز و اتصال رو راه‌اندازی کن:
+
+```typescript copy
+import 'dotenv/config';
+import * as PgDrizzle from 'drizzle-orm/effect-postgres';
+import { PgClient } from '@effect/sql-pg';
+import * as Effect from 'effect/Effect';
+import * as Redacted from 'effect/Redacted';
+
+const PgClientLive = PgClient.layer({
+  url: Redacted.make(process.env.DATABASE_URL!),
+});
+
+const program = Effect.gen(function*() {
+  // Create the database with default services
+  const db = yield* PgDrizzle.makeWithDefaults();
+
+  // Your queries here...
+});
+
+// Run the program with the PgClient layer
+Effect.runPromise(program.pipe(Effect.provide(PgClientLive)));
+```
+
+#### مرحله ۴ - ساخت جدول [#step-4---create-a-table]
+
+یک فایل `schema.ts` توی دایرکتوری `src/db` بساز و جدولت رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { integer, pgTable, varchar } from "drizzle-orm/pg-core";
+
+export const usersTable = pgTable("users", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  name: varchar({ length: 255 }).notNull(),
+  age: integer().notNull(),
+  email: varchar({ length: 255 }).notNull().unique(),
+});
+```
+
+#### مرحله ۵ - تنظیم فایل کانفیگ Drizzle [#step-5---setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگ که [Drizzle Kit](/drizzle/kit-overview) ازش استفاده می‌کنه و همه‌ی اطلاعات مربوط به اتصال دیتابیس، پوشه‌ی مهاجرت و فایل‌های اسکیما رو شامل می‌شه.
+
+یک فایل `drizzle.config.ts` توی ریشه‌ی پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import 'dotenv/config';
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  out: './drizzle',
+  schema: './src/db/schema.ts',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### مرحله ۶ - اعمال تغییرات روی دیتابیس [#step-6---applying-changes-to-the-database]
+
+می‌تونی تغییرات رو مستقیم با دستور `drizzle-kit push` روی دیتابیست اعمال کنی. این یه روش راحته برای تست سریع طراحی‌های جدید اسکیما یا تغییرات توی محیط توسعه‌ی محلی، که اجازه می‌ده بدون نیاز به مدیریت فایل‌های مهاجرت سریع تکرار کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+درباره‌ی دستور push بیشتر توی [مستندات](/drizzle/drizzle-kit-push) بخون.
+
+<Callout type='info' title='نکته‌ها' emoji='💡'>
+به‌عنوان یه راه دیگه، می‌تونی با دستور `drizzle-kit generate` مهاجرت‌ها رو بسازی و بعد با دستور `drizzle-kit migrate` اعمالشون کنی:
+
+تولید مهاجرت‌ها:
+```bash copy
+npx drizzle-kit generate
+```
+
+اعمال مهاجرت‌ها:
+```bash copy
+npx drizzle-kit migrate
+```
+
+درباره‌ی فرایند مهاجرت بیشتر توی [مستندات](/drizzle/kit-overview) بخون.
+</Callout>
+
+#### مرحله ۷ - سید کردن و کوئری گرفتن از دیتابیس [#step-7---seed-and-query-the-database]
+
+بیا فایل `src/index.ts` رو با کوئری‌هایی برای ساختن، خوندن، به‌روزرسانی و حذف کاربران **به‌روزرسانی** کنیم
+
+```ts
+import 'dotenv/config';
+import * as PgDrizzle from 'drizzle-orm/effect-postgres';
+import { PgClient } from '@effect/sql-pg';
+import * as Effect from 'effect/Effect';
+import * as Redacted from 'effect/Redacted';
+import { types } from 'pg';
+import { eq } from 'drizzle-orm';
+import { usersTable } from './db/schema';
+
+const PgClientLive = PgClient.layer({
+  url: Redacted.make(process.env.DATABASE_URL!),
+  types: {
+    getTypeParser: (typeId, format) => {
+      if ([1184, 1114, 1082, 1186, 1231, 1115, 1185, 1187, 1182].includes(typeId)) {
+        return (val: any) => val;
+      }
+      return types.getTypeParser(typeId, format);
+    },
+  },
+});
+
+const program = Effect.gen(function*() {
+  const db = yield* PgDrizzle.makeWithDefaults();
+
+  const user: typeof usersTable.$inferInsert = {
+    name: 'John',
+    age: 30,
+    email: 'john@example.com',
+  };
+
+  yield* db.insert(usersTable).values(user);
+  console.log('New user created!')
+
+  const users = yield* db.select().from(usersTable);
+  console.log('Getting all users from the database: ', users)
+  /*
+  const users: {
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }[]
+  */
+
+  yield* db
+    .update(usersTable)
+    .set({
+      age: 31,
+    })
+    .where(eq(usersTable.email, user.email));
+  console.log('User info updated!')
+
+  yield* db.delete(usersTable).where(eq(usersTable.email, user.email));
+  console.log('User deleted!')
+});
+
+Effect.runPromise(program.pipe(Effect.provide(PgClientLive)));
+```
+
+#### مرحله ۸ - اجرای فایل index.ts [#step-8---run-indexts-file]
+
+برای اجرای هر فایل TypeScript، چند تا گزینه داری، ولی بیا روی یکی بمونیم: استفاده از `tsx`
+
+تو قبلاً `tsx` رو نصب کردی، پس حالا می‌تونیم کوئری‌هامون رو اجرا کنیم
+
+**اسکریپت `index.ts` رو اجرا کن**
+<Npx>
+  tsx src/index.ts
+</Npx>
+
+<Callout title='نکته‌ها'>
+  پیشنهاد می‌دیم برای اجرای فایل‌های TypeScript از `bun` استفاده کنی. با `bun`، این‌جور اسکریپت‌ها بدون مشکل یا تنظیمات اضافی اجرا می‌شن، فرقی نمی‌کنه پروژه‌ت با CommonJS (CJS)، ECMAScript Modules (ESM) یا هر فرمت ماژول دیگه‌ای کانفیگ شده باشه.
+  برای اجرای یه اسکریپت با `bun`، از دستور زیر استفاده کن:
+  ```bash copy
+  bun src/index.ts
+  ```
+
+  اگه bun رو نصب نداری، یه نگاهی به [مستندات نصب Bun](https://bun.sh/docs/installation#installing) بنداز
+</Callout>

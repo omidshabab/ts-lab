@@ -1,0 +1,181 @@
+---
+title: 'DrizzleORM v0.28.0 release'
+description: 'Removed support for filtering by nested relations, Added Relational Queries mode config for mysql2 driver, improved IntelliSense performance for large schemas, improved Relational Queries Permormance and Read Usage. Added possibility to insert rows with default values for all columns.'
+---
+
+## تغییرات ناسازگار [#breaking-changes]
+
+### حذف پشتیبانی از فیلتر کردن بر اساس روابط تودرتو [#removed-support-for-filtering-by-nested-relations]
+
+مثال فعلی توی `0.28.0` کار نمی‌کنه:
+
+```ts
+const usersWithPosts = await db.query.users.findMany({
+  where: (table, { sql }) => (sql`json_array_length(${table.posts}) > 0`),
+  with: {
+    posts: true,
+  },
+});
+```
+
+آبجکت `table` توی کالبک `where` فیلدهای `with` و `extras` رو نداره. ما اون‌ها رو حذف کردیم تا بتونیم کوئری‌های رابطه‌ای کارآمدتری بسازیم، که خوندن ردیف‌ها و پرفورمنس رو بهتر کرد.
+
+اگه قبلاً از اون فیلدها توی کالبک `where` استفاده کرده بودی، چند تا راه‌حل جایگزین هست:
+
+1. اعمال دستی اون فیلترها در سطح کد بعد از واکشی ردیف‌ها؛
+2. استفاده از core API.
+
+### اضافه شدن کانفیگ `mode` برای Relational Queries در درایور `mysql2` [#added-relational-queries-6-config-for-7-driver]
+
+کوئری‌های رابطه‌ای Drizzle همیشه دقیقاً یک دستور SQL برای اجرا روی دیتابیس تولید می‌کنن و یک سری ملاحظات دارن. برای اینکه بهترین پشتیبانی ممکن رو برای همهٔ دیتابیس‌های موجود داشته باشیم، مودها رو معرفی کردیم.
+
+کوئری‌های رابطه‌ای Drizzle زیر کاپوت از lateral join‌های زیرکوئری استفاده می‌کنن و فعلاً PlanetScale ازشون پشتیبانی نمی‌کنه.
+
+وقتی از درایور `mysql2` با دیتابیس MySQL معمولی استفاده می‌کنی، باید mode: "default" رو مشخص کنی.
+وقتی از درایور `mysql2` با PlanetScale استفاده می‌کنی، باید mode: "planetscale" رو مشخص کنی.
+
+```ts copy {9}
+import { drizzle } from 'drizzle-orm/mysql2';
+import mysql from 'mysql2/promise';
+import * as schema from './schema';
+
+const client = await mysql.createConnection({
+  uri: process.env.PLANETSCALE_DATABASE_URL,
+});
+
+const db = drizzle({ client, schema, mode: 'planetscale' });
+```
+
+## بهبود پرفورمنس IntelliSense برای اسکیماهای بزرگ [#improved-intellisense-performance-for-large-schemas]
+
+ما دایاگنوستیک رو روی یک اسکیمای دیتابیس با ۸۵ جدول، ۶۶۶ ستون، ۲۶ enum، ۱۷۲ ایندکس و ۱۳۳ کلید خارجی اجرا کردیم. تایپ‌های داخلی رو بهینه کردیم که نتیجه‌اش **۴۳۰٪** سریع‌تر شدن IntelliSense بود.
+
+## بهبود پرفورمنس و مصرف خواندن Relational Queries [#improved-relational-queries-permormance-and-read-usage]
+
+توی این ریلیز، روش تولید کوئری برای Relational Queri API رو کاملاً عوض کردیم.
+
+به‌طور خلاصه، این مجموعه تغییرات رو در استراتژی تولید کوئری اعمال کردیم:
+
+1. Lateral Joins: توی نسخهٔ جدید از lateral join‌ها استفاده می‌کنیم، که با عبارت‌های "LEFT JOIN LATERAL" مشخص می‌شن، تا داده‌های خاص رو از جدول‌های مرتبط به‌صورت کارآمد واکشی کنیم. برای MySQL در PlanetScale و SQLite، از select‌های زیرکوئری ساده استفاده کردیم که پلن کوئری و پرفورمنس کلی رو بهتر کرد
+
+2. Selective Data Retrieval: توی نسخهٔ جدید فقط داده‌های لازم رو از جدول‌ها واکشی می‌کنیم. این واکشی هدفمند حجم اطلاعات غیرضروری رو کم می‌کنه و در نتیجه دیتاست کوچک‌تری برای پردازش و اجرای سریع‌تر داریم.
+
+3. Reduced Aggregations: توی نسخهٔ جدید تعداد توابع تجمیعی (مثل COUNT، json_agg) رو کم کردیم. با استفاده مستقیم از json_build_array توی lateral join‌ها، drizzle داده‌ها رو به شکل روان‌تری تجمیع می‌کنه که باعث بهتر شدن پرفورمنس کوئری می‌شه.
+
+4. Simplified Grouping: توی نسخهٔ جدید عبارت GROUP BY حذف شده، چون lateral join‌ها و زیرکوئری‌ها از قبل تجمیع داده‌ها رو کارآمدتر انجام می‌دن.
+
+برای این کوئری drizzle
+
+<Section>
+```ts copy
+const items = await db.query.comments.findMany({
+  limit,
+  orderBy: comments.id,
+  with: {
+    user: {
+      columns: { name: true },
+    },
+    post: {
+      columns: { title: true },
+      with: {
+        user: {
+          columns: { name: true },
+        },
+      },
+    },
+  },
+});
+```
+
+```sql
+-- Query generated now
+select "comments"."id",
+       "comments"."user_id",
+       "comments"."post_id",
+       "comments"."content",
+       "comments_user"."data" as "user",
+       "comments_post"."data" as "post"
+from "comments"
+         left join lateral (select json_build_array("comments_user"."name") as "data"
+                            from (select *
+                                  from "users" "comments_user"
+                                  where "comments_user"."id" = "comments"."user_id"
+                                  limit 1) "comments_user") "comments_user" on true
+         left join lateral (select json_build_array("comments_post"."title", "comments_post_user"."data") as "data"
+                            from (select *
+                                  from "posts" "comments_post"
+                                  where "comments_post"."id" = "comments"."post_id"
+                                  limit 1) "comments_post"
+                                     left join lateral (select json_build_array("comments_post_user"."name") as "data"
+                                                        from (select *
+                                                              from "users" "comments_post_user"
+                                                              where "comments_post_user"."id" = "comments_post"."user_id"
+                                                              limit 1) "comments_post_user") "comments_post_user"
+                                               on true) "comments_post" on true
+order by "comments"."id"
+limit 1
+```
+
+```sql
+-- Query generated before
+SELECT "id",
+       "user_id",
+       "post_id",
+       "content",
+       "user"::JSON,
+       "post"::JSON
+FROM
+  (SELECT "comments".*,
+          CASE
+              WHEN count("comments_post"."id") = 0 THEN '[]'
+              ELSE json_agg(json_build_array("comments_post"."title", "comments_post"."user"::JSON))::text
+          END AS "post"
+   FROM
+     (SELECT "comments".*,
+             CASE
+                 WHEN count("comments_user"."id") = 0 THEN '[]'
+                 ELSE json_agg(json_build_array("comments_user"."name"))::text
+             END AS "user"
+      FROM "comments"
+      LEFT JOIN
+        (SELECT "comments_user".*
+         FROM "users" "comments_user") "comments_user" ON "comments"."user_id" = "comments_user"."id"
+      GROUP BY "comments"."id",
+               "comments"."user_id",
+               "comments"."post_id",
+               "comments"."content") "comments"
+   LEFT JOIN
+     (SELECT "comments_post".*
+      FROM
+        (SELECT "comments_post".*,
+                CASE
+                    WHEN count("comments_post_user"."id") = 0 THEN '[]'
+                    ELSE json_agg(json_build_array("comments_post_user"."name"))
+                END AS "user"
+         FROM "posts" "comments_post"
+         LEFT JOIN
+           (SELECT "comments_post_user".*
+            FROM "users" "comments_post_user") "comments_post_user" ON "comments_post"."user_id" = "comments_post_user"."id"
+         GROUP BY "comments_post"."id") "comments_post") "comments_post" ON "comments"."post_id" = "comments_post"."id"
+   GROUP BY "comments"."id",
+            "comments"."user_id",
+            "comments"."post_id",
+            "comments"."content",
+            "comments"."user") "comments"
+LIMIT 1
+```
+</Section>
+
+دربارهٔ [Relational Queries](https://orm.drizzle.team/docs/rqb) توی مستندات بیشتر بخون.
+
+## امکان درج ردیف‌ها با مقادیر پیش‌فرض برای همهٔ ستون‌ها [#possibility-to-insert-rows-with-default-values-for-all-columns]
+
+حالا می‌تونی یک آبجکت خالی یا یک آرایه از آبجکت‌های خالی بدی و Drizzle همهٔ مقادیر پیش‌فرض رو توی دیتابیس درج می‌کنه.
+
+```ts copy {2,5}
+// Insert 1 row with all defaults
+await db.insert(usersTable).values({});
+
+// Insert 2 rows with all defaults
+await db.insert(usersTable).values([{}, {}]);
+```

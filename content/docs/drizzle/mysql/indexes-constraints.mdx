@@ -1,0 +1,346 @@
+---
+title: "ایندکس‌ها و محدودیت‌ها"
+---
+
+## محدودیت‌ها [#constraints]
+
+محدودیت‌های SQL همون قوانینی‌ان که روی ستون‌های جدول اعمال می‌شن. ازشون استفاده می‌شه تا جلوی وارد شدن داده‌های نامعتبر به دیتابیس گرفته بشه.
+
+این کار دقت و قابلیت اطمینان داده‌هات توی دیتابیس رو تضمین می‌کنه.
+
+### پیش‌فرض [#default]
+
+بند `DEFAULT` یه مقدار پیش‌فرض برای ستون مشخص می‌کنه که اگه کاربر موقع انجام `INSERT` مقداری نده ازش استفاده بشه.
+اگه هیچ بند صریح `DEFAULT` به تعریف ستون وصل نباشه،
+اون‌وقت مقدار پیش‌فرض ستون `NULL` هست.
+
+یه بند صریح `DEFAULT` می‌تونه مشخص کنه که مقدار پیش‌فرض `NULL` هست،
+یه ثابت رشته‌ای، یه ثابت blob، یه عدد علامت‌دار، یا هر عبارت ثابتی که داخل پرانتز قرار گرفته.
+
+<Section>
+    ```typescript
+    import { sql } from "drizzle-orm";
+    import { int, time, mysqlTable } from "drizzle-orm/mysql-core";
+    
+    export const table = mysqlTable("table", {
+      int: int().default(42),
+      time: time().default(sql`cast("14:06:10" AS TIME)`),
+    });
+    ```
+    ```sql
+	CREATE TABLE `table` (
+	  `int` int DEFAULT 42,
+	  `time` time DEFAULT (cast("14:06:10" AS TIME))
+	);
+    ```
+    </Section>
+
+### غیر null [#not-null]
+
+به‌طور پیش‌فرض، یه ستون می‌تونه مقدارهای **NULL** رو نگه داره. محدودیت `NOT NULL` یه ستون رو مجبور می‌کنه که مقدارهای **NULL** رو **قبول نکنه**.  
+
+این باعث می‌شه یه فیلد همیشه یه مقدار داشته باشه، یعنی نمی‌تونی رکورد جدید اضافه کنی،
+یا یه رکورد رو آپدیت کنی بدون اینکه به این فیلد مقدار بدی.
+
+<Section>
+      ```typescript
+      import { int, mysqlTable } from "drizzle-orm/mysql-core";
+
+      export const table = mysqlTable('table', {
+        int: int().notNull(),
+      });
+      ```
+
+      ```sql
+      CREATE TABLE `table` (
+        `int` int NOT NULL
+      );
+      ```
+    </Section>
+
+### یکتا [#unique]
+
+محدودیت `UNIQUE` تضمین می‌کنه که همه‌ی مقدارهای یه ستون متفاوت باشن.  
+
+هم محدودیت `UNIQUE` و هم `PRIMARY KEY` برای یه ستون یا مجموعه‌ای از ستون‌ها یکتایی رو تضمین می‌کنن.
+
+یه محدودیت `PRIMARY KEY` به‌طور خودکار یه محدودیت `UNIQUE` هم داره.  
+
+<Callout type="info" emoji="ℹ️">
+  می‌تونی توی هر جدول چندین محدودیت `UNIQUE` داشته باشی، ولی فقط یه محدودیت `PRIMARY KEY` در هر جدول.
+</Callout>
+
+توی MySQL، یه `unique constraint` و یه `unique index` اساساً یه چیز واحدن.  
+در پشت صحنه، MySQL یه محدودیت یکتا رو به‌صورت یه ایندکس یکتا پیاده‌سازی می‌کنه.
+هیچ آبجکت محدودیت جداگانه‌ای مثل چیزی که ممکنه توی بعضی دیتابیس‌های دیگه ببینی وجود نداره.
+```sql
+-- These three all produce the exact same result in MySQL:
+ALTER TABLE users ADD CONSTRAINT uq_email UNIQUE (email);
+ALTER TABLE users ADD UNIQUE INDEX uq_email (email);
+CREATE UNIQUE INDEX uq_email ON users(email);
+```
+
+برای حذف یه `unique constraint`، همون سینتکسی استفاده می‌شه که برای حذف ایندکس: `ALTER TABLE users DROP INDEX uq_email;`. توی MySQL هیچ `DROP CONSTRAINT statement` جداگانه‌ای براش نیست.
+
+به همین دلیله که Drizzle همیشه هر `.unique()` رو به‌عنوان `UNIQUE INDEX` در نظر می‌گیره
+
+<Section>
+      ```typescript
+      import { int, varchar, unique, mysqlTable } from "drizzle-orm/mysql-core";
+
+      export const user = mysqlTable('user', {
+        id: int().unique(),
+      });
+
+      export const table = mysqlTable('table', {
+        id: int().unique('custom_name'),
+      });
+
+      export const composite = mysqlTable('composite_example', {
+        id: int(),
+        name: varchar(, { length: 256 }),
+      }, (t) => [
+        unique().on(t.id, t.name),
+        unique('custom_name').on(t.id, t.name)
+      ]);
+      ```
+
+      ```sql
+	CREATE TABLE `user` (
+	  `id` int,
+	  CONSTRAINT `id_unique` UNIQUE INDEX(`id`)
+	);
+
+	CREATE TABLE `table` (
+	  `id` int,
+	  CONSTRAINT `custom_name` UNIQUE INDEX(`id`)
+	);
+
+	CREATE TABLE `composite_example` (
+	  `id` int,
+	  `name` varchar(256),
+	  CONSTRAINT `id_name_unique` UNIQUE INDEX(`id`,`name`),
+	  CONSTRAINT `custom_name` UNIQUE INDEX(`id`,`name`)
+	);
+      ```
+    </Section>
+
+### بررسی [#check]
+
+محدودیت `CHECK` برای محدود کردن بازه‌ی مقداری استفاده می‌شه که می‌تونه توی یه ستون قرار بگیره.
+
+اگه روی یه ستون محدودیت `CHECK` تعریف کنی، فقط مقدارهای خاصی رو برای این ستون مجاز می‌کنه.  
+
+اگه روی یه جدول محدودیت `CHECK` تعریف کنی، می‌تونه مقدارهای ستون‌های خاصی رو بر اساس مقدارهای ستون‌های دیگه توی همون ردیف محدود کنه.
+
+<Section>
+      ```typescript copy
+      import { sql } from "drizzle-orm";
+      import { check, int, mysqlTable, text } from "drizzle-orm/mysql-core";
+
+      export const users = mysqlTable(
+        "users",
+        {
+          id: int().primaryKey(),
+          username: text().notNull(),
+          age: int(),
+        },
+        (table) => [
+          check("age_check1", sql`${table.age} > 21`)
+        ]
+      );
+      ```
+      ```sql
+	  CREATE TABLE `users` (
+	    `id` int PRIMARY KEY,
+	    `username` text NOT NULL,
+	    `age` int,
+	    CONSTRAINT `age_check1` CHECK(`users`.`age` > 21)
+	  );
+      ```
+    </Section>
+
+### کلید اصلی [#primary-key]
+
+محدودیت `PRIMARY KEY` هر رکورد توی یه جدول رو به‌صورت یکتا شناسایی می‌کنه.  
+کلیدهای اصلی باید مقدارهای `UNIQUE` داشته باشن، و نمی‌تونن مقدارهای `NULL` داشته باشن.  
+
+یه جدول فقط می‌تونه **یک** کلید اصلی داشته باشه؛ و توی جدول، این کلید اصلی می‌تونه از یه ستون یا چند ستون (فیلد) تشکیل شده باشه.
+
+<Section>
+      ```typescript
+      import { int, text, mysqlTable } from "drizzle-orm/mysql-core";
+
+      export const user = mysqlTable("user", {
+        id: int().autoincrement().primaryKey(),
+      })
+
+      export const table = mysqlTable("table", {
+        cuid: text().primaryKey(),
+      })
+      ```
+
+      ```sql
+	  CREATE TABLE `user` (
+	    `id` int AUTO_INCREMENT PRIMARY KEY
+	  );
+
+	  CREATE TABLE `table` (
+	    `cuid` text PRIMARY KEY
+	  );
+      ```
+    </Section>
+
+### کلید اصلی ترکیبی [#composite-primary-key]
+
+دقیقاً مثل `PRIMARY KEY`، کلید اصلی ترکیبی هر رکورد توی یه جدول رو با استفاده از چند فیلد به‌صورت یکتا شناسایی می‌کنه.
+
+Drizzle ORM یه اپراتور مستقل `primaryKey` برای همین ارائه می‌ده:
+
+<Section>
+      ```typescript {18, 19}
+      import { int, text, primaryKey, mysqlTable } from "drizzle-orm/mysql-core";
+
+      export const user = mysqlTable("user", {
+        id: int("id").autoincrement().primaryKey(),
+        name: text("name"),
+      });
+
+      export const book = mysqlTable("book", {
+        id: int().autoincrement().primaryKey(),
+        name: text(),
+      });
+
+      export const booksToAuthors = mysqlTable("books_to_authors", {
+        authorId: int(),
+        bookId: int(),
+      }, (table) => [
+        primaryKey({ columns: [table.bookId, table.authorId] }),
+        // Or PK with custom name
+        primaryKey({ name: 'custom_name', columns: [table.bookId, table.authorId] })
+      ]);
+      ```
+
+      ```sql {6}
+      ...
+
+      CREATE TABLE `books_to_authors` (
+        `author_id` int,
+        `book_id` int,
+        PRIMARY KEY(`book_id`,`author_id`)
+      );
+      ```
+    </Section>
+
+### کلید خارجی [#foreign-key]
+
+محدودیت `FOREIGN KEY` برای جلوگیری از کارهایی استفاده می‌شه که لینک‌های بین جدول‌ها رو از بین می‌برن.
+یه `FOREIGN KEY` یه فیلد (یا مجموعه‌ای از فیلدها) توی یه جدوله که به `PRIMARY KEY` توی یه جدول دیگه اشاره می‌کنه.
+جدولی که کلید خارجی داره جدول فرزند نامیده می‌شه، و جدولی که کلید اصلی داره جدول مرجع یا والد نامیده می‌شه.
+
+Drizzle ORM چند راه برای تعریف کلیدهای خارجی ارائه می‌ده.
+می‌تونی اون‌ها رو توی یه دستور تعریف ستون اعلام کنی:
+
+	```typescript {11}
+    import { int, text, mysqlTable } from "drizzle-orm/mysql-core";
+
+    export const user = mysqlTable("user", {
+      id: int().primaryKey().autoincrement(),
+      name: text(),
+    });
+
+    export const book = mysqlTable("book", {
+      id: int().primaryKey().autoincrement(),
+      name: text(),
+      authorId: int("author_id").references(() => user.id)
+    });
+    ```
+
+اگه می‌خوای یه ارجاع به خودت داشته باشی، به خاطر محدودیت‌های TypeScript باید یا صراحتاً
+نوع بازگشتی برای callback مرجع تنظیم کنی یا از یه اپراتور مستقل `foreignKey` استفاده کنی.
+
+	```typescript {6,15-19}
+    import { int, text, foreignKey, type AnyMySqlColumn, mysqlTable } from "drizzle-orm/mysql-core";
+
+    export const user = mysqlTable("user", {
+      id: int().primaryKey().autoincrement(),
+      name: text(),
+      parentId: int("parent_id").references((): AnyMySqlColumn => user.id),
+    });
+
+    // or
+    export const user = mysqlTable("user", {
+      id: int().primaryKey().autoincrement(),
+      name: text(),
+      parentId: int("parent_id")
+    }, (table) => [
+      foreignKey({
+        columns: [table.parentId],
+        foreignColumns: [table.id],
+        name: "custom_fk"
+      })
+    ]);
+    ```
+
+برای تعریف کلیدهای خارجی چندستونی می‌تونی از یه اپراتور اختصاصی `foreignKey` استفاده کنی:
+
+	```typescript copy {4-5,7,15-19}
+    import { int, text, primaryKey, foreignKey, mysqlTable, type AnyMySqlColumn } from "drizzle-orm/mysql-core";
+
+    export const user = mysqlTable("user", {
+      firstName: text("firstName"),
+      lastName: text("lastName"),
+    }, (table) => [
+      primaryKey({ columns: [table.firstName, table.lastName]})
+    ]);
+
+    export const profile = mysqlTable("profile", {
+      id: int().autoincrement().primaryKey(),
+      userFirstName: text("user_first_name"),
+      userLastName: text("user_last_name"),
+    }, (table) => [
+      foreignKey({
+        columns: [table.userFirstName, table.userLastName],
+        foreignColumns: [user.firstName, user.lastName],
+        name: "custom_name"
+      })
+    ]);
+    ```
+
+## ایندکس‌ها [#indexes]
+
+Drizzle ORM برای تعریف هم `index` و هم `unique index` API ارائه می‌ده:
+
+<Section>
+    ```typescript copy {8-9}
+    import { int, text, index, uniqueIndex, mysqlTable } from "drizzle-orm/mysql-core";
+
+    export const user = mysqlTable("user", {
+      id: int("id").primaryKey().autoincrement(),
+      name: text("name"),
+      email: text("email"),
+    }, (table) => [
+      index("name_idx").on(table.name),
+      uniqueIndex("email_idx").on(table.email),
+    ]);
+    ```
+    ```sql {5-6}
+    CREATE TABLE `user` (
+      ...
+    );
+
+    CREATE INDEX `name_idx` ON `user` (`name`);
+    CREATE UNIQUE INDEX `email_idx` ON `user` (`email`);
+    ```
+    </Section>
+
+     Drizzle ORM مجموعه‌ی همه‌ی پارامترها برای ساخت ایندکس رو ارائه می‌ده:
+
+    ```typescript
+    // Index declaration reference
+    index("name")
+      .on(table.name)
+      .algorithm("default") // "default" | "copy" | "inplace"
+      .using("btree") // "btree" | "hash"
+      .lock("default") // "none" | "default" | "exclusive" | "shared"
+    ```

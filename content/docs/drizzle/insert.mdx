@@ -1,0 +1,229 @@
+---
+title: "درج در SQL"
+---
+
+<Callout type='info'>
+همه‌ی مقدارهایی که به `.values()` داده می‌شن به‌صورت خودکار پارامتری می‌شن.
+مثلاً این کوئری:
+```ts
+await db.insert(users).values({ name: 'Andrew' });
+```
+به این ترجمه می‌شه:
+```sql
+insert into "users" ("id", "name") values (default, $1) -- params: ['Andrew']
+```
+</Callout>
+
+<br />
+
+Drizzle ORM شبیه‌ترین روش به SQL رو برای درج ردیف‌ها توی جدول‌های دیتابیس بهت می‌ده.
+
+درج داده با Drizzle خیلی سرراست و شبیه به SQL هست. خودت ببین:
+
+<Section>
+```typescript copy 
+await db.insert(users).values({ name: 'Andrew' });
+```
+
+```sql
+insert into "users" ("id", "name", "age") values (default, 'Andrew', default)
+```
+</Section>
+
+اگه تایپ insert یه جدول خاص رو می‌خوای، می‌تونی از سینتکس `typeof usersTable.$inferInsert` استفاده کنی. 
+```typescript copy 
+type NewUser = typeof users.$inferInsert;
+
+const insertUser = async (user: NewUser) => {
+  return db.insert(users).values(user);
+}
+
+const newUser: NewUser = { name: "Alef" };
+await insertUser(newUser);
+```
+
+## returning [#returning]
+
+می‌تونی یه ردیف رو توی PostgreSQL درج کنی و همین‌طوری پسش بگیری:
+```typescript copy
+await db.insert(users).values({ name: "Dan" }).returning();
+
+// partial return
+await db.insert(users).values({ name: "Partial Dan" }).returning({ insertedId: users.id });
+```
+
+## درج چند ردیف [#insert-multiple-rows]
+```typescript copy
+await db.insert(users).values([{ name: 'Andrew' }, { name: 'Dan' }]);
+```
+
+## آپسرت‌ها و کانفلیکت‌ها [#upserts-and-conflicts]
+Drizzle ORM اینترفیس‌های ساده‌ای برای هندل کردن آپسرت‌ها و کانفلیکت‌ها فراهم می‌کنه.
+
+### در صورت تداخل، هیچ‌کاری نکن [#on-conflict-do-nothing]
+
+اگه تداخلی باشه، `onConflictDoNothing` درج رو لغو می‌کنه:
+
+```typescript copy
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onConflictDoNothing();
+
+// explicitly specify conflict target
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onConflictDoNothing({ target: users.id });
+```
+
+### در صورت تداخل، آپدیت کن [#on-conflict-do-update]
+
+اگه تداخلی باشه، `onConflictDoUpdate` ردیف رو آپدیت می‌کنه:
+```typescript
+await db.insert(users)
+  .values({ id: 1, name: 'Dan' })
+  .onConflictDoUpdate({ target: users.id, set: { name: 'John' } });
+```
+
+#### بندهای `where` [#where-clauses]
+
+`on conflict do update` می‌تونه یه بند `where` رو در دو جای مختلف داشته باشه -
+به‌عنوان بخشی از هدف تداخل (یعنی برای ایندکس‌های جزئی) یا به‌عنوان بخشی از بند `update`:
+
+```sql
+insert into "employees" ("employee_id", "name") 
+values (123, 'John Doe') 
+on conflict ("employee_id") where name <> 'John Doe' 
+do update set "name" = excluded.name;
+
+insert into "employees" ("employee_id", "name") 
+values (123, 'John Doe') 
+on conflict ("employee_id") do update set "name" = 'John Doe' 
+where name <> 'John Doe';
+```
+
+برای مشخص کردن این شرط‌ها توی Drizzle، می‌تونی از بندهای `setWhere` و `targetWhere` استفاده کنی:
+
+```typescript
+await db.insert(employees)
+  .values({ employeeId: 123, name: 'John Doe' })
+  .onConflictDoUpdate({
+    target: employees.employeeId,
+    targetWhere: sql`name <> 'John Doe'`,
+    set: { name: sql`excluded.name` }
+  });
+
+await db.insert(employees)
+  .values({ employeeId: 123, name: 'John Doe' })
+  .onConflictDoUpdate({
+    target: employees.employeeId,
+    set: { name: 'John Doe' },
+    setWhere: sql`name <> 'John Doe'`
+  });
+```
+
+آپسرت با ایندکس‌های ترکیبی، یا کلیدهای اصلی ترکیبی برای `onConflictDoUpdate`:
+
+```typescript
+await db.insert(users)
+  .values({ firstName: 'John', lastName: 'Doe' })
+  .onConflictDoUpdate({
+    target: [users.firstName, users.lastName],
+    set: { firstName: 'John1' }
+  });
+```
+
+## بند `with insert` [#with-insert-clause]
+
+<Callout>
+  ببین چطوری می‌شه از دستور WITH با [select](/drizzle/select#with-clause)، [update](/drizzle/update#with-update-clause)، [delete](/drizzle/delete#with-delete-clause) استفاده کرد
+</Callout>
+
+استفاده از بند `with` می‌تونه بهت کمک کنه کوئری‌های پیچیده رو با شکستنشون به زیرکوئری‌های کوچیک‌تر به اسم common table expressions (CTEs) ساده‌تر کنی:
+<Section>
+```typescript copy
+const userCount = db.$with('user_count').as(
+	db.select({ value: sql`count(*)`.as('value') }).from(users)
+);
+
+const result = await db.with(userCount)
+	.insert(users)
+	.values([
+		{ username: 'user1', admin: sql`((select * from ${userCount}) = 0)` }
+	])
+	.returning({
+		admin: users.admin
+	});
+```
+```sql
+with "user_count" as (select count(*) as "value" from "users") 
+insert into "users" ("username", "admin") 
+values ('user1', ((select * from "user_count") = 0)) 
+returning "admin"
+```
+</Section>
+
+## Insert into ... select [#insert-into--select]
+
+همون‌طور که مستندات PostgreSQL می‌گه:
+<Callout>
+یه کوئری (دستور SELECT) که ردیف‌هایی رو که باید درج بشن تأمین می‌کنه
+</Callout>
+
+Drizzle از سینتکس فعلی برای همه‌ی دیالکت‌ها پشتیبانی می‌کنه، و همه‌شون سینتکس یکسانی دارن. بیا چندتا سناریوی رایج و نحوه‌ی استفاده از API رو مرور کنیم. 
+چندین راه برای استفاده از select داخل دستورهای insert وجود داره که بهت اجازه می‌ده رویکرد دلخواهت رو انتخاب کنی:
+
+- می‌تونی یه کوئری‌بیلدر رو داخل تابع select پاس بدی.
+- می‌تونی از یه کوئری‌بیلدر داخل یه کالبک استفاده کنی.
+- می‌تونی یه SQL template tag رو با هر کوئری select سفارشی که می‌خوای پاس بدی
+
+<Tabs items={["Query Builder", "Callback", "SQL template tag"]}>
+<Tab>
+<Section>
+```ts
+const insertedEmployees = await db
+  .insert(employees)
+  .select(
+    db.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+  )
+  .returning({
+    id: employees.id,
+    name: employees.name
+  });
+```
+```ts
+const qb = new QueryBuilder();
+await db.insert(employees).select(
+    qb.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    () => db.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+```ts
+await db.insert(employees).select(
+    (qb) => qb.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    sql`select "users"."id" as "id", "users"."name" as "name" from "users" where "users"."role" = 'employee'`
+);
+```
+```ts
+await db.insert(employees).select(
+    () => sql`select "users"."id" as "id", "users"."name" as "name" from "users" where "users"."role" = 'employee'`
+);
+```
+</Section>
+</Tab>
+</Tabs>

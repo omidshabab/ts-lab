@@ -1,0 +1,99 @@
+---
+title: '''Skipping tasks'''
+description: '''Never do the same work twice.'''
+---
+
+[کش کردن](/turborepo/crafting-your-repository/caching) سرعت تسک‌هات رو خیلی زیاد می‌کنه - ولی شاید بتونی حتی سریع‌تر بری اگه چک کنی که آیا تغییرات کد واقعاً روی ورک‌اسپیس‌ت اثر داره یا نه. اگه نداره، می‌تونی اجرای تسک رو کلاً رد کنی.
+
+فرض کن می‌خوای تست‌های واحد ورک‌اسپیس `web` رو رد کنی وقتی هیچ تغییری توی اپلیکیشن `web` (یا وابستگی‌های پکیجش) نیست. اگه از قبل از [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) استفاده می‌کنی، احتمالاً یه cache hit می‌گیری - ولی بازم وقتت صرف آماده‌سازی کانتینر CI، نصب وابستگی‌های `npm` و چیزهای دیگه‌ای می‌شه که ممکنه طول بکشن.
+
+بهترین حالت اینه که یه چک سریع بکنی ببینی اصلاً لازمه اون کارها انجام بشن یا نه.
+
+---
+
+## استفاده از `turbo query affected` [#using-5]
+
+<Callout type="warn">
+  مقایسه نیاز داره که همه‌چیز بین base و head توی
+  checkout وجود داشته باشه. اگه checkout خیلی سطحی باشه، اون‌وقت همه پکیج‌ها
+  تغییرکرده در نظر گرفته می‌شن.
+
+مثلاً یه clone بدون blob با تاریخچه کامل (`git clone --filter=blob:none`، بدون `--depth`) تاریخچه‌ای که `turbo query affected` لازم داره رو بهش می‌ده. با `actions/checkout`، `filter: blob:none` و `fetch-depth: 0` رو تنظیم کن.
+
+</Callout>
+
+بعد از اینکه repo رو checkout کردی، ولی **قبل** از هر کار دیگه‌ای، می‌تونی چند ثانیه وقت بذاری و چک کنی که آیا تغییرات برنچت روی ورک‌اسپیس `web` اثر داره یا نه:
+
+```bash title="Terminal"
+affected=$(turbo query affected --packages web)
+count=$(echo "$affected" | jq '.data.affectedPackages.length')
+
+if [ "$count" -gt 0 ]; then
+  echo "web is affected, proceeding with build"
+  # Run your build steps
+else
+  echo "web is not affected, skipping"
+  exit 0
+fi
+```
+
+خروجی JSON دقیقاً بهت می‌گه _چی_ تغییر کرده و _چرا_، پس می‌تونی تصمیم‌هایی فراتر از یه skip/build ساده بگیری:
+
+```json title="Output"
+{
+  "data": {
+    "affectedPackages": {
+      "items": [
+        {
+          "name": "web",
+          "path": "apps/web",
+          "reason": { "__typename": "FileChanged" }
+        }
+      ],
+      "length": 1
+    }
+  }
+}
+```
+
+در حالی که شاید می‌تونستی برای این تسک به کش `>>> FULL TURBO` بخوری، همین الان با همه کارهای setup دیگه‌ای که برای اجرای CI لازمه وقت صرفه‌جویی کردی.
+
+### چک کردن یه تسک مشخص [#checking-for-a-specific-task]
+
+می‌تونی چک کنی که آیا یه تسک مشخص تأثیر گرفته یا نه:
+
+```bash title="Terminal"
+affected=$(turbo query affected --tasks test --packages web)
+count=$(echo "$affected" | jq '.data.affectedTasks.length')
+```
+
+### سفارشی‌سازی مقایسه [#customizing-the-comparison]
+
+به‌طور پیش‌فرض، `turbo query affected` با [merge-base](https://git-scm.com/docs/git-merge-base) نسبت به برنچ پیش‌فرضت مقایسه می‌کنه. یعنی همه تغییرات کل برنچت رو تشخیص می‌ده، نه فقط آخرین commit.
+
+می‌تونی این رو با `--base` و `--head` سفارشی کنی:
+
+```bash title="Terminal"
+turbo query affected --packages web --base main --head HEAD
+```
+
+همچنین می‌تونی متغیرهای محیطی `TURBO_SCM_BASE` و `TURBO_SCM_HEAD` رو تنظیم کنی. فلگ‌های صریح `--base` و `--head` اولویت دارن.
+
+### بررسی سریع با `--exit-code` [#quick-check-with-22]
+
+اگه فقط به یه سیگنال باینری «تحت تأثیر هست یا نه» نیاز داری بدون اینکه JSON رو پارس کنی، می‌تونی از فلگ `--exit-code` به‌عنوان میان‌بر استفاده کنی. وقتی نتیجه‌های تحت تأثیر پیدا بشن با کد `1` خارج می‌شه، وقتی هیچی تحت تأثیر نباشه با `0`، یا موقع خطاها با `2`:
+
+```bash title="Terminal"
+turbo query affected --packages web --exit-code
+```
+
+برای جزئیات بیشتر و مرجع کامل فلگ‌ها، [`turbo query affected` مرجع](https://turborepo.dev/docs/reference/query#affected) رو ببین.
+
+## قدیمی: `turbo-ignore` [#legacy-29]
+
+<Callout type="warn" title="Deprecated">
+  `turbo-ignore` منسوخ شده. از `turbo query affected` همون‌طور که بالا توضیح دادم استفاده کن.
+  [راهنمای مهاجرت](https://turborepo.dev/docs/reference/query#migrating-from-turbo-ignore) رو ببین.
+</Callout>
+
+`turbo-ignore` یه پکیج Node.js هست که قبلاً روش پیشنهادی برای رد کردن تسک‌های CI بود. زیر کاپوت از `--filter` و `--dry=json` استفاده می‌کنه تا تغییرات سطح پکیج رو تشخیص بده. اگه هنوز داری ازش استفاده می‌کنی، [راهنمای مهاجرت](https://turborepo.dev/docs/reference/query#migrating-from-turbo-ignore) رو ببین تا بفهمی چطور سوئیچ کنی.

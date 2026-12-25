@@ -1,0 +1,193 @@
+---
+title: '''Publishing libraries'''
+description: '''Learn how to publish libraries to the npm registry from a monorepo.'''
+---
+
+انتشار یه پکیج توی رجیستری npm از داخل مونوریپو میتونه با ابزارهای درست، تجربه‌ی روونی باشه.
+
+این راهنما نمیتونه همه‌ی تنظیمات ممکن برای کامپایل، باندل و انتشار پکیج‌های مقاوم رو حل کنه، ولی چندتا از پایه‌ای‌ترین موارد رو توضیح می‌ده.
+
+<Callout type="info">
+  اگه می‌خوای بعضی از پکیج‌های مونوریپوت رو
+  توی npm منتشر کنی، باید این تنظیمات رو دنبال کنی. اگه نیازی به انتشار توی npm نداری، بهتره از
+  [داخلی
+  پکیج](/turborepo/crafting-your-repository/creating-an-internal-package) استفاده کنی.
+  راه‌اندازی و استفاده‌شون خیلی راحت‌تره.
+</Callout>
+
+## باندل کردن [#bundling]
+
+برخلاف [Internal Packages](/turborepo/crafting-your-repository/creating-an-internal-package)، پکیج‌های خارجی رو می‌شه توی [npm](https://www.npmjs.com) دیپلوی کرد _و_ هم به‌صورت لوکال استفاده کرد. توی این راهنما، یه پکیج رو هم به [ECMAScript modules](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Modules) (`esm`) و هم به [CommonJS modules](https://en.wikipedia.org/wiki/CommonJS) (`cjs`) باندل می‌کنیم، که رایج‌ترین فرمت‌های npm هستن.
+
+## راه‌اندازی یه اسکریپت بیلد [#setting-up-a-build-script]
+
+بریم سراغ یه پکیجی که با آموزش [Internal Packages](/turborepo/crafting-your-repository/creating-an-internal-package) ساخته شده.
+
+اونجا، یه پکیج `@repo/math` ساختیم که چندتا تابع کمکی برای جمع و تفریق اعداد داشت. تصمیم گرفتیم این پکیج برای npm به‌اندازه کافی خوبه، پس می‌خوایم باندلش کنیم.
+
+می‌خوایم یه اسکریپت `build` به `@repo/math` اضافه کنیم، با استفاده از یه باندلر. اگه مطمئن نیستی کدوم رو انتخاب کنی، پیشنهاد می‌کنیم [`tsup`](https://tsup.egoist.dev/) رو بگیری.
+
+`tsup` رو داخل پکیج `./packages/math` با پکیج‌منیجرت نصب کن و بعد براش یه اسکریپت بیلد بساز:
+
+```json title="./packages/math/package.json"
+{
+  "scripts": {
+    "build": "tsup src/index.ts --format cjs,esm --dts"
+  }
+}
+```
+
+`tsup` به‌صورت پیش‌فرض فایل‌ها رو توی دایرکتوری `dist` می‌نویسه، پس باید:
+
+1. `dist` رو به فایل‌های `.gitignore` اضافه کنی تا مطمئن شی توی سورس کنترل کامیت نمی‌شن.
+2. `dist` رو به خروجی‌های `build` توی `turbo.json` اضافه کنی.
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "build": {
+      "outputs": ["dist/**"]
+    }
+  }
+}
+```
+
+این‌طوری، وقتی `tsup` اجرا می‌شه، خروجی‌ها می‌تونن توسط Turborepo [کش](/turborepo/crafting-your-repository/caching) بشن.
+
+در آخر، باید entrypoint های پکیجمون رو آپدیت کنیم. داخل `package.json`، `main` رو تغییر بده تا برای کلاینت‌هایی که از CommonJS استفاده می‌کنن به `./dist/index.js` اشاره کنه (`cjs`)، `module` رو به `./dist/index.mjs` برای کلاینت‌هایی که از ECMAScript modules استفاده می‌کنن (`esm`)، و `types` رو به فایل تعریف تایپ‌ها - `./dist/index.d.ts`:
+
+```json title="./packages/math/package.json"
+{
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts"
+}
+```
+
+<Callout type="info">
+
+لازم نیست هم به `cjs` و هم به `esm` باندل کنی. ولی پیشنهاد می‌شه، چون اجازه می‌ده پکیجت توی محیط‌های متنوع‌تری استفاده بشه.
+
+اگه موقع استفاده از `main`، `module` و `types` به خطا برخوردی، یه نگاهی به [مستندات tsup](https://tsup.egoist.dev/#bundle-formats) بنداز.
+
+باندل کردن موضوع پیچیده‌ایه، و اینجا جا نداریم همه‌چیز رو پوشش بدیم!
+
+</Callout>
+
+### بیلد کردن پکیجمون قبل از اپمون [#building-our-package-before-our-app]
+
+قبل از این‌که بتونیم `turbo run build` رو اجرا کنیم، یه چیزی هست که باید در نظر بگیریم. ما همین الان یه [وابستگی تسک](/turborepo/crafting-your-repository/running-tasks) به مونوریپومون اضافه کردیم. `build` مربوط به `packages/math` باید **قبل از** `build` مربوط به `apps/web` اجرا بشه.
+
+خوشبختانه، می‌تونیم از [`dependsOn`](https://turborepo.dev/docs/reference/configuration#dependson) استفاده کنیم تا این رو راحت تنظیم کنیم.
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"]
+    }
+  }
+}
+```
+
+حالا می‌تونیم `turbo run build` رو اجرا کنیم، و به‌صورت خودکار پکیج‌هامون رو _قبل از_ اپمون بیلد می‌کنه.
+
+### راه‌اندازی یه اسکریپت dev [#setting-up-a-dev-script]
+
+یه مشکل کوچیک توی تنظیماتمون هست. پکیجمون رو درست بیلد می‌کنیم، ولی توی dev خوب کار نمی‌کنه. تغییراتی که توی پکیج `@repo/math` می‌دیم توی اپمون منعکس نمی‌شن.
+
+این به این دلیله که اسکریپت `dev` نداریم تا پکیج‌هامون رو حین کار دوباره بیلد کنیم. راحت می‌تونیم یکی اضافه کنیم:
+
+```json title="./packages/math/package.json"
+// [!code word:--watch]
+{
+  "scripts": {
+    "build": "tsup src/index.ts --format cjs,esm --dts",
+    "dev": "tsup src/index.ts --format cjs,esm --dts --watch"
+  }
+}
+```
+
+این فلگ `--watch` رو به `tsup` پاس می‌ده، یعنی دنبال تغییرات فایل می‌مونه.
+
+اگه قبلاً [اسکریپت‌های dev](/turborepo/crafting-your-repository/developing-applications#configuring-development-tasks) رو توی `turbo.json` تنظیم کردیم، اجرای `turbo run dev` تسک dev `packages/math` رو موازی با تسک dev `apps/web` اجرا می‌کنه.
+
+پکیجمون حالا به جایی رسیده که می‌تونیم دیپلوی به npm رو در نظر بگیریم. توی بخش [نسخه‌گذاری و انتشار](#versioning-and-publishing)، دقیقاً همین کار رو می‌کنیم.
+
+## نسخه‌گذاری و انتشار [#versioning-and-publishing]
+
+نسخه‌گذاری و انتشار دستی پکیج‌ها توی مونوریپو می‌تونه خسته‌کننده باشه. خوشبختانه، یه ابزار هست که کارها رو راحت می‌کنه - CLI [Changesets](https://github.com/changesets/changesets).
+
+Changesets رو پیشنهاد می‌کنیم چون استفاده‌ش شهودی‌ه، و - درست مثل Turborepo - با ابزارهای مونوریپویی که بهشون عادت داری سازگاره.
+
+چندتا گزینه‌ی جایگزین:
+
+- [intuit/auto](https://github.com/intuit/auto) - بر اساس لیبل‌های سمنتیک نسخه روی پول‌ریکوئست‌ها ریلیز بساز
+- [microsoft/beachball](https://github.com/microsoft/beachball) - آفتابی‌ترین نسخه‌بامپر سمنتیک
+
+## انتشار [#publishing]
+
+وقتی پکیجت باندل شد، می‌تونی توی رجیستری npm منتشرش کنی.
+
+پیشنهاد می‌کنیم یه نگاهی به مستندات Changesets بندازی. ترتیب مطالعه‌ی پیشنهادی ما:
+
+1. [چرا از changesets استفاده کنیم؟](https://changesets.dev/guide/why) - یه مقدمه‌ای که اصول پایه رو با تو مرور می‌کنه.
+1. [دستورالعمل نصب](https://changesets.dev/guide/getting-started)
+1. اگه از GitHub استفاده می‌کنی، بهتره [ربات Changeset GitHub](https://github.com/apps/changeset-bot) رو هم در نظر بگیری - رباتی که بهت یادآوری می‌کنه به PRهات changeset اضافه کنی.
+1. همچنین بهتره [اکشن GitHub مربوط به Changesets](https://github.com/changesets/action) رو هم اضافه کنی - ابزاری که انتشار رو فوق‌العاده راحت می‌کنه.
+
+## استفاده از Changesets همراه Turborepo [#using-changesets-with-turborepo]
+
+وقتی شروع به استفاده از Changesets کنی، به سه دستور مفید دسترسی پیدا می‌کنی:
+
+```bash title="Terminal"
+# Add a new changeset
+changeset
+
+# Create new versions of packages
+changeset version
+
+# Publish all changed packages to npm
+changeset publish
+```
+
+وصل کردن جریان انتشارت به Turborepo می‌تونه سازمان‌دهی دیپلوی رو خیلی ساده‌تر و سریع‌تر کنه.
+
+پیشنهاد ما اینه که Changesets رو طوری تنظیم کنی که تغییرات `changeset version` رو خودکار کامیت کنه
+
+```json title="./.changeset/config.json"
+{
+  // …
+  "commit": true
+  // …
+}
+```
+
+و یه اسکریپت `publish-packages` توی `package.json` ریشه‌ات اضافه کنی:
+
+```json title="./package.json"
+{
+  "scripts": {
+    // Include build, lint, test - all the things you need to run
+    // before publishing
+    "publish-packages": "turbo run build lint test && changeset version && changeset publish"
+  }
+}
+```
+
+اگه پکیج‌هات عمومی هستن، `access` Changeset رو روی `public` تنظیم کن:
+
+```json title="./.changeset/config.json"
+{
+  // …
+  "access": "public"
+  // …
+}
+```
+
+<Callout type="info">
+  ما `publish-packages` رو پیشنهاد می‌کنیم تا با
+  اسکریپت `publish` داخلی npm تداخل نداشته باشه.
+</Callout>
+
+این یعنی وقتی `publish-packages` رو اجرا می‌کنی، مونوریپوت بیلد، لینت، تست و پابلیش می‌شه - و از همه‌ی سرعت‌های Turborepo سود می‌بری.

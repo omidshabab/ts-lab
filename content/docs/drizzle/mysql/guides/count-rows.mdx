@@ -1,0 +1,162 @@
+---
+title: 'Count rows'
+---
+
+<Prerequisites>
+- شروع کن با [MySQL](/drizzle/mysql/get-started-mysql)
+- [دستور Select](/drizzle/mysql/select)
+- [فیلترها](/drizzle/mysql/operators) و [عملگر sql](/drizzle/mysql/sql)
+- [تجمیع‌ها](/drizzle/mysql/select#aggregations) و [کمکی‌های تجمیع](/drizzle/mysql/select#aggregations-helpers)
+- [جوین‌ها](/drizzle/mysql/joins)
+</Prerequisites>
+
+برای شمردن همه ردیف‌های جدول می‌تونی از تابع `count()` یا عملگر `sql` مثل پایین استفاده کنی:
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+  <CodeTab>
+    ```ts copy {6,9}
+    import { count, sql } from 'drizzle-orm';
+    import { products } from './schema';
+
+    const db = drizzle(...);
+
+    await db.select({ count: count() }).from(products);
+
+    // Under the hood, the count() function casts its result to a number at runtime.
+    await db.select({ count: sql`count(*)`.mapWith(Number) }).from(products);
+    ```
+
+    ```ts
+    // result type
+    type Result = {
+      count: number;
+    }[];
+    ```
+
+    ```sql
+    select count(*) from products;
+    ```
+  </CodeTab>
+  ```ts
+  import { int, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
+
+  export const products = mysqlTable('products', {
+    id: int('id').primaryKey().autoincrement(),
+    name: varchar('name', { length: 255 }).notNull(),
+    discount: int('discount'),
+    price: int('price').notNull(),
+  });
+  ```
+</CodeTabs>
+
+برای شمردن ردیف‌هایی که ستون مشخص‌شده مقدارهای غیر NULL داره، می‌تونی از تابع `count()` همراه با یه ستون استفاده کنی:
+
+<Section>
+```ts copy {1}
+await db.select({ count: count(products.discount) }).from(products);
+```
+
+```ts
+// result type
+type Result = {
+  count: number;
+}[];
+```
+
+```sql
+select count(`discount`) from products;
+```
+</Section>
+
+Drizzle یه API ساده و انعطاف‌پذیر داره که بهت اجازه میده راه‌حل‌های دلخواه خودت رو بسازی. توی MySQL، درایور ممکنه `count()` رو به‌صورت رشته برگردونه، پس وقتی نتیجه‌ی عددی می‌خوای اون رو به عدد کست کن:
+
+<Section>
+```ts copy {5,7,11,12}
+import { AnyColumn, sql } from 'drizzle-orm';
+
+const customCount = (column?: AnyColumn) => {
+  if (column) {
+    return sql<number>`cast(count(${column}) as unsigned)`; // In MySQL cast to unsigned integer
+  } else {
+    return sql<number>`cast(count(*) as unsigned)`; // In MySQL cast to unsigned integer
+  }
+};
+
+await db.select({ count: customCount() }).from(products);
+await db.select({ count: customCount(products.discount) }).from(products);
+```
+
+```sql
+select cast(count(*) as unsigned) from products;
+select cast(count(`discount`) as unsigned) from products;
+```
+</Section>
+
+
+<Callout type="warning">
+با مشخص کردن `sql<number>`، داری به Drizzle می‌گی که نوع **مورد انتظار** این فیلد `number` هست.<br />
+اگه اشتباه مشخصش کنی (مثلاً `sql<string>` رو برای فیلدی که به‌صورت عدد برگردونده می‌شه به کار ببری)، مقدار زمان اجرا با نوع مورد انتظار جور درنمی‌آد.
+Drizzle نمی‌تونه بر اساس جنریک نوعی که دادی هیچ کست نوعی انجام بده، چون اون اطلاعات توی زمان اجرا در دسترس نیست.
+
+اگه لازمه روی مقدار برگشتی تبدیل‌های زمان اجرا اعمال کنی، می‌تونی از متد [`.mapWith()`](/drizzle/mysql/sql#sqlmapwith) استفاده کنی.
+</Callout>
+
+برای شمردن ردیف‌هایی که با یه شرط جور درمی‌آن، می‌تونی از متد `.where()` استفاده کنی:
+
+<Section>
+```ts copy {4,6}
+import { count, gt } from 'drizzle-orm';
+
+await db
+  .select({ count: count() })
+  .from(products)
+  .where(gt(products.price, 100));
+```
+
+```sql
+select count(*) from products where price > 100
+```
+</Section>
+
+اینجوری می‌تونی از تابع `count()` همراه با جوین‌ها و تجمیع‌ها استفاده کنی:
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+	<CodeTab>
+    ```ts copy {8,11,12,13}
+    import { count, eq } from 'drizzle-orm';
+    import { countries, cities } from './schema';
+
+    // Count cities in each country
+    await db
+      .select({
+        country: countries.name,
+        citiesCount: count(cities.id),
+      })
+      .from(countries)
+      .leftJoin(cities, eq(countries.id, cities.countryId))
+      .groupBy(countries.id)
+      .orderBy(countries.name);
+    ```
+
+    ```sql
+    select countries.name, count(`cities`.`id`) from countries
+      left join cities on countries.id = cities.country_id
+      group by countries.id
+      order by countries.name;
+    ```
+  </CodeTab>
+  ```ts
+  import { int, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
+
+  export const countries = mysqlTable('countries', {
+    id: int('id').primaryKey().autoincrement(),
+    name: varchar('name', { length: 255 }).notNull(),
+  });
+
+  export const cities = mysqlTable('cities', {
+    id: int('id').primaryKey().autoincrement(),
+    name: varchar('name', { length: 255 }).notNull(),
+    countryId: int('country_id').notNull().references(() => countries.id),
+  });
+  ```
+</CodeTabs>

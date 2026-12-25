@@ -1,0 +1,375 @@
+---
+title: 'Drizzle ORM, Drizzle Kit and Drizzle Pulse v1.0.0-rc.6 release'
+description: 'Breaking changes to codecs and migrations, PostgreSQL driver improvements, and updates to Drizzle Pulse.'
+---
+
+## Drizzle ORM [#drizzle-orm]
+
+### تغییرات ناسازگار [#breaking-changes]
+
+- درایورها دیگه decoding خروجی رو توی کانفیگ خودشون تنظیم نمی‌کنن - این تنظیماتی که constructorهای drizzle ست می‌کردن حذف شدن:
+  - `client.options.bigint = true` از `bun-sql/postgres`، `bun-sql/mysql`
+  - decoderهای شفاف از `postgres-js`
+  - `types.setTypeParser(...)` گلوبال از `neon-http`، `netlify-db`
+  - overrideهای parser به‌ازای هر کوئری از مود `raw` و کوئری‌های دیگه‌ای که با codecها decode نمی‌شن (`node-postgres`، `node-postgres/dsql`، `vercel-postgres`، `neon-serverless`، `netlify-db`، `cockroach`، `pglite`، `mysql2`)
+
+  **مهم:** `postgres-js` هنوز serializerهای پارامتر کلاینت رو (در کل کلاینت، جایگزین اونایی که کاربر کانفیگ کرده) برای `timestamptz` (`1184`)، `timestamp` (`1114`)، `date` (`1082`)، `time` (`1083`) و آرایه‌هاشون override می‌کنه:
+  - مقدارهای `Date` به‌صورت `value.toISOString()` فرستاده می‌شن - مثل پیش‌فرض `postgres.js` برای `timestamptz`، `timestamp`، `date`
+  - رشته‌ها همون‌جوری که هستن فرستاده می‌شن تا سرور پارس‌شون کنه - پیش‌فرض `postgres.js` دوباره با `new Date(value).toISOString()` encodeشون می‌کنه، که timestampهای بدون offset رو به وقت محلی پراسس می‌خونه، میکروثانیه‌ها رو کوتاه می‌کنه و روی مقدارهایی که JS نمی‌تونه پارس کنه خطا می‌ده (`'infinity'`، `'12:00:00'`)
+  - `time` پردازش `Date` رو از `date.toString()` به ISO string تغییر می‌ده
+
+  `sqlite`: codecهای عدد صحیح‌محور (`integer`، `integer:boolean`، `integer:timestamp`، `integer:timestamp_ms`) `number`، `bigint` و متن عدد صحیح رو قبول می‌کنن، که باعث می‌شه از مودهای safe integer مستقل باشن (مثل `better-sqlite3` با `defaultSafeIntegers`، `bun:sqlite` با `safeIntegers`، `node:sqlite` با `readBigInts`، `libsql` با `intMode`)
+
+  **مهم:** نتایج کوئری‌های خام (`db.execute(sql...)`) الان تنظیمات درایور رو رعایت می‌کنن
+
+  **نکته:** Codecها فقط آپشن‌های کلاینت با خروجی قابل‌پیش‌بینی رو پوشش می‌دن (`bigint`، `safeIntegers`، `intMode`، `decimalNumbers`، `jsonStrings`، ...). فانکشن‌های پارس سفارشی (`pg` با `types.setTypeParser(...)` / `types.getTypeParser`، `postgres` با `types`، `mysql2` با `typeCast`) که خروجی تایپ‌هایی رو که drizzle به‌ازای هر کوئری درخواست نمی‌ده تغییر می‌دن هنوز codec سفارشی لازم دارن، مثلاً:
+
+  ```ts
+  import { refineCodecs } from 'drizzle-orm/codecs';
+  import { drizzle, mysql2Codecs } from 'drizzle-orm/mysql2';
+  import { createPool } from 'mysql2/promise';
+
+  const client = createPool({
+    uri: process.env.DATABASE_URL,
+    typeCast: (field, next) => {
+      // `tinyint(1)` is returned as `boolean` instead of `number`
+      if (field.type === 'TINY' && field.length === 1) return field.string() === '1';
+      // `BLOB`-typed fields (`text`, `blob` columns) are returned as `Buffer` instead of `string`
+      if (field.type === 'BLOB') return field.buffer();
+      return next();
+    },
+  });
+
+  const fromBuffer = (value: Buffer) => value.toString('utf8');
+
+  const db = drizzle({
+    client,
+    codecs: refineCodecs(mysql2Codecs, {
+      // default `boolean` codec expects `0` / `1` - client's output is already final
+      boolean: { normalize: undefined },
+      // text codecs have no decoders by default - client's output is expected to be a string
+      text: { normalize: fromBuffer },
+      mediumtext: { normalize: fromBuffer },
+    }),
+  });
+  ```
+
+  ```ts
+  import { refineCodecs } from 'drizzle-orm/codecs';
+  import { arrayCompatNormalize, arrayCompatNormalizeInput } from 'drizzle-orm/pg-core';
+  import { drizzle, postgresJsCodecs } from 'drizzle-orm/postgres-js';
+  import postgres from 'postgres';
+
+  type Line = [a: number, b: number, c: number];
+
+  const client = postgres(process.env.DATABASE_URL, {
+    types: {
+      // `point` (and `point[]`) is returned as `{ x, y }` instead of `(x,y)` text
+      point: {
+        to: 600,
+        from: [600],
+        // drizzle already encodes points to `(x,y)` text
+        serialize: (value: string) => value,
+        parse: (value: string) => {
+          const [x, y] = value.slice(1, -1).split(',').map(Number);
+          return { x, y };
+        },
+      },
+      // `line` (and `line[]`) is returned as `[a, b, c]` instead of `{a,b,c}` text, params are expected as `[a, b, c]`
+      line: {
+        to: 628,
+        from: [628],
+        serialize: ([a, b, c]: Line) => `{${a},${b},${c}}`,
+        parse: (value: string) => value.slice(1, -1).split(',').map(Number) as Line,
+      },
+    },
+  });
+
+  const toABC = ([a, b, c]: Line) => ({ a, b, c });
+  const toLine = (value: string) => value.slice(1, -1).split(',').map(Number) as Line;
+
+  const db = drizzle({
+    client,
+    codecs: refineCodecs(postgresJsCodecs(client), {
+      // default `point` codecs parse `(x,y)` text - client's output is already final
+      point: { normalize: undefined, normalizeArray: undefined },
+      // `line({ mode: 'abc' })` columns
+      line: {
+        normalize: toABC,
+        normalizeArray: arrayCompatNormalize(toABC),
+        // drizzle encodes `{ a, b, c }` to `{a,b,c}` text
+        normalizeParam: toLine,
+        // `postgres.js` 4 serializes array params element by element, with the type's `serialize` - elements are typed,
+        // or it would read the tuples as nested arrays
+        normalizeParamArray: arrayCompatNormalizeInput((value: string) => client.typed(toLine(value) as any, 628)),
+      },
+    }),
+  });
+  ```
+
+- حذف cast codecها: ستون‌های انتخاب‌شده دیگه توی castها پیچیده نمی‌شن (`::text`، `cast(... as char)`، میلی‌ثانیه‌های epoch، ...) و operationهای set توی `select ... from (...) "drizzle_union"` (به‌جز `singlestore`)؛ `toSQL()` / `getSQL()` در query builderها سوییچ `withCastCodecs`شون رو از دست دادن. این `select distinct ... order by <column>` رو که روی `pg`، `cockroach`، `mysql`، `mssql` نامعتبر بود درست می‌کنه (fixes [#6673](https://github.com/drizzle-team/drizzle-orm/issues/6673)). تغییراتی که همراهش اومد:
+  - داده‌های برگشتی:
+    - کوئری‌هایی که با codecها decode می‌شن (با یه mapper - نه `db.execute`، `db.call`) برای هر کوئری خروجی بدون‌اتلاف (lossless) درخواست می‌کنن؛ این overrideها برای پراکسی‌سرورها export شدن، که توی پیاده‌سازی callback خودشون اعمالشون می‌کنن (`nodePgRawTextTypes`، `nodePgDsqlRawTextTypes`، `neonServerlessRawTextTypes`، `neonHttpRawTextTypes`، `vercelPgRawTextTypes`، `netlifyDbRawTextTypes`، `nodeCockroachRawTextTypes`، `pgliteRawTextParsers`، `decodePostgresJsRawRows`، `makeMySql2RawTextTypeCast`، `makeSingleStoreRawTextTypeCast`، `makePlanetscaleRawTextCast`، `tidbRawTextDecoders`، `awsDataApiRawTextResultSetOptions`):
+      - `node-postgres`، `node-postgres/dsql`، `neon-serverless`، `neon-http`، `vercel-postgres`، `netlify-db`، `cockroach`: `types` به‌ازای هر کوئری که `date`، `timestamp`، `timestamptz`، `interval`، `numeric[]` و آرایه‌هاشون رو به‌صورت متن برمی‌گردونه (fixes [#6290](https://github.com/drizzle-team/drizzle-orm/issues/6290))؛ `pglite`: `parsers` به‌ازای هر کوئری برای همون تایپ‌ها؛ `postgres-js`: مود `raw`، که همون تایپ‌ها رو به‌صورت متن و بقیه رو با parserهای خود کلاینت decode می‌کنه
+      - `mysql2`، `singlestore`: `typeCast` به‌ازای هر کوئری (`bigint`، `decimal`، `date`، `datetime`، `timestamp` به‌صورت متن، `json` پارس‌شده، بقیه فیلدها از طریق `typeCast` خود کلاینت)؛ `planetscale-serverless`: `cast` به‌ازای هر کوئری؛ `tidb-serverless`: `decoders` به‌ازای هر کوئری؛ `aws-data-api/pg`: `longReturnType: 'STRING'`
+      - `better-sqlite3`، `node-sqlite`، `bun-sqlite`، `tursodatabase`، `tursodatabase-sync`، `tursodatabase-serverless`، `effect-sqlite-node`، `effect-sqlite-bun`: عددهای صحیح به‌صورت `bigint` به‌ازای هر statement، پس `numeric` عددهای صحیح فراتر از محدوده‌ی safe رو هم نگه می‌داره. **مهم:** فیلدهای عدد صحیحِ `sql` بدون `.mapWith()` روی این درایورها `bigint` هستن
+    - خروجی بقیه‌ی درایورها همون‌جوری که برگشته decode می‌شه. تایپ‌های ستونی که درایور با داده‌ی ازدست‌رفته برمی‌گردونه `Column type "<type>" is not supported with the <driver> driver: <reason>` پرتاب می‌کنن (داکس `drizzle()` هر درایور لیستشون کرده، با نکات عجیبش):
+      - درایورهای `pg`، `cockroach` در حال decode متن: مقدارهای زمانی توی sessionهایی با `DateStyle` غیر ISO
+      - `bun-sql/postgres`، `effect-postgres`، `effect-pglite`، `aws-data-api/pg`، `postgres/aurora`: `timestamptz` در مود `string` (offset منطقه‌ی زمانی session حذف شده)
+      - `effect-pglite`: `timestamp` (وقت محلی پراسس)
+      - `effect-postgres`: `macaddr`، `macaddr8`، `enum[]`، `geometry`، `vector`، `halfvec`، `sparsevec` (فرمت باینری به‌صورت متن خراب decode می‌شه)؛ `point`، `line`، `bit`، `interval[]`، آرایه‌های چندبعدی توی driver خطا می‌دن
+      - `aws-data-api/pg`، `postgres/aurora`: `timetz` (offset حذف می‌شه)، `bytea[]` (خالی برمی‌گرده)
+      - `node-mssql`: `decimal`، `numeric` توی حالت `string`، مقادیر فراتر از محدوده‌ی امن توی حالت `bigint`
+      - `d1`، `sql-js`، `expo-sqlite`، `op-sqlite`، `durable-sqlite`، `sqlite-cloud`، `effect-d1`، `effect-sqlite-do`: `numeric` عدد صحیح فراتر از محدوده‌ی امن (`libsql`، `effect-libsql` با `intMode: 'number'` توی driver خطا می‌دن)
+    - عیب‌های driver، همون‌طور که برگشتن decode می‌شن: `float` به ۶ رقم معنادار گرد می‌شه (`mysql2`، `singlestore`، `planetscale-serverless`؛ `bun-sql/mysql` توی queryهای بدون bound parameter)؛ `time` تا میلی‌ثانیه بریده می‌شه، `BC` از `timestamp`های کسری حذف می‌شه، اجزای آرایه‌ی `null` حذف می‌شن (`aws-data-api/pg`، `postgres/aurora`)؛ BC `date`ها به‌صورت `Invalid Date`ها خونده می‌شن، سال‌های ۱ تا ۹۹ از `timestamptz` به‌صورت 19xx خونده می‌شن (`effect-pglite`)؛ میکروثانیه‌های حالت رشته‌ای `timestamp`، `datetime` (`bun-sql/postgres`، `bun-sql/mysql`، `effect-postgres`)
+    - فیلدهای عملیات set با codec سمت چپ (`pg`، `cockroach`، `mssql`، `singlestore`) یا codec نوع ترکیبی (`mysql`، `sqlite`) decode می‌شن؛ فیلدهای `sqlite` `blob` ∪ `numeric` `bigint` برای هر ردیف بر اساس storage classی که باهاش اومدن decode می‌شن
+    - `bun-sql/postgres`: `infinity`، `-infinity` تاریخ‌ها و timestampها (`Infinity` عددها از `bun`) به `Invalid Date`ها decode می‌شن، `'infinity'` / `'-infinity'` توی حالت `string`
+  - ساختن instance در Drizzle:
+    - `effect-mysql2`: `make` کلاینت‌هایی رو که بدون `dateStrings: true` (`poolConfig`، یا `?dateStrings=true` توی `url`) یا با `decimalNumbers: true` ساخته شدن رد می‌کنه
+    - `bun-sql/sqlite`: `drizzle()` کلاینت‌های `SQL` رو که بدون `safeIntegers: true` (یا `bigint: true`) ساخته شدن رد می‌کنه، کلاینت‌هایی که خودش از connection stringها می‌سازه اون رو set می‌کنن
+  - اصلاحیه‌های release noteهای قبلی:
+    - rc.4 «`mysql` `float` گرد کردن درست شد»: فقط برای `effect-mysql2` برقراره، driverهای دیگه طبق عیب بالا گرد می‌کنن
+    - rc.4 «`mysql` بریدن `.000` از `timestamp(3)` رو درست کرد»: به‌جز `effect-mysql2`، `bun-sql/mysql` برقراره، که صفرهای انتهایی ثانیه‌های کسری رو حذف می‌کنن
+    - rc.4 wrapping اپراتور set `drizzle_union` و codecهای نوع ترکیبی: عملیات set بالا رو ببین
+    - rc.5 `bun-sql/mysql`، `mysql2`، `singlestore` «codecهای `cast`»: با `typeCast` به‌ازای هر query (`mysql2`، `singlestore`) و decode همون‌طور که برگشته (`bun-sql/mysql`) جایگزین شدن
+    - rc.5 سوییچ `withCastCodecs`، «اعمال cast codecها روی فیلدهای selection در queryهای داخلی درست شد»، «`sqlite` تولید queryهای `View`، `Subquery` با `cast` روی ستون‌های `numeric` درست شد»: دیگه اعمال نمی‌شن
+    - rc.5 «تأثیر گرفتن ستون `mysql` `date` از timezone سرور درست شد» ([#1442](https://github.com/drizzle-team/drizzle-orm/issues/1442)): `effect-mysql2` برای این کار به `dateStrings: true` نیاز داره
+    - rc.5 «از دست دادن کسر `time` توسط driverهای `effect-mysql`، `bun-sql/mysql` درست شد»: `effect-mysql2` صفرهای انتهایی کسر رو حذف می‌کنه
+    - rc.5 نتیجه‌های `aws-data-api/pg` `time({ withTimezone: true })` که به UTC تبدیل شدن: این ستون‌ها الان throw می‌کنن (بالا رو ببین)
+- `postgres-js`: `postgres` 4 پشتیبانی می‌شه (`json[]`، `jsonb[]` پارامترها روی 4 به‌صورت typed element فرستاده می‌شن، روی 3 به‌صورت array literal)؛ نسخه‌ی تست‌شده به `4.1.1` - `postgres` ارتقا پیدا کرد؛ قبل از 4.0.0 اجزای آرایه‌ی `null` به‌صورت `NaN`، `'NULL'`، `false` decode می‌شدن یا throw می‌کردن (`json`، `jsonb`)
+- `postgresJsCodecs` (`drizzle-orm/postgres-js`، `drizzle-orm/postgres-js/dsql`) و `bunSqlPgCodecs` (`drizzle-orm/bun-sql/postgres`) از plain object به تابع‌های `(client) => codecs` تغییر کردن، چون تابع‌های wrapper پارامتر `json` فقط از طریق `client.json(param)` برای driverها قابل دسترسی‌ان
+- مشکل برگردوندن صفرهای انتهایی برای کسرهای ثانیه‌ی خالی توسط `bun-sql/mysql` `datetime` توی `string` درست شد
+- حداقل نسخه‌ی پشتیبانی‌شده‌ی peer dependency `@types/mssql` از `9.1.4` به `9.1.11` ارتقا پیدا کرد تا با declarationهای `mssql@11.0.1` هم‌خوانی داشته باشه؛ نیازمندی‌های نسخه‌ی peer dependency `mssql`، `@types/mssql` از `^` به`>=` تغییر کردن
+- شکل expressionهای مخصوص dialect برای `concat`، `substring` (`drizzle-orm/<dialect>-core/expressions`) تغییر کرد تا با تابع‌های dialect خودشون هم‌خوانی داشته باشن:
+  - `mysql`، `singlestore`، `mssql`: `concat(a, b, ...rest)` حالا هر تعداد value قبول می‌کنه (`string`، `number`، `bigint`، `Placeholder`، `SQLWrapper`) و `concat(...)` رو به‌جای `||` emit می‌کنه، که توی `mysql`، `singlestore` یه `OR` منطقیه و قبل از SQL Server 2025 توسط `mssql` پشتیبانی نمی‌شه
+  - `mysql`، `singlestore`: `substring(column, { from, for? })` - `from` حالا اجباریه (`substring(x for n)` خطای syntax می‌ده)؛ `from`، `for` `bigint` رو قبول می‌کنن
+  - `pg`، `cockroach`: `substring(column, { from?, for? })` حالا حداقل یکی از `from`، `for` رو لازم داره (`substring(x)` یه خطاست)؛ `from` به `integer` (`pg`) / `int8` (`cockroach`) کست می‌شه چون overload `substring(text from pattern)` به‌صورت پیش‌فرض انتخاب می‌شه؛ پوزیشن‌های `cockroach` هم `bigint` رو قبول می‌کنن
+  - `pg`، `cockroach`: overloadهای regular expression `substring` اضافه شد:
+    - `substring(column, { fromPattern })` - regular expression از نوع POSIX (`substring(x from pattern)`)
+    - `pg`: `substring(column, { similar, escape })` - regular expression مربوط به SQL (`substring(x similar pattern escape escape)`)
+    - `cockroach`: `substring(column, { fromPattern, escape })` - regular expression از نوع POSIX با `escape` به جای `\` (`substring(input, regex, escape_char)`)
+  - `sqlite`: `substring(column, { from?, for? })` -> `substring(column, start, length?)`، `substr(x, start[, length])` رو emit می‌کنه به جای `substring(x from ... for ...)` که پشتیبانی نمی‌شه؛ `start`، `length` هم `bigint` رو قبول می‌کنن
+  - `mssql`: `substring(column, { from?, for? })` -> `substring(column, start, length)`، `substring(x, start, length)` رو emit می‌کنه به جای `substring(x from ... for ...)` که پشتیبانی نمی‌شه
+  - مقادیر `concat` و آرگومان‌های `substring` دیگه با encoder ستون encode نمی‌شن - قرار نیست هم‌نوع ستون باشن
+- ساب‌کوئری‌هایی که به عنوان فیلد انتخاب می‌شن دیگه non-nullable استنتاج نمی‌شن - یه ساب‌کوئری ممکنه هیچ ردیفی برنگردونه، پس مقدارشون حالا از نوع `| null` در نظر گرفته می‌شه. این برای فیلدهایی که دوباره از viewها و ساب‌کوئری‌های ساخته‌شده از این انتخاب‌ها select می‌شن هم صدق می‌کنه:
+
+  ```ts
+  const res = await db.select({
+    id: users.id,
+    // before: number, now: number | null
+    lastPostId: db.select({ id: posts.id }).from(posts).where(eq(posts.authorId, users.id)).orderBy(desc(posts.id)).limit(1).as('last_post_id'),
+  }).from(users);
+  ```
+- حذف کش query: ماژول‌های `drizzle-orm/cache/core` و `drizzle-orm/cache/upstash`، آپشن `cache` سازنده‌های drizzle، `db.$cache`، `.$withCache()` از select queryها، آپشن `withCache` relational queryها، سرویس `EffectCache` درایورهای Effect (`DefaultServices` حالا فقط `EffectLogger` رو فراهم می‌کنه)، ماژول `drizzle-orm/used-tables`
+- `mysql`، `singlestore`: دیگه نمی‌شه `$returningId` رو با `onDuplicateKeyUpdate` ترکیب کرد چون نتیجه نمی‌تونه id ردیف‌های آپدیت‌شده رو گزارش کنه
+- `pg`، `cockroach`، `mysql`، `singlestore`، `sqlite` دیگه پارام‌های صفحه‌بندی غیرمثبت رو بی‌صدا حذف نمی‌کنن
+- `pg`: `.concurrently()` از indexها حذف شد - migrationها داخل یه transaction اجرا می‌شن که توش `create index concurrently` قابل اجرا نیست
+- درایورهای `Effect` که منتظر تموم شدن query logger برای اجرا می‌موندن درست شدن: حالا لاگ‌گیری با `Effect.forkDetach` جدا (detached) شده
+- هلپرهای ارتقای جدول migrationها حذف شدن و با migratorهایی که بین runtimeها و درایورها مشترک‌ان جایگزین شدن:
+  - ماژول‌های `drizzle-orm/up-migrations/mysql`، `drizzle-orm/up-migrations/mysql-proxy`، `drizzle-orm/up-migrations/singlestore`، `drizzle-orm/up-migrations/singlestore-proxy`، `drizzle-orm/up-migrations/pg-proxy`، `drizzle-orm/up-migrations/effect-mysql`، `drizzle-orm/up-migrations/effect-pg`، `drizzle-orm/up-migrations/effect-sqlite` (`upgradeIfNeeded`)، ماژول `drizzle-orm/up-migrations/sqlite-proxy` (`upgradeAsyncIfNeeded`)
+  - `upgradeIfNeeded` از `drizzle-orm/up-migrations/pg`، `upgradeSyncIfNeeded` و `upgradeAsyncIfNeeded` از `drizzle-orm/up-migrations/sqlite`
+- `drizzle-orm` فقط به صورت ESM منتشر می‌شه: خروجی CommonJS (`.cjs`، `.d.cts`) و export conditionهای `require` حذف شدن. `engines.node` اضافه شد: `^20.19.0 || >=22.12.0` - نسخه‌های Node که می‌تونن ES moduleها رو `require()` کنن، پس پروژه‌های CommonJS روی اون‌ها از طریق `require(esm)` همچنان کار می‌کنن
+- `drizzle-orm/postgres`: درایور Drizzle Postgres (که قبلاً `@drizzle-team/minipg` بود) حالا داخل `drizzle-orm` منتشر می‌شه:
+  - peer dependency `@drizzle-team/minipg` حذف شد - API درایور از entryهای `drizzle-orm/postgres` دوباره export می‌شه، entryهای خودش به صورت `drizzle-orm/postgres/client/*` در دسترس‌ان
+  - `minipgCodecs`، `minipgShapeCodecs` -> `postgresCodecs` تغییر نام دادن؛ `minipgAuroraCodecs`، `minipgAuroraShapeCodecs` -> `postgresAuroraCodecs`
+  - درایور Neon HTTP از `drizzle-orm/postgres/http/neon` به `drizzle-orm/postgres/neon-http` منتقل شد
+
+### ویژگی‌های جدید [#new-features]
+
+- Drizzle Postgres (`drizzle-orm/postgres`):
+  - [`db.pipeline([...])`](/drizzle/pipeline) برای ارسال back-to-back کوئری‌ها روی یه اتصال pooled و [`db.parallel([...])`](/drizzle/parallel) برای اجرای هم‌زمان کوئری‌ها روی pool اضافه شد. هر دو بدون transaction مشترک اجرا می‌شن و برای هر کوئری یه `PromiseSettledResult` برمی‌گردونن. نسخه‌های HTTP ([pipeline](https://orm.drizzle.team/docs/pipeline#http-connections)، [parallel](https://orm.drizzle.team/docs/parallel#http-connections)) از نظر نحوه ارسال کوئری‌ها تفاوت دارن.
+  - [`db.batch([...], options)`](/drizzle/batch) آپشن‌های transaction (`isolation`، `readOnly`، `deferrable`، `snapshot`) رو قبول می‌کنه. درایور batch رو در یک round trip می‌فرسته و وقتی `metrics: true | 'ms' | 'us'` رو بدی، telemetry رو به صورت `response.metrics` در معرض دید قرار می‌ده.
+  - اضافه شد [`db.bulkInsert(table, rows, options?)`](https://orm.drizzle.team/docs/bulk-inserts-updates#bulkinsert) برای درج چندردیفه و [`db.bulkUpdate(table, rows, { by })`](https://orm.drizzle.team/docs/bulk-inserts-updates#bulkupdate) برای آپدیت‌هایی که با کلید تطبیق داده می‌شن با استفاده از `unnest`. هر دو پیش‌فرض‌های رانتایم مربوطه رو اعمال می‌کنن و به‌صورت پیش‌فرض چانک‌ها رو توی یک تراکنش اجرا می‌کنن. `atomic: false` رو تنظیم کن تا هر چانک جداگانه کامیت بشه.
+- اضافه شد `drizzle-orm/postgres/pglite` - Drizzle Postgres روی یه نمونه PGlite درون‌پردازه‌ای (named statements، پایپ‌لاینینگ، `batch`، `pipeline`، متدهای bulk):
+
+  ```ts
+  import { drizzle } from 'drizzle-orm/postgres/pglite';
+
+  const db = drizzle(); // in memory
+  const db = drizzle('./data'); // in a data directory
+  const db = drizzle({ connection: await PGlite.create() }); // on your own instance, left open when the pool closes
+  ```
+- اضافه شد درایورهای Effect برای Drizzle Postgres: `drizzle-orm/postgres/effect`، `drizzle-orm/postgres/effect/http`، `drizzle-orm/postgres/effect/neon-http`، `drizzle-orm/postgres/effect/aurora` (`make`، `makeWithDefaults`)، با همون متدهای `batch`، `pipeline`، `parallel`، `bulkInsert`، `bulkUpdate` که معادل‌های async‌شون هستن، به‌صورت Effect (`pipeline` و `parallel` هر کوئری یه `Result` می‌دن). لایه‌های `SqlClient` Effect که روشون اجرا می‌شن از همون entryها دوباره export شدن (`DrizzlePostgresClient`؛ واریانت‌های Neon WebSocket و PGlite توی `drizzle-orm/postgres/client/effect/neon-ws`، `drizzle-orm/postgres/client/effect/pglite`). نیازمند `effect` نسخه 4.1.3 یا بالاتر
+
+  ```ts
+  import * as PostgresDrizzle from 'drizzle-orm/postgres/effect';
+  import { DrizzlePostgresClient } from 'drizzle-orm/postgres/effect';
+
+  const program = Effect.gen(function*() {
+    const db = yield* PostgresDrizzle.makeWithDefaults({ relations });
+    return yield* db.select().from(users);
+  }).pipe(Effect.provide(DrizzlePostgresClient.layer({ url: Redacted.make(process.env.DATABASE_URL!) })));
+  ```
+- اضافه شد `drizzle-orm/postgres/cdc` - تغییر داده‌ها (CDC) روی logical replication (`replicate(options)`، `pool.replicate(options)`)
+- `drizzle-orm/postgres`: درایور poolerهای تراکنشی فروشنده‌های بیشتری رو از روی host و port تشخیص می‌ده (حالت تراکنشی Supabase، PgBouncer روی پورت ۶۴۳۲، PlanetScale Postgres، Prisma Postgres، هاست‌های pooled مثل Neon / Vercel، رانتایم serverless و Vercel) و named statements و پایپ‌لاینینگ رو باهاشون تنظیم می‌کنه؛ poolerهایی که قابل تشخیص نیستن با `pooler: true` یا `?pooler=true` / `?pgbouncer=true` اعلام می‌شن. عمق پایپ‌لاینینگ به‌صورت پیش‌فرض `'auto'` هست - از روی round trip اندازه‌گیری‌شده اتصال انتخاب می‌شه
+- `sqlite`: اضافه شد `rowId.big()` برای row idهای بالاتر از `Number.MAX_SAFE_INTEGER`؛ `rowId()` با `Number` مپ می‌شه، برای همین روی درایورهایی که الان فیلدهای integer `sql` رو به‌صورت `bigint` می‌خونن، همچنان `number` باقی می‌مونه (حذف cast codecs رو ببین)
+
+### بهبودها و رفع‌ها [#improvements-and-fixes]
+
+- درست شد `effect-postgres` که نمی‌تونست پارام‌های آرایه خالی (`Cannot infer the type of an empty array`) ستون‌های `text`، `varchar`، `char`، `bool`، `smallint`، `int`، `bigint`، انواع serial، `float4`، `float8`، `bytea` رو انکود کنه (رفع [#6566](https://github.com/drizzle-team/drizzle-orm/issues/6566))
+- درست شد `effect-postgres` ستون‌های `bigint`، `bigserial` توی حالت `bigint` که وقتی `PgClient` مقدار `int8` رو به‌صورت text دیکود می‌کنه، رشته برمی‌گردوندن (رفع [#6566](https://github.com/drizzle-team/drizzle-orm/issues/6566))
+- درست شد تایپ‌شدن `db.$client` درایورهای `effect` به‌شکل interface کلاینت به‌جای شکل serviceش روی `effect >=4.1.3` (رفع [#6685](https://github.com/drizzle-team/drizzle-orm/issues/6685))
+- درست شد `bun-sql` `postgres` ستون‌های `bigint`، `bigserial` توی حالت `bigint` که از وقتی `bun` شروع کرد `options.bigint`ی که بعد از ساخت کلاینت تنظیم شده رو نادیده بگیره، رشته برمی‌گردوندن
+- درست شد `bun-sql` `postgres` آرایه‌های چندبعدی خالی `integer` که به‌صورت `Int32Array` برگردونده می‌شدن
+- درست شد `is()` باریک‌سازی ستون‌ها به `never`:
+  - `pg`: `text`، `varchar`، `char` با `enum` (`is(column, PgText)`)، `varchar` ساده، `char`
+  - `cockroach`: ستون‌های `cockroachEnum` (`is(column, CockroachEnumColumn)`)
+  - `mysql`: `blob`، `tinyblob`، `mediumblob`، `longblob` توی حالت `buffer` (`is(column, MySqlBufferBlob)`)
+- درست شد ستون‌های enum `mysql`، `singlestore` که با `is()` باریک شده بودن، `column.enumValues`شون به‌صورت `| undefined` تایپ شده بود
+- درست شد ستون‌های `cockroach` `cockroachEnum` که با `string` `dataType` به‌جای `string enum` تایپ می‌شدن، و باعث می‌شد validatorها به‌جای مقادیر enum، `string` رو استنتاج کنن
+- درست شد `mysql` `blob`، `tinyblob`، `mediumblob`، `longblob` توی حالت `buffer` که `string` `dataType` به‌جای `object buffer` داشتن، و باعث می‌شد validatorها برای مقادیر `Buffer` اسکیمای رشته بسازن
+- درست شد استنتاج `string` به‌جای اعضای enum توسط validatorها برای ستون‌های enumهای ساخته‌شده از TS enumها (`pgEnum`، `cockroachEnum`، `mysqlEnum`)
+- درست شد `drizzle-orm/zod` `createSchemaFactory` بدون آپشن `coerce` که باعث خراب شدن استنتاج تایپ پارامتر کال‌بک‌های refine می‌شد (`Parameter 'schema' implicitly has an 'any' type`) (رفع [#5968](https://github.com/drizzle-team/drizzle-orm/issues/5968))
+- درست شد خطاهای `postgres-js` روی پارام‌های ستون‌های `json`، `jsonb` با مقادیر `boolean`، `Date`، `Buffer`، `Uint8Array` و آرایه‌هایی که با اون‌ها شروع می‌شن (`column "..." is of type jsonb but expression is of type ...`) (رفع [#6582](https://github.com/drizzle-team/drizzle-orm/issues/6582))
+- درست شد خطاهای `bun-sql/postgres` روی پارام‌های ستون‌های `json`، `jsonb` با مقادیر سطح بالای `number`، `boolean`، `Buffer`، `Uint8Array` (رفع [#6591](https://github.com/drizzle-team/drizzle-orm/issues/6591))
+- درست شد خطاهای `bun-sql/postgres` با `prepare: false` روی پارام‌های ستون‌های `json`، `jsonb` (رفع [#6132](https://github.com/drizzle-team/drizzle-orm/issues/6132))
+- خطاهای `node-postgres`، `neon-serverless`، `vercel-postgres`، `netlify-db` روی پارامترهای ستون‌های `json`، `jsonb` با مقادیر `Date`، `Buffer`، `Uint8Array` درست شد (`invalid input syntax for type json`)
+- خطاهای type توی declarationهای تولیدشده با `skipLibCheck: false` درست شد (fixes [#5187](https://github.com/drizzle-team/drizzle-orm/issues/5187)):
+  - `Cannot find module 'mysql2'` توی پروژه‌هایی که `mysql2` نصب نیستن - ماژول‌های عمومی (`drizzle-orm`، `drizzle-orm/pg-core`، ...) دیگه به typeهای پکیج‌های driver ارجاع نمی‌دن
+  - `Class 'PgRole' incorrectly implements interface 'PgRoleConfig'` (همین برای `PgPolicy`، `CockroachRole`، `CockroachPolicy`) با `exactOptionalPropertyTypes`
+  - `Type 'Buffer' is not generic` روی TypeScript ۵.۶ و قدیمی‌تر توی codecهای `mysql-core` `blob` و `drizzle-orm/arktype`ِ `bufferSchema`
+- مشکل حذف شدن offset توسط query builderها با مقدار `0` درست شد (fixes [#6599](https://github.com/drizzle-team/drizzle-orm/issues/6599))
+- تراکنش‌های `node-postgres`، `cockroach`، `neon-serverless`، `netlify-db`، `vercel-postgres` که بعد از `begin`ِ ناموفق client رو به pool برمی‌گردوندن درست شدن (fixes [#6622](https://github.com/drizzle-team/drizzle-orm/issues/6622))
+- مشکل تمام‌نشدن statementها توی نتیجه‌های چندردیفی توسط `durable-sqlite` `.get()` و `.run()` درست شد؛ نتیجهٔ `.run()` حالا به‌عنوان `columnNames`، `rowsRead`، `rowsWritten`ِ cursor تمام‌شده تایپ می‌شه (fixes [#6550](https://github.com/drizzle-team/drizzle-orm/issues/6550))
+- نوع نتیجهٔ `effect-sqlite-do`، `effect-sqlite-bun`، `effect-sqlite-wasm` `.run()` درست شد: `[]` -> `readonly Record<string, unknown>[]`
+- مشکل `sqlite-core` `onConflictDoNothing({ target, where })` که `where` رو بعد از `do nothing` می‌ذاشت درست شد (fixes [#6531](https://github.com/drizzle-team/drizzle-orm/issues/6531))
+- ستون‌های `pg`، `cockroach` `timestamp`، `date` که نمی‌تونستن مقادیر `Date` خارج از بازهٔ سال ۱ تا ۹۹۹۹ رو encode کنن درست شدن (fixes [#6552](https://github.com/drizzle-team/drizzle-orm/issues/6552)):
+  - سال‌های بعد از ۹۹۹۹ (`+010000-01-01T00:00:00.000Z`) بدون علامت سال گسترده فرستاده می‌شن: `10000-01-01T00:00:00.000Z`
+  - سال‌های قبل از ۱ میلادی (`0000-01-01T00:00:00.000Z`، `-000001-...`) با پسوند `BC` فرستاده می‌شن: `0001-01-01T00:00:00.000Z BC`
+- ستون‌های `pg`، `cockroach` `timestamp`، `date` توی حالت `date` مقادیری رو که `new Date(text)` بد می‌خونه، اشتباه decode می‌کردن:
+  - سال‌های ۱ تا ۹۹ به‌عنوان سال‌های دورقمی خونده می‌شدن (`0099-12-31 23:59:59+00` -> ۱۹۹۹)
+  - مقادیر `date` بعد از سال ۹۹۹۹ با زمان محلی process خونده می‌شدن
+  - مقادیری که پسوند `BC` و offsetهای UTC با دقت ثانیه داشتن، به‌صورت `Invalid Date` decode می‌شدن
+- ستون‌های `pg` `timestamp`، `date` توی حالت `date` به‌عنوان تاریخ‌های اشتباه یا `Invalid Date` decode می‌شدن، توی sessionهایی با `DateStyle` غیر ISO (fixes [#6496](https://github.com/drizzle-team/drizzle-orm/issues/6496)): حالا driverهایی که متن رو decode می‌کنن، به‌جاش روی این‌جور مقدارها throw می‌کنن (ببینید حذف cast codecها)
+- به‌عنوان quirkهای driver مستند شد که ستون‌های `aws-data-api/pg`، `postgres/aurora` `time` ثانیه‌های اعشاری بعد از میلی‌ثانیه رو از دست می‌دن و ستون‌های `timestamp` پسوند `BC` مقادیر با ثانیه‌های اعشاری رو از دست می‌دن: ستون‌ها دیگه توی selectionها cast نمی‌شن، Data API خودش فرمتشون می‌ده و هیچ جایگزین per-query وجود نداره
+- مشکل `not` توی برگردوندن `SQL | undefined` برای ورودی `SQLWrapper` درست شد (fixes [#6625](https://github.com/drizzle-team/drizzle-orm/issues/6625))
+- مشکل کانفیگ تراکنش `pg` که اجازه می‌داد `snapshot` بدون `isolationLevel: 'repeatable read' | 'serializable'` باشه درست شد
+
+  ```ts
+  // before: compiled, failed at runtime; now: type error
+  await db.transaction(async (tx) => { /* ... */ }, { snapshot });
+  // ok
+  await db.transaction(async (tx) => { /* ... */ }, { isolationLevel: 'repeatable read', snapshot });
+  ```
+- مشکل پاس شدن عناصر `null` از ستون‌های آرایه‌ای `pg`، `cockroach` به decoders\encoders به‌جای نگه‌داشتن‌شون به‌صورت `null` درست شد (fixes [#6460](https://github.com/drizzle-team/drizzle-orm/issues/6460)):
+- مشکل نوشته‌شدن عناصر آرایه‌ای `json`، `jsonb` `pg`، `cockroach` به‌صورت JSON `null` به‌جای SQL `null` درست شد
+- درست شد: [[BUG]: durable-sqlite migrate خطای یه migration ناموفق رو پشت TransactionRollbackError قایم می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6468)
+- مشکل رد شدن builderهای `$dynamic()` توسط helperهایی که با typeهای builder جنریک محدود شده‌ان درست شد، وقتی `.returning()`، `.from()` یا joinها قبل از `$dynamic()` اعمال شده بودن
+
+  ```ts
+  const withFilter = <T extends PgDelete>(qb: T) => qb.where(eq(users.id, 1));
+  // before: type error; now: { id: number }[]
+  await withFilter(db.delete(users).returning({ id: users.id }).$dynamic());
+  ```
+- مشکل builderهای `cockroach` `insert().$dynamic()`، `update().$dynamic()` که نوع نتیجهٔ `.returning()` و nullabilityِ joinها رو برای `update` از دست می‌دادن درست شد
+- مشکل پذیرفته‌نشدن `pg` `db.$count()` به‌عنوان یه آیتم از `batch`، `pipeline`، `parallel` (`postgres`، `postgres/http`، `neon-http`، `netlify-db`) درست شد
+
+## Drizzle Kit [#drizzle-kit]
+
+### تغییرات ناسازگار [#breaking-changes]
+
+- فرمت snapshotِ `postgres` بعد از حذف `.concurrently()` از indexهای `drizzle-orm` `pg` به ۱۰ رفت: `concurrently` از ورودی‌های index فرمت ۹ حذف می‌شه و دلتاهای index `create` / `alter` هم موقع آپگرید حذف می‌شن
+- `drizzle-kit` فقط به‌صورت ESM منتشر می‌شه: باینری `drizzle-kit`، ورودی‌های `drizzle-kit/api-*`، `drizzle-kit/cli` و `drizzle-kit/payload/*` بیلدهای CommonJS و شرط‌های export `require` رو از دست دادن. اضافه شد `engines.node`: `^20.19.0 || >=22.12.0` - نسخه‌های Node که می‌تونن ES moduleها رو `require()` کنن
+
+### بهبودها [#improvements]
+
+- اینتوسپکشن سریع‌تر `pull` / `push` روی اسکیماهای بزرگ (PostgreSQL، CockroachDB، MySQL، SQLite، MSSQL) و دیف کردن اسکیمای PostgreSQL سریع‌تر
+- خطاهای `pull` حالا علت اصلی‌شون رو برای همه‌ی دیالکت‌ها همراه دارن: توی خروجی متنی بعد از پیام چاپ می‌شه، توی خروجی JSON به‌صورت `error.cause` برمی‌گرده
+- `pull` توی MSSQL ایندکس‌هایی که یه اسم بین جدول‌ها مشترک دارن رو با ترتیب پایدار برمی‌گردونه
+
+### رفع باگ‌ها [#fixes]
+
+- [[BUG]: PostgreSQL: بعد از drizzle-kit pull، دستورهای generate و push برای یه ستون عددی که دیفالتش یه expression هست، SET DEFAULT می‌زنن](https://github.com/drizzle-team/drizzle-orm/issues/6495)
+- درست شد [`drizzle-kit pull` نوشتن متن تابع native توی restrictive policyهای CockroachDB](https://github.com/drizzle-team/drizzle-orm/issues/6492).
+- [[BUG]: دستور generate توی SQLite تغییر ایندکس بین uniqueIndex و index رو نادیده می‌گیره](https://github.com/drizzle-team/drizzle-orm/issues/6557)
+- [[BUG]: drop کردن یه ستون وقتی چک یا unique constraintی که اسمشو داره توی همون دیف عوض بشه، یه مایگریشن می‌نویسه که fail می‌شه](https://github.com/drizzle-team/drizzle-orm/issues/6472)
+- [[BUG]: drizzle-kit pull (MySQL) وقتی یه دیتابیس دیگه روی همون سرور یه CHECK constraint با همون اسم داره، با خطای "Check constraint conflict" شکست می‌خوره](https://github.com/drizzle-team/drizzle-orm/issues/6447)
+- [[BUG]: خطای drizzle-kit pull توی SQL Server وقتی IDENTITY seed = 0 باشه](https://github.com/drizzle-team/drizzle-orm/issues/6423)
+- [[BUG]: drizzle-kit push توی اینتوسپکشن اسکیماهای MSSQL که مالکشون کاربرهای Microsoft Entra هستن شکست می‌خوره](https://github.com/drizzle-team/drizzle-orm/issues/6357)
+- [[BUG]: drizzle-kit برای postgres وقتی یه ستون IDENTITY رو به uuid تغییر می‌دی، مایگریشن اشتباه می‌سازه](https://github.com/drizzle-team/drizzle-orm/issues/4178)
+- [پول‌ریکوئست #۶۱۸۸](https://github.com/drizzle-team/drizzle-orm/pull/6188)
+- [[BUG]: drizzle-kit pull برای چند نوع ستون (PostgreSQL، CockroachDB، SQLite، MySQL) یه دیفالت expression رو یا به‌صورت کد خالی می‌نویسه یا به‌صورت رشته](https://github.com/drizzle-team/drizzle-orm/issues/6493)
+- [[BUG]: generate توی MySQL وقتی یه foreign key جدید به جدولی اشاره می‌کنه که از اسکیما export نشده، متوقف می‌شه](https://github.com/drizzle-team/drizzle-orm/issues/6534)
+- [[BUG]: drizzle-kit pull روی MSSQL وقتی tablesFilter جدول FK ارجاع‌شده رو exclude کرده کرش می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/5992)
+- [[BUG]: pull توی SQLite هر خطای بعد از کانکشن رو به‌صورت "Failed to connect to or introspect the SQLite database" گزارش می‌ده و علت رو از دست می‌ده](https://github.com/drizzle-team/drizzle-orm/issues/6501)
+- [[BUG]: generate توی MySQL توی مود رشته‌ای timestamp/datetime، onUpdateNow() رو نادیده می‌گیره (rc.5)](https://github.com/drizzle-team/drizzle-orm/issues/6632)
+- [[BUG]: generate توی MySQL foreign key فرزند رو قبل از unique index جدید والدش می‌سازه (rc.5)](https://github.com/drizzle-team/drizzle-orm/issues/6649)
+- [[BUG]: مایگریشن SQLITE وقتی یه ستون با دیفالت غیرثابت اضافه می‌شه، اشتباهی از ALTER table استفاده می‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/6408)
+- [[BUG]: generate توی SQLite دستور DROP TABLE رو الفبایی مرتب می‌کنه، برای همین ممکنه والد قبل از فرزندی که بهش رفرنس می‌ده drop بشه](https://github.com/drizzle-team/drizzle-orm/issues/6251)
+- [[BUG]: drizzle-kit توی Node، مپینگ `paths` توی tsconfig برای `"*"` رو نادیده می‌گیره (فقط کلیدهایی که `/*` انتهایی دارن پشتیبانی می‌شن)](https://github.com/drizzle-team/drizzle-orm/issues/6593)
+- [[BUG]: ریزالور path-alias توی tsconfig مربوط به drizzle-kit از "extends" پیروی نمی‌کنه](https://github.com/drizzle-team/drizzle-orm/issues/5712)
+
+## Drizzle Pulse [#drizzle-pulse]
+
+Drizzle Pulse نتایج کوئری رو با استریم کردن تغییرات از write-ahead log مربوط به PostgreSQL به‌روز نگه می‌داره. به `wal_level = logical` نیاز داره و حالا از همون نسخه‌ی ریلیزی که Drizzle ORM و Drizzle Kit دارن پیروی می‌کنه.
+
+ببین [نمای کلی Drizzle Pulse](https://orm.drizzle.team/docs/realtime-overview) و [راهنمای راه‌اندازی سرور](https://orm.drizzle.team/docs/realtime-server-setup).
+
+توی این مثال، یه live collection سفارش‌هایی با وضعیت `accepted` رو دنبال می‌کنه. استریم رویدادها insert، update و delete رو نسبت به همون نتیجه‌ی کوئری گزارش می‌ده. ببین [live collectionها و استریم‌های رویداد CDC](https://orm.drizzle.team/docs/realtime-live-collections).
+
+```ts
+import { drizzle } from 'drizzle-orm/postgres';
+import { pulse } from 'drizzle-pulse';
+import { createRuntime } from 'drizzle-pulse/embedded';
+import { z } from 'zod';
+import { orders } from './schema.ts';
+
+// Queries are defined once, on the server; `.args()` takes any Standard Schema
+const ordersByStatus = pulse(orders)
+  .args(z.object({ status: z.enum(['requested', 'accepted', 'completed', 'cancelled']) }))
+  .query((ctx) => ctx.query({ status: ctx.args.status }));
+
+const runtime = createRuntime({
+  queries: { ordersByStatus },
+  databaseUrl: process.env.DATABASE_URL!,
+  // the app's own connection: baseline reads keep its session context (RLS, `search_path`)
+  sourceDb: drizzle(process.env.DATABASE_URL!),
+});
+
+// provisions the publication, replication slot and events tables, then starts reading the WAL
+await runtime.start();
+
+// Live collection: current result, kept up to date
+const accepted = await runtime.client.ordersByStatus({ status: 'accepted' });
+console.log(accepted.list());
+accepted.onChange(({ events, state }) => console.log(events, state));
+
+// CDC event stream: `insert` / `update` / `delete` relative to the query's result
+const unsubscribe = runtime.events.ordersByStatus({ status: 'accepted' }, (event, lsn) => console.log(event.op, lsn));
+```
+
+### تغییرات شکننده [#breaking-changes]
+
+- وابستگی‌های peer: `drizzle-orm` به `^1.0.0-rc.6` ارتقا پیدا کرد؛ `@drizzle-team/minipg` حذف شد - Pulse از درایور Drizzle Postgres استفاده می‌کنه که `drizzle-orm` باندلش می‌کنه (`drizzle-orm/postgres`، `drizzle-orm/postgres/cdc`)؛ `zod` حذف شد - آرگومان‌های کوئری هر Standard Schemaای رو قبول می‌کنن
+- استریم رویداد CDC و رویدادهای live collection نسبت به نتیجه‌ی کوئری هستن: `insert` دارای `row`ه، `update` کل `row` و `oldRow` رو داره، `delete` دارای `oldRow`ه. `matchesNew` و `old_row` از تایپ‌های رویداد embedشده حذف شدن، `PulseDeleteEvent` پارامتر تایپ ردیف رو می‌گیره
+- `.args()` هر Standard Schemaای با اعتبارسنجی همگام (synchronous) رو قبول می‌کنه. آرگومان‌های نامعتبر یه خطا پرتاب می‌کنن که لیست مشکلات اعتبارسنجی توشه. ببین [آرگومان‌های کوئری](https://orm.drizzle.team/docs/realtime-queries#arguments).
+- پارامترهای نوع `PulseBuilder` الان `TTable`، `TSelection`، `TArgsInput`، `TArgsOutput`، `TResult`، `TFlags` هستن: فراخوان‌ها نوع ورودی اسکیمای args رو پاس می‌دن، `ctx.args` نوع خروجی‌شه. `PulseBuilder.config` و کانستراکتورش داخلی‌ان
+- `pulse(t).query(fn)` `ctx.args` رو به‌صورت `Record<never, never>` تایپ می‌کنه؛ `.args()` بعد از یه where-function خطا می‌ده
+- کوئری‌هایی که با `.transform()` یا `.limit()` ساخته می‌شن، موقع کامپایل توی `runtime.client` و `runtime.events` نیستن
+- باز کردن یه CDC event stream با یه `where` روی ستونی که `.columns()` حذفش کرده خطا می‌ده، همون‌طور که باز کردن یه live collection هم خطا می‌ده
+- باز کردن یه live collection یا یه CDC event stream هیچ آپشن `auth` نمی‌گیره؛ `PulseCollectionOptions` حذف شد
+- `TelemetryEvent`: `committedAt`، `appliedAt` به `committedAtMicros` تغییر نام دادن، `appliedAtMicros` (میکروثانیه‌های epoch)
+- `QueryDescriptor` از `drizzle-pulse` به `drizzle-pulse/client` منتقل شد؛ `PulseAuthContext` فقط از `drizzle-pulse` اکسپورت می‌شه
+- `PulseCollection` یه کانستراکتور private داره
+- `EmbeddedRuntimeConfig` یه type alias هست، چون یا `databaseUrl` رو می‌گیره یا `client` رو
+- `start()` فقط جدول‌ها رو به publication اضافه می‌کنه: حذف جدول‌های ثبت‌نشده ازش و ریست کردن replica identity‌شون فقط توسط provisioning انجام می‌شه
+- اکسپورت `drizzle-pulse/package.json` حذف شد
+
+### قابلیت‌های جدید [#new-features]
+
+- `drizzle-pulse/embedded`: یه `provision({ queries, databaseUrl, wal })` مستقل اضافه شد - همون کار `runtime.provision()` رو بدون runtime یا `sourceDb` انجام می‌ده، برای مراحل deploy
+- `createRuntime()` و `provision()` یه `client` اختیاری می‌گیرن - یه `Pool` از Drizzle Postgres (`drizzle-orm/postgres`) - به جای `databaseUrl`. Pulse کوئری‌های ادمینش رو روی pool اجرا می‌کنه و replication رو از طریق `client.replicate()` انجام می‌ده، و pool رو نمی‌بنده. بدون `client`، درایوری که با `drizzle-orm` باندل شده فقط وقتی import می‌شه که runtime شروع به کار کنه یا provision کنه
+- آپشن‌های `onResync`، `onError` برای CDC event streamها اضافه شد
+- `drizzle-pulse` تایپ‌های `PulseAuthContext`، `PulseQueryContext`، `WhereClause` رو اکسپورت می‌کنه
+
+### بهبودها و رفع باگ‌ها [#improvements-and-fixes]
+
+- `ColumnOperators.in` آرایه‌های readonly رو قبول می‌کنه
+- خطاها و JSDoc از عبارت‌های live collection و CDC event stream استفاده می‌کنن، و واحدهای میکروثانیه، پیشوند اسم slot و قوانین publication رو مستند می‌کنن
+
+## منابع [#sources]
+
+- [ریلیز منتشرشده](https://github.com/drizzle-team/drizzle-orm/releases/tag/v1.0.0-rc.6)
+- [چنج‌لاگ Drizzle ORM](https://github.com/drizzle-team/drizzle-orm/blob/v1.0.0-rc.6/changelogs/drizzle-orm/1.0.0-rc.6.md)
+- [چنج‌لاگ Drizzle Kit](https://github.com/drizzle-team/drizzle-orm/blob/v1.0.0-rc.6/changelogs/drizzle-kit/1.0.0-rc.6.md)
+- [چنج‌لاگ Drizzle Pulse](https://github.com/drizzle-team/drizzle-orm/blob/v1.0.0-rc.6/changelogs/drizzle-pulse/1.0.0-rc.6.md)

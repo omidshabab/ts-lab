@@ -1,0 +1,175 @@
+---
+title: "Drizzle \\<\\> Nile"
+---
+
+<Prerequisites>
+- [مبانی اتصال](/drizzle/connect-overview) به دیتابیس با Drizzle
+- دیتابیس Nile - [وب‌سایت](https://thenile.dev)
+- درایورهای PostgreSQL در Drizzle - [مستندات](/drizzle/get-started-postgresql)
+</Prerequisites>
+
+طبق **[وب‌سایت رسمی](https://thenile.dev)**، Nile یه PostgreSQL بازطراحی‌شده برای اپ‌های چندمستأجریه.
+
+یه نگاهی به مستندات رسمی **[شروع سریع Nile + Drizzle](https://www.thenile.dev/docs/getting-started/languages/drizzle)** و **[مهاجرت](https://www.thenile.dev/docs/getting-started/schema_migrations/drizzle)** بنداز.
+
+می‌تونی از Nile با هر کدوم از درایورهای Postgres در Drizzle استفاده کنی. مثال‌های زیر از Drizzle Postgres استفاده می‌کنن، همون درایوری که داخل `drizzle-orm` ارائه می‌شه. همچنین می‌تونی از [`node-postgres`](#node-postgres) هم استفاده کنی.
+
+#### مرحله ۱ - نصب پکیج‌ها [#step-1---install-packages]
+
+<Npm>
+ drizzle-orm@rc
+ -D drizzle-kit@rc
+</Npm>
+
+#### مرحله ۲ - راه‌اندازی درایور و اجرای یه کوئری [#step-2---initialize-the-driver-and-make-a-query]
+
+```typescript copy filename="index.ts"
+import { drizzle } from 'drizzle-orm/postgres';
+
+const db = drizzle(process.env.NILEDB_URL!);
+
+const response = await db.select().from(...);
+```
+
+اگه لازمه pool موجودت رو خودت بدی:
+
+```typescript copy filename="index.ts"
+import { drizzle, createPool } from 'drizzle-orm/postgres';
+
+const pool = createPool(process.env.NILEDB_URL!);
+const db = drizzle({ client: pool });
+
+const response = await db.select().from(...);
+```
+
+#### اتصال به دیتابیس مجازی مستأجر [#connecting-to-a-virtual-tenant-database]
+
+Nile دیتابیس‌های مجازی مستأجر ارائه می‌ده؛ وقتی کانتکس مستأجر رو ست می‌کنی، Nile کوئری‌هات رو به دیتابیس مجازی همین مستأجر خاص هدایت می‌کنه و همه کوئری‌ها به همون مستأجر اعمال می‌شن (یعنی `select * from table` فقط برای همین مستأجر رکورد برمی‌گردونه).
+
+برای ست کردن کانتکس مستأجر، هر کوئری رو داخل یه تراکنش می‌پیچیم که قبل از اجرای تراکنش، کانتکس مناسب مستأجر رو ست می‌کنه.
+
+شناسه مستأجر رو می‌شه خیلی راحت به‌عنوان آرگومان به wrapper داد:
+
+```typescript copy filename="index.ts"
+import { drizzle } from 'drizzle-orm/postgres';
+import { todosTable, tenants } from "./db/schema";
+import { sql } from 'drizzle-orm';
+import 'dotenv/config';
+
+const db = drizzle(process.env.NILEDB_URL!);
+
+function tenantDB<T>(tenantId: string, cb: (tx: any) => T | Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    if (tenantId) {
+      await tx.execute(sql`set local nile.tenant_id = '${sql.raw(tenantId)}'`);
+    }
+
+    return cb(tx);
+  }) as Promise<T>;
+}
+
+// In a webapp, you'll likely get it from the request path parameters or headers
+const tenantId = '01943e56-16df-754f-a7b6-6234c368b400'
+
+const response = await tenantDB(tenantId, async (tx) => {
+    // No need for a "where" clause here
+    return await tx.select().from(todosTable);
+});
+
+console.log(response);
+```
+
+اگه از یه وب فریم‌ورک استفاده می‌کنی که این قابلیت رو داره، می‌تونی [AsyncLocalStorage](https://nodejs.org/api/async_context.html) رو راه‌اندازی کنی و با middleware داخلش آیدی مستأجر رو بذاری. تو این حالت، ستاپ کلاینت Drizzle‌ت این‌طوری می‌شه:
+
+```typescript copy filename="db/index.ts
+import { drizzle } from 'drizzle-orm/postgres';
+import dotenv from "dotenv/config";
+import { sql } from "drizzle-orm";
+import { AsyncLocalStorage } from "async_hooks";
+
+export const db = drizzle(process.env.NILEDB_URL!);
+export const tenantContext = new AsyncLocalStorage<string | undefined>();
+
+export function tenantDB<T>(cb: (tx: any) => T | Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    const tenantId = tenantContext.getStore();
+    console.log("executing query with tenant: " + tenantId);
+    // if there's a tenant ID, set it in the transaction context
+    if (tenantId) {
+      await tx.execute(sql`set local nile.tenant_id = '${sql.raw(tenantId)}'`);
+    }
+
+    return cb(tx);
+  }) as Promise<T>;
+}
+```
+
+و بعدش، یه middleware تنظیم کن که AsyncLocalStorage رو پر کنه و موقع هندل کردن درخواست‌ها از متد `tenantDB` استفاده کنه:
+
+```typescript copy filename="app.ts"
+// Middleware to set tenant context
+app.use("/api/tenants/:tenantId/*", async (c, next) => {
+  const tenantId = c.req.param("tenantId");
+  console.log("setting context to tenant: " + tenantId);
+  return tenantContext.run(tenantId, () => next());
+});
+
+// Route handler
+app.get("/api/tenants/:tenantId/todos", async (c) => {
+    const todos = await tenantDB(c, async (tx) => {
+      return await tx
+        .select({
+          id: todoSchema.id,
+          tenant_id: todoSchema.tenantId,
+          title: todoSchema.title,
+          estimate: todoSchema.estimate,
+        })
+        .from(todoSchema);
+    });
+    return c.json(todos);
+});
+```
+
+### node-postgres [#node-postgres]
+
+Drizzle Postgres که بالای همین صفحه نشون داده شده، بدون پکیج `pg` وصل می‌شه.
+
+#### مرحله ۱ - نصب پکیج‌ها [#step-1---install-packages-1]
+
+<Npm>
+ drizzle-orm@rc pg
+ -D drizzle-kit@rc @types/pg
+</Npm>
+
+#### مرحله ۲ - راه‌اندازی درایور و اجرای یه کوئری [#step-2---initialize-the-driver-and-make-a-query-1]
+
+```typescript copy filename="index.ts"
+// Make sure to install the 'pg' package
+import { drizzle } from 'drizzle-orm/node-postgres'
+
+const db = drizzle(process.env.NILEDB_URL);
+
+const response = await db.select().from(...);
+```
+
+اگه لازمه درایور موجودت رو خودت بدی:
+
+```typescript copy filename="index.ts"
+// Make sure to install the 'pg' package
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+
+const pool = new Pool({
+  connectionString: process.env.NILEDB_URL,
+});
+
+const db = drizzle({ client: pool });
+
+const response = await db.select().from(...);
+```
+
+مثال‌های کانتکس مستأجر بالا با `node-postgres` هم دقیقاً همین‌طوری کار می‌کنن: فقط import رو به `drizzle-orm/node-postgres` تغییر بده.
+
+#### قدم بعدی چیه؟ [#whats-next]
+
+<WhatsNextPostgres/>

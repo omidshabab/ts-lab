@@ -1,0 +1,208 @@
+---
+title: 'کالکشن‌های زنده و استریم‌های رویداد CDC'
+---
+
+<Prerequisites>
+- [مرور کلی Drizzle Pulse](/drizzle/realtime-overview)
+- [کوئری‌ها](/drizzle/realtime-queries)
+- یک runtime که استارت خورده. ببین [راه‌اندازی سرور](/drizzle/realtime-server-setup).
+</Prerequisites>
+
+برای هر کوئری‌ای که به `createRuntime()` میدی، runtime دو راه بهت میده تا به داده‌هایش دسترسی داشته باشی:
+
+1. `runtime.client.<queryName>()` یک [کالکشن زنده](#live-collections) می‌سازه: ردیف‌های فعلی کوئری که توی حافظه نگه داشته می‌شن و به‌روز می‌مونن.
+2. `runtime.events.<queryName>()` روی یک [استریم رویداد CDC](#cdc-event-streams) سابسکرایب می‌کنه: هر تغییر ردیفِ کوئری، یکی یکی به صورت یک رویداد.
+
+مثال‌های این صفحه از کوئری‌های `allOrders` و `ordersByStatus` که در [راه‌اندازی سرور](/drizzle/realtime-server-setup#create-and-start-the-runtime) هستن استفاده می‌کنن.
+
+## کالکشن‌های زنده [#live-collections]
+
+یک کالکشن زنده مثل نتیجهٔ یک `select` در Drizzleه که خودش به‌روز می‌مونه. runtime یک بار ردیف‌هایی که با کوئری جور می‌شن رو می‌خونه، توی حافظه نگهشون می‌داره و بعد از هر commitی که تغییرشون بده، آپدیتشون می‌کنه. ازش استفاده کن وقتی کدت به ردیف‌های فعلی نیاز داره، مثلاً برای رندر کردن یک لیست یا جواب دادن به ریکوئست‌ها از حافظه.
+
+### ساختن یک کالکشن زنده [#create-a-live-collection]
+
+با `runtime.client.<queryName>()` یک کالکشن زنده بساز. اگه کوئری آرگومان داشت، اونا رو به عنوان تنها پارامتر پاس بده. این کال یک promise برمی‌گردونه که وقتی کالکشن زنده اولین ردیف‌هایش رو لود کرد، resolve می‌شه. اگه runtime استارت نخورده باشه، promise رد می‌شه.
+
+```ts copy
+const orders = await runtime.client.ordersByStatus({ status: 'accepted' });
+const everyOrder = await runtime.client.allOrders();
+```
+
+هر کال یک کالکشن زندهٔ جدید و مستقل می‌سازه. یک کالکشن زنده رو یک بار بساز، هرقدر که لازمش داشتی نگهش دار و بعد dispose‌اش کن.
+
+### خوندن ردیف‌ها [#read-rows]
+
+`list()` ردیف‌های فعلی رو به صورت همزمان برمی‌گردونه. ردیف‌ها بر اساس primary key مرتب می‌شن، با جهتی که `.order()` کوئری مشخص می‌کنه. هر وقت به ردیف‌ها نیاز داشتی صداش بزن، مثلاً توی یک request handler.
+
+```ts copy
+import type { PulseRow } from 'drizzle-pulse/embedded';
+
+// The row type of a live collection: the selected columns of the query.
+type AcceptedOrder = PulseRow<typeof orders>;
+
+const rows: readonly AcceptedOrder[] = orders.list();
+```
+
+### اعلام تغییرات [#change-notifications]
+
+`onChange()` بعد از هر تغییر روی ردیف‌ها listener تو رو صدا می‌زنه. listener سه فیلد می‌گیره:
+
+1. `events`: تغییراتی که runtime اعمال کرده. هر تغییر `op` برابر با `'insert'`، `'update'` یا `'delete'` داره، همون‌طور که در [رویدادها](#events) توضیح داده شده.
+2. `state`: ردیف‌ها بعد از تغییر. دقیقاً همون `list()`ه.
+3. `lsn`: شمارهٔ ترتیب لاگِ commit.
+
+```ts copy
+const removeListener = orders.onChange(({ events, state, lsn }) => {
+  for (const event of events) {
+    switch (event.op) {
+      case 'insert':
+        console.log('added', event.pk, event.row);
+        break;
+      case 'update':
+        console.log('changed', event.pk, event.oldRow, '->', event.row);
+        break;
+      case 'delete':
+        console.log('removed', event.pk, event.oldRow);
+        break;
+    }
+  }
+  console.log(`${state.length} rows at ${lsn}`);
+});
+
+// Later, when you no longer need the notifications.
+removeListener();
+```
+
+`onChange()` یک تابع برمی‌گردونه که listener رو حذف می‌کنه.
+
+<Callout type="warning">
+runtime listenerها رو به صورت همزمان صدا می‌زنه و صبر نمی‌کنه تا promise‌ای که یک listener برمی‌گردونه انجام بشه. اگه listener `async` باشه، خطاهایش رو داخل خود listener catch کن. یک promise ردشده که هیچ‌کسی نگیردش، یک unhandled rejectionه و Node.js به طور پیش‌فرض فرآیند رو باهاش متوقف می‌کنه. این برای همهٔ listenerهای این صفحه صادقه، شامل callbackهای استریم‌های رویداد CDC.
+</Callout>
+
+### همگام‌سازی دوباره [#resync]
+
+بعد از قطع شدن اتصال، کالکشن زنده ردیف‌هایش رو دوباره لود می‌کنه. runtime نمی‌دونه کدوم ردیف‌ها موقع قطعی تغییر کردن، برای همین `onChange()` برای اون تغییرات fire نمی‌شه. در عوض، کالکشن زنده listenerهایی که با `onResync()` ثبتشون کردی رو صدا می‌زنه. listener `state` جدید و `lsn`ای که کالکشن زنده از اونجا ادامه میده رو می‌گیره.
+
+```ts copy
+orders.onResync(({ state }) => {
+  // Send the full list again, for example to connected clients.
+  broadcast(state);
+});
+```
+
+<Callout type="warning">
+اگه کدت از `state` توی `onChange()` استفاده می‌کنه، مثلاً برای رندر کردن یک لیست، همون مدیریت رو توی `onResync()` هم ثبت کن. وگرنه کدت ردیف‌های قبل از قطعی اتصال رو تا تغییر بعدی نگه می‌داره.
+</Callout>
+
+`onResync()` همچنین یک تابع برمی‌گردونه که listener رو حذف می‌کنه.
+
+### خطاها [#errors]
+
+`onError()` بعد از اینکه live collection رو ساختی، وقتی خراب می‌شه listener تو رو صدا می‌زنه. این دو جا اتفاق می‌افته:
+
+1. بعد از reconnect، live collection دیگه نمی‌تونه row هاش رو دوباره لود کنه.
+2. Replication [برای همیشه شکست می‌خوره](/drizzle/realtime-server-setup#fatal-errors).
+
+`onError()` یه تابع هم برمی‌گردونه که listener رو حذف می‌کنه.
+
+```ts copy
+orders.onError((error) => {
+  console.error('Live collection failed', error);
+});
+```
+
+### Dispose [#dispose]
+
+`dispose()` live collection رو متوقف می‌کنه. بعد از اون، runtime دیگه هیچ‌کدوم از listener هاش رو صدا نمی‌زنه. می‌تونی بیشتر از یه بار صداش بزنی.
+
+```ts copy
+orders.dispose();
+```
+
+## استریم‌های رویداد CDC [#cdc-event-streams]
+
+یه CDC event stream، تغییرات row های یه کوئری رو به همراه آرگومان‌هاش، یکی‌یکی تحویل می‌ده. وقتی می‌خوای به تغییرات واکنش نشون بدی ازش استفاده کن، مثلاً برای فرستادن یه notification یا آپدیت کردن یه سیستم دیگه. این stream هیچ row ای نگه نمی‌داره و first load هم نداره. فقط تغییراتی رو گزارش می‌ده که بعد از subscribe شدنت اتفاق می‌افتن.
+
+### Subscribe [#subscribe]
+
+با `runtime.events.<queryName>()` به یه CDC event stream subscribe کن. این پارامترها رو به این ترتیب بده:
+
+1. آرگومان‌ها، اگه کوئری داشته باشه.
+2. یه callback.
+3. آپشن‌های اختیاری.
+
+این فراخوانی یه تابع برمی‌گردونه که stream رو می‌بنده. اگه runtime شروع نشده باشه، خطا می‌ندازه.
+
+```ts copy
+const stop = runtime.events.ordersByStatus(
+  { status: 'accepted' },
+  (event, lsn) => {
+    switch (event.op) {
+      case 'insert':
+        console.log('entered the result', event.row);
+        break;
+      case 'update':
+        console.log('changed', event.oldRow, '->', event.row);
+        break;
+      case 'delete':
+        console.log('left the result', event.oldRow);
+        break;
+    }
+  },
+  {
+    onResync: () => {
+      // Load your state again.
+    },
+    onError: (error) => {
+      console.error('CDC event stream closed', error);
+    },
+  },
+);
+
+stop();
+```
+
+یه کوئری بدون آرگومان، اول callback رو می‌گیره:
+
+```ts copy
+const stopAll = runtime.events.allOrders((event, lsn) => {
+  console.log(event.op, event.pk, lsn);
+});
+```
+
+خود callback باید خطاهای خودش رو مدیریت کنه، درست مثل [listener های یه live collection](#change-notifications).
+
+### رویدادها [#events]
+
+رویدادها تغییرات نتیجه کوئری رو توصیف می‌کنن. به همین خاطر، یه آپدیت روی یه جدول می‌تونه برای کوئری‌های مختلف، رویدادهای مختلفی تولید کنه. مثلاً اگه یه سفارش از `requested` به `accepted` تغییر کنه، کوئری سفارش‌های accepted یه `insert` می‌گیره و کوئری سفارش‌های requested یه `delete`.
+
+سه نوع رویداد داریم:
+
+1. `insert`: یه row شروع می‌کنه به match شدن با کوئری، یا یه row که match می‌شه insert می‌شه.
+   فیلدها: `op`, `row`, `pk`.
+2. `update`: یه row تغییر می‌کنه و هنوز با کوئری match می‌شه.
+   فیلدها: `op`, `row`, `oldRow`, `pk`.
+3. `delete`: یه row دیگه با کوئری match نمی‌شه، یا یه row که match می‌شه حذف می‌شه.
+   فیلدها: `op`, `oldRow`, `pk`.
+
+هر row داخل یه رویداد، یه row کامل با ستون‌های خود کوئریه. ستون‌های بیرون از کوئری هیچ‌وقت به callback تو نمی‌رسن. callback تو نمی‌تونه فرق insert شدن در جدول رو با آپدیتی که باعث match شدن یه row شده تشخیص بده.
+
+### ترتیب و ارسال تکراری [#order-and-repeated-delivery]
+
+رویدادها به ترتیب commit می‌رسن. همه رویدادهای یه تراکنش یک `lsn` رو share می‌کنن. اگه بین یه ارسال و تأییدش قطعی پیش بیاد، بعد از reconnect ممکنه runtime همون commit رو دوباره تحویل بده. اگه callback تو side effect داره، از زوج `(event.pk, lsn)` به‌عنوان کلید idempotency استفاده کن:
+
+```ts copy
+runtime.events.allOrders((event, lsn) => {
+  // The same commit can arrive again after a reconnect, with the same key.
+  const idempotencyKey = `${event.pk}:${lsn}`;
+  enqueueNotification(idempotencyKey, event);
+});
+```
+
+### همگام‌سازی دوباره بعد از reconnect [#resync-after-a-reconnect]
+
+بعد از قطع شدن اتصال، runtime یه replication slot جدید می‌سازه. تغییرات مربوط به commit هایی که وسط قطعی اتفاق افتادن رو تحویل نمی‌ده. به جاش، runtime `onResync` رو صدا می‌زنه. وقتی این اتفاق افتاد، هر state ای رو که از روی رویدادها ساختی دوباره لود کن.
+
+### خطاهای stream [#stream-errors]
+
+که تکرار با شکست قطعی مواجه بشه، runtime `onError` رو صدا می‌زنه. بعد از این فراخوانی، runtime استریم رویدادهای CDC رو می‌بنده.

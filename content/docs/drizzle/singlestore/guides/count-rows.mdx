@@ -1,0 +1,162 @@
+---
+title: 'Count rows'
+---
+
+<Prerequisites>
+- شروع کن با [SingleStore](/drizzle/singlestore/get-started-singlestore)
+- [دستور Select](/drizzle/singlestore/select)
+- [فیلترها](/drizzle/singlestore/operators) و [عملگر sql](/drizzle/singlestore/sql)
+- [تجمیع‌ها](/drizzle/singlestore/select#aggregations) و [هلپرهای تجمیع](/drizzle/singlestore/select#aggregations-helpers)
+- [Joinها](/drizzle/singlestore/joins)
+</Prerequisites>
+
+برای شمردن همه‌ی ردیف‌های یه جدول می‌تونی از تابع `count()` یا عملگر `sql` مثه پایین استفاده کنی:
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+  <CodeTab>
+    ```ts copy {6,9}
+    import { count, sql } from 'drizzle-orm';
+    import { products } from './schema';
+
+    const db = drizzle(...);
+
+    await db.select({ count: count() }).from(products);
+
+    // Under the hood, the count() function casts its result to a number at runtime.
+    await db.select({ count: sql`count(*)`.mapWith(Number) }).from(products);
+    ```
+
+    ```ts
+    // result type
+    type Result = {
+      count: number;
+    }[];
+    ```
+
+    ```sql
+    select count(*) from products;
+    ```
+  </CodeTab>
+  ```ts
+  import { int, singlestoreTable, varchar } from 'drizzle-orm/singlestore-core';
+
+  export const products = singlestoreTable('products', {
+    id: int('id').primaryKey().autoincrement(),
+    name: varchar('name', { length: 255 }).notNull(),
+    discount: int('discount'),
+    price: int('price').notNull(),
+  });
+  ```
+</CodeTabs>
+
+برای شمردن ردیف‌هایی که ستون مشخص‌شده توشون مقدار غیر NULL داره، می‌تونی از تابع `count()` روی یه ستون استفاده کنی:
+
+<Section>
+```ts copy {1}
+await db.select({ count: count(products.discount) }).from(products);
+```
+
+```ts
+// result type
+type Result = {
+  count: number;
+}[];
+```
+
+```sql
+select count(`discount`) from products;
+```
+</Section>
+
+Drizzle یه API ساده و انعطاف‌پذیر داره که بهت اجازه می‌ده راه‌حل‌های سفارشی خودت رو بسازی. توی SingleStore، ممکنه `count()` رو درایور به‌صورت رشته برگردونه، پس وقتی نتیجه‌ی عددی می‌خوای، کستش کن به عدد:
+
+<Section>
+```ts copy {5,7,11,12}
+import { AnyColumn, sql } from 'drizzle-orm';
+
+const customCount = (column?: AnyColumn) => {
+  if (column) {
+    return sql<number>`cast(count(${column}) as unsigned)`; // In SingleStore cast to unsigned integer
+  } else {
+    return sql<number>`cast(count(*) as unsigned)`; // In SingleStore cast to unsigned integer
+  }
+};
+
+await db.select({ count: customCount() }).from(products);
+await db.select({ count: customCount(products.discount) }).from(products);
+```
+
+```sql
+select cast(count(*) as unsigned) from products;
+select cast(count(`discount`) as unsigned) from products;
+```
+</Section>
+
+
+<Callout type="warning">
+وقتی `sql<number>` رو مشخص می‌کنی، داری به Drizzle می‌گی که نوع **انتظاری** این فیلد `number` هست.<br />
+اگه اشتباه مشخصش کنی (مثلاً برای فیلدی که عدد برمی‌گردونه `sql<string>` رو بذاری)، مقدار زمان اجرا با نوع انتظاری جور در نمیاد.
+Drizzle نمی‌تونه بر اساس جنریک نوعِ داده‌شده هیچ کست تایپی انجام بده، چون اون اطلاعات موقع اجرا در دسترس نیست.
+
+اگه لازمه تبدیل‌های زمان اجرا رو روی مقدار برگشتی اعمال کنی، می‌تونی از متد [`.mapWith()`](/drizzle/singlestore/sql#sqlmapwith) استفاده کنی.
+</Callout>
+
+برای شمردن ردیف‌هایی که با یه شرط جور در میان می‌تونی از متد `.where()` استفاده کنی:
+
+<Section>
+```ts copy {4,6}
+import { count, gt } from 'drizzle-orm';
+
+await db
+  .select({ count: count() })
+  .from(products)
+  .where(gt(products.price, 100));
+```
+
+```sql
+select count(*) from products where price > 100
+```
+</Section>
+
+این‌طوری می‌تونی از تابع `count()` همراه با Joinها و تجمیع‌ها استفاده کنی:
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+	<CodeTab>
+    ```ts copy {8,11,12,13}
+    import { count, eq } from 'drizzle-orm';
+    import { countries, cities } from './schema';
+
+    // Count cities in each country
+    await db
+      .select({
+        country: countries.name,
+        citiesCount: count(cities.id),
+      })
+      .from(countries)
+      .leftJoin(cities, eq(countries.id, cities.countryId))
+      .groupBy(countries.id)
+      .orderBy(countries.name);
+    ```
+
+    ```sql
+    select countries.name, count(`cities`.`id`) from countries
+      left join cities on countries.id = cities.country_id
+      group by countries.id
+      order by countries.name;
+    ```
+  </CodeTab>
+  ```ts
+  import { int, singlestoreTable, varchar } from 'drizzle-orm/singlestore-core';
+
+  export const countries = singlestoreTable('countries', {
+    id: int('id').primaryKey().autoincrement(),
+    name: varchar('name', { length: 255 }).notNull(),
+  });
+
+  export const cities = singlestoreTable('cities', {
+    id: int('id').primaryKey().autoincrement(),
+    name: varchar('name', { length: 255 }).notNull(),
+    countryId: int('country_id').notNull().references(() => countries.id),
+  });
+  ```
+</CodeTabs>

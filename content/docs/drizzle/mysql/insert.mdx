@@ -1,0 +1,154 @@
+---
+title: 'Insert در SQL'
+---
+
+Drizzle ORM بهت راحت‌ترین روشِ شبیه SQL رو برای insert کردن ردیف‌ها توی جدول‌های دیتابیس میده.
+
+insert کردن داده با Drizzle خیلی ساده‌ست و دقیقاً شبیه SQL. خودت ببین:
+
+<Section>
+```typescript copy 
+await db.insert(users).values({ name: 'Andrew' });
+```
+```sql
+insert into `users` (`name`) values ('Andrew');
+```
+</Section>
+
+اگه برای یه جدول خاص به type مربوط به insert نیاز داری، می‌تونی از سینتکس `typeof usersTable.$inferInsert` استفاده کنی.
+```typescript copy 
+type NewUser = typeof users.$inferInsert;
+
+const insertUser = async (user: NewUser) => {
+  return db.insert(users).values(user);
+}
+
+const newUser: NewUser = { name: "Alef" };
+await insertUser(newUser);
+```
+
+## $returningId [#returningid]
+خود MySQL بعد از `INSERT` از `RETURNING` به‌صورت native پشتیبانی نمی‌کنه. تنها راه برای این کار روی `primary keys` با تایپ‌های `autoincrement` (یا `serial`) هست، جایی که می‌تونی به فیلدهای `insertId` و `affectedRows` دسترسی داشته باشی. ما یه راه‌حل خودکار برات آماده کردیم که این موقعیت‌ها رو با Drizzle مدیریت کنی و همه‌ی IDهای insert شده رو به‌صورت جداگانه به‌صورت ابجکت تحویل بگیری
+
+```ts
+import { boolean, int, text, mysqlTable } from 'drizzle-orm/mysql-core';
+
+const usersTable = mysqlTable('users', {
+  id: int().autoincrement().primaryKey(),
+  name: text().notNull(),
+  verified: boolean().notNull().default(false),
+});
+
+const result = await db.insert(usersTable).values([{ name: 'John' }, { name: 'John1' }]).$returningId();
+//    ^? { id: number }[]
+```
+
+علاوه بر این، با Drizzle می‌تونی یه `primary key` با تابع `$default` مشخص کنی که primary keyهای سفارشی رو موقع اجرا generate کنه. اون کلیدهای تولیدشده رو هم در فراخوانی `$returningId()` برات برمی‌گردونیم
+
+```ts
+import { varchar, text, mysqlTable } from 'drizzle-orm/mysql-core';
+import { createId } from '@paralleldrive/cuid2';
+
+const usersTableDefFn = mysqlTable('users_default_fn', {
+  customId: varchar({ length: 256 }).primaryKey().$defaultFn(createId),
+  name: text().notNull(),
+});
+
+const result = await db.insert(usersTableDefFn).values([{ name: 'John' }, { name: 'John1' }]).$returningId();
+//  ^? { customId: string }[]
+```
+
+> اگه primary key وجود نداشته باشه -> type برای چنین کوئری‌هایی `{}[]` می‌شه
+
+## Insert کردن چند ردیف [#insert-multiple-rows]
+```typescript copy
+await db.insert(users).values([{ name: 'Andrew' }, { name: 'Dan' }]);
+```
+
+## Upsertها و conflictها [#upserts-and-conflicts]
+Drizzle ORM یه سری اینترفیس ساده برای مدیریت upsert و conflict ها داره.
+
+### On duplicate key update [#on-duplicate-key-update]
+MySQL به جای کلاز‌های `ON CONFLICT` از [`ON DUPLICATE KEY UPDATE`](https://dev.mysql.com/doc/refman/8.0/en/insert-on-duplicate.html) استفاده می‌کنه. MySQL خودش بر اساس primary key و ایندکس‌های unique هدف conflict رو مشخص می‌کنه و اگه *هر* ایندکس unique‌ای conflict داشته باشه، اون ردیف رو آپدیت می‌کنه.
+
+Drizzle این کار رو با متد `onDuplicateKeyUpdate` انجام می‌ده:
+
+```typescript
+// Note that MySQL automatically determines targets based on the primary key and unique indexes
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onDuplicateKeyUpdate({ set: { name: 'John' } });
+```
+
+درسته که MySQL مستقیماً از doing nothing موقع conflict پشتیبانی نمی‌کنه، ولی می‌تونی با تنظیم کردن مقدار یه ستون روی خودش یه no-op بسازی و به همون اثر برسی:
+
+```typescript
+import { sql } from 'drizzle-orm';
+
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onDuplicateKeyUpdate({ set: { id: sql`id` } });
+```
+
+## Insert into ... select [#insert-into--select]
+
+همون‌طور که مستندات MySQL می‌گه:
+
+<Callout>
+با INSERT ... SELECT می‌تونی خیلی سریع تعداد زیادی ردیف رو از نتیجه‌ی یه دستور SELECT داخل جدول بریزی؛ اون SELECT می‌تونه از یه جدول یا چند جدول داده بگیره
+</Callout>
+
+Drizzle این سینتکس فعلی رو برای همه‌ی دیالکت‌ها پشتیبانی می‌کنه و همه‌شون یه سینتکس مشترک دارن. بیا چند سناریوی رایج و استفاده از API رو مرور کنیم. 
+چند روش برای استفاده از select داخل دستورهای insert وجود داره که می‌تونی بسته به سلیقه‌ات انتخابشون کنی:
+
+- می‌تونی یه query builder رو داخل تابع select پاس بدی.
+- می‌تونی داخل یه callback از query builder استفاده کنی.
+- می‌تونی یه SQL template tag رو با هر select query دلخواهی که می‌خوای استفاده کنی پاس بدی
+
+<Tabs items={["Query Builder", "Callback", "SQL template tag"]}>
+<Tab>
+<Section>
+```ts
+const insertedEmployees = await db
+  .insert(employees)
+  .select(
+    db.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+  );
+```
+```ts
+const qb = new QueryBuilder();
+await db.insert(employees).select(
+    qb.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    () => db.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+```ts
+await db.insert(employees).select(
+    (qb) => qb.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    sql`select users.id as id, users.name as name from users where users.role = 'employee'`
+);
+```
+```ts
+await db.insert(employees).select(
+    () => sql`select users.id as id, users.name as name from users where users.role = 'employee'`
+);
+```
+</Section>
+</Tab>
+</Tabs>

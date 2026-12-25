@@ -1,0 +1,157 @@
+---
+title: 'درج SQL [#sql-insert]'
+---
+
+Drizzle ORM بیشترین روش شبیه‌به‌SQL رو برای درج سطرها توی جدول‌های دیتابیس بهت می‌ده.
+
+درج داده با Drizzle خیلی سرراست و شبیه به SQLه. خودت ببین:
+
+<Section>
+```typescript copy 
+await db.insert(users).values({ name: 'Andrew' });
+```
+```sql
+insert into `users` (`name`) values ('Andrew');
+```
+</Section>
+
+اگه تایپ insert برای یه جدول خاص لازم داری، می‌تونی از سینتکس `typeof usersTable.$inferInsert` استفاده کنی. 
+```typescript copy 
+type NewUser = typeof users.$inferInsert;
+
+const insertUser = async (user: NewUser) => {
+  return db.insert(users).values(user);
+}
+
+const newUser: NewUser = { name: "Alef" };
+await insertUser(newUser);
+```
+
+## $returningId [#returningid]
+SingleStore پشتیبانی بومی برای `RETURNING` بعد از استفاده از `INSERT` نداره. فقط یه راه برای انجامش با تایپ‌های `primary keys` و `autoincrement` (یا `serial`) وجود داره، که توش می‌تونی به فیلدهای `insertId` و `affectedRows` دسترسی داشته باشی. ما یه راه خودکار برات آماده کردیم تا این حالت‌ها رو با Drizzle مدیریت کنی و به‌طور خودکار همه‌ی IDهای درج‌شده رو به شکل آبجکت‌های جداگانه بگیری
+
+```ts
+import { boolean, int, text, singlestoreTable } from 'drizzle-orm/singlestore-core';
+
+const usersTable = singlestoreTable('users', {
+  id: int('id').primaryKey(),
+  name: text('name').notNull(),
+  verified: boolean('verified').notNull().default(false),
+});
+
+
+const result = await db.insert(usersTable).values([{ name: 'John' }, { name: 'John1' }]).$returningId();
+//    ^? { id: number }[]
+```
+
+همچنین با Drizzle می‌تونی یه `primary key` با فانکشن `$default` مشخص کنی که موقع اجرا کلیدهای اصلی سفارشی تولید می‌کنه. ما هم اون کلیدهای تولیدشده رو توی فراخوانی `$returningId()` بهت برمی‌گردونیم
+
+```ts
+import { varchar, text, singlestoreTable } from 'drizzle-orm/singlestore-core';
+import { createId } from '@paralleldrive/cuid2';
+
+const usersTableDefFn = singlestoreTable('users_default_fn', {
+  customId: varchar('id', { length: 256 }).primaryKey().$defaultFn(createId),
+  name: text('name').notNull(),
+});
+
+
+const result = await db.insert(usersTableDefFn).values([{ name: 'John' }, { name: 'John1' }]).$returningId();
+//  ^? { customId: string }[]
+```
+
+> اگه کلید اصلی وجود نداشته باشه -> تایپ برای این کوئری‌ها `{}[]` می‌شه
+
+## درج چند سطر [#insert-multiple-rows]
+```typescript copy
+await db.insert(users).values([{ name: 'Andrew' }, { name: 'Dan' }]);
+```
+
+## Upsertها و تداخل‌ها [#upserts-and-conflicts]
+Drizzle ORM اینترفیس‌های ساده‌ای برای مدیریت upsertها و تداخل‌ها فراهم می‌کنه.
+
+### به‌روزرسانی هنگام تکراری بودن کلید [#on-duplicate-key-update]
+SingleStore به جای عبارت‌های `ON CONFLICT` از [`ON DUPLICATE KEY UPDATE`](https://dev.mysql.com/doc/refman/8.0/en/insert-on-duplicate.html) پشتیبانی می‌کنه. SingleStore به‌طور خودکار هدف تداخل رو بر اساس کلید اصلی و ایندکس‌های یکتا مشخص می‌کنه و اگه *هر* ایندکس یکتایی تداخل داشته باشه، سطر رو آپدیت می‌کنه.
+
+Drizzle از این طریق متد `onDuplicateKeyUpdate` پشتیبانی می‌کنه:
+
+```typescript
+// Note that SingleStore automatically determines targets based on the primary key and unique indexes
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onDuplicateKeyUpdate({ set: { name: 'John' } });
+```
+
+با اینکه SingleStore مستقیماً انجام هیچ‌کاری موقع تداخل رو پشتیبانی نمی‌کنه، می‌تونی با ست کردن مقدار هر ستون به خودش یه no-op انجام بدی و همون اثر رو بگیری:
+
+```typescript
+import { sql } from 'drizzle-orm';
+
+await db.insert(users)
+  .values({ id: 1, name: 'John' })
+  .onDuplicateKeyUpdate({ set: { id: sql`id` } });
+```
+
+## درج از طریق ... select [#insert-into-select]
+
+چون مستندات SingleStore از رفتار `INSERT ... SELECT` سازگار با MySQL پیروی می‌کنه:
+
+<Callout>
+با INSERT ... SELECT، می‌تونی سریع چندین سطر رو از نتیجه‌ی یه دستور SELECT توی یه جدول درج کنی، که می‌تونه از یه جدول یا چند جدول انتخاب کنه
+</Callout>
+
+Drizzle از سینتکس فعلی برای همه‌ی دیالکت‌ها پشتیبانی می‌کنه و همه‌شون سینتکس یکسانی دارن. بیا چند سناریوی رایج و استفاده از API رو مرور کنیم. 
+چند راه برای استفاده از select داخل دستورهای insert وجود داره که بهت اجازه می‌ده روش دلخواهت رو انتخاب کنی:
+
+- می‌تونی یه query builder رو داخل فانکشن select پاس بدی.
+- می‌تونی از یه query builder داخل یه callback استفاده کنی.
+- می‌تونی یه تگ تمپلیت SQL با هر کوئری select سفارشی که می‌خوای استفاده کنی پاس بدی
+
+
+<Tabs items={["Query Builder", "Callback", "SQL template tag"]}>
+<Tab>
+<Section>
+```ts
+const insertedEmployees = await db
+  .insert(employees)
+  .select(
+    db.select({ name: users.name }).from(users).where(eq(users.role, 'employee'))
+  );
+```
+```ts
+const qb = new QueryBuilder();
+await db.insert(employees).select(
+    qb.select({ name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    () => db.select({ name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+```ts
+await db.insert(employees).select(
+    (qb) => qb.select({ name: users.name }).from(users).where(eq(users.role, 'employee'))
+);
+```
+</Section>
+</Tab>
+<Tab>
+<Section>
+```ts
+await db.insert(employees).select(
+    sql`select users.name as name from users where users.role = 'employee'`
+);
+```
+```ts
+await db.insert(employees).select(
+    () => sql`select users.name as name from users where users.role = 'employee'`
+);
+```
+</Section>
+</Tab>
+</Tabs>

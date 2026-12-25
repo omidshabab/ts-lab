@@ -1,0 +1,249 @@
+---
+title: 'Connect Drizzle Kit to a private Railway database with Tailscale [OUTDATED]'
+---
+
+<style>{`
+  .tailscale-diagram-light,
+  .tailscale-diagram-dark \{
+    width: 100%;
+    height: auto;
+    margin: 16px 0;
+  \}
+  .tailscale-diagram-dark \{
+    display: none;
+  \}
+  html[class~="dark"] .tailscale-diagram-light \{
+    display: none;
+  \}
+  html[class~="dark"] .tailscale-diagram-dark \{
+    display: block;
+  \}
+`}</style>
+
+<ExternalLinkArrows />
+
+<Callout type="error" title="Outdated guide" highlighted>
+Drizzle حالا یه تمپلیت Railway داره که فورواردر Tailscale خودش رو داره و ستاپ رو ساده‌تر می‌کنه. آخرین نسخه‌ی این راهنما رو دنبال کن: [اجرای Drizzle Kit روی یه دیتابیس خصوصی Railway از طریق Tailscale](/drizzle/tutorials/railway-postgres-tailscale).
+</Callout>
+
+این آموزش یه دیتابیس PostgreSQL روی [Railway](https://driz.link/railway) با دسترسی عمومی خاموش اجرا می‌کنه و `drizzle-kit` رو از دستگاه خودت بهش وصل می‌کنه.
+
+یه فورواردر [Tailscale](https://tailscale.com/) به tailnet تو وصل می‌شه و پورت دیتابیس رو به شبکه‌ی خصوصی Railway فوروارد می‌کنه. هیچ چیزی به اینترنت عمومی در معرض قرار نمی‌گیره و هر دستگاهی توی tailnet تو می‌تونه migration‌ها رو روی دیتابیس اجرا کنه.
+
+<Prerequisites title="This guide assumes the following:">
+  - یه حساب [Railway](https://driz.link/railway) داری.
+
+  - یه حساب [Tailscale](https://tailscale.com/) داری.
+
+  - کلاینت Tailscale روی دستگاهی که باهاش کار می‌کنی نصب شده و اون دستگاه به tailnet تو وارد شده. دانلودها رو می‌تونی توی [سایت Tailscale](https://tailscale.com/download) پیدا کنی.
+
+  - Drizzle ORM و [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کردی.
+  <Npm>
+      drizzle-orm@rc
+      -D drizzle-kit@rc
+  </Npm>
+</Prerequisites>
+
+## چطور کار می‌کنه [#how-it-works]
+
+Railway به هر سرویس یه دامنه‌ی خصوصی می‌ده که به `.railway.internal` ختم می‌شه. این دامنه‌ها فقط داخل پروژه resolve می‌شن، پس `drizzle-kit` روی دستگاه تو نمی‌تونه ازشون استفاده کنه.
+
+فورواردر Tailscale این مشکل رو از هر دو طرف حل می‌کنه. به‌عنوان یه سرویس توی همون پروژه‌ی Railway اجرا می‌شه، پس دامنه‌های خصوصی رو resolve می‌کنه. همچنین به‌عنوان یه دستگاه به tailnet تو وصل می‌شه، پس دستگاه‌های خودت از طریق اسم tailnet بهش می‌رسن. ترافیک از `drizzle-kit` روی tailnet به فورواردر می‌ره و از فورواردر به دیتابیس روی شبکه‌ی خصوصی Railway.
+
+<Image class="tailscale-diagram-light" src={diagramLight} alt="" />
+<Image class="tailscale-diagram-dark" src={diagramDark} alt="" />
+
+## راه‌اندازی پروژه‌ی Railway [#set-up-the-railway-project]
+
+<Steps>
+#### ساخت پروژه‌ی Railway [#create-a-railway-project]
+
+وارد [داشبورد Railway](https://railway.app/dashboard) شو و دکمه‌ی `New Project` رو کلیک کن.
+
+![](@/assets/images/tutorials/railway-create-service-menu.png)
+
+#### تهیه‌ی یه دیتابیس PostgreSQL [#provision-a-postgresql-database]
+
+روی بوم پروژه، دکمه‌ی `New` رو توی گوشه‌ی بالا سمت راست کلیک کن و `Database` → `PostgreSQL` رو انتخاب کن. همچنین می‌تونی از command palette (<Shortcut mac="⌘ K" other="Ctrl K" />) استفاده کنی و PostgreSQL رو سرچ کنی.
+
+![](@/assets/images/tutorials/railway-select-postgres.png)
+
+#### نگه داشتن دیتابیس روی شبکه‌ی خصوصی [#keep-the-database-on-the-private-network]
+
+روی سرویس PostgreSQL کلیک کن، برو به تب `Settings` و بخش `Networking` رو پیدا کن. مطمئن شو که دسترسی عمومی غیرفعاله. زیر `Private Networking` دامنه‌ی خصوصی سرویس رو می‌بینی، مثلاً `postgres.railway.internal`. فورواردر از همون دامنه استفاده می‌کنه.
+
+![](@/assets/images/tutorials/railway-postgres-private-networking.png)
+
+</Steps>
+
+## اضافه کردن دیتابیس به tailnet تو [#add-the-database-to-your-tailnet]
+
+<Steps>
+#### بررسی MagicDNS و گواهی‌های HTTPS [#check-magicdns-and-https-certificates]
+
+[صفحه‌ی DNS](https://login.tailscale.com/admin/dns) رو توی کنسول ادمین Tailscale باز کن. هم **MagicDNS** و هم **گواهی‌های HTTPS** باید فعال باشن. هر بخش عمل مخالف رو پیشنهاد می‌ده، پس دکمه‌ای که روش `Disable MagicDNS...` نوشته شده یعنی MagicDNS از قبل روشنه.
+
+MagicDNS یه اسم دستگاه پایدار به فورواردر می‌ده که اتصال دیتابیس بهش نیاز داره. گواهی‌های HTTPS برای اتصال دیتابیس لازم نیستن، ولی برای باز کردن یه UI دیتابیس از طریق فورواردر لازم‌اند و هر دو تنظیم توی همین صفحه‌ان.
+
+![](@/assets/images/tutorials/tailscale-dns-magicdns-https.png)
+
+#### ساخت یه auth key قابل استفاده‌ی مجدد [#create-a-reusable-auth-key]
+
+برو به [صفحه‌ی Keys](https://login.tailscale.com/admin/settings/keys) توی منوی تنظیمات و `Generate auth key` رو کلیک کن. یه توضیح اضافه کن و `Reusable` رو روشن کن. بقیه‌ی تنظیمات رو دست نزن. یه کلید قابل استفاده‌ی مجدد به فورواردر اجازه می‌ده وقتی بدون state موجود شروع به کار می‌کنه، دوباره خودش رو ثبت کنه.
+
+![](@/assets/images/tutorials/tailscale-generate-auth-key.png)
+
+`Generate key` رو کلیک کن. همین حالا کلید رو کپی کن، چون کنسول ادمین فقط یه بار نشونش می‌ده.
+
+![](@/assets/images/tutorials/tailscale-auth-key-created.png)
+
+#### دیپلوی فورواردر Tailscale [#deploy-the-tailscale-forwarder]
+
+فورواردر Tailscale یه پروکسی TCP کوچیکه. به‌عنوان یه دستگاه به tailnet تو وصل می‌شه و پورت‌های اون دستگاه رو به سرویس‌های شبکه‌ی خصوصی Railway فوروارد می‌کنه. Railway تمپلیت رو منتشر می‌کنه و ایمیج `brody192/tailscale-forwarder` رو اجرا می‌کنه.
+
+<a
+  href="https://railway.com/deploy/tailscale-forwarder"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style="display: inline-block; margin: 16px 0;"
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+دراپ‌داون `Deploy to` رو باز کن و پروژه‌ای که دیتابیس توشه رو انتخاب کن. هر دو سرویس باید توی یه پروژه باشن، وگرنه فورواردر نمی‌تونه از شبکه‌ی خصوصی به دیتابیس برسه، چون توی یه شبکه‌ی خصوصی دیگه قرار می‌گیره.
+
+کلید auth خودت رو توی `TS_AUTHKEY` پیست کن. بعد `CONNECTION_MAPPING_01` رو به مپینگ دیتابیس ست کن. فرمتش `[https:]<source port>:<target host>:<target port>` هست.
+
+```plaintext copy
+5432:${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:${{Postgres.PGPORT}}
+```
+
+این پورت `5432` روی فورواردر رو به دیتابیس تو فوروارد می‌کنه.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-template-config.png)
+
+<Callout type="info">
+صفحه‌ی ستاپ قالب فقط همون متغیرهایی رو نشون می‌ده که قالب تعریف کرده، و نمی‌تونی اون‌جا متغیر جدید اضافه کنی. `CONNECTION_MAPPING_01` تنها مپینگیه که الان می‌تونی ست کنی. مپینگ‌های بعدی رو روی خود سرویس، بعد از اینکه ساخته شد، اضافه می‌کنی.
+</Callout>
+
+#### دیپلوی کن و لاگ‌ها رو چک کن [#deploy-and-check-the-logs]
+
+روی `Deploy` کلیک کن. قالب یه ولوم وصل می‌کنه و `TS_EPHEMERAL=false` رو ست می‌کنه، پس ماشین بین دیپلوی‌های مجدد همون هویت رو نگه می‌داره و به‌جای اینکه یه نسخه‌ی تکراری ثبت کنه.
+
+تب `Deployments` رو باز کن و لاگ‌های دیپلوی رو بخون. سه خط بهت می‌گن فورواردر درست شروع به کار کرده:
+
+- `tsnet starting with hostname "..."` اسم ماشین رو روی tailnet تو می‌ده. توی یه مرحله‌ی بعدی بهش نیاز داری.
+- `Starting tailscale_fwdr` چیزهایی رو که پارس کرده لیست می‌کنه، از جمله `ts-ephemeral: false` و پورت مبدأ، آدرس مقصد و پورت مقصد هر مپینگ.
+- `listening for connections` تأیید می‌کنه که فورواردر ترافیک روی اون پورت مبدأ رو قبول می‌کنه.
+
+![](@/assets/images/tutorials/railway-tailscale-forwarder-logs.png)
+
+#### دامنه‌ی فورواردر رو کپی کن [#copy-the-forwarder-domain]
+
+`TS_HOSTNAME` به‌صورت پیش‌فرض اسم پروژه، اسم محیط و اسم سرویس توئه که با خط تیره به هم وصل شدن، مثلاً `my-project-production-tailscale-forwarder`. لاگ دیپلوی اون رو توی خط `tsnet starting with hostname` چاپ می‌کنه.
+
+صفحه‌ی [Machines](https://login.tailscale.com/admin/machines) رو توی کنسول ادمین Tailscale باز کن. فورواردر به‌محض اینکه با یه کلید auth معتبر شروع به کار کنه، خودش اون‌جا ظاهر می‌شه.
+
+![](@/assets/images/tutorials/tailscale-machines-forwarder.png)
+
+روی ماشین کلیک کن تا صفحه‌اش باز بشه. زیر `Machine Details`، مقدار `Full domain` رو کپی کن. این همون هاستیه که از ماشین خودت بهش وصل می‌شی.
+
+![](@/assets/images/tutorials/tailscale-machine-full-domain.png)
+
+</Steps>
+
+## اتصال Drizzle Kit از ماشین خودت [#connect-drizzle-kit-from-your-machine]
+
+<Callout type="warning">
+ماشینی که `drizzle-kit` رو روش اجرا می‌کنی باید به همون tailnet فورواردر ساین‌این کرده باشه، چون اتصال دیتابیس از مسیر اون می‌گذره.
+</Callout>
+
+<Steps>
+#### استرینگ اتصال رو ست کن [#set-the-connection-string]
+
+سرویس PostgreSQL رو توی Railway باز کن، برو تب `Variables` و `DATABASE_URL` رو کپی کن.
+
+![](@/assets/images/tutorials/railway-postgres-database-url.png)
+
+هاست `***.railway.internal` رو با [دامنه‌ی فورواردر Tailscale](#copy-the-forwarder-domain) عوض کن و بقیه‌ی استرینگ رو نگه دار. `railway.internal` روی ماشینی بیرون از Railway قابل resolve نیست، پس باید از طریق فورواردر Tailscale وصل بشی. نتیجه رو توی یه فایل `.env` بذار.
+
+```plaintext copy
+DATABASE_URL=postgresql://postgres:password@<full-domain>:5432/railway
+```
+
+<Callout type="info">
+Tailscale اتصال بین ماشین تو و فورواردر رو رمزنگاری می‌کنه، و Railway اون هاپ بین فورواردر و دیتابیس رو رمزنگاری می‌کنه. PostgreSQL مربوط به Railway هم TLS رو از طریق فورواردر قبول می‌کنه، پس بیشتر کلاینت‌ها با تنظیمات پیش‌فرض خودشون وصل می‌شن.
+</Callout>
+
+#### فایل کانفیگ Drizzle رو ست کن [#set-up-the-drizzle-config-file]
+
+یه فایل `drizzle.config.ts` توی روت پروژه‌ات بساز:
+
+```typescript copy filename="drizzle.config.ts"
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/schema.ts",
+  out: "./migrations",
+  dialect: "postgresql",
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### اسکیما رو اعمال کن [#apply-your-schema]
+
+مایگریشن‌ها رو بساز و اعمالشون کن:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+برای پروتوتایپ سریع می‌تونی اسکیما رو مستقیم با [drizzle-kit push](https://orm.drizzle.team/docs/drizzle-kit-push) پوش کنی. برای دیپلوی‌های پروداکشن، بهتره از ورک‌فلوی `generate` و `migrate` استفاده کنی تا تاریخچه‌ی نسخه‌بندی‌شده از تغییرات اسکیما داشته باشی. برای جزئیات، صفحه‌ی [مبانی مایگریشن‌های Drizzle](https://orm.drizzle.team/docs/migrations) رو ببین.
+
+#### نتیجه رو چک کن [#check-the-result]
+
+دیتابیس رو توی [Drizzle Studio](https://orm.drizzle.team/docs/drizzle-kit-studio) باز کن:
+
+```bash copy
+npx drizzle-kit studio
+```
+
+روی ماشین خودت اجرا می‌شه و همون `DATABASE_URL` رو می‌خونه، پس از طریق فورواردر به دیتابیس می‌رسه. جدول‌های جدیدت اون‌جا هستن.
+
+![](@/assets/images/tutorials/drizzle-studio-posts-table.png)
+
+</Steps>
+
+<Callout type="info">
+برای دسترسی گاه‌به‌گاه اصلاً به Tailscale نیازی نداری. Railway CLI با `railway connect Postgres --tunnel-only` یه تونل موقت به دیتابیس پرایوت باز می‌کنه. فورواردر وقتی ابزار درستیه که مسیر دائمی می‌خوای، یا می‌خوای از هر دستگاهی توی tailnet خودت دسترسی داشته باشی.
+</Callout>
+
+## قدم‌های بعدی [#next-steps]
+
+فورواردر می‌تونه بیشتر از یه پورت رو حمل کنه. آموزش ["Drizzle Studio and Gateway on Railway behind Tailscale"](/drizzle/tutorials/railway-studio-tailscale-legacy) یه UI دیتابیس رو توی همون پروژه‌ی Railway دیپلوی می‌کنه و یه مپینگ دوم براش اضافه می‌کنه، تا بتونی جدول‌هات رو از tailnet خودت بدون دامنه‌ی پابلیک ببینی. اون آموزش از یه پروژه‌ی خالی شروع می‌شه، پس وقتی فورواردر از قبل در حال اجراست می‌تونی مستقیم بری سراغ دیپلوی قالب و مپینگ دوم.
+
+## رفع مشکل [#troubleshooting]
+
+<Callout>
+<Fragment slot="collapsed-title">فورواردر توی لیست Machines نیست</Fragment>
+
+کلید auth منقضی شده، یا کلیدی که reusable نبوده از قبل استفاده شده. یه کلید reusable جدید بساز، `TS_AUTHKEY` رو روی سرویس فورواردر آپدیت کن و دوباره دیپلوی کن.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">`drizzle-kit` نمی‌تونه وصل بشه</Fragment>
+
+`tailscale status` رو اجرا کن و چک کن که دستگاهت به همون tailnet ساین‌این شده باشه. چک کن که پورت توی connection string‌ت با پورت مبدأ توی `CONNECTION_MAPPING_01` یکی باشه. PostgreSQL ریلی از طریق forwarder از TLS پشتیبانی می‌کنه، پس لازم نیست SSL رو غیرفعال کنی.
+</Callout>
+
+<Callout>
+<Fragment slot="collapsed-title">متغیر mapping نادیده گرفته می‌شه</Fragment>
+
+اسم دقیق متغیر رو روی سرویس forwarder تأیید کن. تمپلیت `CONNECTION_MAPPING_01` رو با یک صفر اول اعلام می‌کنه. بعضی از راهنماهای قدیمی‌تر `CONNECTION_MAPPING_1` رو می‌نویسن. همون فرمی رو استفاده کن که پنل کانفیگ بهت نشون می‌ده و اعداد رو یکتا نگه دار.
+</Callout>

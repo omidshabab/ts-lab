@@ -1,0 +1,469 @@
+---
+title: '''Vitest'''
+description: '''Learn how to use Vitest in a monorepo.'''
+---
+
+[Vitest](https://vitest.dev/) یه تست‌رانر از اکوسیستم Vite هست. اگه با Turborepo ترکیبش کنی، سرعتت به‌شدت بالا می‌ره.
+
+[مستندات Vitest](https://vitest.dev/guide/workspace) نشون می‌ده چطور یه کانفیگ «Vitest Projects» بسازی که همه‌ی تست‌های مونوریپو رو با یه دستور از روت اجرا کنه و چیزهایی مثل گزارش coverage ادغام‌شده رو همون‌جوری آماده بده. این قابلیت با بهترین رویه‌های امروزی مونوریپو جور نیست، چون برای سازگاری با Jest طراحی شده (قابلیت Workspaceش قبل از [Workspaces پکیج‌منیجر](/turborepo/crafting-your-repository/structuring-a-repository) ساخته شده بود).
+
+<Callout type="warn">
+  Vitest دیگه workspaces رو به‌نفع projects منسوخ کرده. وقتی از projects استفاده می‌کنی،
+  کانفیگ‌های vitest هر پروژه دیگه نمی‌تونن از کانفیگ روت ارث‌بری کنن، چون
+  اون‌وقت کانفیگ projects رو ارث می‌بردن. در عوض، یه فایل مشترک جدا
+  مثل `vitest.shared.ts` لازمه.
+</Callout>
+
+به همین دلیل دو تا گزینه داری، هر کدوم هم مزایا و معایب خودش رو داره:
+
+- [استفاده از Turborepo برای کش](#leveraging-turborepo-for-caching)
+- [استفاده از قابلیت Projects در Vitest](#using-vitests-projects-feature)
+
+### استفاده از Turborepo برای کش [#leveraging-turborepo-for-caching]
+
+برای اینکه نرخ cache hit بهتر بشه و فقط تست‌هایی که تغییر کردن اجرا بشن، می‌تونی تسک‌ها رو برای هر پکیج جدا تنظیم کنی و دستور Vitest رو به اسکریپت‌های جدا و کش‌شدنی در هر پکیج بشکنی. این سرعت یه عیب هم داره: باید خودت گزارش coverage ادغام‌شده رو درست کنی.
+
+<Callout type="info">
+  برای یه مثال کامل، `npx create-turbo@latest --example with-vitest` رو اجرا کن یا
+  [سورس کد مثال رو
+  ببین](https://github.com/vercel/turborepo/tree/main/examples/with-vitest).
+</Callout>
+
+#### راه‌اندازی [#setting-up]
+
+فرض کن یه [Workspace ساده‌ی پکیج‌منیجر](/turborepo/crafting-your-repository/structuring-a-repository) داریم که این‌طوری‌ه:
+
+<Files>
+  <Folder name="apps" defaultOpen>
+    <Folder name="web" defaultOpen>
+      <File name="package.json" />
+    </Folder>
+  </Folder>
+  <Folder name="packages" defaultOpen>
+    <Folder name="ui" defaultOpen>
+      <File name="package.json" />
+    </Folder>
+  </Folder>
+</Files>
+
+هم `apps/web` و هم `packages/ui` مجموعه تست خودشون رو دارن، و `vitest` [توی پکیج‌هایی که ازش استفاده می‌کنن نصب شده](/turborepo/crafting-your-repository/managing-dependencies#install-dependencies-where-theyre-used). فایل‌های `package.json`شون یه اسکریپت `test` دارن که Vitest رو اجرا می‌کنه:
+
+```json title="./apps/web/package.json"
+{
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "latest"
+  }
+}
+```
+
+داخل `turbo.json` روت، یه تسک `test` بساز:
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "test": {
+      "dependsOn": ["transit"]
+    },
+    "transit": {
+      "dependsOn": ["^transit"]
+    }
+  }
+}
+```
+
+حالا `turbo run test` می‌تونه همه‌ی مجموعه تست‌های هر پکیج رو موازی و کش‌شده اجرا کنه و فقط کدی که تغییر کرده رو تست کنه.
+
+#### اجرای تست‌ها در حالت watch [#running-tests-in-watch-mode]
+
+وقتی مجموعه تستت رو توی CI اجرا می‌کنی، نتیجه‌ها رو لاگ می‌کنه و آخرش که تموم شد خارج می‌شه. یعنی می‌تونی [با Turborepo کشش کنی](/turborepo/crafting-your-repository/caching). ولی وقتی موقع توسعه تست‌ها رو با حالت watch در Vitest اجرا می‌کنی، پروسه هیچ‌وقت خارج نمی‌شه. این باعث می‌شه تسک watch بیشتر شبیه یه [تسک بلندمدت توسعه](/turborepo/crafting-your-repository/developing-applications) باشه.
+
+به‌خاطر همین تفاوت، پیشنهاد می‌کنیم **دو تسک جدا در Turborepo** تعریف کنی: یکی برای اجرای تست‌ها و یکی برای اجراشون در حالت watch.
+
+<Callout type="info">
+  استراتژی زیر دو تسک می‌سازه، یکی برای توسعه‌ی لوکال و یکی برای
+  CI. می‌تونی تصمیم بگیری تسک `test` رو برای توسعه‌ی لوکال بذاری و
+  در عوض یه تسک `test:ci` بسازی.
+</Callout>
+
+مثلاً، داخل فایل `package.json` هر workspace:
+
+```json title="./apps/web/package.json"
+{
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest --watch"
+  }
+}
+```
+
+و داخل `turbo.json` روت:
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "test": {
+      "dependsOn": ["^test"]
+    },
+    "test:watch": {
+      "cache": false,
+      "persistent": true
+    }
+  }
+}
+```
+
+حالا می‌تونی تسک‌هات رو با [`turbo` سراسری](/turborepo/getting-started/installation#global-installation) به‌صورت `turbo run test:watch` اجرا کنی یا از یه اسکریپت توی `package.json` روت:
+
+<Tabs items={["Global turbo", "./package.json"]}>
+<Tab value="Global turbo">
+
+```bash title="Terminal"
+turbo run test
+
+turbo run test:watch
+```
+
+</Tab>
+
+<Tab value="./package.json">
+
+```json title="./package.json"
+{
+  "scripts": {
+    "test": "turbo run test",
+    "test:watch": "turbo run test:watch"
+  }
+}
+```
+
+</Tab>
+
+</Tabs>
+
+#### ساختن گزارش coverage ادغام‌شده [#creating-merged-coverage-reports]
+
+[قابلیت Projects در Vitest](#using-vitests-projects-feature) یه گزارش coverage آماده می‌سازه که گزارش‌های coverage تست همه‌ی پکیج‌هات رو ادغام می‌کنه. ولی اگه استراتژی Turborepo رو بری، باید خودت گزارش‌های coverage رو ادغام کنی.
+
+<Callout type="info">
+  این [`with-vitest`
+  مثال](https://github.com/vercel/turborepo/tree/main/examples/with-vitest)
+  یه مثال کامل رو نشون می‌ده که می‌تونی مطابق نیازت تغییرش بدی. می‌تونی
+  سریع با `npx create-turbo@latest --example with-vitest` شروعش کنی.
+</Callout>
+
+برای انجام این کار با ادغام گزارش‌گر بومی Vitest، این چند قدم کلی رو طی می‌کنی:
+
+1. اجرای Vitest در سطح پکیج رو تنظیم کن که گزارش‌های blob بنویسه.
+2. `turbo run test` رو اجرا کن تا گزارش blob کش‌شده‌ی هر پکیج ساخته یا بازیابی بشه.
+3. فایل‌های blob محلی هر پکیج رو توی یه دایرکتوری مسطح جمع کن.
+4. گزارش‌های blob رو با [`vitest --merge-reports`](https://vitest.dev/guide/cli.html#merge-reports) ادغام کن.
+
+اول گزارش‌گر `blob` رو در کانفیگ مشترک Vitest فعال کن:
+
+```ts title="./packages/vitest-config/src/index.ts"
+export const sharedConfig = {
+  test: {
+    reporters: ["default", "blob"],
+    outputFile: {
+      blob: "coverage/blob/report.json",
+    },
+    coverage: {
+      provider: "istanbul" as const,
+      enabled: true,
+    },
+  },
+};
+```
+
+چون مسیر خروجی blob نسبت به پکیج هست، تسک `test` هر پکیج فقط مال خروجی `coverage/blob/**` خودشه. این باعث می‌شه Turborepo blobهای coverage هر پکیج رو مستقل از کش بازیابی کنه.
+
+بعد خروجی‌های تسک Turborepo رو تنظیم کن:
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "test": {
+      "dependsOn": ["transit", "@repo/vitest-config#build"],
+      "outputs": ["coverage/blob/**"]
+    },
+    "transit": {
+      "dependsOn": ["^transit"]
+    }
+  }
+}
+```
+
+دستور `--merge-reports` در Vitest انتظار داره همه‌ی فایل‌های blob مستقیم زیر دایرکتوری‌ای باشن که به فلگ می‌دی. اگه blobهات برای کش محلی هر پکیجن، یه اسکریپت کوچیک اضافه کن که قبل از اجرای Vitest کپی‌شون کنه توی یه دایرکتوری staging مسطح:
+
+```json title="./packages/vitest-config/package.json"
+{
+  "scripts": {
+    "merge-blob-reports": "node dist/scripts/merge-blob-reports.js",
+    "report": "vitest --merge-reports coverage/merged-blob --passWithNoTests --coverage --coverage.provider=istanbul --coverage.reporter=html --coverage.reporter=text --coverage.reportsDirectory=coverage/report"
+  }
+}
+```
+
+بعد پکیج گزارش می‌تونه مرحله‌ی staging رو جدا از گزارش نهایی coverage کش کنه:
+
+```json title="./packages/vitest-config/turbo.json"
+{
+  "extends": ["//"],
+  "tasks": {
+    "merge-blob-reports": {
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/*/coverage/blob/**",
+        "$TURBO_ROOT$/packages/*/coverage/blob/**"
+      ],
+      "outputs": ["coverage/merged-blob/**"]
+    },
+    "report": {
+      "dependsOn": ["merge-blob-reports"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/*/coverage/blob/**",
+        "$TURBO_ROOT$/packages/*/coverage/blob/**"
+      ],
+      "outputs": ["coverage/report/**"]
+    }
+  }
+}
+```
+
+<Callout type="info">
+  Turborepo برای هش کردن یه تسک از `inputs` استفاده می‌کنه، ولی `inputs` یه چیز دیگه رو بازیابی نمی‌کنن
+  خروجی‌های تسک. پکیج `test` تسک‌ها رو قبل از `report` اجرا کن تا Turborepo بتونه
+  خروجی `coverage/blob/**` هر پکیج رو قبل از اینکه تسک گزارش هش بشه
+  بازیابی کنه و اون فایل‌ها رو ادغام کنه.
+</Callout>
+
+با این کار، از یه اسکریپت روت استفاده کن که تست‌ها رو قبل از تسک گزارش اجرا می‌کنه:
+
+```json title="./package.json"
+{
+  "scripts": {
+    "report": "turbo run test && turbo run report"
+  }
+}
+```
+
+### استفاده از قابلیت Projects در Vitest
+
+قابلیت Projects در Vitest از همون مدل [Workspace پکیج منیجر](/turborepo/crafting-your-repository/structuring-a-repository) پیروی نمی‌کنه. به جاش، از یه کانفیگ روت استفاده می‌کنه که تست‌ها رو توی چند پروژه با یه دستور واحد کشف و اجرا می‌کنه.
+
+#### رفتار کانفیگ روت
+
+ وقتی از projects استفاده می‌کنی، `vitest.config.ts` روت نقطه ورودیه که مشخص می‌کنه کدوم پروژه‌ها از طریق آرایه `projects` اضافه بشن. هر پروژه می‌تونه کانفیگ خودش رو داشته باشه که تنظیمات روت رو گسترش می‌ده یا بازنویسی می‌کنه:
+
+```ts title="./vitest.config.ts"
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    // Root-level config applies to ALL projects
+    globals: true,
+    environment: "jsdom",
+  },
+  projects: [
+    {
+      name: "web",
+      root: "./apps/web",
+      test: {
+        // Project-specific config
+        include: ["src/**/*.test.ts"],
+      },
+    },
+    {
+      name: "ui",
+      root: "./packages/ui",
+      test: {
+        include: ["src/**/*.spec.ts"],
+      },
+    },
+  ],
+});
+```
+
+**مهم:** کانفیگ‌های سطح پروژه توی آرایه `projects` نمی‌تونن مستقیم آبجکت `test` کانفیگ روت رو گسترش بدن. به جاش، کانفیگ رو از این راه‌ها به اشتراک بذار:
+
+1. ساختن یه فایل کانفیگ مشترک که پروژه‌ها importش می‌کنن
+2. استفاده از TypeScript برای export کردن یه آبجکت کانفیگ که پروژه‌ها توی تنظیماتشون spread می‌کنن
+
+<Callout type="info">
+  این جداسازی تضمین می‌کنه هر پروژه مستقل کانفیگ بشه، در حالی که تنظیمات مشترک از طریق import به اشتراک گذاشته می‌شن.
+</Callout>
+
+توی این مدل، از دید اکوسیستم مدرن جاوااسکریپت، مرز پکیجی وجود نداره. یعنی نمی‌تونی به کشینگ Turborepo تکیه کنی، چون Turborepo به همون مرزهای پکیج تکیه می‌کنه.
+
+به همین دلیل، اگه می‌خوای تست‌ها رو با Turborepo اجرا کنی، باید از [Root Tasks](/turborepo/crafting-your-repository/configuring-tasks#registering-root-tasks) استفاده کنی. بعد از اینکه [یه چیدمان Vitest Projects](https://vitest.dev/guide/workspace) رو کانفیگ کردی، Root Tasks رو برای Turborepo بساز:
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "//#test": {
+      "outputs": ["coverage/**"]
+    },
+    "//#test:watch": {
+      "cache": false,
+      "persistent": true
+    }
+  }
+}
+```
+
+**قابل توجه، ورودی‌های فایل یه Root Task به طور پیش‌فرض همه پکیج‌ها رو شامل می‌شن، پس هر تغییری توی هر پکیجی باعث cache miss می‌شه.** هرچند این کار کانفیگ رو برای ساخت گزارش‌های کاورج ادغام‌شده ساده‌تر می‌کنه، ولی فرصت‌های کش کردن کارهای تکراری رو از دست می‌دی.
+
+#### اجرای پروژه‌های خاص
+
+وقتی از قابلیت projects در Vitest استفاده می‌کنی، می‌تونی تست‌های پروژه‌های خاص رو با فلگ CLI `--project` (یا `-p`) اجرا کنی:
+
+```bash title="Terminal"
+# Run tests for a specific project
+vitest run --project=web
+
+# Run tests for multiple projects
+vitest run --project=web --project=ui
+
+# Watch mode for a specific project
+vitest --watch --project=web
+```
+
+این وقتی مفیده که بخوای تست‌ها رو فقط برای بعضی پکیج‌ها اجرا کنی بدون اینکه روی کل سوت تست مونوریپو اثر بذاری.
+
+### استفاده از رویکرد هیبرید
+
+می‌تونی مزایای هر دو رویکرد رو با پیاده‌سازی یه راهکار هیبرید ترکیب کنی. این رویکرد توسعه لوکال رو با قابلیت Projects در Vitest یکپارچه می‌کنه، در حالی که کشینگ Turborepo رو توی CI حفظ می‌کنه. هزینه‌اش کمی کانفیگ بیشتر و یه مدل اجرای تسک ترکیبی توی ریپوئه.
+
+اول، یه پکیج کانفیگ مشترک بساز، چون پروژه‌های تکی وقتی از projects استفاده می‌کنی نمی‌تونن کانفیگ روت رو گسترش بدن. یه پکیج جدید برای کانفیگ مشترک Vitest بساز:
+
+```json title="./packages/vitest-config/package.json"
+{
+  "name": "@repo/vitest-config",
+  "version": "0.0.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch"
+  },
+  "dependencies": {
+    "vitest": "latest"
+  },
+  "devDependencies": {
+    "@repo/typescript-config": "workspace:*",
+    "typescript": "latest"
+  }
+}
+```
+
+```json title="./packages/vitest-config/tsconfig.json"
+{
+  "extends": "@repo/typescript-config/base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src"
+  },
+  "include": ["src"],
+  "exclude": ["dist", "node_modules"]
+}
+```
+
+```ts title="./packages/vitest-config/src/index.ts"
+export const sharedConfig = {
+  test: {
+    globals: true,
+    environment: "jsdom",
+    setupFiles: ["./src/test/setup.ts"],
+    // Other shared configuration
+  },
+};
+```
+
+بعد، کانفیگ روت Vitestت رو با projects بساز:
+
+```ts title="./vitest.config.ts"
+import { defineConfig } from "vitest/config";
+import { sharedConfig } from "@repo/vitest-config";
+
+export default defineConfig({
+  ...sharedConfig,
+  projects: [
+    {
+      name: "packages",
+      root: "./packages/*",
+      test: {
+        ...sharedConfig.test,
+        // Project-specific configuration
+      },
+    },
+  ],
+});
+```
+
+توی این چیدمان، پکیج‌هات کانفیگ‌های Vitest خودشون رو که کانفیگ مشترک رو import می‌کنن نگه می‌دارن. اول، پکیج کانفیگ مشترک رو نصب کن:
+
+```json title="./packages/ui/package.json"
+{
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest --watch"
+  },
+  "devDependencies": {
+    "@repo/vitest-config": "workspace:*",
+    "vitest": "latest"
+  }
+}
+```
+
+بعد کانفیگ Vitest رو بساز:
+
+```ts title="./packages/ui/vitest.config.ts"
+import { defineConfig } from "vitest/config";
+import { sharedConfig } from "@repo/vitest-config";
+
+export default defineConfig({
+  ...sharedConfig,
+  test: {
+    ...sharedConfig.test,
+    // Package-specific overrides if needed
+  },
+});
+```
+
+مطمئن شو `turbo.json` رو آپدیت می‌کنی تا پکیج کانفیگ جدید توی گراف وابستگی باشه:
+
+```json title="./turbo.json"
+{
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    "test": {
+      "dependsOn": ["^test", "@repo/vitest-config#build"]
+    },
+    "test:watch": {
+      "cache": false,
+      "persistent": true
+    }
+  }
+}
+```
+
+در حالی که `package.json` روتت اسکریپت‌هایی برای اجرای سراسری تست‌ها داره:
+
+```json title="./package.json"
+{
+  "scripts": {
+    "test:projects": "vitest run",
+    "test:projects:watch": "vitest --watch"
+  }
+}
+```
+
+این کانفیگ به توسعه‌دهنده‌ها اجازه می‌ده `pnpm test:projects` یا `pnpm test:projects:watch` رو توی روت اجرا کنن تا تجربه توسعه لوکال روانی با Vitest projects داشته باشن، در حالی که CI همچنان از `turbo run test` استفاده می‌کنه تا از کشینگ سطح پکیج بهره ببره. **هنوز باید گزارش‌های کاورج ادغام‌شده رو دستی مدیریت کنی، همون‌طور که توی بخش قبل توضیح داده شد**.

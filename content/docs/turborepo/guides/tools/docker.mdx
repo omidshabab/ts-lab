@@ -1,0 +1,234 @@
+---
+title: '''Docker'''
+description: '''Learn how to use Docker in a monorepo.'''
+---
+
+import { CreateTurboCallout } from "@/components/turborepo-mdx";
+
+ساختن یه ایمیج [Docker](https://www.docker.com/) یه راه رایجه برای دیپلوی انواع و اقسام اپلیکیشن‌ها. ولی انجام این کار از داخل یه monorepo چالش‌های خاص خودش رو داره.
+
+<CreateTurboCallout />
+
+## مشکل [#the-problem]
+
+**داخل یه monorepo، تغییرهای نامرتبط می‌تونن باعث بشن Docker موقع دیپلوی اپت کار الکی انجام بده.**
+
+فرض کن یه monorepo داری که شبیه این‌ه:
+
+<Files>
+  <Folder name="apps" defaultOpen>
+    <Folder name="api" defaultOpen>
+      <File name="server.js" />
+      <File name="package.json" />
+    </Folder>
+    <Folder name="web" defaultOpen>
+      <File name="package.json" />
+    </Folder>
+  </Folder>
+  <File name="package.json" />
+  <File name="package-lock.json" />
+</Files>
+
+می‌خوای `apps/api` رو با Docker دیپلوی کنی، پس یه Dockerfile درست می‌کنی:
+
+```docker title="./apps/api/Dockerfile"
+FROM node:16
+
+WORKDIR /usr/src/app
+
+# Copy root package.json and lockfile
+COPY package.json ./
+COPY package-lock.json ./
+
+# Copy the api package.json
+COPY apps/api/package.json ./apps/api/package.json
+
+RUN npm install
+
+# Copy app source
+COPY . .
+
+EXPOSE 8080
+
+CMD [ "node", "apps/api/server.js" ]
+```
+
+این کار `package.json` ریشه و lockfile ریشه رو کپی می‌کنه داخل ایمیج Docker. بعدش وابستگی‌ها رو نصب می‌کنه، سورس اپ رو کپی می‌کنه و اپ رو بالا می‌آره.
+
+همچنین باید یه فایل `.dockerignore` بسازی تا node_modules با سورس اپ کپی نشه.
+
+```txt title=".dockerignore"
+node_modules
+npm-debug.log
+```
+
+### lockfile خیلی زیاد عوض می‌شه [#the-lockfile-changes-too-often]
+
+Docker توی نحوه‌ی دیپلوی اپ‌هات خیلی باهوشه. دقیقاً مثل Turborepo، سعی می‌کنه [کمترین کار ممکن](https://bitjudo.com/blog/2014/03/13/building-efficient-dockerfiles-node-dot-js/) رو انجام بده.
+
+توی مورد Dockerfile ما، فقط وقتی `npm install` رو اجرا می‌کنه که فایل‌های داخل ایمیجش با اجرای قبلی _فرق_ داشته باشن. اگه نداشته باشن، دایرکتوری `node_modules` قبلی رو برمی‌گردونه.
+
+یعنی هر وقت `package.json`، `apps/api/package.json` یا `package-lock.json` عوض بشن، ایمیج Docker دستور `npm install` رو اجرا می‌کنه.
+
+این عالی به نظر می‌رسه، تا وقتی که یه چیزی رو متوجه می‌شیم. `package-lock.json` برای کل monorepo _global_ هست. یعنی **اگه یه پکیج جدید داخل `apps/web` نصب کنیم، باعث می‌شیم `apps/api` دوباره دیپلوی بشه**.
+
+توی یه monorepo بزرگ، این می‌تونه کلی وقت تلف کنه، چون هر تغییری توی lockfile مونوریپو به ده‌ها یا صدها دیپلوی تبدیل می‌شه.
+
+## راه‌حل [#the-solution]
+
+راه‌حل این‌ه که ورودی‌های Dockerfile رو هرس کنیم و فقط چیزهایی که واقعاً لازمن رو نگه داریم. Turborepo یه راه‌حل ساده ارائه می‌ده: `turbo prune`.
+
+```bash title="Terminal"
+turbo prune api --docker
+```
+
+اجرای این دستور یه **نسخه‌ی هرس‌شده از monorepoت** داخل یه دایرکتوری `./out` می‌سازه. فقط workspaceهایی رو شامل می‌شه که `api` بهشون وابسته‌ست. همچنین **lockfile رو هرس می‌کنه** تا فقط `node_modules` مرتبط دانلود بشه.
+
+### فلگ `--docker` [#the-18-flag]
+
+به‌صورت پیش‌فرض، `turbo prune` همه‌ی فایل‌های مرتبط رو داخل `./out` می‌ذاره. ولی برای بهینه‌سازی کش با Docker، بهتره فایل‌ها رو تو دو مرحله کپی کنیم.
+
+اول، فقط چیزهایی رو کپی می‌کنیم که برای نصب پکیج‌ها لازمه. وقتی `--docker` رو اجرا کنی، این رو داخل `./out/json` پیدا می‌کنی.
+
+<Files>
+  <Folder name="out" defaultOpen>
+    <Folder name="json" defaultOpen>
+      <Folder name="apps" defaultOpen>
+        <Folder name="api" defaultOpen>
+          <File name="package.json" />
+        </Folder>
+      </Folder>
+      <File name="package.json" />
+    </Folder>
+    <Folder name="full" defaultOpen>
+      <Folder name="apps" defaultOpen>
+        <Folder name="api" defaultOpen>
+          <File name="server.js" />
+          <File name="package.json" />
+        </Folder>
+      </Folder>
+      <File name="package.json" />
+      <File name="turbo.json" />
+    </Folder>
+    <File name="package-lock.json" />
+  </Folder>
+</Files>
+
+بعدش، می‌تونی فایل‌های داخل `./out/full` رو کپی کنی تا فایل‌های سورس هم اضافه بشن.
+
+جدا کردن **وابستگی‌ها** و **فایل‌های سورس** به این شکل باعث می‌شه **فقط وقتی وابستگی‌ها عوض می‌شن `npm install` رو اجرا کنیم**، که سرعت‌مون رو خیلی بیشتر می‌کنه.
+
+<Callout type="info">
+  بدون `--docker`، همه‌ی فایل‌های هرس‌شده داخل `./out` قرار می‌گیرن.
+</Callout>
+
+### مثال [#example]
+
+مثال مفصل [`with-docker` ما](https://github.com/vercel/turborepo/tree/main/examples/with-docker) می‌ره عمق مطلب که چطور از `prune` نهایت استفاده رو ببری. این هم Dockerfile، برای راحتی اینجا کپی شده.
+
+Dockerfile رو از ریشه‌ی monorepo‌ت بساز:
+
+```bash title="Terminal"
+docker build -f apps/web/Dockerfile .
+```
+
+<Callout type="info">
+  این Dockerfile برای یه اپ [Next.js](https://nextjs.org/) نوشته شده که
+  داره از `standalone` [output
+  mode](https://nextjs.org/docs/pages/api-reference/next-config-js/output) استفاده می‌کنه.
+</Callout>
+
+آرشیوهای ریلیز standalone از ۲.۱۱.۵ شروع می‌شن. اگه می‌خوای از نسخه‌ی قدیمی‌تر `turbo` استفاده کنی، به‌جای دانلود آرشیو، با package manager خودت توی مرحله‌ی `prepare` نصبش کن (مثلاً `RUN yarn global add turbo@2.11.4`).
+
+```docker title="./apps/web/Dockerfile"
+FROM node:18-alpine AS base
+RUN apk update
+RUN apk add --no-cache libc6-compat
+# Set working directory
+WORKDIR /app
+
+# ---
+FROM base AS prepare
+RUN apk add --no-cache curl
+# Pin a release compatible with the turbo version in your repository.
+ARG TURBO_VERSION=2.11.5
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64) target=x86_64-unknown-linux-musl ;; \
+      aarch64) target=aarch64-unknown-linux-musl ;; \
+      *) echo 'Unsupported architecture' >&2; exit 1 ;; \
+    esac; \
+    archive="turbo-$TURBO_VERSION-$target.tar.gz"; \
+    release="https://github.com/vercel/turborepo/releases/download/v$TURBO_VERSION"; \
+    cd /tmp; \
+    curl -fsSL "$release/SHA256SUMS" -o SHA256SUMS; \
+    curl -fsSL "$release/$archive" -o "$archive"; \
+    awk -v name="$archive" '$2 == name && NF == 2 { print }' SHA256SUMS > turbo-checksum; \
+    [ "$(wc -l < turbo-checksum)" -eq 1 ]; \
+    sha256sum -c turbo-checksum; \
+    [ "$(tar -tzf "$archive")" = turbo ]; \
+    tar -xzf "$archive" -C /usr/local/bin turbo; \
+    chmod 755 /usr/local/bin/turbo; \
+    rm SHA256SUMS turbo-checksum "$archive"
+COPY . .
+# Add lockfile and package.json's of isolated subworkspace
+# Generate a partial monorepo with a pruned lockfile for a target workspace.
+# Assuming "web" is the name entered in the project's package.json: { name: "web" }
+RUN turbo prune web --docker
+
+# ---
+FROM base AS builder
+# First install the dependencies (as they change less often)
+COPY --from=prepare /app/out/json/ .
+RUN yarn install
+# Build the project
+COPY --from=prepare /app/out/full/ .
+
+# Uncomment and use build args to enable remote caching
+# ARG TURBO_TEAM
+# ENV TURBO_TEAM=$TURBO_TEAM
+
+# ARG TURBO_TOKEN
+# ENV TURBO_TOKEN=$TURBO_TOKEN
+
+RUN yarn turbo build
+
+# ---
+FROM base AS runner
+# Don't run production as root for security reasons
+RUN addgroup --system --gid 1001 nodejs
+RUN adduser --system --uid 1001 nextjs
+USER nextjs
+
+# Automatically leverage output traces to reduce image size
+# https://nextjs.org/docs/advanced-features/output-file-tracing
+COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/apps/web/public ./apps/web/public
+
+CMD node apps/web/server.js
+```
+
+## کش از راه دور [#remote-caching]
+
+برای این‌که موقع buildهای Docker از کش‌های راه دور استفاده کنی، باید مطمئن بشی کانتینر buildت کرِدنشال دسترسی به [Remote Cache](/turborepo/core-concepts/remote-caching) رو داره.
+
+راه‌های زیادی برای مدیریت secretها توی ایمیج Docker هست. اینجا یه استراتژی ساده به کار می‌بریم: multi-stage build با secretهایی که به‌صورت build argument میان و توی ایمیج نهایی مخفی می‌مونن.
+
+با فرض این‌که از یه Dockerfile شبیه بالایی استفاده می‌کنی، درست قبل از `turbo build` چند تا environment variable از build argumentها می‌آریم:
+
+```docker title="./apps/api/Dockerfile"
+ARG TURBO_TEAM
+ENV TURBO_TEAM=$TURBO_TEAM
+
+ARG TURBO_TOKEN
+ENV TURBO_TOKEN=$TURBO_TOKEN
+
+RUN yarn turbo run build
+```
+
+`turbo` حالا می‌تونه به Remote Cacheت وصل بشه. برای این‌که یه cache hit توربورپو رو برای یه ایمیج Docker بدون کش ببینی، یه دستور مثل این رو از ریشه‌ی پروژه‌ت اجرا کن:
+
+```bash title="Terminal"
+docker build -f apps/web/Dockerfile . --build-arg TURBO_TEAM="your-team-name" --build-arg TURBO_TOKEN="your-token" --no-cache
+```

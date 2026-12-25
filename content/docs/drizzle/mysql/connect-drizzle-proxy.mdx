@@ -1,0 +1,115 @@
+---
+title: 'Drizzle HTTP proxy'
+---
+
+<Prerequisites>
+- اصول اتصال پایگاه داده با Drizzle /drizzle/mysql/connect-overview
+</Prerequisites>
+
+HTTP Proxy چطور کار می‌کنه و چرا ممکنه بهش نیاز داشته باشی
+
+Drizzle Proxy وقتی استفاده می‌شه که بخوای خودت ارتباط driver با پایگاه داده رو پیاده‌سازی کنی.
+می‌تونی تو چند تا حالت ازش استفاده کنی، مثلاً اضافه کردن منطق سفارشی تو مرحله کوئری با driverهای موجود.
+رایج‌ترین حالت استفاده با یه HTTP driver هست، که کوئری‌ها رو به سرورت که پایگاه داده داره می‌فرسته، کوئری رو روی پایگاه داده‌ات اجرا می‌کنه، و با داده خام جواب می‌ده که Drizzle ORM بعدش می‌تونه به نتایج تبدیلش کنه
+
+<Callout collapsed="How it works under the hood?">
+```                                  
+┌───────────────────────────┐                 ┌─────────────────────────────┐              
+│       Drizzle ORM         │                 │  HTTP Server with Database  │             
+└─┬─────────────────────────┘                 └─────────────────────────┬───┘             
+  │                                                ^                    │
+  │-- 1. Build query         2. Send built query --│                    │
+  │                                                │                    │
+  │              ┌───────────────────────────┐     │                    │
+  └─────────────>│                           │─────┘                    │ 
+                 │      HTTP Proxy Driver    │                          │
+  ┌──────────────│                           │<─────────────┬───────────┘
+  │              └───────────────────────────┘              │
+  │                                                  3. Execute a query + send raw results back
+  │-- 4. Map data and return        
+  │                   
+  v
+```
+</Callout>
+
+Drizzle ORM علاوه بر این، به‌سادگی از asynchronous callback function هم برای اجرای SQL پشتیبانی می‌کنه.
+
+- `sql` یه رشته کوئری با placeholder هست.
+- `params` یه آرایه از پارامترهاست.
+- بسته به SQL statement، یکی از مقادیر زیر برای `method` تنظیم می‌شه - `all`, `execute`.
+
+Drizzle همیشه برای مقدار برگشتی منتظر `{rows: string[][]}` یا `{rows: string[]}` می‌مونه.
+
+- وقتی `method` برابر `execute` باشه، باید مقدار رو به‌صورت `{rows: string[]}` برگردونی.
+- در غیر این صورت، باید `{rows: string[][]}` رو برگردونی.
+
+<br />
+
+<Section>
+```typescript copy
+// Example of driver implementation
+import { drizzle } from 'drizzle-orm/mysql-proxy';
+import axios from "axios";
+
+const db = drizzle(async (sql, params, method) => {
+  try {
+    const rows = await axios.post('http://localhost:3000/query', { sql, params, method });
+
+    return { rows: rows.data };
+  } catch (e: any) {
+    console.error('Error from mysql proxy server: ', e.response.data)
+    return { rows: [] };
+  }
+});
+```
+```ts
+// Example of server implementation
+import * as mysql from 'mysql2/promise';
+import express from 'express';
+
+const app = express();
+
+app.use(express.json());
+const port = 3000;
+
+const main = async () => {
+    const connection = await mysql.createConnection('mysql://root:mysql@127.0.0.1:5432/drizzle');
+
+    app.post('/query', async (req, res) => {
+      const { sql, params, method } = req.body;
+
+      // prevent multiple queries
+      const sqlBody = sql.replace(/;/g, '');
+
+      try {
+            const result = await connection.query({
+                sql: sqlBody,
+                values: params,
+                rowsAsArray: method === 'all',
+                typeCast: function(field: any, next: any) {
+                    if (field.type === 'TIMESTAMP' || field.type === 'DATETIME' || field.type === 'DATE') {
+                        return field.string();
+                    }
+                    return next();
+                },
+            });
+      } catch (e: any) {
+        res.status(500).json({ error: e });
+      }
+
+      if (method === 'all') {
+        res.send(result[0]);
+      } else if (method === 'execute') {
+        res.send(result);
+      }
+      res.status(500).json({ error: 'Unknown method value' });
+    });
+
+    app.listen(port, () => {
+      console.log(`Example app listening on port ${port}`);
+    });
+}
+
+main();
+```
+</Section>

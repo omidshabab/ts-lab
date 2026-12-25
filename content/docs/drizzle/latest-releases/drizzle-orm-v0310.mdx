@@ -1,0 +1,329 @@
+---
+title: 'DrizzleORM v0.31.0 release'
+description: 'PostgreSQL indexes API changes'
+---
+
+## تغییرات ناسازگار [#breaking-changes]
+
+> نکته: `drizzle-orm@0.31.0` رو می‌شه با `drizzle-kit@0.22.0` یا بالاتر استفاده کرد. همین هم برای Drizzle Kit صدق می‌کنه. اگه یه دستور Drizzle Kit رو اجرا کنی، بررسی می‌کنه و اگه لازم باشه ازت می‌خواد آپدیت کنی. می‌تونی آپدیت‌های Drizzle Kit رو هم چک کنی. [پایین](#drizzle-kit-updates-drizzle-kit0220)
+
+### API ایندکس‌های PostgreSQL عوض شد [#postgresql-indexes-api-was-changed]
+
+API قبلی ایندکس‌های Drizzle+PostgreSQL اشتباه بود و با مستندات PostgreSQL هم‌خوانی نداشت. خبر خوب اینه که توی کوئری‌ها استفاده نمی‌شد، و drizzle-kit هم از همه‌ی پراپرتی‌های ایندکس‌ها پشتیبانی نمی‌کرد. یعنی حالا می‌تونیم API رو به نسخه‌ی درستش تغییر بدیم و پشتیبانی کاملش رو توی drizzle-kit فراهم کنیم
+
+API قبلی
+
+- هیچ راهی برای تعریف اکسپرشن‌های SQL داخل `.on` نبود.
+- `.using` و `.on` توی حالت ما یه چیز واحد هستن، پس API اینجا اشتباهه.
+- `.asc()`، `.desc()`، `.nullsFirst()` و `.nullsLast()` باید برای هر ستون یا اکسپرشن روی ایندکس‌ها مشخص بشن، نه روی خود ایندکس.
+
+```ts
+// Index declaration reference
+index('name')
+  .on(table.column1, table.column2, ...) or .onOnly(table.column1, table.column2, ...)
+  .concurrently()
+  .using(sql``) // sql expression
+  .asc() or .desc()
+  .nullsFirst() or .nullsLast()
+  .where(sql``) // sql expression
+```
+
+API فعلی
+
+```ts
+// First example, with `.on()`
+index('name')
+  .on(table.column1.asc(), table.column2.nullsFirst(), ...) or .onOnly(table.column1.desc().nullsLast(), table.column2, ...)
+  .concurrently()
+  .where(sql``)
+  .with({ fillfactor: '70' })
+
+// Second Example, with `.using()`
+index('name')
+  .using('btree', table.column1.asc(), sql`lower(${table.column2})`, table.column1.op('text_ops'))
+  .where(sql``) // sql expression
+  .with({ fillfactor: '70' })
+```
+
+## قابلیت‌های جدید [#new-features]
+
+### 🎉 پشتیبانی از اکستنشن "pg_vector" [#pg_vector-extension-support]
+
+> هیچ کد خاصی برای ساخت اکستنشن داخل اسکیمای Drizzle وجود نداره. فرض ما اینه که اگه از تایپ‌های وکتور، ایندکس‌ها و کوئری‌ها استفاده می‌کنی، یه دیتابیس PostgreSQL داری که اکستنشن `pg_vector` روش نصب شده.
+
+حالا می‌تونی برای `pg_vector` ایندکس تعریف کنی و از توابع `pg_vector` برای کوئری زدن، مرتب‌سازی و غیره استفاده کنی.
+
+بیا چند تا مثال از ایندکس‌های `pg_vector` رو از مستندات `pg_vector` برداریم و به Drizzle ترجمه‌شون کنیم
+
+#### فاصله‌ی L2، ضرب داخلی و فاصله‌ی کسینوسی [#l2-distance-inner-product-and-cosine-distance]
+
+```ts
+// CREATE INDEX ON items USING hnsw (embedding vector_l2_ops);
+// CREATE INDEX ON items USING hnsw (embedding vector_ip_ops);
+// CREATE INDEX ON items USING hnsw (embedding vector_cosine_ops);
+
+const table = pgTable('items', {
+    embedding: vector('embedding', { dimensions: 3 })
+}, (table) => ({
+    l2: index('l2_index').using('hnsw', table.embedding.op('vector_l2_ops'))
+    ip: index('ip_index').using('hnsw', table.embedding.op('vector_ip_ops'))
+    cosine: index('cosine_index').using('hnsw', table.embedding.op('vector_cosine_ops'))
+}))
+```
+
+#### فاصله‌ی L1، فاصله‌ی هامینگ و فاصله‌ی جاکارد - اضافه‌شده توی نسخه‌ی pg_vector 0.7.0 [#l1-distance-hamming-distance-and-jaccard-distance-added-in-pg_vector-070-version]
+
+```ts
+// CREATE INDEX ON items USING hnsw (embedding vector_l1_ops);
+// CREATE INDEX ON items USING hnsw (embedding bit_hamming_ops);
+// CREATE INDEX ON items USING hnsw (embedding bit_jaccard_ops);
+
+const table = pgTable('table', {
+    embedding: vector('embedding', { dimensions: 3 })
+}, (table) => ({
+    l1: index('l1_index').using('hnsw', table.embedding.op('vector_l1_ops'))
+    hamming: index('hamming_index').using('hnsw', table.embedding.op('bit_hamming_ops'))
+    bit: index('bit_jaccard_index').using('hnsw', table.embedding.op('bit_jaccard_ops'))
+}))
+```
+
+برای کوئری‌ها، می‌تونی از توابع از پیش تعریف‌شده برای وکتورها استفاده کنی یا با عملگر SQL template خودت بسازیشون.
+
+همچنین می‌تونی از این هلپرها استفاده کنی:
+
+```ts
+import { l2Distance, l1Distance, innerProduct, 
+          cosineDistance, hammingDistance, jaccardDistance } from 'drizzle-orm'
+
+l2Distance(table.column, [3, 1, 2]) // table.column <-> '[3, 1, 2]'
+l1Distance(table.column, [3, 1, 2]) // table.column <+> '[3, 1, 2]'
+
+innerProduct(table.column, [3, 1, 2]) // table.column <#> '[3, 1, 2]'
+cosineDistance(table.column, [3, 1, 2]) // table.column <=> '[3, 1, 2]'
+
+hammingDistance(table.column, '101') // table.column <~> '101'
+jaccardDistance(table.column, '101') // table.column <%> '101'
+```
+
+اگه `pg_vector` توابع دیگه‌ای برای استفاده داره، می‌تونی پیاده‌سازی رو از نمونه‌ی فعلی که داریم کپی کنی. اینطوری می‌شه انجامش داد
+
+```ts
+export function l2Distance(
+  column: SQLWrapper | AnyColumn,
+  value: number[] | string[] | TypedQueryBuilder<any> | string,
+): SQL {
+  if (is(value, TypedQueryBuilder<any>) || typeof value === 'string') {
+    return sql`${column} <-> ${value}`;
+  }
+  return sql`${column} <-> ${JSON.stringify(value)}`;
+}
+```
+
+هر اسمی که دوست داری روش بذار و عملگر رو عوض کن. این مثال هم آرایه‌ی عددی، هم آرایه‌ی رشته‌ای، هم رشته و حتی یه کوئری select رو قبول می‌کنه. راحت باش و هر تایپ دیگه‌ای که خواستی بساز یا حتی مشارکت کن و PR بفرست
+
+#### مثال‌ها [#examples]
+
+بیا چند تا مثال از کوئری‌های `pg_vector` رو از مستندات `pg_vector` برداریم و به Drizzle ترجمه‌شون کنیم
+
+```ts
+import { l2Distance } from 'drizzle-orm';
+
+// SELECT * FROM items ORDER BY embedding <-> '[3,1,2]' LIMIT 5;
+db.select().from(items).orderBy(l2Distance(items.embedding, [3,1,2]))
+
+// SELECT embedding <-> '[3,1,2]' AS distance FROM items;
+db.select({ distance: l2Distance(items.embedding, [3,1,2]) })
+
+// SELECT * FROM items ORDER BY embedding <-> (SELECT embedding FROM items WHERE id = 1) LIMIT 5;
+const subquery = db.select({ embedding: items.embedding }).from(items).where(eq(items.id, 1));
+db.select().from(items).orderBy(l2Distance(items.embedding, subquery)).limit(5)
+
+// SELECT (embedding <#> '[3,1,2]') * -1 AS inner_product FROM items;
+db.select({ innerProduct: sql`(${maxInnerProduct(items.embedding, [3,1,2])}) * -1` }).from(items)
+
+// and more!
+```
+
+## 🎉 تایپ‌های جدید PostgreSQL: `point`، `line` [#new-postgresql-types]
+
+حالا می‌تونی از `point` و `line` از [PostgreSQL Geometric Types](https://www.postgresql.org/docs/current/datatype-geometric.html) استفاده کنی
+
+تایپ `point` دو حالت برای نگاشت از دیتابیس داره: `tuple` و `xy`.
+
+- `tuple` برای insert قبول می‌شه و موقع select به یه تاپل مپ می‌شه. پس Point(1,2) توی دیتابیس با drizzle به صورت [1,2] تایپ می‌شه.
+
+- `xy` برای insert قبول می‌شه و موقع select به یه آبجکت با مختصات x و y مپ می‌شه. پس Point(1,2) توی دیتابیس با drizzle به صورت `{ x: 1, y: 2 }` تایپ می‌شه
+
+```ts
+const items = pgTable('items', {
+ point: point('point'),
+ pointObj: point('point_xy', { mode: 'xy' }),
+});
+```
+
+تایپ `line` دو حالت برای نگاشت از دیتابیس داره: `tuple` و `abc`.
+
+- `tuple` برای insert قبول می‌شه و موقع select به یه تاپل مپ می‌شه. پس Line{1,2,3} توی دیتابیس با drizzle به صورت [1,2,3] تایپ می‌شه.
+
+- `abc` برای insert قبول می‌شه و موقع select به یه آبجکت با ثابت‌های a، b و c از معادله‌ی `Ax + By + C = 0` مپ می‌شه. پس Line{1,2,3} توی دیتابیس با drizzle به صورت `{ a: 1, b: 2, c: 3 }` تایپ می‌شه.
+
+```ts
+const items = pgTable('items', {
+ line: line('line'),
+ lineObj: line('line_abc', { mode: 'abc' }),
+});
+```
+
+## 🎉 پشتیبانی پایه از اکستنشن "postgis" [#basic-postgis-extension-support]
+
+> هیچ کد خاصی برای ساخت اکستنشن داخل اسکیمای Drizzle وجود نداره. فرض ما اینه که اگه از تایپ‌ها، ایندکس‌ها و کوئری‌های postgis استفاده می‌کنی، یه دیتابیس PostgreSQL داری که اکستنشن `postgis` روش نصب شده.
+
+تایپ `geometry` از اکستنشن postgis:
+
+```ts
+const items = pgTable('items', {
+  geo: geometry('geo', { type: 'point' }),
+  geoObj: geometry('geo_obj', { type: 'point', mode: 'xy' }),
+  geoSrid: geometry('geo_options', { type: 'point', mode: 'xy', srid: 4000 }),
+});
+```
+
+**mode**
+تایپ `geometry` دو حالت برای نگاشت از دیتابیس داره: `tuple` و `xy`.
+
+- `tuple` برای insert قبول می‌شه و موقع select به یه تاپل مپ می‌شه. پس geometry توی دیتابیس با drizzle به صورت [1,2] تایپ می‌شه.
+- `xy` برای insert قبول می‌شه و موقع select به یه آبجکت با مختصات x و y مپ می‌شه. پس geometry توی دیتابیس با drizzle به صورت `{ x: 1, y: 2 }` تایپ می‌شه
+
+**type**
+
+نسخه‌ی فعلی یه تایپ از پیش تعریف‌شده داره: `point`، که همون تایپ `geometry(Point)` توی اکستنشن PostGIS در PostgreSQL هست. اگه بخوای از تایپ دیگه‌ای استفاده کنی، می‌تونی هر رشته‌ای رو اونجا مشخص کنی
+
+# آپدیت‌های Drizzle Kit: `drizzle-kit@0.22.0` [#drizzle-kit-updates]
+
+> ریلیز نوت‌های اینجا بخشی‌شون از [drizzle-kit@0.22.0](https://github.com/drizzle-team/drizzle-kit-mirror/releases/tag/v0.22.0) کپی شده
+
+## قابلیت‌های جدید [#new-features]
+
+### 🎉 پشتیبانی از تایپ‌های جدید [#support-for-new-types]
+
+Drizzle Kit حالا می‌تونه اینا رو هندل کنه:
+
+- `point` و `line` از PostgreSQL
+- `vector` از اکستنشن `pg_vector` مربوط به PostgreSQL
+- `geometry` از اکستنشن `PostGIS` مربوط به PostgreSQL
+
+### 🎉 پارامتر جدید توی drizzle.config - `extensionsFilters` [#new-param-in-drizzleconfig]
+
+اکستنشن PostGIS چند تا جدول داخلی توی اسکیمای `public` می‌سازه. این یعنی اگه دیتابیسی با اکستنشن PostGIS داری و از `push` یا `introspect` استفاده می‌کنی، همه‌ی اون جدول‌ها توی عملیات `diff` لحاظ می‌شن. توی این حالت باید `tablesFilter` رو مشخص کنی، همه‌ی جدول‌هایی که اکستنشن ساخته رو پیدا کنی و توی این پارامتر لیستشون کنی.
+
+ما این مشکل رو حل کردیم که دیگه لازم نباشه همه‌ی این مراحل رو بری. فقط کافیه `extensionsFilters` رو با اسم افزونه‌ی استفاده‌شده مشخص کنی، و Drizzle همه‌ی جدول‌های لازم رو رد می‌کنه.
+
+در حال حاضر، ما فقط از گزینه‌ی `postgis` پشتیبانی می‌کنیم، ولی برنامه داریم افزونه‌های بیشتری رو اضافه کنیم اگه توی schema به اسم `public` جدول بسازن.
+
+گزینه‌ی `postgis` جدول‌های `geography_columns`، `geometry_columns` و `spatial_ref_sys` رو رد می‌کنه
+```ts
+import { defineConfig } from 'drizzle-kit'
+
+export default defaultConfig({
+  dialect: "postgresql",
+  extensionsFilters: ["postgis"],
+})
+```
+
+## بهبودها [#improvements]
+
+### به‌روزرسانی zod schemaها برای اطلاعات ورود دیتابیس و نوشتن تست برای همه‌ی حالت‌های مثبت/منفی [#update-zod-schemas-for-database-credentials-and-write-tests-to-all-the-positive-negative-cases]
+
+- پشتیبانی از کل ست پارامترهای SSL در kit config، و ارائه‌ی typeها از اتصال node:tls
+
+```ts
+import { defineConfig } from 'drizzle-kit'
+
+export default defaultConfig({
+  dialect: "postgresql",
+  dbCredentials: {
+    ssl: true, //"require" | "allow" | "prefer" | "verify-full" | options from node:tls
+  }
+})
+```
+
+```ts
+import { defineConfig } from 'drizzle-kit'
+
+export default defaultConfig({
+  dialect: "mysql",
+  dbCredentials: {
+    ssl: "", // string | SslOptions (ssl options from mysql2 package)
+  }
+})
+```
+
+### نرمال‌سازی URLهای SQLite برای درایورهای `libsql` و `better-sqlite3` [#normilized-sqlite-urls-for-7-and-8-drivers]
+
+این درایورها الگوهای مسیر فایل متفاوتی دارن، و Drizzle Kit هر دو رو قبول می‌کنه و برای هر کدوم یه فرمت مسیر فایل مناسب می‌سازه
+
+### رفتار به‌روزشده‌ی index-as-expression در MySQL و SQLite [#updated-mysql-and-sqlite-index-as-expression-behavior]
+
+در این نسخه MySQL و SQLite عبارت‌ها رو درست به query SQL نگاشت می‌کنن. عبارت‌ها توی رشته escape نمی‌شن، ولی ستون‌ها می‌شن
+
+```ts
+export const users = sqliteTable(
+  'users',
+  {
+    id: integer('id').primaryKey(),
+    email: text('email').notNull(),
+  },
+  (table) => ({
+    emailUniqueIndex: uniqueIndex('emailUniqueIndex').on(sql`lower(${table.email})`),
+  }),
+);
+
+```
+```sql
+-- before
+CREATE UNIQUE INDEX `emailUniqueIndex` ON `users` (`lower("users"."email")`);
+
+-- now
+CREATE UNIQUE INDEX `emailUniqueIndex` ON `users` (lower("email"));
+```
+
+## رفع باگ‌ها [#bug-fixes]
+
+- [BUG]: چندتا constraint اضافه نمی‌شن (فقط اولی ساخته می‌شه) - [#2341](https://github.com/drizzle-team/drizzle-orm/issues/2341)
+- Drizzle Studio: خطا: اتصال به‌طور غیرمنتظره قطع شد - [#435](https://github.com/drizzle-team/drizzle-kit-mirror/issues/435)
+- نمی‌شه migrationهای sqlite رو به‌صورت لوکال اجرا کرد - [#432](https://github.com/drizzle-team/drizzle-kit-mirror/issues/432)
+- خطا: گزینه‌ی ناشناخته '--config' - [#423](https://github.com/drizzle-team/drizzle-kit-mirror/issues/423)
+
+
+## چطور `push` و `generate` برای indexها کار می‌کنن [#how-13-and-14-works-for-indexes]
+
+### محدودیت‌ها [#limitations]
+
+#### اگه indexت حداقل روی یه expression باشه، باید اسم index رو خودت دستی مشخص کنی [#you-should-specify-a-name-for-your-index-manually-if-you-have-an-index-on-at-least-one-expression]
+
+مثال
+
+```ts
+index().on(table.id, table.email) // will work well and name will be autogeneretaed
+index('my_name').on(table.id, table.email) // will work well
+
+// but
+
+index().on(sql`lower(${table.email})`) // error
+index('my_name').on(sql`lower(${table.email})`) // will work well
+```
+
+#### اگه این فیلدها (لیست پایین) توی یه index موجود تغییر کنن، Push دستورات رو تولید نمی‌کنه: [#push-wont-generate-statements-if-these-fields-list-below-were-changed-in-an-existing-index]
+
+- expressionهای داخل `.on()` و `.using()`
+- دستورات `.where()`
+- operator classهای `.op()` روی ستون‌ها
+
+اگه از workflowهای `push` استفاده می‌کنی و می‌خوای این فیلدها رو توی index عوض کنی، باید این کارا رو بکنی:
+
+- index رو comment کن
+- Push
+- index رو از comment دربیار و اون فیلدها رو عوض کن
+- دوباره Push کن
+
+برای دستور `generate`، هر تغییری توی index برای هر ویژگی توی API جدید indexهای drizzle باعث trigger شدن `drizzle-kit` می‌شه، پس اینجا محدودیتی نیست.

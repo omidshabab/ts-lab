@@ -1,0 +1,311 @@
+---
+title: 'Drizzle with Postgres on Vercel'
+---
+
+این آموزش از Drizzle ORM و نسخهٔ release candidate مربوط به Drizzle Kit v1 استفاده می‌کنه تا یه پروژهٔ جدید با Postgres روی Vercel راه‌اندازی کنه. برای این مثال، از یه دیتابیس Neon که از طریق [Vercel Marketplace](https://vercel.com/marketplace/neon) وصل شده استفاده می‌کنیم.
+
+<Callout type="info">
+[Vercel Postgres دیگه در دسترس نیست](https://vercel.com/docs/postgres). پروژه‌های جدید از یه ارائه‌دهندهٔ Postgres از Marketplace استفاده می‌کنن. بقیهٔ ارائه‌دهنده‌ها تنظیمات اتصال خودشون رو دارن.
+</Callout>
+
+<Prerequisites>
+- برای درایور serverless مربوط به Neon از Node.js 22 یا بالاتر استفاده کن.
+- باید Drizzle ORM و [Drizzle kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کرده باشی. می‌تونی این کار رو با اجرای دستور زیر انجام بدی:
+<Npm>
+  drizzle-orm@rc
+  -D drizzle-kit@rc
+</Npm>
+
+- باید پکیج `dotenv` رو برای مدیریت متغیرهای محیطی نصب کرده باشی. دربارهٔ این پکیج بیشتر [اینجا](https://www.npmjs.com/package/dotenv) بخون.
+<Npm>
+  dotenv
+</Npm>
+
+- باید پکیج `@neondatabase/serverless` رو نصب کرده باشی. دربارهٔ این پکیج بیشتر [اینجا](https://www.npmjs.com/package/@neondatabase/serverless) بخون.
+<Npm>
+  @neondatabase/serverless
+</Npm>  
+</Prerequisites>
+
+## راه‌اندازی Neon روی Vercel و Drizzle ORM [#setup-neon-on-vercel-and-drizzle-orm]
+
+<Steps>
+#### ساخت و اتصال یه دیتابیس Neon [#create-and-connect-a-neon-database]
+
+[Neon از Vercel Marketplace](https://vercel.com/marketplace/neon) رو به پروژهٔ Vercel خودت اضافه کن. مراحل راه‌اندازی این integration رو دنبال کن تا یه دیتابیس بسازی و به پروژه وصلش کنی.
+
+#### راه‌اندازی connection string [#setup-the-connection-string]
+
+این integration متغیرهای محیطی دیتابیس رو به پروژهٔ متصل اضافه می‌کنه. پوشهٔ محلی‌ات رو لینک کن و متغیرهای development رو دانلود کن:
+
+```bash copy
+npx vercel link
+npx vercel env pull .env.local
+```
+
+تأیید کن که `.env.local` شامل `DATABASE_URL` باشه. اگه برای integration یه prefix تنظیم کرده باشی، توی کل این آموزش از اسم متغیر متناظر همون استفاده کن. این فایل رو از version control دور نگه دار.
+
+```plaintext copy filename=".env.local"
+DATABASE_URL=<YOUR_NEON_DATABASE_URL>
+```
+
+#### اتصال Drizzle ORM به دیتابیس [#connect-drizzle-orm-to-your-database]
+
+یه فایل `index.ts` توی پوشهٔ `src/db` بساز و تنظیمات دیتابیست رو راه‌اندازی کن:
+
+```typescript copy filename="src/db/index.ts"
+import { drizzle } from 'drizzle-orm/neon-http';
+import { neon } from '@neondatabase/serverless';
+import { config } from 'dotenv';
+
+config({ path: '.env.local' });
+
+const sql = neon(process.env.DATABASE_URL!);
+export const db = drizzle({ client: sql });
+```
+
+#### ساخت جدول‌ها [#create-tables]
+
+یه فایل `schema.ts` توی پوشهٔ `src/db` بساز و جدول‌هات رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const usersTable = pgTable('users_table', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  age: integer('age').notNull(),
+  email: text('email').notNull().unique(),
+});
+
+export const postsTable = pgTable('posts_table', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  content: text('content').notNull(),
+  userId: integer('user_id')
+    .notNull()
+    .references(() => usersTable.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at')
+    .notNull()
+    .$onUpdate(() => new Date()),
+});
+
+export type InsertUser = typeof usersTable.$inferInsert;
+export type SelectUser = typeof usersTable.$inferSelect;
+
+export type InsertPost = typeof postsTable.$inferInsert;
+export type SelectPost = typeof postsTable.$inferSelect;
+```
+
+#### راه‌اندازی فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگ که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همهٔ اطلاعات مربوط به اتصال دیتابیس، پوشهٔ migration و فایل‌های schema رو توش داره.
+
+یه فایل `drizzle.config.ts` توی ریشهٔ پروژه‌ات بساز و محتوای زیر رو بهش اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { config } from 'dotenv';
+import { defineConfig } from 'drizzle-kit';
+
+config({ path: '.env.local' });
+
+export default defineConfig({
+  schema: './src/db/schema.ts',
+  out: './migrations',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### اعمال تغییرات روی دیتابیس [#applying-changes-to-the-database]
+
+می‌تونی با دستور `drizzle-kit generate` migrationها رو بسازی و بعد با دستور `drizzle-kit migrate` اجراشون کنی.
+
+ساخت migrationها:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+این migrationها توی پوشهٔ `migrations` ذخیره می‌شن، همون‌طور که توی `drizzle.config.ts` مشخص کردی. هر migration پوشهٔ مخصوص خودش رو با timestamp داره که شامل `migration.sql` و `snapshot.json` هست.
+
+یه نمونه از migration ساخته‌شده:
+
+```sql
+CREATE TABLE "posts_table" (
+	"id" serial PRIMARY KEY,
+	"title" text NOT NULL,
+	"content" text NOT NULL,
+	"user_id" integer NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "users_table" (
+	"id" serial PRIMARY KEY,
+	"name" text NOT NULL,
+	"age" integer NOT NULL,
+	"email" text NOT NULL UNIQUE
+);
+--> statement-breakpoint
+ALTER TABLE "posts_table" ADD CONSTRAINT "posts_table_user_id_users_table_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users_table"("id") ON DELETE CASCADE;
+```
+
+اجرای migrationها:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+به‌جای این، می‌تونی تغییرات رو مستقیم با [دستور push در Drizzle kit](https://orm.drizzle.team/docs/drizzle-kit-push) به دیتابیس push کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+<Callout type="warning">دستور push برای موقعیت‌هایی خوبه که می‌خوای سریع طرح‌های جدید schema یا تغییرات رو توی محیط development محلی تست کنی، و این‌طوری بدون درگیری با مدیریت فایل‌های migration می‌تونی سریع تکرار کنی.</Callout>
+
+</Steps>
+
+## ساختار پایهٔ فایل‌ها [#basic-file-structure]
+
+پوشهٔ `src/db` شامل اتصال توی `index.ts` و تعریف جدول‌ها توی `schema.ts` هست. Drizzle Kit migrationها رو توی `migrations` می‌نویسه. timestamp و اسم migration تولیدشدهٔ تو با این مثال فرق می‌کنه.
+
+```plaintext
+📦 <project root>
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  ├ 📜 index.ts
+ │   │  └ 📜 schema.ts
+ ├ 📂 migrations
+ │   └ 📂 20261117000000_initial
+ │      ├ 📜 migration.sql
+ │      └ 📜 snapshot.json
+ ├ 📜 .env.local
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+## نمونه‌های query [#query-examples]
+
+برای مثال، یه پوشهٔ `src/db/queries` و برای هر عملیات یه فایل جدا می‌سازیم: insert، select، update، delete.
+
+#### درج داده‌ها [#insert-data]
+
+دربارهٔ query مربوط به insert بیشتر توی [مستندات](https://orm.drizzle.team/docs/insert) بخون.
+
+```typescript copy filename="src/db/queries/insert.ts" {4, 8}
+import { db } from '../index';
+import { InsertPost, InsertUser, postsTable, usersTable } from '../schema';
+
+export async function createUser(data: InsertUser) {
+  await db.insert(usersTable).values(data);
+}
+
+export async function createPost(data: InsertPost) {
+  await db.insert(postsTable).values(data);
+}
+```
+
+#### انتخاب داده‌ها [#select-data]
+
+دربارهٔ query مربوط به select بیشتر توی [مستندات](https://orm.drizzle.team/docs/select) بخون.
+
+از `getColumns(usersTable)` استفاده کن تا توی query دوم پایین، همهٔ ستون‌های user رو همراه با تعداد post محاسبه‌شده بیاری.
+
+```typescript copy filename="src/db/queries/select.ts" {5, 16, 41}
+import { asc, between, count, eq, getColumns, sql } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectUser, postsTable, usersTable } from '../schema';
+
+export async function getUserById(id: SelectUser['id']): Promise<
+  Array<{
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }>
+> {
+  return db.select().from(usersTable).where(eq(usersTable.id, id));
+}
+
+export async function getUsersWithPostsCount(
+  page = 1,
+  pageSize = 5,
+): Promise<
+  Array<{
+    postsCount: number;
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }>
+> {
+  return db
+    .select({
+      ...getColumns(usersTable),
+      postsCount: count(postsTable.id),
+    })
+    .from(usersTable)
+    .leftJoin(postsTable, eq(usersTable.id, postsTable.userId))
+    .groupBy(usersTable.id)
+    .orderBy(asc(usersTable.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+}
+
+export async function getPostsForLast24Hours(
+  page = 1,
+  pageSize = 5,
+): Promise<
+  Array<{
+    id: number;
+    title: string;
+  }>
+> {
+  return db
+    .select({
+      id: postsTable.id,
+      title: postsTable.title,
+    })
+    .from(postsTable)
+    .where(between(postsTable.createdAt, sql`now() - interval '1 day'`, sql`now()`))
+    .orderBy(asc(postsTable.title), asc(postsTable.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+}
+```
+
+به‌جای این، می‌تونی از [سینتکس relational query](https://orm.drizzle.team/docs/rqb) استفاده کنی.
+
+#### به‌روزرسانی داده‌ها [#update-data]
+
+دربارهٔ query مربوط به update بیشتر توی [مستندات](https://orm.drizzle.team/docs/update) بخون.
+
+```typescript copy filename="src/db/queries/update.ts" {5}
+import { eq } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectPost, postsTable } from '../schema';
+
+export async function updatePost(id: SelectPost['id'], data: Partial<Omit<SelectPost, 'id'>>) {
+  await db.update(postsTable).set(data).where(eq(postsTable.id, id));
+}
+```
+
+#### حذف داده‌ها [#delete-data]
+
+دربارهٔ query مربوط به delete بیشتر توی [مستندات](https://orm.drizzle.team/docs/delete) بخون.
+
+```typescript copy filename="src/db/queries/delete.ts" {5}
+import { eq } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectUser, usersTable } from '../schema';
+
+export async function deleteUser(id: SelectUser['id']) {
+  await db.delete(usersTable).where(eq(usersTable.id, id));
+}
+```

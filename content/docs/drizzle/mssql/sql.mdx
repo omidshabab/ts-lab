@@ -1,0 +1,453 @@
+---
+title: 'عملگر جادویی `sql` 🪄 [#magical-0-operator]'
+---
+
+وقتی با یه کتابخونه ORM کار می‌کنی، ممکنه پیش بیاد که نوشتن یه
+کوئری خاص با سینتکس ORM موجود برات سخت باشه. تو این شرایط، می‌تونی به استفاده از
+کوئری‌های خام روی بیاری، یعنی کوئری رو به صورت یه رشته خام بسازی. ولی کوئری‌های خام معمولاً
+مزایای type safety و پارامتریکردن کوئری رو ندارن.
+
+برای حل این مشکل، خیلی از کتابخونه‌ها مفهوم قالب `sql` رو معرفی کردن. این قالب 
+بهت اجازه می‌ده کوئری‌های type-safeتر و پارامتری‌شده‌تری بنویسی و امنیت کلی و 
+انعطاف‌پذیری کدت رو افزایش بده. Drizzle هم که یه کتابخونه ORM قدرتمنده، از قالب sql هم پشتیبانی می‌کنه.
+
+با قالب `sql` توی Drizzle می‌تونی حتی جلوتر بری و کوئری‌ها رو دقیق‌تر بسازی. اگه 
+نوشتن کل یه کوئری با query builder کتابخونه برات سخته، می‌تونی به‌صورت گزینشی
+از قالب `sql` توی بخش‌های خاصی از کوئری Drizzle استفاده کنی. این انعطاف بهت اجازه می‌ده 
+قالب sql رو توی SELECT های جزئی، شرط‌های WHERE، شرط‌های ORDER BY، شرط‌های HAVING
+شرط‌های GROUP BY و حتی توی relational query builder ها به کار ببری.
+
+با استفاده از قابلیت‌های قالب sql توی Drizzle، می‌تونی مزایای 
+type safety و پارامتریکردن کوئری رو حفظ کنی و همزمان ساختار و پیچیدگی دلخواه کوئری رو هم به دست بیاری.
+این باعث می‌شه بتونی کد مقاوم‌تر و قابل‌نگهداری‌تری توی اپلیکیشنت بسازی.
+
+## قالب sql`` [#sql-template]
+
+یکی از رایج‌ترین کاربردهایی که ممکنه توی ORM های دیگه هم ببینی 
+این قابلیته که از کوئری‌های `sql` عیناً به‌عنوان کوئری خام استفاده کنی.
+
+```typescript copy
+import { sql } from 'drizzle-orm' 
+
+const id = 69;
+await db.execute(sql`select * from ${usersTable} where ${usersTable.id} = ${id}`)
+```
+
+همین کوئری فعلی رو تولید می‌کنه
+
+```sql
+select * from [users] where [users].[id] = @par0 -- params: [69]
+```
+
+هر جدول و ستونی که به پارامتر sql داده بشه، به‌طور خودکار به سینتکس SQL مربوط به خودش 
+با اسم‌های escape شده برای جدول‌ها مپ می‌شه، و اسم جدول‌های escape شده به اسم ستون‌ها اضافه می‌شه. 
+
+به‌علاوه، هر پارامتر داینامیکی مثل `${id}` به placeholder به اسم @par0 مپ می‌شه، 
+و مقادیر مربوطه به یه آرایه از مقادیر منتقل می‌شن که جداگانه به دیتابیس پاس داده می‌شن. 
+
+این رویکرد به‌طور مؤثری جلوی هرگونه آسیب‌پذیری احتمالی SQL Injection رو می‌گیره.
+
+## `sql<T>`
+
+<Callout type="info" emoji="ℹ️">
+    لطفاً توجه کن که `sql<T>` هیچ مپ‌سازی در زمان اجرا انجام نمی‌ده. تایپی که با `sql<T>` تعریف می‌کنی
+    فقط یه کمک‌کننده برای Drizzle هست. مهمه که بفهمی هیچ راه عملی‌ای وجود نداره که 
+    تایپ دقیق رو به‌صورت داینامیک تشخیص بدی، چون کوئری‌های SQL می‌تونن خیلی متنوع و قابل‌سفارشی‌سازی باشن. 
+</Callout>
+
+می‌تونی یه تایپ سفارشی توی Drizzle تعریف کنی تا جاهایی که فیلدها به تایپ خاصی غیر از `unknown` نیاز دارن استفاده بشه.
+
+این ویژگی به‌خصوص توی کوئری‌های partial select خیلی به کار میاد و تایپ‌دهی یکنواخت برای فیلدهای انتخاب‌شده رو تضمین می‌کنه:
+
+```typescript
+// without sql<T> type defined
+const response: { lowerName: unknown }[] = await db.select({
+    lowerName: sql`lower(${usersTable.id})`
+}).from(usersTable);
+
+// with sql<T> type defined
+const response: { lowerName: string }[] = await db.select({
+    lowerName: sql<string>`lower(${usersTable.id})`
+}).from(usersTable);
+```
+
+## `sql``.mapWith()`
+
+برای مواردی که نیاز داری مقادیر پاس داده‌شده از درایور دیتابیس به Drizzle رو توی زمان اجرا مپ کنی، می‌تونی از `.mapWith()` استفاده کنی
+
+این تابع مقادیر مختلفی رو قبول می‌کنه که پاسخ رو توی زمان اجرا مپ می‌کنن.
+
+می‌تونی یه استراتژی مپینگ ستون خاص رو تکرار کنی، تا وقتی که
+اینترفیس داخل mapWith همون اینترفیسی باشه که توسط Column پیاده‌سازی شده.
+
+```typescript
+import { mssqlTable, int, text } from 'drizzle-orm/mssql-core';
+
+const usersTable = mssqlTable('users', {
+    id: int().primaryKey().identity(),
+    name: text().notNull(),
+});
+
+//  at runtime this values will be mapped same as `text` column is mapped in drizzle
+sql`...`.mapWith(usersTable.name);
+```
+
+همچنین می‌تونی پیاده‌سازی خودت رو برای اینترفیس `DriverValueDecoder` پاس بدی:
+
+```ts 
+sql``.mapWith({
+	mapFromDriverValue: (value: any) => {
+		const mappedValue = value;
+		// mapping you want to apply
+		return mappedValue;
+	},
+});
+    
+// or
+sql``.mapWith(Number);
+```
+
+## `sql``.as<T>()`
+
+توی موارد مختلف، گاهی ممکنه تعیین اسم برای فیلد سفارشی‌ای که می‌خوای استفاده کنی سخت باشه.
+ممکنه موقعیت‌هایی پیش بیاد که لازم باشه به‌صراحت یه alias برای 
+فیلدی که انتخاب می‌شه مشخص کنی. این کار وقتی با کوئری‌های پیچیده سر و کار داری خیلی به کار میاد. 
+
+برای حل این سناریوها، ما یه هلپر مفید به اسم `.as('alias_name')` معرفی کردیم که اجازه می‌ده 
+alias رو به‌صراحت تعریف کنی. با استفاده از این ویژگی می‌تونی یه اسم واضح و معنادار 
+برای فیلد انتخاب کنی و کوئری‌هات رو قابل‌فهم‌تر و خواناتر کنی.
+
+<Section>
+```typescript
+sql`lower(${usersTable.name})`.as('lower_name')
+```
+```sql
+... [users].[name] as [lower_name] ...
+```
+</Section>
+
+## `sql.raw()`
+
+مواقعی هست که شاید لازم نداشته باشی از ورودی‌ها مقدارهای پارامتری بسازی یا جدول‌ها/ستون‌ها رو به نسخه‌های escape شده مپ کنی. 
+به‌جاش، شاید فقط بخوای کوئری‌ها رو همون‌طوری که هستن تولید کنی. برای چنین موقعیت‌هایی، ما تابع `sql.raw()` رو در اختیارت می‌ذاریم.
+
+تابع `sql.raw()` بهت اجازه می‌ده دستورات SQL خام رو بدون هیچ پردازش یا escape اضافه‌ای داخل کوئری‌هات بذاری.
+این وقتی می‌تونه مفید باشه که دستورات SQL از قبل ساخته‌شده داری، یا وقتی لازمه کد SQL پیچیده یا داینامیک رو 
+مستقیماً توی کوئری‌هات بذاری.
+
+<Section>
+```typescript
+sql.raw(`select * from users where id = ${12}`);
+// vs
+sql`select * from users where id = ${12}`;
+```
+```sql
+select * from users where id = 12;
+--> vs
+select * from users where id = @par0; --> [12]
+```
+</Section>
+
+همچنین می‌تونی از `sql.raw()` داخل تابع sql استفاده کنی، که بهت اجازه می‌ده هر رشته خام
+رو بدون escape کردن از طریق تابع قالب اصلی `sql` وارد کنی.
+
+با استفاده از `sql.raw()` داخل تابع `sql`، می‌تونی رشته‌های خام escape نشده رو 
+مستقیماً توی کوئری‌هات قرار بدی. این وقتی خیلی به کار میاد که کد یا عبارت‌های 
+SQL خاصی داری که نباید دست‌کاری escape خودکار یا تغییرات تابع قالب روشون اثر بذاره.
+
+<Section>
+```typescript
+sql`select * from ${usersTable} where id = ${12}`;
+// vs
+sql`select * from ${usersTable} where id = ${sql.raw(12)}`;
+```
+```sql
+select * from [users] where id = @par0; --> [12]
+--> vs
+select * from [users] where id = 12;
+```
+</Section>
+
+## sql.fromList() [#sqlfromlist]
+
+قالب `sql` تکه‌های sql یا همون sql chunk ها رو تولید می‌کنه، یعنی آرایه‌هایی از بخش‌های SQL که قراره بعد از اعمال SQL به دیتابیس یا کوئری توی Drizzle 
+توی کوئری و params به هم چسبیده بشن.
+
+توی بعضی سناریوها، شاید لازم باشه این تکه‌ها رو با استفاده از منطق بیزینسی سفارشی توی یه آرایه جمع کنی 
+منطق رو و بعد اون‌ها رو توی یک دستور SQL واحد که می‌شه به دیتابیس یا کوئری پاسش داد، به هم بچسبونی.
+برای چنین مواردی، تابع fromList می‌تونه خیلی مفید باشه.
+
+تابع fromList بهت اجازه می‌ده چندین تکه SQL رو توی یک دستور SQL واحد ترکیب کنی.
+می‌تونی ازش استفاده کنی تا بخش‌های جداگانه SQL رو مطابق نیازهای خاص خودت جمع و به هم بچسبونی
+و بعد یک کوئری SQL یکپارچه به دست بیاری که بشه اجراش کرد.
+
+<Section>
+```typescript
+const sqlChunks: SQL[] = [];
+
+sqlChunks.push(sql`select * from users`);
+
+// some logic
+
+sqlChunks.push(sql` where `);
+
+// some logic
+
+for (let i = 0; i < 5; i++) {
+	sqlChunks.push(sql`id = ${i}`);
+
+	if (i === 4) continue;
+	sqlChunks.push(sql` or `);
+}
+
+const finalSql: SQL = sql.fromList(sqlChunks)
+```
+```sql
+select * from users where id = @par0 or id = @par1 or id = @par2 or id = @par3 or id = @par4; --> [0, 1, 2, 3, 4]
+```
+</Section>
+
+## sql.join() [#sql-join]
+
+در واقع، تابع `sql.join` کار مشابهی با هلپر fromList انجام می‌ده.
+با این حال، وقتی نوبت به مدیریت فاصله‌ها بین
+تکه‌های SQL یا تعیین جداکننده‌های سفارشی برای به هم چسبوندن تکه‌های SQL می‌رسه، انعطاف بیشتری فراهم می‌کنه.
+
+با `sql.join`، می‌تونی تکه‌های SQL رو با استفاده از یک جداکننده مشخص به هم بچسبونی.
+این جداکننده می‌تونه هر رشته یا کاراکتری باشه که می‌خوای بین تکه‌ها قرار بدی.
+
+این موضوع特に وقتی مفیده که نیازهای خاصی برای قالب‌بندی یا جدا کردن
+تکه‌های SQL داری. با تعیین یک جداکننده سفارشی، می‌تونی ساختار و قالب‌بندی دلخواه
+رو توی کوئری SQL نهایی به دست بیاری.
+
+<Section>
+```typescript
+const sqlChunks: SQL[] = [];
+
+sqlChunks.push(sql`select * from users`);
+
+// some logic
+
+sqlChunks.push(sql`where`);
+
+// some logic
+
+for (let i = 0; i < 5; i++) {
+	sqlChunks.push(sql`id = ${i}`);
+
+if (i === 4) continue;
+    sqlChunks.push(sql`or`);
+}
+
+const finalSql: SQL = sql.join(sqlChunks, sql.raw(' '));
+```
+```sql
+select * from users where id = @par0 or id = @par1 or id = @par2 or id = @par3 or id = @par4; --> [0, 1, 2, 3, 4]
+```
+</Section>
+
+## sql.append() [#sql-append]
+
+اگه قبلاً SQL رو با قالب `sql` ساخته باشی، می‌تونی همون رفتار `fromList` رو
+با استفاده از تابع append برای اضافه کردن مستقیم یک تکه جدید به SQL تولیدشده، به دست بیاری.
+
+با استفاده از تابع append، می‌تونی به صورت پویا تکه‌های SQL بیشتری به رشته SQL موجود اضافه کنی،
+و در عمل اون‌ها رو به هم بچسبونی. این کار بهت اجازه می‌ده منطق سفارشی یا قوانین کسب‌وکار
+برای جمع کردن تکه‌ها توی کوئری SQL نهایی اضافه کنی.
+
+<Section>
+```typescript 
+const finalSql = sql`select * from users`;
+
+// some logic
+
+finalSql.append(sql` where `);
+
+// some logic
+
+for (let i = 0; i < 5; i++) {
+	finalSql.append(sql`id = ${i}`);
+
+	if (i === 4) continue;
+	finalSql.append(sql` or `);
+}
+```
+```sql
+select * from users where id = @par0 or id = @par1 or id = @par2 or id = @par3 or id = @par4; --> [0, 1, 2, 3, 4]
+```
+</Section>
+
+## sql.empty() [#sql-empty]
+
+با استفاده از sql.empty()، می‌تونی با یک شیء SQL خالی شروع کنی و بعد هر طور که لازمه، تکه‌های SQL رو به صورت پویا بهش اضافه کنی. این کار بهت اجازه می‌ده کوئری SQL رو مرحله به مرحله بسازی و منطق یا شرایط سفارشی رو برای تعیین محتوای هر تکه اعمال کنی.
+
+وقتی شیء SQL رو با sql.empty() مقداردهی اولیه کردی، می‌تونی از طیف کامل
+ویژگی‌های قالب sql مثل پارامتری کردن، ترکیب و escape کردن استفاده کنی.
+این بهت قدرت می‌ده کوئری SQL رو به شکلی انعطاف‌پذیر و کنترل‌شده بسازی،
+و با نیازهای خاص خودت تطبیقش بدی.
+
+```typescript 
+const finalSql = sql.empty();
+
+// some logic
+
+finalSql.append(sql`select * from users`);
+
+// some logic
+
+finalSql.append(sql` where `);
+
+// some logic
+
+for (let i = 0; i < 5; i++) {
+	finalSql.append(sql`id = ${i}`);
+
+	if (i === 4) continue;
+	finalSql.append(sql` or `);
+}
+```
+```sql
+select * from users where id = @par0 or id = @par1 or id = @par2 or id = @par3 or id = @par4; --> [0, 1, 2, 3, 4]
+```
+
+## تبدیل `sql` به رشته و پارامترها [#convert-4-to-string-and-params]
+
+توی همه مثال‌های قبلی، استفاده از سینتکس قالب SQL توی TypeScript رو همراه با
+خروجی SQL تولیدشده دیدی.
+
+اگه لازمه رشته کوئری و پارامترهای متناظری که از قالب SQL تولید شدن رو به دست بیاری،
+باید دیالکت دیتابیسی که می‌خوای کوئری رو براش تولید کنی مشخص کنی. دیتابیس‌های مختلف
+سینتکس‌های متفاوتی برای پارامتری کردن و escape کردن دارن، بنابراین انتخاب دیالکت مناسب حیاتیه.
+
+وقتی دیالکت رو انتخاب کردی، می‌تونی از قابلیت‌های پیاده‌سازی مربوطه استفاده کنی
+تا قالب SQL رو به فرمت دلخواه رشته کوئری و پارامترها تبدیل کنی. این کار
+سازگاری با سیستم دیتابیس خاصی که باهاش کار می‌کنی رو تضمین می‌کنه.
+
+<Section>
+```typescript copy
+import { MsSqlDialect } from 'drizzle-orm/mssql-core';
+
+const mssqlDialect = new MsSqlDialect();
+mssqlDialect.sqlToQuery(sql`select * from ${usersTable} where ${usersTable.id} = ${12}`);
+```
+```sql
+select * from [users] where [users].[id] = @par0; --> [ 12 ]
+```
+</Section>
+
+## `sql` select [#5-select]
+
+می‌تونی از قابلیت sql توی کوئری‌های select جزئی هم استفاده کنی. کوئری‌های select جزئی بهت اجازه می‌دن
+به جای واکشی کل ردیف، فیلدها یا ستون‌های خاصی رو از یک جدول بازیابی کنی.
+
+برای اطلاعات دقیق‌تر درباره کوئری‌های select جزئی، می‌تونی به مستندات Core API
+که در **[Core API docs](/drizzle/mssql/select#partial-select)** در دسترسه مراجعه کنی.
+
+**انتخاب فیلدهای سفارشی مختلف از جدول**
+
+اینجا می‌تونی یک نمونه استفاده از **[`sql<T>`](https://orm.drizzle.team/docs/mssql/sql#sqlt)**، **[`sql``.mapWith()`](/drizzle/mssql/sql#sqlmapwith)**، **[`sql``.as<T>()`](https://orm.drizzle.team/docs/mssql/sql#sqlast)** رو ببینی.
+
+<Section>
+```typescript copy
+import { sql } from 'drizzle-orm'
+import { usersTable } from './schema'
+
+await db.select({
+    id: usersTable.id,
+    lowerName: sql<string>`lower(${usersTable.name})`,
+    aliasedName: sql<string>`lower(${usersTable.name})`.as('aliased_column'),
+    count: sql<number>`count(*)`.mapWith(Number) 
+}).from(usersTable)
+```
+```sql
+select [id], lower([name]), lower([name]) as [aliased_column], count(*) from [users];
+```
+</Section>
+
+## `sql` توی where [#15-in-where]
+
+در واقع، Drizzle مجموعه‌ای از عبارت‌های در دسترس رو فراهم می‌کنه که می‌تونی توی قالب sql ازشون استفاده کنی.
+با این حال، درست است که دیتابیس‌ها اغلب طیف گسترده‌تری از عبارت‌های در دسترس دارن،
+از جمله اون‌هایی که از طریق افزونه‌ها یا راه‌های دیگه ارائه می‌شن.
+
+برای تضمین انعطاف‌پذیری و اینکه بتونی از هر عبارتی که به صورت بومی
+توسط Drizzle پشتیبانی نمی‌شه استفاده کنی، این آزادی رو داری که قالب SQL رو
+مستقیماً با تابع sql بنویسی. این کار بهت اجازه می‌ده از تمام قدرت
+SQL استفاده کنی و هر عبارت یا قابلیتی رو که مخصوص دیتابیس هدفته وارد کنی.
+
+با استفاده از قالب sql، تو فقط به عبارت‌های از پیش تعریف‌شده توی Drizzle محدود نمی‌شی.
+در عوض، می‌تونی کوئری‌های پیچیده رو بیان کنی و هر عبارت پشتیبانی‌شده‌ای رو که
+سیستم دیتابیس زیربنایی فراهم می‌کنه وارد کنی.
+
+**فیلتر کردن با `id` اما با sql**
+<Section>
+```typescript copy
+import { sql } from 'drizzle-orm'
+import { usersTable } from './schema'
+
+const id = 77
+
+await db.select()
+        .from(usersTable)
+        .where(sql`${usersTable.id} = ${id}`)
+```
+```sql
+select * from [users] where [users].[id] = @par0; --> [ 77 ]
+```
+</Section>
+
+**جستجوی متنی پیشرفته با دستور where**
+<Section>
+```typescript copy
+import { sql } from 'drizzle-orm'
+import { usersTable } from './schema'
+
+const searchParam = "%Ale%"
+
+await db.select()
+        .from(usersTable)
+        .where(sql`lower(${usersTable.name}) like lower(${searchPattern})`)
+```
+```sql
+select * from [users] where lower([users].[name]) like lower(@par0); --> [ "%Ale%" ]
+```
+</Section>
+
+## `sql` توی orderBy [#17-in-orderby]
+
+قالب `sql` واقعاً می‌تونه توی بند ORDER BY استفاده بشه وقتی به قابلیت خاصی برای مرتب‌سازی نیاز داری که
+توی Drizzle موجود نیست، اما ترجیح می‌دی به SQL خام متوسل نشی.
+
+<Section>
+```typescript copy
+import { sql } from 'drizzle-orm'
+import { usersTable } from './schema'
+
+await db.select().from(usersTable).orderBy(sql`${usersTable.id} desc`)
+```
+```sql
+select * from [users] order by [users].[id] desc;
+```
+</Section>
+
+## `sql` توی having و groupBy [#19-in-having-and-groupby]
+
+قالب `sql` واقعاً می‌تونه توی بندهای HAVING و GROUP BY استفاده بشه وقتی به قابلیت خاصی برای مرتب‌سازی نیاز داری که
+توی Drizzle موجود نیست، اما ترجیح می‌دی به SQL خام متوسل نشی.
+
+<Section>
+```typescript copy
+import { sql } from 'drizzle-orm'
+import { usersTable } from './schema'
+
+await db.select({ 
+    projectId: usersTable.projectId,
+    count: sql<number>`count(${usersTable.id})`.mapWith(Number)
+}).from(usersTable)
+    .groupBy(sql`${usersTable.projectId}`)
+    .having(sql`count(${usersTable.id}) > 300`)
+```
+```sql
+select [project_id], count([id]) from [users] group by [users].[project_id] having count([users].[id]) > 300;
+```
+</Section>

@@ -1,0 +1,187 @@
+---
+title: '''Go (Experimental)'''
+description: '''Use experimental native Go workspace support with Turborepo.'''
+---
+
+Turborepo می‌تونه ماژول‌های داخل [`go.work`](https://go.dev/ref/mod#workspaces) در ریشه‌ی ریپو رو به‌عنوان پکیج کشف کنه، وابستگی‌های ماژول‌هاشون رو به Package Graph اضافه کنه و تسک‌های رایج رو به دستورهای استاندارد Go نگاشت کنه.
+
+<Callout type="warn">
+  پشتیبانی بومی Go workspace آزمایشیه و ممکنه هر لحظه تغییر کنه. بازه‌ی
+  اولیه‌ی پشتیبانی‌شده Go 1.22 و نسخه‌های جدیدتره. لطفاً فیدبکت رو درباره‌ی [Go
+  RFC](https://github.com/vercel/turborepo/discussions/14033) بفرست.
+</Callout>
+
+## فعال‌کردن Go workspaces [#enable-go-workspaces]
+
+Future Flag رو در `turbo.json` ریشه تنظیم کن:
+
+```json title="./turbo.json"
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "futureFlags": {
+    "experimentalGoWorkspaces": true
+  },
+  "tasks": {}
+}
+```
+
+## پیش‌نیازها [#prerequisites]
+
+ریشه‌ی ریپو باید این‌ها رو داشته باشه:
+
+- Go 1.22 یا جدیدتر که به‌صورت `go` روی `PATH` در دسترس باشه
+- یک `go.work` که دایرکتیوهای `use`ش حداقل یک ماژول داخل ریپو رو مشخص کنن
+- یک `go.mod` با مسیر ماژول در هر عضو
+- فایل‌های به‌روزِ `go.sum` و `go.work.sum` وقتی گراف حل‌شده بهشون نیاز داره
+
+```text title="./go.work"
+go 1.22
+
+use (
+  ./apps/api
+  ./packages/lib
+)
+```
+
+## اسم پکیج‌ها [#package-names]
+
+Turborepo اسم هر پکیج Go رو از آخرین بخش مسیر ماژول `go.mod`ش می‌سازه و پسوند نسخه‌ی اصلی رو هم نگه می‌داره:
+
+| مسیر ماژول Go | اسم پکیج Turborepo |
+| --- | --- |
+| `example.com/api` | `api` |
+| `example.com/acme/api` | `api` |
+| `example.com/api/v2` | `api/v2` |
+
+از اسم ساخته‌شده در فیلترها، شناسه‌های تسک و اهداف prune استفاده کن. برای ماژولی که به‌صورت `module example.com/api` تعریف شده:
+
+```bash title="Terminal"
+turbo ls --filter=api
+turbo run test --filter=api
+turbo run api#test
+```
+
+برای `module example.com/api/v2`، از `--filter=api/v2` یا `api/v2#test` استفاده کن. پسوند بخشی از هویت پکیجه، پس `api` و `api/v2` دو پکیج متفاوتن. Go از پسوندهای نسخه‌ی اصلی `/vN` از v2 به بعد استفاده می‌کنه؛ v0 و v1 معمولاً مسیر بدون نسخه رو به کار می‌برن. املای `gopkg.in` هم حفظ می‌شه: `gopkg.in/yaml.v3` تبدیل به `yaml.v3` می‌شه.
+
+فیلترهای دایرکتوری تغییری نکردن: `--filter=./apps/api` بر اساس موقعیت در فایل‌سیستم انتخاب می‌کنه، در حالی که `--filter=api` بر اساس اسم انتخاب می‌کنه. اسلش داخل یک اسم، مثل `api/v2`، اون رو به فیلتر دایرکتوری تبدیل نمی‌کنه.
+
+مسیرهای کامل ماژول رو در تعریف‌های `go.mod`، دایرکتیوهای `require` و `replace` و ایمپورت‌های Go نگه دار. Turborepo اون مسیرها رو به‌عنوان متادیتای حل وابستگی نگه می‌داره؛ اسم پکیج ساخته‌شده تغییری در نحوه‌ی حل ماژول‌ها توسط Go نمی‌ده. مسیرهای کامل ماژول جایگزین اسم پکیج‌های Turborepo نیستن و override کردن اسم پکیج پشتیبانی نمی‌شه.
+
+ماژول‌های Go باید اسم پکیج متفاوت داشته باشن. مثلاً `example.com/api` و `example.org/api` هر دو `api` رو می‌سازن و نمی‌تونن هم‌زمان در یک Go workspace وجود داشته باشن.
+
+اگه زبان‌های دیگه هم اسم `api` رو داشته باشن، `api#test` همه‌ی تسک‌های مطابق رو انتخاب می‌کنه. از [`--filter=go:api`](https://turborepo.dev/docs/reference/run#filtering-by-toolchain) یا `go:api#test` استفاده کن تا فقط ماژول Go انتخاب بشه.
+
+اسکوپ مصنوعی `go-workspace` به همه‌ی عضوها وابسته‌ست. اون هویت رزرو شده: ماژولی مثل `example.com/go-workspace` نمی‌تونه اسم `go-workspace` رو بسازه.
+
+## تسک‌های داخلی [#built-in-tasks]
+
+| اسکوپ | تسک Turborepo | دستور Go |
+| --- | --- | --- |
+| ماژول با صفر یا چند پکیج `main` | `turbo run build` | `go build ./...` |
+| ماژول با دقیقاً یک پکیج `main` | `turbo run build` | `go build <target>` |
+| ماژول با دقیقاً یک پکیج `main` | `turbo run dev` | `go run <target>` |
+| هر ماژول | `turbo run test` | `go test ./...` |
+| هر ماژول | `turbo run lint` | `go vet ./...` |
+| هر ماژول | `turbo run format` | `go fmt ./...` |
+
+اجرای `turbo run test`، `turbo run lint` یا `turbo run format` از ریشه‌ی ریپو، دستور مربوطه رو در هر ماژول عضو اجرا می‌کنه. اجراهای فیلترشده همون تسک‌های به‌ازای هر ماژول رو انتخاب می‌کنن، پس اجراهای فیلترشده‌ی محلی `test` و `lint` در cache با اجراهای CI بدون فیلتر شریک می‌شن. هیچ تسک داخلی `go-workspace#test`، `go-workspace#lint` یا `go-workspace#format` وجود نداره؛ `--filter=go-workspace` رو حذف کن تا verification روی همه‌ی ماژول‌ها اجرا بشه.
+
+فرمت‌کردن بدون cache و پکیج‌آگاه می‌مونه و `testdata` و ماژول‌های تودرتوی غیرعضو رو دست‌نخورده می‌ذاره. `go fmt` از الگوهای workspace بین‌ماژولی پشتیبانی نمی‌کنه.
+
+برای ماژولی با دقیقاً یک پکیج قابل‌اجرای `main`، Turborepo اون پکیج رو به‌عنوان `<target>` انتخاب می‌کنه (`.` یا مسیر نسبی‌ای مثل `./cmd/server`) و دستور رو از دایرکتوری ماژول اجرا می‌کنه. بیلدها از [رفتار پیش‌فرض خروجی Go](https://pkg.go.dev/cmd/go#hdr-Compile_packages_and_dependencies) استفاده می‌کنن: باینری مستقیماً داخل دایرکتوری ماژول نوشته می‌شه، نه `dist/` یا `bin/`. اسمش آخرین بخش غیرِ نسخه‌ی اصلیِ مسیر ایمپورت پکیجه، و برای ویندوز `.exe` به آخرش اضافه می‌شه. مثلاً `go build ./cmd/server` خروجی `./server` رو می‌ده، و یه پکیج main در ریشه‌ی ماژول `example.com/api/v2` خروجی `./api` رو می‌ده. این اسم فایل باینری جدا از اسم پکیج Turborepoست، که همچنان `api/v2` می‌مونه.
+
+Go هم تداخل‌های معمول اسم خروجی رو گزارش می‌ده. مثلاً یه پکیج main در `./server` نمی‌تونه `./server` رو از دایرکتوری ماژول تولید کنه چون اون دایرکتوری سورس از قبل وجود داره. برای این چیدمان‌ها از override صریح دستور `-o` استفاده کن.
+
+Turborepo وقتی یه ماژول صفر یا چند تا پکیج `main` قابل اجرا داره، حدس نمی‌زنه. اون ماژول‌ها `dev` نمی‌گیرن؛ `build`شون `go build ./...` رو به‌عنوان یه چک کامپایل اجرا می‌کنه بدون این که باینری قابل دیپلوی تولید کنه. این تصمیم برای هر ماژوله، نه برای هر `go.work`: چند ماژول که هر کدوم یه پکیج main دارن، هر کدوم می‌تونن یه باینری تولید کنن.
+
+آرگومان‌های بعد از `--` Turborepo قبل از الگوهای پکیج برای `build`، `test`، `lint` و `format` قرار می‌گیرن. آرگومان‌های `dev` بعد از مسیر import اصلی میان و تبدیل به آرگومان‌های برنامه می‌شن.
+
+```bash title="Terminal"
+turbo run test --filter=api -- -run TestHTTP
+turbo run dev --filter=api -- --port 8080
+```
+
+## بازنویسی یا حذف پیش‌فرض‌ها [#override-or-remove-defaults]
+
+پیکربندی معمول تسک روی تسک‌های داخلی هم اعمال می‌شه. Package Configuration می‌تونه یه پیش‌فرض رو حذف کنه:
+
+```json title="./apps/api/turbo.json"
+{
+  "extends": ["//"],
+  "tasks": {
+    "format": {
+      "extends": false
+    }
+  }
+}
+```
+
+`experimentalTaskCommand` رو فعال کن تا یه دستور رو بدون shell جایگزین کنی:
+
+```json title="./turbo.json"
+{
+  "futureFlags": {
+    "experimentalGoWorkspaces": true,
+    "experimentalTaskCommand": true
+  },
+  "tasks": {
+    "test": {
+      "command": {
+        "go": ["go", "test", "-race", "./..."]
+      }
+    }
+  }
+}
+```
+
+برای حفظ یه مسیر باینری سفارشی، `experimentalTaskCommand` رو توی کانفیگ روت مثل بالا فعال کن، بعد دستور build رو توی Package Configuration ماژول جایگزین کن:
+
+```json title="./apps/api/turbo.json"
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "command": ["go", "build", "-o", "bin/my-api", "."],
+      "inputs": ["$TURBO_DEFAULT$", "!bin/my-api"],
+      "outputs": ["bin/my-api"]
+    }
+  }
+}
+```
+
+`command` کل دستور build رو جایگزین می‌کنه. `outputs` فایل‌هایی که باید کش بشن رو اعلام می‌کنه؛ مسیر خروجی Go رو تغییر نمی‌ده. باینری‌های سفارشی تولیدشده رو از `inputs` حذف کن تا کش build خودشون رو باطل نکنن.
+
+## هش و کش کردن [#hashing-and-caching]
+
+هش‌های تسک بومی شامل این‌هاست:
+
+- سورس‌های ماژول و سورس‌های ماژول داخلی گذرا
+- `go.mod`، `go.sum`، `go.work` و `go.work.sum`
+- هویت‌ها، نسخه‌ها، جایگزینی‌ها و چک‌سام‌های ماژول‌های خارجی گذرای هر ماژول
+- `go version` و فیلدهای پایدار target/compiler از `go env -json`
+- متغیرهای تغییردهنده‌ی رفتار مثل `GOOS`، `GOARCH`، `GOFLAGS`، `GOTOOLCHAIN`، `CGO_ENABLED` و فلگ‌های toolchain زبان C
+
+مسیرهای checkout، `GOCACHE`، `GOMODCACHE`، اعتبارنامه‌ها، احراز هویت پروکسی و تنظیمات telemetry حذف می‌شن. کش‌های build و ماژول قابل تغییر Go همچنان مسئولیت خود Go هستن و هیچ‌وقت خروجی Turborepo نیستن.
+
+یه ماژول با یه پکیج main قابل اجرا، یه باینری `<name>` قابل بازیابی توی دایرکتوری ماژول می‌گیره (`<name>.exe` برای Windows). Turborepo مسیرهای باینری تولیدشده رو برای هر دو target ویندوز و غیر ویندوز از ورودی‌های خودکار سورس ماژول و وابستگی‌ها حذف می‌کنه، در حالی که فایل‌های tracked، فایل‌های سورس Go، ورودی‌های embedded و دایرکتوری‌های هم‌نام رو حفظ می‌کنه. کش خودکار build وقتی غیر فعال می‌شه که خروجی استنتاج‌شده ممکنه با ورودی‌های سورس هم‌پوشانی داشته باشه یا دسته‌بندی سورس در دسترس نباشه. buildهای library و multi-main به‌طور پیش‌فرض بدون کش هستن چون آرتیفکت‌های build داخلی Go خروجی پایداری برای Turborepo ندارن که بازیابی کنه. تسک‌های `dev` و `format` که سورس رو تغییر می‌دن، کش نمی‌شن. آرگومان‌های build کش خودکار خروجی رو غیرفعال می‌کنن چون فلگ‌ها می‌تونن باینری رو جابه‌جا یا بازشکل‌دهی کنن.
+
+## تأثیرپذیری و حالت watch [#affectedness-and-watch-mode]
+
+تغییرات سورس روی ماژول صاحبش و وابسته‌های داخلیش اثر می‌ذارن. تغییرات `go.mod` و `go.work` باعث کشف مجدد ریپازیتوری می‌شن؛ تغییرات `go.sum` و `go.work.sum` resolution رو باطل می‌کنن. کش‌های build و ماژول Go داخل ریپو توسط watcher نادیده گرفته می‌شن.
+
+`--affected`، فیلترهای وابستگی، ترتیب `^task`، `turbo query` و `turbo watch` از همون روابط ماژول مصرف می‌کنن.
+
+## هرس کردن [#prune]
+
+```bash title="Terminal"
+turbo prune api
+```
+
+خروجی ماژول انتخاب‌شده و وابستگی‌های داخلی لازم رو نگه می‌داره، `go.work` رو با اعضای صریح قطعی بازنویسی می‌کنه، `go`، `toolchain` و دستورهای replacement قابل اعمال رو حفظ می‌کنه، و `go.work.sum` به‌علاوه‌ی هر دایرکتوری ماژول نگه‌داشته‌شده رو کپی می‌کنه.
+
+یه خروجی هرس‌شده رو با دستورهای معمول Go اعتبارسنجی کن:
+
+```bash title="Terminal"
+cd out/apps/api
+go test ./...
+```

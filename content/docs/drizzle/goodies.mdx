@@ -1,0 +1,186 @@
+---
+title: "Goodies"
+---
+
+## Type API [#type-api]
+با type helperهای Drizzle مدل‌های `select` و `insert` رو از یه اسکیمای جدول PostgreSQL استنتاج کن.
+
+```ts
+import { serial, text, pgTable } from 'drizzle-orm/pg-core';
+import { type InferSelectModel, type InferInsertModel } from 'drizzle-orm';
+
+const users = pgTable('users', {
+  id: serial().primaryKey(),
+  name: text().notNull(),
+});
+
+type SelectUser = typeof users.$inferSelect;
+type InsertUser = typeof users.$inferInsert;
+
+type SelectUserAlt = InferSelectModel<typeof users>;
+type InsertUserAlt = InferInsertModel<typeof users>;
+```
+
+## Logging [#logging]
+لاگ‌گیری پیش‌فرض کوئری‌ها رو با پاس دادن `{ logger: true }` به `drizzle` فعال کن.
+
+```ts
+import { drizzle } from "drizzle-orm/...";
+
+const db = drizzle(process.env.DB_URL, { logger: true });
+```
+
+می‌تونی مقصد لاگ‌ها رو با ساختن یه نمونهٔ `DefaultLogger` و دادن یه `writer` سفارشی بهش عوض کنی:
+```typescript copy
+import { DefaultLogger, type LogWriter } from "drizzle-orm/logger";
+import { drizzle } from "drizzle-orm/...";
+
+class MyLogWriter implements LogWriter {
+  write(message: string) {
+    // Write to file, stdout, etc.
+  }
+}
+
+const logger = new DefaultLogger({ writer: new MyLogWriter() });
+const db = drizzle(process.env.DB_URL, { logger });
+```
+
+همچنین می‌تونی یه logger سفارشی بدی.
+
+```ts
+import type { Logger } from 'drizzle-orm/logger';
+import { drizzle } from "drizzle-orm/...";
+
+class MyLogger implements Logger {
+  logQuery(query: string, params: unknown[]): void {
+    console.log({ query, params });
+  }
+}
+
+const db = drizzle(process.env.DB_URL, { logger: new MyLogger() });
+```
+
+## Multi-project schema [#multi-project-schema]
+وقتی چند پروژه از یه دیتابیس مشترک استفاده می‌کنن، از `pgTableCreator` برای سفارشی‌سازی اسم جدول‌ها استفاده کن.
+
+```ts
+import { serial, text, pgTableCreator } from 'drizzle-orm/pg-core';
+
+const pgTable = pgTableCreator((name) => `project1_${name}`);
+
+export const users = pgTable('users', {
+  id: serial().primaryKey(),
+  name: text().notNull(),
+});
+
+```
+
+```ts
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  schema: './src/schema/*',
+  out: './drizzle',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+  tablesFilter: ['project1_*'],
+});
+```
+```sql
+CREATE TABLE "project1_users" (
+	"id" serial PRIMARY KEY,
+	"name" text NOT NULL
+);
+```
+
+## Printing SQL Query [#printing-sql-query]
+کوئری SQL تولیدشده رو با `.toSQL()` چاپ کن.
+
+```ts
+const query = db
+  .select({ id: users.id, name: users.name })
+  .from(users)
+  .groupBy(users.id)
+  .toSQL();
+```
+
+## Raw SQL Queries [#raw-sql-queries]
+برای SQL خام پارامتری از `db.execute` استفاده کن.
+
+```ts
+import { sql } from 'drizzle-orm';
+
+const statement = sql`select * from ${users} where ${users.id} = ${userId}`;
+const result = await db.execute(statement);
+```
+
+## Standalone Query Builder [#standalone-query-builder]
+از query builder مربوط به PostgreSQL بدون ساختن نمونهٔ دیتابیس استفاده کن.
+
+```ts
+import { QueryBuilder } from 'drizzle-orm/pg-core';
+
+const qb = new QueryBuilder();
+const query = qb.select().from(users).where(eq(users.name, 'Dan'));
+const { sql, params } = query.toSQL();
+```
+
+## Get Typed Columns [#get-typed-columns]
+با `getColumns` یه map از ستون‌های type-دار بگیر، که وقتی می‌خوای فیلدهایی رو از یه انتخاب حذف کنی خیلی به کارت میاد.
+
+<CodeTabs items={["index.ts", "schema.ts"]}>
+```ts
+import { getColumns } from 'drizzle-orm';
+import { users } from './schema';
+
+const { password, role, ...rest } = getColumns(users);
+
+await db.select({ ...rest }).from(users);
+```
+```ts
+import { serial, text, pgTable } from "drizzle-orm/pg-core";
+
+export const user = pgTable("user", {
+  id: serial().primaryKey(),
+  name: text(),
+  email: text(),
+  password: text(),
+  role: text().$type<"admin" | "customer">(),
+});
+```
+</CodeTabs>
+
+## Get Table Information [#get-table-information]
+با `getTableConfig` متادیتای جدول‌های PostgreSQL رو بررسی کن.
+
+```ts
+import { getTableConfig, pgTable } from 'drizzle-orm/pg-core';
+
+export const table = pgTable(...);
+
+const { columns, indexes, foreignKeys, checks, primaryKeys, name, schema } =
+  getTableConfig(table);
+```
+
+## Compare Object Types [#compare-object-types]
+برای چک کردن typeهای آبجکت Drizzle به‌جای `instanceof` از `is()` استفاده کن.
+
+```ts
+import { Column, is } from 'drizzle-orm';
+
+if (is(value, Column)) {
+  // value is narrowed to Column
+}
+```
+
+## Mock Driver [#mock-driver]
+وقتی یه آبجکت دیتابیس type-دار می‌خوای بدون اتصال واقعی به PostgreSQL، از `drizzle.mock()` استفاده کن.
+
+```ts
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { relations } from './relations';
+
+const db = drizzle.mock({ relations });
+```

@@ -1,0 +1,120 @@
+---
+title: 'ستون‌های تولیدشده'
+---
+
+1. ستون‌های تولیدشدهٔ مجازی (یا غیردائمی): هر وقت ازشون کوئری بگیری، به‌صورت پویا محاسبه می‌شن. توی دیتابیس فضای ذخیره‌سازی اشغال نمی‌کنن.
+
+2. ستون‌های تولیدشدهٔ ذخیره‌شده (یا دائمی): این ستون‌ها وقتی سطری درج یا به‌روزرسانی می‌شه محاسبه می‌شن و مقادیرشون توی دیتابیس ذخیره می‌شه. این کار اجازه می‌ده ایندکس بشن و می‌تونه عملکرد کوئری رو بهتر کنه، چون دیگه لازم نیست مقادیر برای هر کوئری دوباره محاسبه بشن.
+
+#### سمت دیتابیس [#database-side]
+    **انواع**: `VIRTUAL`، `STORED`
+
+	وقتی هیچ نوعی مشخص نشه، به‌صورت پیش‌فرض از `VIRTUAL` استفاده می‌شه
+
+    **چطور کار می‌کنه**
+    - با یک عبارت در اسکیمای جدول تعریف می‌شه.
+    - ستون‌های مجازی هنگام عملیات خواندن محاسبه می‌شن.
+    - ستون‌های ذخیره‌شده هنگام عملیات نوشتن محاسبه و ذخیره می‌شن.
+
+    **قابلیت‌ها**
+    - توی دستورهای SELECT، INSERT، UPDATE و DELETE استفاده می‌شن.
+    - هم مجازی و هم ذخیره‌شده می‌تونن ایندکس بشن.
+    - می‌شه NOT NULL و بقیهٔ محدودیت‌ها رو براشون مشخص کرد.
+    
+    **محدودیت‌ها**
+    - نمی‌شه مستقیم مقادیر رو توی ستون تولیدشده درج یا به‌روزرسانی کرد 
+
+    برای اطلاعات بیشتر، لطفاً مستندات [MySQL Alter Generated](https://dev.mysql.com/doc/refman/8.4/en/alter-table-generated-columns.html) و [MySQL create generated](https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html) رو ببین
+
+    #### سمت Drizzle
+    توی Drizzle می‌تونی تابع `.generatedAlwaysAs()` رو روی هر نوع ستونی مشخص کنی و یک کوئری sql پشتیبانی‌شده اضافه کنی، 
+    که داده‌های این ستون رو برات تولید می‌کنه.
+
+    #### قابلیت‌ها 
+    این تابع می‌تونه عبارت تولیدشده رو به ۲ روش قبول کنه:
+
+    تگ **`sql`** - اگه می‌خوای drizzle بعضی مقدارها رو برات escape کنه
+
+    <CodeTab>
+    ```ts {2,6}
+    export const test_1 = mysqlTable("test_1", {
+      generatedName: text("gen_name").generatedAlwaysAs(sql`'hello "world"!'`),
+    });
+    
+    export const test_2 = mysqlTable("test_2", {
+      generatedName: text("gen_name").generatedAlwaysAs(sql`'hello "world"!'`, { mode: "stored" }),
+    });
+    ```
+    ```sql {2,6}
+    CREATE TABLE `test_1` (
+        `gen_name` text GENERATED ALWAYS AS ('hello "world"!') VIRTUAL
+    );
+    
+    CREATE TABLE `test_2` (
+        `gen_name` text GENERATED ALWAYS AS ('hello "world"!') STORED
+    );
+    ```
+    </CodeTab>
+
+    **`callback`** - اگه لازم داری به ستون‌های یک جدول ارجاع بدی
+
+     <CodeTab>
+    ```ts {4,10}
+    export const test_1 = mysqlTable("test_1", {
+      name: text("first_name"),
+      generatedName: text("gen_name")
+	     .generatedAlwaysAs((): SQL => sql`concat('hi, ', ${test_1.name}, '!')`),
+    });
+    
+    export const test_2 = mysqlTable("test_2", {
+      name: text("first_name"),
+      generatedName: text("gen_name")
+	     .generatedAlwaysAs((): SQL => sql`concat('hi, ', ${test_2.name}, '!')`, { mode: "stored" }),
+    });
+    ```
+    ```sql {3,8}
+    CREATE TABLE `test_1` (
+        `first_name` text,
+        `gen_name` text GENERATED ALWAYS AS (concat('hi, ', `test_1`.`first_name`, '!')) VIRTUAL
+    );
+    
+    CREATE TABLE `test_2` (
+        `first_name` text,
+        `gen_name` text GENERATED ALWAYS AS (concat('hi, ', `test_2`.`first_name`, '!')) STORED
+    );
+    ```
+    </CodeTab>
+
+    #### محدودیت‌ها
+    Drizzle Kit هم برای دستور `push` محدودیت‌هایی داره:
+    1. نمی‌تونی عبارت و نوع محدودیت تولیدشده رو با `push` عوض کنی. Drizzle-kit این تغییر رو نادیده می‌گیره. برای اینکه کار کنه، باید `drop the column`، `push` و بعد `add a column with a new expression` رو انجام بدی. این کار به خاطر نگاشت پیچیده از سمت دیتابیس انجام شده، جایی که عبارت اسکیما توی سمت دیتابیس تغییر می‌کنه و موقع اینتروسپکشن یک رشتهٔ متفاوت می‌گیریم. نمی‌تونیم مطمئن باشیم که تو این عبارت رو تغییر دادی یا خود دیتابیس تغییرش داده و فرمتش کرده. تا وقتی که این‌ها ستون‌های تولیدشده هستن و از `push` بیشتر برای پروتوتایپ‌سازی روی دیتابیس لوکال استفاده می‌شه، باید سریع باشه که ستون‌های تولیدشده رو `drop` و `create` کنی. چون این ستون‌ها `generated` هستن، همهٔ داده‌ها بازیابی می‌شن
+    2. `generate` نباید هیچ محدودیتی داشته باشه
+
+  <CodeTabs items={["schema.ts"]}>
+	<CodeTab>
+	```typescript copy
+    export const users = mysqlTable("users", {
+        id: int(),
+        id2: int(),
+        name: text(),
+        storedGenerated: text("stored_gen").generatedAlwaysAs(
+          (): SQL => sql`concat(${users.name}, ' ', 'hello')`,
+          { mode: "stored" }
+        ),
+        virtualGenerated: text("virtual_gen").generatedAlwaysAs(
+          (): SQL => sql`concat(${users.name}, ' ', 'hello')`,
+          { mode: "virtual" }
+        ),
+    });
+    ```
+    ```sql
+    CREATE TABLE `users` (
+      `id` int,
+      `id2` int,
+      `name` text,
+      `stored_gen` text GENERATED ALWAYS AS (concat(`users`.`name`, ' ', 'hello')) STORED,
+      `virtual_gen` text GENERATED ALWAYS AS (concat(`users`.`name`, ' ', 'hello')) VIRTUAL
+    );
+    ```
+    </CodeTab>
+  </CodeTabs>

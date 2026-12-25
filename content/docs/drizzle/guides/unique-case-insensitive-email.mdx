@@ -1,0 +1,205 @@
+---
+title: 'Unique and Case-Insensitive Email Handling'
+---
+
+<Prerequisites>
+- شروع کن با [PostgreSQL](https://orm.drizzle.team/docs/get-started-postgresql)، [MySQL](/drizzle/mysql/get-started-mysql) و [SQLite](/drizzle/sqlite/get-started-sqlite)
+- [ایندکس‌ها](https://orm.drizzle.team/docs/indexes-constraints#indexes)
+- [دستور Insert](https://orm.drizzle.team/docs/insert) و [متد Select](https://orm.drizzle.team/docs/select)
+- [عملگر sql](https://orm.drizzle.team/docs/sql)
+- باید `drizzle-orm@0.31.0` و `drizzle-kit@0.22.0` یا بالاتر داشته باشی.
+</Prerequisites>
+
+### PostgreSQL
+
+برای پیاده‌سازی یه مدیریت یکتا و غیرحساس به حروف بزرگ و کوچک برای `email` در PostgreSQL با Drizzle، می‌تونی یه ایندکس یکتا روی ستون `email` که با حروف کوچک نوشته شده بسازی. اینطوری می‌تونی مطمئن بشی که `email` فارغ از حروف بزرگ و کوچک یکتاست.
+
+Drizzle یه API ساده و انعطاف‌پذیر داره که بهت اجازه می‌ده خیلی راحت چنین ایندکسی رو با سینتکس شبیه SQL بسازی:
+<CodeTabs items={["schema.ts", "migration.sql"]}>
+  <CodeTab>
+  ```ts copy {12,13}
+  import { SQL, sql } from 'drizzle-orm';
+  import { AnyPgColumn, pgTable, serial, text, uniqueIndex } from 'drizzle-orm/pg-core';
+
+  export const users = pgTable(
+    'users',
+    {
+      id: serial('id').primaryKey(),
+      name: text('name').notNull(),
+      email: text('email').notNull(),
+    },
+    (table) => [
+      // uniqueIndex('emailUniqueIndex').on(sql`lower(${table.email})`),
+      uniqueIndex('emailUniqueIndex').on(lower(table.email)),
+    ],
+  );
+
+  // custom lower function
+  export function lower(email: AnyPgColumn): SQL {
+    return sql`lower(${email})`;
+  }
+  ```
+  </CodeTab>
+  ```sql
+  CREATE TABLE IF NOT EXISTS "users" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"name" text NOT NULL,
+	"email" text NOT NULL
+  );
+  --> statement-breakpoint
+  CREATE UNIQUE INDEX IF NOT EXISTS "emailUniqueIndex" ON "users" USING btree (lower("email"));
+  ```
+</CodeTabs>
+
+اینجوری می‌تونی کاربر رو بر اساس `email` با تابع `lower` انتخاب کنی:
+
+<Section>
+```ts copy {10}
+import { eq } from 'drizzle-orm';
+import { lower, users } from './schema';
+
+const db = drizzle(...);
+
+const findUserByEmail = async (email: string) => {
+  return await db
+    .select()
+    .from(users)
+    .where(eq(lower(users.email), email.toLowerCase()));
+};
+```
+
+```sql
+select * from "users" where lower(email) = 'john@email.com';
+```
+</Section>
+
+### MySQL
+
+در MySQL، تنظیم پیش‌فرض collation برای مقایسه‌ی رشته‌ها غیرحساس به حروف بزرگ و کوچکه؛ یعنی وقتی عملیاتی مثل جست‌وجو یا مقایسه‌ی رشته‌ها رو در کوئری‌های SQL انجام می‌دی، حروف بزرگ و کوچک روی نتیجه تأثیری نداره. اما چون تنظیمات collation می‌تونن متفاوت باشن و ممکنه حساس به حروف بزرگ و کوچک تنظیم شده باشن، ما به‌صورت صریح مطمئن می‌شیم که `email` فارغ از حروف بزرگ و کوچک یکتاست، و این کار رو با ساختن یه ایندکس یکتا روی ستون `email` که با حروف کوچک نوشته شده انجام می‌دیم.
+
+Drizzle یه API ساده و انعطاف‌پذیر داره که بهت اجازه می‌ده خیلی راحت چنین ایندکسی رو با سینتکس شبیه SQL بسازی:
+<CodeTabs items={["schema.ts", "migration.sql"]}>
+  <CodeTab>
+  ```ts copy {12,13}
+  import { SQL, sql } from 'drizzle-orm';
+  import { AnyMySqlColumn, mysqlTable, serial, uniqueIndex, varchar } from 'drizzle-orm/mysql-core';
+
+  export const users = mysqlTable(
+    'users',
+    {
+      id: serial('id').primaryKey(),
+      name: varchar('name', { length: 255 }).notNull(),
+      email: varchar('email', { length: 255 }).notNull(),
+    },
+    (table) => [
+      // uniqueIndex('emailUniqueIndex').on(sql`(lower(${table.email}))`),
+      uniqueIndex('emailUniqueIndex').on(lower(table.email)),
+    ]
+  );
+
+  // custom lower function
+  export function lower(email: AnyMySqlColumn): SQL {
+    return sql`(lower(${email}))`;
+  }
+  ```
+  </CodeTab>
+  ```sql
+  CREATE TABLE `users` (
+	  `id` serial AUTO_INCREMENT NOT NULL,
+	  `name` varchar(255) NOT NULL,
+	  `email` varchar(255) NOT NULL,
+	  CONSTRAINT `users_id` PRIMARY KEY(`id`),
+	  CONSTRAINT `emailUniqueIndex` UNIQUE((lower(`email`)))
+  );
+  ```
+</CodeTabs>
+
+<Callout type="warning">
+ایندکس‌های تابعی از نسخه‌ی `8.0.13` به بعد در MySQL پشتیبانی می‌شن. برای سینتکس درست، عبارت باید داخل پرانتز قرار بگیره، مثلاً `(lower(column))`.
+</Callout>
+
+اینجوری می‌تونی کاربر رو بر اساس `email` با تابع `lower` انتخاب کنی:
+
+<Section>
+```ts copy {10}
+import { eq } from 'drizzle-orm';
+import { lower, users } from './schema';
+
+const db = drizzle(...);
+
+const findUserByEmail = async (email: string) => {
+  return await db
+    .select()
+    .from(users)
+    .where(eq(lower(users.email), email.toLowerCase()));
+};
+```
+
+```sql
+select * from `users` where lower(email) = 'john@email.com';
+```
+</Section>
+
+### SQLite
+
+برای پیاده‌سازی یه مدیریت یکتا و غیرحساس به حروف بزرگ و کوچک برای `email` در SQLite با Drizzle، می‌تونی یه ایندکس یکتا روی ستون `email` که با حروف کوچک نوشته شده بسازی. اینطوری می‌تونی مطمئن بشی که `email` فارغ از حروف بزرگ و کوچک یکتاست.
+
+Drizzle یه API ساده و انعطاف‌پذیر داره که بهت اجازه می‌ده خیلی راحت چنین ایندکسی رو با سینتکس شبیه SQL بسازی:
+
+<CodeTabs items={["schema.ts", "migration.sql"]}>
+  <CodeTab>
+  ```ts copy {12,13}
+  import { SQL, sql } from 'drizzle-orm';
+  import { AnySQLiteColumn, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+
+  export const users = sqliteTable(
+    'users',
+    {
+      id: integer('id').primaryKey(),
+      name: text('name').notNull(),
+      email: text('email').notNull(),
+    },
+    (table) => [
+      // uniqueIndex('emailUniqueIndex').on(sql`lower(${table.email})`),
+      uniqueIndex('emailUniqueIndex').on(lower(table.email)),
+    ]
+  );
+
+  // custom lower function
+  export function lower(email: AnySQLiteColumn): SQL {
+    return sql`lower(${email})`;
+  }
+  ```
+  </CodeTab>
+  ```sql
+  CREATE TABLE `users` (
+	  `id` integer PRIMARY KEY NOT NULL,
+	  `name` text NOT NULL,
+	  `email` text NOT NULL
+  );
+  --> statement-breakpoint
+  CREATE UNIQUE INDEX `emailUniqueIndex` ON `users` (lower(`email`));
+  ```
+</CodeTabs>
+
+اینجوری می‌تونی کاربر رو بر اساس `email` با تابع `lower` انتخاب کنی:
+
+<Section>
+```ts copy {10}
+import { eq } from 'drizzle-orm';
+import { lower, users } from './schema';
+
+const db = drizzle(...);
+
+const findUserByEmail = async (email: string) => {
+  return await db
+    .select()
+    .from(users)
+    .where(eq(lower(users.email), email.toLowerCase()));
+};
+```
+
+```sql
+select * from "users" where lower(email) = 'john@email.com';
+```
+</Section>

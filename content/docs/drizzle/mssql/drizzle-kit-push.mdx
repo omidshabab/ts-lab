@@ -1,0 +1,340 @@
+---
+title: '`drizzle-kit push`'
+---
+
+<Prerequisites>
+- شروع کار با Drizzle و `drizzle-kit` - [اینجا بخون](https://orm.drizzle.team/docs/mssql/get-started)
+- مبانی schema در Drizzle - [اینجا بخون](/drizzle/mssql/sql-schema-declaration) 
+- مبانی اتصال به دیتابیس - [اینجا بخون](/drizzle/mssql/connect-overview) 
+- مبانی migration در Drizzle - [اینجا بخون](/drizzle/mssql/migrations) 
+- مستندات [overview](/drizzle/mssql/kit-overview) و [config file](/drizzle/mssql/drizzle-config-file) در Drizzle Kit
+</Prerequisites>
+
+
+`drizzle-kit push` بهت اجازه می‌ده schema و تغییرات بعدی‌ش رو مستقیم push کنی به
+دیتابیس، بدون اینکه فایل SQL تولید بشه؛ این برای پوشش رویکرد [code first](/drizzle/mssql/migrations)
+در migrationهای Drizzle طراحی شده.
+
+<Callout collapsed="How it works under the hood?">
+وقتی دستور `push` رو در Drizzle Kit اجرا می‌کنی، این کارها رو انجام می‌ده:
+1. فایل(های) schema در Drizzle رو می‌خونه و یه snapshot json از schema می‌سازه
+2. schema دیتابیس رو pull (introspect) می‌کنه 
+3. بر اساس تفاوت‌های این دو، migrationهای SQL رو تولید می‌کنه
+4. migrationهای SQL رو روی دیتابیس اعمال می‌کنه
+
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/mssql-core";
+
+export const users = p.mssqlTable("users", {
+  id: p.int().primaryKey().identity(),
+  name: p.nvarchar({ length: 255 }),
+});
+```
+```
+┌─────────────────────┐                  
+│ ~ drizzle-kit push  │                  
+└─┬───────────────────┘                  
+  │                                           ┌──────────────────────────┐
+  └ Pull current datatabase schema ---------> │                          │
+                                              │                          │
+  ┌ Generate alternations based on diff <---- │         DATABASE         │
+  │                                           │                          │
+  └ Apply migrations to the database -------> │                          │
+                                       │      └──────────────────────────┘
+                                       │
+  ┌────────────────────────────────────┴─────┐
+   CREATE TABLE [users] (
+     [id] int IDENTITY(1, 1),
+     [name] nvarchar(255),
+     CONSTRAINT [users_pkey] PRIMARY KEY([id])
+   );
+```
+</Section>
+</Callout>
+
+این بهترین رویکرد برای rapid prototyping هست و ده‌ها تیم
+و توسعه‌دهنده solo رو دیده‌ایم که با موفقیت ازش به عنوان جریان اصلی migration در اپلیکیشن‌های production استفاده می‌کنن.
+این خیلی خوب با استراتژی deployment به سبک blue/green، deploymentهای دیتابیس managed و workflowهای CI/CD جفت می‌شه.
+
+<br/>
+<hr/>
+<br/>
+
+
+`drizzle-kit push` ازت می‌خواد که `dialect`، مسیر فایل(های) `schema` رو مشخص کنی و یا
+پارامترهای اتصال دیتابیس `url` یا `user:password@host:port/db` رو بدی؛ می‌تونی این‌ها رو
+هم از طریق فایل config به اسم [drizzle.config.ts](/drizzle/mssql/drizzle-config-file) و هم از طریق گزینه‌های CLI بدی:
+
+<CodeTabs items={["With config file", "With CLI options"]}>
+<Section>
+```ts
+// drizzle.config.ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  dialect: "mssql",
+  schema: "./src/schema.ts",
+  dbCredentials: {
+    url: "mssql://user:password@host:port/dbname",
+  },
+});
+```
+```shell
+npx drizzle-kit push
+```
+</Section>
+
+```shell
+npx drizzle-kit push --dialect=mssql --schema=./src/schema.ts --url=mssql://user:password@host:port/dbname
+```
+
+</CodeTabs>
+
+### مسیر فایل‌های schema [#schema-files-path]
+
+می‌تونی یه فایل `schema.ts` داشته باشی یا هر تعداد فایل schema که بخوای، پخش‌شده در سراسر پروژه.
+Drizzle Kit ازت می‌خواد مسیرشون رو به شکل [glob](https://www.digitalocean.com/community/tools/glob?comments=true&glob=/**/*.js&matches=false&tests=//%20This%20will%20match%20as%20it%20ends%20with%20'.js'&tests=/hello/world.js&tests=//%20This%20won't%20match!&tests=/test/some/globs) از طریق گزینه‌ی config یعنی `schema` مشخص کنی.
+
+
+<CodeTabs items={["Example 1", "Example 2", "Example 3", "Example 4"]}>
+<Section>
+```plaintext {7}
+📦 <project root>
+ ├ ...
+ ├ 📂 drizzle
+ ├ 📂 src
+ │ ├ ...
+ │ ├ 📜 index.ts
+ │ └ 📜 schema.ts 
+ ├ 📜 drizzle.config.ts
+ └ 📜 package.json
+```
+```ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/schema.ts",
+});
+```
+</Section>
+<Section>
+```plaintext {7,10}
+📦 <project root>
+ ├ ...
+ ├ 📂 drizzle
+ ├ 📂 src
+ │ ├ 📂 user
+ │ │ ├ 📜 handler.ts 
+ │ │ └ 📜 schema.ts 
+ │ ├ 📂 posts
+ │ │ ├ 📜 handler.ts 
+ │ │ └ 📜 schema.ts 
+ │ └ 📜 index.ts
+ ├ 📜 drizzle.config.ts
+ └ 📜 package.json
+```
+```ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/**/schema.ts",
+  //or
+  schema: ["./src/user/schema.ts", "./src/posts/schema.ts"]
+});
+```
+</Section>
+<Section>
+```plaintext {6-8}
+📦 <project root>
+ ├ ...
+ ├ 📂 drizzle
+ ├ 📂 src
+ │ ├ 📂 schema
+ │ │ ├ 📜 user.ts 
+ │ │ ├ 📜 post.ts 
+ │ │ └ 📜 comment.ts 
+ │ └ 📜 index.ts
+ ├ 📜 drizzle.config.ts
+ └ 📜 package.json
+```
+```ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/schema/*",
+});
+```
+</Section>
+<Section>
+```plaintext {8,11}
+📦 <project root>
+ ├ ...
+ ├ 📂 drizzle
+ ├ 📂 src
+ │ ├ 📜 userById.ts 
+ │ ├ 📜 userByEmail.ts 
+ │ ├ 📜 listUsers.ts 
+ │ ├ 📜 user.sql.ts 
+ │ ├ 📜 postById.ts 
+ │ ├ 📜 listPosts.ts 
+ │ └ 📜 post.sql.ts 
+ │ 📜 index.ts
+ ├ 📜 drizzle.config.ts
+ └ 📜 package.json
+```
+```ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/**/*.sql.ts", // Dax's favourite
+});
+```
+</Section>
+</CodeTabs>
+
+### چند فایل config در یک پروژه [#multiple-configuration-files-in-one-project]
+
+می‌تونی چند فایل config در پروژه داشته باشی؛ وقتی چند مرحله دیتابیس یا چند دیتابیس، یا دیتابیس‌های مختلف در یه پروژه داری خیلی به کارت میاد:
+
+<Npx>
+  drizzle-kit push --config=drizzle-dev.config.ts
+  drizzle-kit push --config=drizzle-prod.config.ts
+</Npx>
+```plaintext {5-6}
+📦 <project root>
+ ├ 📂 drizzle
+ ├ 📂 src
+ ├ 📜 .env
+ ├ 📜 drizzle-dev.config.ts
+ ├ 📜 drizzle-prod.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+### شامل کردن جدول‌ها و schema‌ها [#including-tables-and-schemas]
+`drizzle-kit push` به طور پیش‌فرض همه‌ی جدول‌ها و schema‌ها رو مدیریت می‌کنه.
+می‌تونی لیست جدول‌ها و schema‌ها رو با گزینه‌های `tablesFilter` و `schemaFilter` تنظیم کنی.
+
+|                     |                                                                                               |
+| :------------------ | :-------------------------------------------------------------------------------------------- |
+| `tablesFilter`      | فیلتر اسم جدول بر اساس `glob`، مثلا `["users", "user_info"]` یا `"user*"`. پیش‌فرض `"*"` هست |
+| `schemaFilter`      | فیلتر اسم schema‌ها، مثلا `["dbo", "drizzle"]`                                             |
+<br/>
+
+بیا drizzle-kit رو جوری تنظیم کنیم که فقط با **همه‌ی جدول‌ها** در schema **dbo** کار کنه.
+
+<Section>
+```ts filename="drizzle.config.ts" {9-10}
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  dialect: "mssql",
+  schema: "./src/schema.ts",
+  dbCredentials: {
+    url: "mssql://user:password@host:port/dbname",
+  },
+  schemaFilter: ["dbo"],
+  tablesFilter: ["*"],
+});
+```
+```shell
+npx drizzle-kit push
+```
+</Section>
+
+### لیست کامل‌تر configurationها [#extended-list-of-configurations]
+
+`drizzle-kit push` یه لیست از گزینه‌های فقط-CLI داره
+
+<rem025/>
+
+|           |                                                                 |
+| :-------- | :---------------------------------------------------------------|
+| `verbose` | قبل از اجرا همه‌ی دستورات SQL رو چاپ کن                     |
+| `explain` | تغییرات برنامه‌ریزی‌شده‌ی SQL رو چاپ کن، بدون اعمال‌شون (dry run)  |
+| `force`   | همه‌ی دستورهای حذف داده (data-loss) رو خودکار قبول کن                            |
+<br/>
+<Npx>
+drizzle-kit push --explain --verbose --force
+</Npx>
+
+<br/>
+<hr/>
+<br/>
+ما پیشنهاد می‌کنیم `drizzle-kit` رو از طریق فایل [drizzle.config.ts](/drizzle/mssql/drizzle-config-file) تنظیم کنی، 
+ولی اگه لازم شد می‌تونی همه‌ی گزینه‌های config رو از طریق CLI بدی، مثلا در pipelineهای CI/CD و غیره.
+
+|                     |            |                                                                           |
+| :------------------ | :--------- | :------------------------------------------------------------------------ |
+| `dialect`           | `required` | دیالکت دیتابیس، یکی از ---
+
+دیالکت‌ها: ['postgresql', 'mysql', 'sqlite', 'turso', 'singlestore', 'mssql', 'cockroach']
+---
+
+{frontmatter.dialects.map(dialect => <><code>{dialect}</code>&#32;</>)}                                      |
+| `schema`            | `required` | مسیر فایل(های) schema تایپ‌اسکریپت یا پوشه(های) دارای چند فایل schema |
+| `tablesFilter`      |            | فیلتر اسم جدول                                                         |
+| `schemaFilter`      |            | فیلتر اسم schema. پیش‌فرض: `["*"]`                                 |
+| `url`               |            | رشته‌ی اتصال دیتابیس                                                |
+| `user`              |            | یوزر دیتابیس                                                             |
+| `password`          |            | رمز عبور دیتابیس                                                         |
+| `host`              |            | هاست                                                                      |
+| `port`              |            | پورت                                                                      |
+| `database`          |            | نام دیتابیس                                                             |
+| `config`            |            | مسیر فایل کانفیگ، default=`drizzle.config.ts`                             |
+
+<Npx>
+drizzle-kit push dialect=mssql schema=src/schema.ts url=mssql://user:password@host:port/dbname
+drizzle-kit push dialect=mssql schema=src/schema.ts --tablesFilter='user*' url=mssql://user:password@host:port/dbname
+</Npx>
+
+
+### مثال گسترده‌تر [#extended-example]
+بیا اسکیمای drizzle رو توی پروژه تعریف کنیم و با دستور `drizzle-kit push` به دیتابیس push کنیم
+
+```plaintext
+📦 <project root>
+ ├ 📂 src
+ │ ├ 📜 schema.ts
+ │ └ 📜 index.ts
+ ├ 📜 drizzle.config.ts
+ └ …
+```
+<CodeTabs items={["drizzle.config.ts", "src/schema.ts"]}>
+```ts
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  dialect: "mssql",
+  schema: "./src/schema.ts",
+  dbCredentials: {
+    url: "mssql://user:password@host:port/dbname"
+  },
+});
+```
+```ts 
+import * as p from "drizzle-orm/mssql-core";
+
+export const users = p.mssqlTable("users", {
+  id: p.int().primaryKey().identity(),
+  name: p.nvarchar({ length: 255 }),
+})
+```
+</CodeTabs>
+
+حالا بیا اجراش کنیم
+```shell
+npx drizzle-kit push
+```
+
+اسکیمای موجود (خالی) رو از دیتابیس می‌کشه بیرون و migration SQL می‌سازه و پشت صحنه اجراش می‌کنه
+```sql
+CREATE TABLE [users] (
+	[id] int IDENTITY(1, 1),
+	[name] nvarchar(255),
+	CONSTRAINT [users_pkey] PRIMARY KEY([id])
+);
+```
+
+انجام شد ✅

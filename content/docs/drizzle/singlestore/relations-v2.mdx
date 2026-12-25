@@ -1,0 +1,950 @@
+---
+title: 'روابط Drizzle [#drizzle-relations]'
+---
+
+<Npm>
+ drizzle-orm@rc
+ drizzle-kit@rc -D
+</Npm>
+
+<br/>
+
+<Prerequisites>  
+  - **مبانی روابط** - با مفاهیم foreign key constraints، soft relations، database normalization و غیره آشنا شو - [اینجا بخون](/drizzle/relations-schema-declaration)
+  - **تعریف schema** - با نحوه‌ی تعریف schemaهای drizzle آشنا شو - [اینجا بخون](https://orm.drizzle.team/docs/sql-schema-declaration)
+  - **اتصال به دیتابیس** - با نحوه‌ی اتصال به دیتابیس با drizzle آشنا شو - [اینجا بخون](https://orm.drizzle.team/docs/get-started-postgresql)
+</Prerequisites>
+
+تنها هدف Drizzle relations اینه که بتونی داده‌های رابطه‌ای‌ت رو به ساده‌ترین و مختصرترین شکل کوئری بزنی:
+
+<CodeTabs items={["Relational queries", "Select with joins"]}>
+<Section>
+```ts
+import { drizzle } from 'drizzle-orm/…';
+import { defineRelations } from 'drizzle-orm';
+import * as p from 'drizzle-orm/pg-core';
+
+export const users = p.pgTable('users', {
+	id: p.integer().primaryKey(),
+	name: p.text().notNull()
+});
+
+export const posts = p.pgTable('posts', {
+	id: p.integer().primaryKey(),
+	content: p.text().notNull(),
+	ownerId: p.integer('owner_id'),
+});
+
+const relations = defineRelations({ users, posts }, (r) => ({
+	posts: {
+		author: r.one.users({
+			from: r.posts.ownerId,
+			to: r.users.id,
+		}),
+	}
+}))
+
+const db = drizzle(client, { relations });
+
+const result = db.query.posts.findMany({
+  with: {
+    author: true,
+  },
+});
+```
+```ts
+[{
+  id: 10,
+  content: "My first post!",
+  author: {
+    id: 1,
+    name: "Alex"
+  }
+}]
+```
+</Section>
+<Section>
+```ts
+import { drizzle } from 'drizzle-orm/…';
+import { eq } from 'drizzle-orm';
+import { posts, users } from './schema';
+
+const db = drizzle(client);
+
+const res = await db.select()
+                    .from(posts)
+                    .leftJoin(users, eq(posts.ownerId, users.id))
+                    .orderBy(posts.id)
+
+const mappedResult = ...
+```
+</Section>
+</CodeTabs>
+
+### `one()`
+اینم لیست همه‌ی فیلدهایی که برای `.one()` توی drizzle relations در دسترسه
+
+```ts {3-11}
+const relations = defineRelations({ users, posts }, (r) => ({
+	posts: {
+		author: r.one.users({
+			from: r.posts.ownerId,
+			to: r.users.id,
+			optional: false,
+      alias: 'custom_name',
+			where: {
+				verified: true,
+			}
+		}),
+	}
+}))
+```
+
+- کلید `author` یه کلید سفارشیه که موقع استفاده از کوئری‌های رابطه‌ای Drizzle توی آبجکت `posts` ظاهر می‌شه.
+- `r.one.users` تعریف می‌کنه که `author` یه آبجکت تکی از جدول `users` باشه، نه یه آرایه از آبجکت‌ها.
+- `from: r.posts.ownerId` جدولی رو مشخص می‌کنه که داریم ازش یه رابطه‌ی نرم می‌سازیم.
+توی این حالت، رابطه از ستون `ownerId` توی جدول `posts` شروع می‌شه.
+- `to: r.users.id` جدولی رو مشخص می‌کنه که داریم بهش یه رابطه‌ی نرم می‌سازیم.
+توی این حالت، رابطه به ستون `id` توی جدول `users` اشاره می‌کنه.
+- `optional: false` در سطح تایپ کلید `author` توی آبجکت posts رو `required` می‌کنه.
+این رو باید وقتی استفاده کنی که مطمئنی این موجودیت خاص همیشه وجود داره.
+- `alias` برای اضافه کردن یه alias مشخص به رابطه‌های بین جدول‌ها استفاده می‌شه. اگه چند تا رابطه‌ی یکسان بین دو جدول داری، باید
+با `alias` از هم تفکیکشون کنی
+- شرط `where` رو می‌شه برای رابطه‌های چندریختی استفاده کرد. رابطه‌ها رو بر اساس یه دستور `where` واکشی می‌کنه.
+مثلاً توی حالت بالا، فقط `verified authors` واکشی می‌شه. درباره‌ی رابطه‌های چندریختی بیشتر بخون [اینجا](/drizzle/relations-schema-declaration#polymorphic-relations).
+
+### `many()`
+
+اینم لیست همه‌ی فیلدهایی که برای `.many()` توی drizzle relations در دسترسه
+
+```ts {3-10}
+const relations = defineRelations({ users, posts }, (r) => ({
+	users: {
+		feed: r.many.posts({
+			from: r.users.id,
+			to: r.posts.ownerId,
+			alias: 'custom_name',
+			where: {
+				approved: true,
+			}
+		}),
+	}
+}))
+```
+
+- کلید `feed` یه کلید سفارشیه که موقع استفاده از کوئری‌های رابطه‌ای Drizzle توی آبجکت `users` ظاهر می‌شه.
+- `r.many.posts` تعریف می‌کنه که `feed` یه آرایه از آبجکت‌ها از جدول `posts` باشه نه فقط یه آبجکت
+- `from: r.users.id` جدولی رو مشخص می‌کنه که داریم ازش یه رابطه‌ی نرم می‌سازیم.
+توی این حالت، رابطه از ستون `id` توی جدول `users` شروع می‌شه.
+- `to: r.posts.ownerId` جدولی رو مشخص می‌کنه که داریم بهش یه رابطه‌ی نرم می‌سازیم.
+توی این حالت، رابطه به ستون `ownerId` توی جدول `posts` اشاره می‌کنه.
+- `alias` برای اضافه کردن یه alias مشخص به رابطه‌های بین جدول‌ها استفاده می‌شه. اگه چند تا رابطه‌ی یکسان بین دو جدول داری، باید
+با `alias` از هم تفکیکشون کنی
+- شرط `where` رو می‌شه برای رابطه‌های چندریختی استفاده کرد. رابطه‌ها رو بر اساس یه دستور `where` واکشی می‌کنه.
+مثلاً توی حالت بالا، فقط `approved posts` واکشی می‌شه. درباره‌ی رابطه‌های چندریختی بیشتر بخون [اینجا](/drizzle/relations-schema-declaration#polymorphic-relations).
+
+## ---
+
+### یک‌به‌یک [#one-to-one]
+Drizzle ORM یه API بهت می‌ده که رابطه‌های `one-to-one` بین جدول‌ها رو با تابع `defineRelations` تعریف کنی.
+
+یه مثال از رابطه‌ی `one-to-one` بین users و users، که توی اون یه کاربر می‌تونه یکی دیگه رو دعوت کنه (این مثال از self reference استفاده می‌کنه):
+
+```typescript copy {10-17}
+import { pgTable, text, integer } from 'drizzle-orm/pg-core';
+import { defineRelations } from 'drizzle-orm';
+
+export const users = pgTable('users', {
+	id: integer().primaryKey(),
+	name: text(),
+	invitedBy: integer('invited_by'),
+});
+
+export const relations = defineRelations({ users }, (r) => ({
+	users: {
+		invitee: r.one.users({
+			from: r.users.invitedBy,
+			to: r.users.id,
+		})
+	}
+}));
+```
+
+یه مثال دیگه اینه که یه کاربر اطلاعات پروفایلش توی یه جدول جدا ذخیره شده باشه. توی این حالت، چون foreign key توی جدول "profile_info" ذخیره شده، رابطه‌ی user نه fields داره نه references. این به Typescript می‌گه که `user.profileInfo` nullable هست:
+
+```typescript copy {15-22}
+import { pgTable, serial, text, integer, jsonb } from 'drizzle-orm/pg-core';
+import { defineRelations } from 'drizzle-orm';
+
+export const users = pgTable('users', {
+	id: integer().primaryKey(),
+	name: text(),
+});
+
+export const profileInfo = pgTable('profile_info', {
+	id: serial().primaryKey(),
+	userId: integer('user_id').references(() => users.id),
+	metadata: jsonb(),
+});
+
+export const relations = defineRelations({ users, profileInfo }, (r) => ({
+	users: {
+		profileInfo: r.one.profileInfo({
+			from: r.users.id,
+			to: r.profileInfo.userId,
+		})
+	}
+}));
+
+const user = await db.query.users.findFirst({ with: { profileInfo: true } });
+//____^? type { id: number, profileInfo: { ... } | null  }
+```
+
+### یک‌به‌چند [#one-to-many]
+Drizzle ORM یه API بهت می‌ده که رابطه‌های `one-to-many` بین جدول‌ها رو با تابع `defineRelations` تعریف کنی.
+
+مثال رابطه‌ی `one-to-many` بین users و پست‌هایی که نوشتن:
+
+```typescript copy {15-25}
+import { pgTable, text, integer } from 'drizzle-orm/pg-core';
+import { defineRelations } from 'drizzle-orm';
+
+export const users = pgTable('users', {
+	id: integer('id').primaryKey(),
+	name: text('name'),
+});
+
+export const posts = pgTable('posts', {
+	id: integer('id').primaryKey(),
+	content: text('content'),
+	authorId: integer('author_id'),
+});
+
+export const relations = defineRelations({ users, posts }, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  },
+  users: {
+    posts: r.many.posts(),
+  },
+}));
+```
+
+حالا بیا کامنت‌ها رو به پست‌ها اضافه کنیم:
+```typescript copy {9-14,22,27-32}
+...
+
+export const posts = pgTable('posts', {
+	id: integer('id').primaryKey(),
+	content: text('content'),
+	authorId: integer('author_id'),
+});
+
+export const comments = pgTable("comments", {
+  id: integer().primaryKey(),
+  text: text(),
+  authorId: integer("author_id"),
+  postId: integer("post_id"),
+});
+
+export const relations = defineRelations({ users, posts, comments }, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+    comments: r.many.comments(),
+  },
+  users: {
+    posts: r.many.posts(),
+  },
+  comments: {
+    post: r.one.posts({
+      from: r.comments.postId,
+      to: r.posts.id,
+    }),
+  },
+}));
+```
+
+
+### چندبه‌چند [#many-to-many]
+Drizzle ORM یه API بهت می‌ده که رابطه‌های `many-to-many` بین جدول‌ها رو از طریق جدول‌های به‌اصطلاح `junction` یا `join` تعریف کنی،
+این جدول‌ها باید صراحتاً تعریف بشن و ارتباط بین جدول‌های مرتبط رو ذخیره کنن.
+
+مثال رابطه‌ی `many-to-many` بین users و groups: داریم از `through` استفاده می‌کنیم تا انتخاب junction table رو دور بزنیم و مستقیم چند تا `groups` برای هر `user` انتخاب کنیم.
+```typescript copy {27-39}
+import { defineRelations } from 'drizzle-orm';
+import { integer, pgTable, primaryKey, text } from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: integer().primaryKey(),
+  name: text(),
+});
+
+export const groups = pgTable('groups', {
+  id: integer().primaryKey(),
+  name: text(),
+});
+
+export const usersToGroups = pgTable(
+  'users_to_groups',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    groupId: integer('group_id')
+      .notNull()
+      .references(() => groups.id),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.groupId] })],
+);
+
+export const relations = defineRelations({ users, groups, usersToGroups },
+  (r) => ({
+    users: {
+      groups: r.many.groups({
+        from: r.users.id.through(r.usersToGroups.userId),
+        to: r.groups.id.through(r.usersToGroups.groupId),
+      }),
+    },
+    groups: {
+      participants: r.many.users(),
+    },
+  })
+);
+```
+
+**مثال کوئری:**
+```ts
+const res = await db.query.users.findMany({
+  with: { 
+    groups: true 
+  },
+});
+
+// response type
+type Response = {
+  id: number;
+  name: string | null;
+  groups: {
+    id: number;
+    name: string | null;
+  }[];
+}[];
+```
+
+### فیلترهای از پیش تعریف‌شده [#predefined-filters]
+
+دستورهای `where` از پیش تعریف‌شده توی تعریف رابطه‌های Drizzle یه نوع پیاده‌سازی رابطه‌های چندریختی‌ان، ولی کاملاً همون نیستن. در اصل، بهت اجازه می‌دن
+جدول‌ها رو نه فقط با انتخاب ستون‌های خاص، بلکه از طریق دستورهای سفارشی `where` هم به هم وصل کنی. بیا چند تا مثال ببینیم:
+
+می‌تونیم رابطه‌ای بین `groups` و `users` تعریف کنیم که وقتی کاربرهای یه group رو کوئری می‌کنیم، فقط اون‌هایی رو بگیریم که ستون `verified`شون روی `true` تنظیم شده
+<CodeTabs items={["Relations", "Schema"]}>
+<Section>
+```ts
+import { defineRelations } from "drizzle-orm";
+import * as schema from './schema';
+
+export const relations = defineRelations(schema,(r) => ({
+    groups: {
+      verifiedUsers: r.many.users({
+        from: r.groups.id.through(r.usersToGroups.groupId),
+        to: r.users.id.through(r.usersToGroups.userId),
+        where: {
+          verified: true,
+        },
+      }),
+    },
+  })
+);
+
+...
+
+await db.query.groups.findMany({
+    with: {
+      verifiedUsers: true,
+    },
+});
+```
+</Section>
+<Section>
+```ts
+import * as p from "drizzle-orm/pg-core";
+
+export const users = p.pgTable("users", {
+  id: p.integer().primaryKey(),
+  name: p.text().notNull(),
+  verified: p.boolean().notNull(),
+});
+
+export const groups = p.pgTable("groups", {
+  id: p.integer().primaryKey(),
+  title: p.text().notNull(),
+});
+
+export const usersToGroups = p.pgTable(
+  "users_to_groups",
+  {
+    userId: p
+      .integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    groupId: p
+      .integer("group_id")
+      .notNull()
+      .references(() => groups.id, { onDelete: "cascade" }),
+  },
+  (t) => [p.primaryKey({ columns: [t.groupId, t.userId] })]
+);
+```
+</Section>
+</CodeTabs>
+
+<Callout type='warning'>
+فیلترها رو فقط می‌شه روی جدول مقصد (to) مشخص کرد. پس توی این مثال، عبارت where فقط ستون‌های جدول `users` رو شامل می‌شه، چون داریم یه رابطه **به سمت** users می‌سازیم
+
+```ts {7}
+export const relations = defineRelations(schema,(r) => ({
+    groups: {
+      verifiedUsers: r.many.users({
+        from: r.groups.id.through(r.usersToGroups.groupId),
+        to: r.users.id.through(r.usersToGroups.userId),
+        where: {
+          verified: true,
+        },
+      }),
+    },
+  })
+);
+```
+</Callout>
+
+## ---
+
+### بخش‌های Relations [#relations-parts]
+
+اگه نیاز داری کانفیگ relations رو به چند بخش جدا کنی، می‌تونی از هلپرهای `defineRelationsPart` استفاده کنی
+
+```ts
+import { defineRelations, defineRelationsPart } from 'drizzle-orm';
+import * as schema from "./schema";
+
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    invitee: r.one.users({
+      from: r.users.invitedBy,
+      to: r.users.id,
+    }),
+    posts: r.many.posts({
+      from: r.users.id,
+      to: r.posts.authorId,
+    }),
+  }
+}));
+
+export const part = defineRelationsPart(schema, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  }
+}));
+```
+
+و بعدش می‌تونی اون رو به نمونه‌ی db بدی
+
+```ts
+const db = drizzle(process.env.DB_URL, { relations: { ...relations, ...part } })
+```
+
+<Callout type='warning'>
+چندتا قانون هست که باید رعایتشون کنی تا مطمئن بشی `defineRelationsParts` همون‌طور که انتظار می‌ره کار می‌کنه
+
+**قانون ۱**: اگه relations رو با بخش‌ها مشخص می‌کنی، وقتی به تابع drizzle db پاسش می‌دی، باید به ترتیب درست پاسش بدی (relations اصلی اول میاد)
+```ts
+// ✅
+const db = drizzle(process.env.DB_URL, { relations: { ...relations, ...part } })
+
+// ❌
+const db = drizzle(process.env.DB_URL, { relations: { ...part, ...relations } })
+```
+
+<Callout collapsed="Why it's important?">
+حتی اگه خطای type یا runtime هم نباشه، کار "..." با آبجکت‌ها همینه. تا وقتی relation اصلی 
+به‌صورت بازگشتی همه‌ی اسم‌های جدول‌ها رو استنتاج می‌کنه، پس می‌تونه توی autocomplete در دسترس باشه. این یه مثال:
+
+```ts
+export const relations = defineRelations(schema, (r) => ({
+  users: {
+    invitee: r.one.users({
+      from: r.users.invitedBy,
+      to: r.users.id,
+    }),
+    posts: r.many.posts({
+      from: r.users.id,
+      to: r.posts.authorId,
+    }),
+  }
+}));
+
+export const part = defineRelationsPart(schema, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  }
+}));
+```
+
+اینجا `relations` و `part` رو می‌شه به‌صورت این آبجکت نمایش داد:
+```json
+// relations
+{
+  "users": {"invitee": {...}, "posts": {...}},
+  // added here, so all tables from schema will exist in autocomplete
+  "posts": {}
+}
+
+// part
+{
+  "posts": {"author": {...}}
+}
+```
+
+داشتن `{ ...relations, ...part }` منجر می‌شه به 
+```json
+{
+  "users": {"invitee": {...}, "posts": {...}},
+  "posts": {"author": {...}}
+}
+```
+
+و داشتن `{ ...part, ...relations }` منجر می‌شه به
+```json
+{
+  "users": {"invitee": {...}, "posts": {...}},
+  // As you can see in the final object, posts relations information will be lost
+  "posts": {}
+}
+```
+
+</Callout>
+
+**قانون ۲**: باید حداقل relations رو داشته باشی تا drizzle بتونه همه‌ی جدول‌ها رو برای autocomplete استنتاج کنه. اگه فقط بخش‌ها رو می‌خوای، اون‌وقت 
+یکی از بخش‌هات باید خالی باشه، این‌طوری:
+
+```ts
+export const mainPart = defineRelationsPart(schema);
+```
+
+توی این حالت، همه‌ی جدول‌ها درست استنتاج می‌شن، و اطلاعات کامل درباره‌ی schema‌ت رو داری
+</Callout>
+
+## ---
+
+### کارایی [#performance]
+
+وقتی با relations در Drizzle ORM کار می‌کنی، مخصوصاً توی اپلیکیشن‌هایی که 
+داده‌ی زیاد یا کوئری‌های پیچیده دارن، بهینه‌سازی کارایی دیتابیس حیاتیه.  
+ایندکس‌ها نقش حیاتی توی سریع‌تر کردن واکشی داده دارن، مخصوصاً وقتی داری 
+داده‌های مرتبط رو کوئری می‌گیری. این بخش استراتژی‌های پیشنهادی ایندکس‌گذاری رو برای هر نوع 
+رابطه‌ای که با Drizzle ORM تعریف شده، توضیح می‌ده.
+
+##### روابط یک‌به‌یک [#one-to-one-relationships]
+
+توی یه رابطه‌ی یک‌به‌یک، مثل مثال "user invites user" یا 
+"user has profile info"، ملاحظه‌ی کلیدی کارایی، join کردن کارآمد 
+جدول‌های مرتبطه.
+
+<Callout>
+برای بهترین کارایی توی روابط یک‌به‌یک، باید یه ایندکس 
+روی ستون foreign key توی جدولی که بهش ارجاع داده می‌شه 
+(جدول "target" توی رابطه) بسازی.
+</Callout>
+
+<Callout collapsed='Why it is important'>
+وقتی داده رو همراه با اطلاعات یک‌به‌یک مرتبط کوئری می‌گیری، Drizzle یه عملیات JOIN انجام می‌ده. ایندکس روی ستون foreign key به دیتابیس اجازه می‌ده سریع 
+ردیف مرتبط رو توی جدول target پیدا کنه و سرعت join رو خیلی زیاد کنه.
+</Callout>
+
+**مثال:**
+```typescript
+import * as p from 'drizzle-orm/pg-core';
+import { defineRelations } from 'drizzle-orm';
+
+export const users = p.pgTable('users', {
+	id: p.integer().primaryKey(),
+	name: p.text(),
+});
+
+export const profileInfo = p.pgTable('profile_info', {
+	id: p.integer().primaryKey(),
+	userId: p.integer('user_id').references(() => users.id),
+	metadata: p.jsonb(),
+});
+
+export const relations = defineRelations({ users, profileInfo }, (r) => ({
+	users: {
+		profileInfo: r.one.profileInfo({
+			from: r.users.id,
+			to: r.profileInfo.userId,
+		})
+	}
+}));
+```
+
+برای بهینه‌سازی کوئری‌هایی که داده‌ی user رو همراه با اطلاعات profile‌شون واکشی می‌کنن، 
+باید یه ایندکس روی ستون `userId` توی جدول `profile_info` بسازی.
+
+```typescript {13-15,21}
+import * as p from 'drizzle-orm/pg-core';
+import { defineRelations } from 'drizzle-orm';
+
+export const users = p.pgTable('users', {
+	id: p.integer().primaryKey(),
+	name: p.text(),
+});
+
+export const profileInfo = pgTable('profile_info', {
+	id: p.integer().primaryKey(),
+	userId: p.integer('user_id').references(() => users.id),
+	metadata: p.jsonb(),
+}, (table) => [
+  p.index('profile_info_user_id_idx').on(table.userId)
+]);
+
+export const relations = defineRelations({ users, profileInfo }, (r) => ({
+	users: {
+		profileInfo: r.one.profileInfo({
+			from: r.users.id,
+			to: r.profileInfo.userId,
+		})
+	}
+}));
+```
+```sql
+CREATE INDEX idx_profile_info_user_id ON profile_info (user_id);
+```
+
+#### روابط یک‌به‌چند [#one-to-many-relationships]
+
+مثل روابط یک‌به‌یک، روابط یک‌به‌چند هم کلی 
+از ایندکس‌گذاری برای بهینه‌سازی join سود می‌برن. مثال "users and posts" رو در نظر بگیر که یه user می‌تونه چندتا post داشته باشه.
+
+<Callout>
+برای روابط یک‌به‌چند، یه ایندکس روی ستون foreign key توی جدولی بساز که سمت "many" رابطه رو نشون می‌ده (جدولی که foreign key‌اش به سمت "one" ارجاع می‌ده).
+</Callout>
+
+<Callout collapsed='Why it is important'>
+وقتی یه user رو همراه با post‌هاش یا post‌ها رو همراه با نویسنده‌هاشون واکشی می‌کنی، join انجام می‌شه.
+ایندکس‌گذاری foreign key (`authorId` توی جدول `posts`) به دیتابیس اجازه می‌ده کارآمد 
+همه‌ی post‌های مربوط به یه user خاص رو بازیابی کنه یا سریع نویسنده‌ی یه post رو پیدا کنه.
+</Callout>
+
+**مثال:**
+```typescript
+import * as p from "drizzle-orm/pg-core";
+import { defineRelations } from 'drizzle-orm';
+
+export const users = p.pgTable('users', {
+	id: p.integer().primaryKey(),
+	name: p.text(),
+});
+
+export const posts = p.pgTable('posts', {
+	id: p.integer().primaryKey(),
+	content: p.text(),
+	authorId: p.integer('author_id'),
+});
+
+export const relations = defineRelations({ users, posts }, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  },
+  users: {
+    posts: r.many.posts(),
+  },
+}));
+```
+
+برای بهینه‌سازی کوئری‌هایی که user‌ها و post‌هاشون رو درگیر می‌کنن، یه ایندکس روی ستون `authorId` توی جدول `posts` بساز.
+
+```typescript {13-15}
+import * as p from "drizzle-orm/pg-core";
+import { defineRelations } from 'drizzle-orm';
+
+export const users = p.pgTable('users', {
+	id: p.integer().primaryKey(),
+	name: p.text(),
+});
+
+export const posts = p.pgTable('posts', {
+	id: p.integer().primaryKey(),
+	content: p.text(),
+	authorId: p.integer('author_id'),
+}, (t) => [
+  index('posts_author_id_idx').on(table.authorId)
+]);
+
+export const relations = defineRelations({ users, posts }, (r) => ({
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  },
+  users: {
+    posts: r.many.posts(),
+  },
+}));
+```
+```sql
+CREATE INDEX idx_posts_author_id ON posts (author_id);
+```
+
+#### روابط چند‌به‌چند [#many-to-many-relationships]
+
+روابط چند‌به‌چند که با جدول‌های junction پیاده‌سازی می‌شن، یه استراتژی ایندکس‌گذاری 
+کمی ظریف‌تر لازم دارن تا کارایی کوئری بهینه باشه. 
+مثال "users and groups" رو با جدول junction‌ی `usersToGroups` در نظر بگیر.
+
+<Callout>
+برای روابط چند‌به‌چند، عموماً پیشنهاد می‌شه این ایندکس‌های 
+زیر رو روی جدول junction بسازی:
+۱.  **ایندکس روی هر ستون foreign key به‌صورت جداگانه:** این کوئری‌هایی رو بهینه می‌کنه که 
+بر اساس یه سمت رابطه فیلتر یا join می‌کنن 
+(مثلاً پیدا کردن همه‌ی group‌های یه user یا همه‌ی user‌های یه group).
+۲.  **ایندکس ترکیبی روی هر دو ستون foreign key با هم:** این برای 
+حل کارآمد خود رابطه‌ی چند‌به‌چند حیاتیه. کوئری‌هایی که باید ارتباط بین هر دو موجودیت رو پیدا کنن رو سریع‌تر می‌کنه.
+</Callout>
+
+<Callout collapsed='Why it is important'>
+وقتی relations چند‌به‌چند رو کوئری می‌گیری، مخصوصاً وقتی از `through` در Drizzle ORM استفاده می‌کنی، دیتابیس باید کارآمد توی جدول junction حرکت کنه.
+
+- ایندکس‌ها روی ستون‌های foreign key جداگانه (`userId`، `groupId` توی `usersToGroups`) وقتی کمک می‌کنن که از یه سمت کوئری می‌گیری تا سمت دیگه رو پیدا کنی (مثلاً "find groups for a user").
+- ایندکس ترکیبی روی `(userId, groupId)` توی `usersToGroups` مخصوصاً برای پیدا کردن سریع همه‌ی ارتباط‌های تعریف‌شده توی جدول junction مهمه. این وقتی استفاده می‌شه که Drizzle ORM رابطه‌ی `many-to-many` رو حل می‌کنه تا موجودیت‌های مرتبط رو واکشی کنه.
+</Callout>
+
+**مثال:**
+
+توی مثال "users and groups"، جدول junction‌ی `usersToGroups`، `users` و `groups` رو به هم وصل می‌کنه.
+
+```typescript
+import { defineRelations } from 'drizzle-orm';
+import * as p from 'drizzle-orm/pg-core';
+
+export const users = p.pgTable('users', {
+  id: p.integer().primaryKey(),
+  name: p.text(),
+});
+
+export const groups = p.pgTable('groups', {
+  id: p.integer().primaryKey(),
+  name: p.text(),
+});
+
+export const usersToGroups = p.pgTable(
+  'users_to_groups',
+  {
+    userId: p.integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    groupId: p.integer('group_id')
+      .notNull()
+      .references(() => groups.id),
+  },
+  (t) => [p.primaryKey({ columns: [t.userId, t.groupId] })],
+);
+
+export const relations = defineRelations({ users, groups, usersToGroups },
+  (r) => ({
+    users: {
+      groups: r.many.groups({
+        from: r.users.id.through(r.usersToGroups.userId),
+        to: r.groups.id.through(r.usersToGroups.groupId),
+      }),
+    },
+    groups: {
+      participants: r.many.users(),
+    },
+  })
+);
+```
+
+برای بهینه‌سازی کوئری‌های user‌ها و group‌ها، ایندکس‌ها رو روی جدول `usersToGroups` این‌طوری بساز:
+
+```typescript {26-28}
+import { defineRelations } from 'drizzle-orm';
+import * as p from 'drizzle-orm/pg-core';
+
+export const users = p.pgTable('users', {
+  id: p.integer().primaryKey(),
+  name: p.text(),
+});
+
+export const groups = p.pgTable('groups', {
+  id: p.integer().primaryKey(),
+  name: p.text(),
+});
+
+export const usersToGroups = p.pgTable(
+  'users_to_groups',
+  {
+    userId: p.integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    groupId: p.integer('group_id')
+      .notNull()
+      .references(() => groups.id),
+  },
+  (t) => [
+    p.primaryKey({ columns: [t.userId, t.groupId] }),
+    p.index('users_to_groups_user_id_idx').on(table.userId),
+    p.index('users_to_groups_group_id_idx').on(table.groupId),
+    p.index('users_to_groups_composite_idx').on(table.userId, table.groupId),
+  ],
+);
+
+export const relations = defineRelations({ users, groups, usersToGroups },
+  (r) => ({
+    users: {
+      groups: r.many.groups({
+        from: r.users.id.through(r.usersToGroups.userId),
+        to: r.groups.id.through(r.usersToGroups.groupId),
+      }),
+    },
+    groups: {
+      participants: r.many.users(),
+    },
+  })
+);
+```
+```sql
+CREATE INDEX idx_users_to_groups_user_id ON users_to_groups (user_id);
+CREATE INDEX idx_users_to_groups_group_id ON users_to_groups (group_id);
+CREATE INDEX idx_users_to_groups_composite ON users_to_groups (userId, groupId);
+```
+
+با استفاده از این استراتژی‌های ایندکس‌گذاری، می‌تونی عملکرد اپلیکیشن‌های Drizzle ORM خودت رو وقتی با داده‌های رابطه‌ای کار می‌کنی به‌طور قابل‌توجهی بهتر کنی، مخصوصاً وقتی حجم داده‌هات زیادتر می‌شه و کوئری‌هات پیچیده‌تر می‌شن. یادت باشه ایندکس‌هایی رو انتخاب کنی که بهترین تناسب رو با الگوهای کوئری خاص و نیازهای اپلیکیشنت دارن.
+
+## ---
+
+### کلیدهای خارجی [#foreign-keys]
+
+شاید متوجه شده باشی که `relations` شبیه کلیدهای خارجی به نظر می‌رسن، حتی یه پراپرتی `references` هم دارن. پس تفاوتشون چیه؟
+
+هرچند کلیدهای خارجی هم هدف مشابهی دارن، یعنی تعریف روابط بین جدول‌ها، ولی در سطح متفاوتی نسبت به `relations` کار می‌کنن.
+
+کلیدهای خارجی یه محدودیت در سطح دیتابیس هستن، تو هر عملیات `insert`/`update`/`delete` چک می‌شن و اگه محدودیت نقض بشه خطا می‌دن.
+از طرف دیگه، `relations` یه انتزاع سطح بالاتر هستن که فقط برای تعریف روابط بین جدول‌ها در سطح اپلیکیشن استفاده می‌شن.
+اون‌ها به هیچ وجه روی شمای دیتابیس تأثیر نمی‌ذارن و به‌صورت ضمنی کلید خارجی نمی‌سازن.
+
+یعنی `relations` و کلیدهای خارجی می‌تونن با هم استفاده بشن، ولی به هم وابسته نیستن.
+می‌تونی `relations` رو بدون استفاده از کلیدهای خارجی تعریف کنی (و برعکسش)، که این اجازه می‌ده با دیتابیس‌هایی که از کلیدهای خارجی پشتیبانی نمی‌کنن هم استفاده بشن.
+
+دو مثال زیر از نظر کوئری گرفتن از داده‌ها با کوئری‌های رابطه‌ای Drizzle دقیقاً یه جور کار می‌کنن.
+
+<CodeTabs items={["schema1.ts", "schema2.ts"]}>
+<CodeTab>
+```ts {15}
+export const users = p.pgTable("users", {
+  id: p.integer().primaryKey(),
+  name: p.text(),
+});
+
+export const profileInfo = p.pgTable("profile_info", {
+  id: p.integer().primaryKey(),
+  userId: p.integer("user_id"),
+  metadata: p.jsonb(),
+});
+
+export const relations = defineRelations({ users, profileInfo }, (r) => ({
+  users: {
+    profileInfo: r.one.profileInfo({
+      from: r.users.id,
+      to: r.profileInfo.userId,
+    }),
+  },
+}));
+```
+</CodeTab>
+<CodeTab>
+```ts {15}
+export const users = p.pgTable("users", {
+  id: p.integer().primaryKey(),
+  name: p.text(),
+});
+
+export const profileInfo = p.pgTable("profile_info", {
+  id: p.integer().primaryKey(),
+  userId: p.integer("user_id").references(() => users.id),
+  metadata: p.jsonb(),
+});
+
+export const relations = defineRelations({ users, profileInfo }, (r) => ({
+  users: {
+    profileInfo: r.one.profileInfo({
+      from: r.users.id,
+      to: r.profileInfo.userId,
+    }),
+  },
+}));
+```
+</CodeTab>
+</CodeTabs>
+
+### رفع ابهام روابط [#disambiguating-relations]
+
+Drizzle همچنین گزینه‌ی `alias` رو برای رفع ابهام
+روابط فراهم می‌کنه وقتی چند تا از اون‌ها رو بین همون دو جدول تعریف می‌کنی. برای
+مثال، اگه یه جدول `posts` تعریف کنی که `author` و `reviewer`
+روابط رو داره.
+
+```ts {19,22,29,34}
+import { pgTable, integer, text } from 'drizzle-orm/pg-core';
+import { defineRelations } from 'drizzle-orm';
+ 
+export const users = pgTable('users', {
+	id: integer('id').primaryKey(),
+	name: text('name'),
+});
+
+export const posts = pgTable('posts', {
+	id: integer('id').primaryKey(),
+	content: text('content'),
+	authorId: integer('author_id'),
+	reviewerId: integer('reviewer_id'),
+});
+ 
+export const relations = defineRelations({ users, posts }, (r) => ({
+  users: {
+    posts: r.many.posts({
+      alias: "author",
+    }),
+    reviewedPosts: r.many.posts({
+      alias: "reviewer",
+    }),
+  },
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+      alias: "author",
+    }),
+    reviewer: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+      alias: "reviewer",
+    }),
+  },
+}));
+```

@@ -1,0 +1,104 @@
+---
+title: 'ستون‌های Generated'
+---
+
+ستون‌های Generated ذخیره‌شده (یا ماندگار): این ستون‌ها وقتی یک ردیف اضافه یا آپدیت می‌شه محاسبه می‌شن و مقدارشون توی دیتابیس ذخیره می‌شه. با این کار می‌شه روشون ایندکس زد و عملکرد کوئری‌ها بهتر می‌شه، چون دیگه لازم نیست برای هر کوئری دوباره محاسبه بشن.
+
+#### سمت دیتابیس [#database-side]
+    **Types**: فقط `STORED`
+
+    **چطور کار می‌کنه**
+    - وقتی insert یا update می‌زنی، بر اساس ستون‌های دیگه به‌صورت خودکار مقدارها رو حساب می‌کنه.
+
+    **قابلیت‌ها**
+    - دسترسی به داده‌ها رو ساده‌تر می‌کنه، چون عبارت‌های پیچیده از قبل حساب شدن.
+    - با پشتیبانی ایندکس روی ستون‌های generated، عملکرد کوئری‌ها رو بهتر می‌کنه.
+
+    **محدودیت‌ها**
+    - نمی‌تونی مقدار پیش‌فرض تعیین کنی.
+    - عبارت‌ها نمی‌تونن به ستون‌های تولیدشده دیگه اشاره کنن یا زیرکوئیری داشته باشن.
+    - برای تغییر عبارت ستون تولیدشده، باید اسکیما رو عوض کنی.
+    - نمی‌شه مستقیم توی کلید اصلی، کلید خارجی یا قید یکتا استفاده‌اش کرد   
+
+    برای اطلاعات بیشتر، داکیومنت‌های [PostgreSQL](https://www.postgresql.org/docs/current/ddl-generated-columns.html) رو ببین 
+
+    #### سمت Drizzle
+    توی Drizzle می‌تونی تابع `.generatedAlwaysAs()` رو روی هر نوع ستونی بذاری و یه کوئیری sql که پشتیبانی می‌شه اضافه کنی،
+    که خودش داده این ستون رو برات تولید می‌کنه.
+
+    #### قابلیت‌ها 
+    این تابع می‌تونه عبارت تولیدشده رو به ۲ شکل بگیره:
+
+    تگ **`sql`** - اگه می‌خوای drizzle بعضی مقادیر رو برات escape کنه
+
+    <CodeTab>
+    ```ts
+    export const test = pgTable("test", {
+        generatedName: text("gen_name").generatedAlwaysAs(sql`'hello "world"!'`),
+    });
+    ```
+    ```sql
+    CREATE TABLE "test" (
+	    "gen_name" text GENERATED ALWAYS AS ('hello "world"!') STORED
+    );
+    ```
+    </CodeTab>
+
+    **`callback`** - اگه می‌خوای به ستون‌های یه جدول اشاره کنی
+    <CodeTab>
+    ```ts
+    export const test = pgTable("test", {
+        name: text("first_name"),
+        generatedName: text("gen_name").generatedAlwaysAs(
+          (): SQL => sql`'hi, ' || ${test.name} || '!'`
+        ),
+    });
+    ```
+    ```sql
+    CREATE TABLE "test" (
+	    "first_name" text,
+	    "gen_name" text GENERATED ALWAYS AS ('hi, ' || "test"."first_name" || '!') STORED
+    );
+    ```
+    </CodeTab>
+
+    **مثال** ستون‌های تولیدشده با full-text search
+   <CodeTabs items={["schema.ts"]}>
+	<CodeTab>
+	```typescript copy {17-19}
+    import { SQL, sql } from "drizzle-orm";
+    import { customType, index, integer, pgTable, text } from "drizzle-orm/pg-core";
+
+    const tsVector = customType<{ data: string }>({
+      dataType() {
+        return "tsvector";
+      },
+    });
+
+    export const test = pgTable(
+      "test",
+      {
+        id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+        content: text("content"),
+        contentSearch: tsVector("content_search", {
+          dimensions: 3,
+        }).generatedAlwaysAs(
+          (): SQL => sql`to_tsvector('english', ${test.content})`
+        ),
+      },
+      (t) => [
+        index("idx_content_search").using("gin", t.contentSearch)
+      ]
+    );
+    ```
+    ```sql {4}
+    CREATE TABLE "test" (
+    	"id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "test_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+    	"content" text,
+    	"content_search" tsvector GENERATED ALWAYS AS (to_tsvector('english', "test"."content")) STORED
+    );
+
+    CREATE INDEX "idx_content_search" ON "test" USING gin ("content_search");
+    ```
+    </CodeTab>
+   </CodeTabs>
