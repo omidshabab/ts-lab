@@ -67,7 +67,10 @@ export default async function Page(props: PageProps<"/[lang]/[...slug]">) {
     notFound();
   }
 
-  const MDX = page.data.body;
+  // Async collections keep only frontmatter in memory; the compiled MDX,
+  // toc and structured data arrive once the page's body is loaded.
+  const loaded = await page.data.load();
+  const MDX = loaded.body;
   const tree = source.getPageTree(params.lang);
   const folder = folderAt(tree.children, page.url);
   const children = folder
@@ -84,7 +87,7 @@ export default async function Page(props: PageProps<"/[lang]/[...slug]">) {
     : [];
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full}>
+    <DocsPage toc={loaded.toc} full={page.data.full}>
       <DocsTitle>{isolateEnglishPart(page.data.title)}</DocsTitle>
       <DocsDescription className="mb-0">
         {page.data.description}

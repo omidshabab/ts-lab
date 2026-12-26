@@ -9,6 +9,9 @@ const docs = defineDocs({
   dir: "content/docs",
   docs: {
     schema: pageSchema,
+    // Load each page's MDX on demand. Eagerly importing every page made the
+    // static export hold all ~1950 compiled documents in one worker and OOM.
+    async: true,
     postprocess: {
       includeProcessedMarkdown: true,
     },
