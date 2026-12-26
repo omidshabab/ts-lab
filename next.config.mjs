@@ -19,7 +19,14 @@ const config = {
   reactStrictMode: true,
   // Hide the floating dev-tools badge in the bottom-left corner.
   devIndicators: false,
-  experimental: { ...ciWorkers, globalNotFound: isStaticExport },
+  experimental: {
+    ...ciWorkers,
+    globalNotFound: isStaticExport,
+    // ~1950 MDX pages with ~19.7k highlighted code blocks push the webpack
+    // compile past a 4 GB heap. This trades a little build time for a much
+    // lower peak so the Pages runner stops getting OOM-killed.
+    webpackMemoryOptimizations: true,
+  },
   basePath,
   trailingSlash: isStaticExport,
   output: isStaticExport ? "export" : undefined,
