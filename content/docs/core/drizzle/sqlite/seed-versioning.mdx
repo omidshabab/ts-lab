@@ -1,0 +1,242 @@
+---
+title: 'نسخه‌بندی [#versioning]'
+---
+
+`drizzle-seed` از نسخه‌بندی برای مدیریت خروجی‌های داده‌های استاتیک و داینامیک استفاده می‌کنه. برای اینکه واقعاً 
+قطعیت، مطمئن شو که وقتی از همون عدد `seed` استفاده می‌شه، مقدارها بدون تغییر می‌مونن. اگه تغییراتی داده بشه به 
+منابع داده‌ی استاتیک یا منطق تولید داده‌ی داینامیک، نسخه آپدیت می‌شه، که اجازه می‌ده
+که می‌تونی بین موندن روی نسخه‌ی قبلی یا استفاده از آخرین نسخه یکی رو انتخاب کنی.
+
+می‌تونی به آخرین نسخه‌ی `drizzle-seed` ارتقا بدی تا از ویژگی‌های جدیدش استفاده کنی، مثل قابلیت‌های اضافی
+ژنراتورها، در حالی که در صورت نیاز خروجی‌های قطعی با نسخه‌ی قبلی رو حفظ می‌کنه. این
+وقتی لازمه به داده‌های قطعی موجود تکیه کنی و در همون حال به قابلیت‌های جدید هم دسترسی داشته باشی، مخصوصاً خیلی به کارت میاد.
+
+```ts
+await seed(db, schema, { version: '2' });
+```
+
+## تاریخچه [#history]
+<TableWrapper>
+|          نسخه‌ی api  |   نسخه‌ی npm    |     ژنراتورهای تغییرکرده                    |
+|  :--------------      | :--------------  | :-------------                            |
+|       `v1`            | `0.1.1`          |                                           |
+|       `v2`	        | `0.2.1`          |`string()`، `interval({ isUnique: true })` |
+|       `v3`            | `0.4.0`          |`hash generating function`    			   |
+|       `v4 (LTS) `     | `1.0.0-beta.8`   |`uuid` 								       |
+</TableWrapper>
+
+<Callout collapsed="How it works under the hood?">
+> این یه تغییر واقعی تو API نیست؛ فقط یه نمونه‌ست از اینکه با `drizzle-seed` ورژن‌بندی چطور جلو می‌ریم.
+
+مثلاً، `lastName` generator تغییر کرد، و نسخه‌ی جدید، `V2`، از همین generator در دسترس قرار گرفت.
+
+بعداً، `firstName` ژنراتور عوض شد و نسخه‌ی `V3` این ژنراتور در دسترس قرار گرفت.
+
+|                  |       `V1`       |      `V2`       |   `V3(latest)`   |
+| :--------------: | :--------------: | :-------------: | :--------------: |
+| **LastNameGen**  | `LastNameGenV1`  | `LastNameGenV2` |                  |
+| **FirstNameGen** | `FirstNameGenV1` |                 | `FirstNameGenV3` |
+
+
+##### از ژنراتور `firstName` نسخه ۳ و ژنراتور `lastName` نسخه ۲ استفاده کن [#use-the-generator-of-version-3-and-the-generator-of-version-2]
+```ts
+await seed(db, schema);
+```
+
+اگه هنوز آماده نیستی که همون اول از آخرین نسخه generator استفاده کنی، می‌تونی حداکثر نسخه‌ای که استفاده می‌شه رو مشخص کنی
+
+##### از ژنراتور `firstName` نسخهٔ ۱ و ژنراتور `lastName` نسخهٔ ۲ استفاده کن [#use-the-0-generator-of-version-1-and-the-1-generator-of-version-2]
+```ts
+await seed(db, schema, { version: '2' });
+```
+
+##### از ژنراتور `firstName` نسخهٔ ۱ و ژنراتور `lastName` نسخهٔ ۱ استفاده کن.
+```ts
+await seed(db, schema, { version: '1' });
+```
+
+</Callout>
+
+['## نسخه ۲ [#version-2]']
+#### مولد یکتای `interval` تغییر کرد [#unique-0-generator-was-changed]
+
+<Callout title='Reason for upgrade'>
+یه نسخه‌ی قدیمی‌تر از generator می‌تونست بازه‌هایی مثل `1 minute 60 seconds` و `2 minutes 0 seconds` تولید کنه و اون‌ها رو بازه‌های مجزا حساب کنه.
+اما وقتی interval `1 minute 60 seconds` توی یه دیتابیس SQLite درج می‌شه، خودکار به `2 minutes 0 seconds` تبدیل می‌شه. در نتیجه، اگه بعدش بخوای interval `2 minutes 0 seconds` رو توی ستون unique درج کنی، باعث خطا می‌شه
+</Callout>
+
+
+تو تحت تأثیر قرار می‌گیری، اگه از ژنراتور یکتای `interval` توی اسکریپت seedingت استفاده کنی، همون‌طور که توی اسکریپت پایین نشون داده شده:
+```ts
+import { blob, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { seed } from 'drizzle-seed';
+
+const intervals = sqliteTable('intervals', {
+	interval1: text().unique(),
+	interval2: text(),
+	interval3: blob().unique(),
+	interval4: blob(),
+});
+
+async function main() {
+	const db = drizzle(process.env.DATABASE_URL!);
+
+	await seed(db, { intervals }).refine((f) => ({
+		intervals: {
+			columns: {
+				interval1: f.interval({ isUnique: true }),
+				interval2: f.interval({ isUnique: true }),
+				interval3: f.interval({ isUnique: true }),
+				interval4: f.interval({ isUnique: true }),
+			},
+		},
+	}));
+}
+
+main();
+
+```
+
+#### `string` ژنراتورها عوض شدن: هم غیریکتا و هم یکتا [#generators-were-changed-both-non-unique-and-unique]
+
+<Callout title='Reason to upgrade'>
+قابلیت تولید یه رشته‌ی یکتا بر اساس طول ستون متنی (مثلاً `varchar(20)`)
+</Callout>
+
+اگه جدولت یه ستون از نوع متن‌مانند با پارامتر حداکثر طول داشته باشه، یا یه ستون یکتای متن‌مانند، تحت تأثیر قرار می‌گیری:
+```ts
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { blob, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { seed } from "drizzle-seed";
+
+const strings = sqliteTable('strings', {
+	string1: text().unique(),
+	string2: text({ length: 256 }),
+	string3: text({ length: 256 }).unique(),
+	string4: blob().unique(),
+});
+
+async function main() {
+  const db = drizzle(process.env.DATABASE_URL!);
+
+  await seed(db, { strings });
+}
+
+main();
+```
+
+اگه از ژنراتور `string` توی اسکریپت seed کردنت استفاده کنی، تحت تأثیر قرار می‌گیری، همون‌طور که توی اسکریپت زیر نشون داده شده:
+```ts
+import { blob, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { seed } from "drizzle-seed";
+
+const strings = sqliteTable("strings", {
+    string1: text().unique(),
+	string2: text(),
+	string3: text({ length: 256 }).unique(),
+	string4: text({ length: 256 }),
+	string5: text({ length: 256 }),
+	string6: blob().unique(),
+	string7: blob(),
+});
+
+async function main() {
+	const db = drizzle(process.env.DATABASE_URL!);
+
+	await seed(db, { strings }).refine((f) => ({
+		strings: {
+			columns: {
+				string1: f.string({ isUnique: true }),
+				string2: f.string({ isUnique: true }),
+				string3: f.string({ isUnique: true }),
+				string4: f.string({ isUnique: true }),
+				string5: f.string(),
+				string6: f.string({ isUnique: true }),
+				string7: f.string({ isUnique: true }),
+			},
+		},
+	}));
+}
+
+main();
+```
+
+## نسخه ۳ [#version-3]
+#### `hash generating function was changed`
+
+<Callout title='Reason to upgrade'>
+نسخه قبلی تابع تولید هش، بسته به اینکه Bun استفاده می‌شد یا Node.js، هش‌های متفاوتی می‌ساخت، و هش‌ها بین نسخه‌های Node.js هم فرق می‌کرد.
+
+تابع هش‌ساز جدید همون هش رو بدون توجه به نسخه‌ی Node.js یا Bun تولید می‌کنه، که باعث می‌شه تولید داده در همه‌ی نسخه‌ها قطعی باشه.
+</Callout>
+
+همه‌ی ژنراتورها در مقایسه با نسخه‌ی قبلی مقادیر متفاوتی خروجی می‌دن، حتی با همون شماره‌ی seed.
+
+**استفاده**
+```ts
+await seed(db, schema);
+// or explicit
+await seed(db, schema, { version: '3' });
+```
+
+**برگرد به نسخه‌ی قدیمی**
+
+نسخه قبلی تابع تولید هش v1 هست.
+```ts
+await seed(db, schema, { version: '1' });
+```
+برای استفاده از generatorهای v2 در حالی که تابع تولید هش v1 رو حفظ می‌کنی:
+```ts
+await seed(db, schema, { version: '2' });
+```
+
+## نسخه ۴ [#version-4]
+#### `uuid` ژنراتور تغییر کرد [#generator-was-changed]
+
+<Callout title='Reason to upgrade'>
+مقدارهای UUID که نسخه‌ی قدیمی ژنراتور `uuid` تولید می‌کردن توی اعتبارسنجی UUID نسخه‌ی v4 توی Zod رد می‌شن.
+
+مثال
+```ts
+import { createSelectSchema } from 'drizzle-zod';
+import { seed } from 'drizzle-seed';
+
+await seed(db, { uuidTest: schema.uuidTest }, { count: 1 }).refine((funcs) => ({
+		uuidTest: {
+			columns: {
+				col1: funcs.uuid()
+			}
+		}
+	})
+);
+
+const uuidSelectSchema = createSelectSchema(schema.uuidTest);
+const res = await db.select().from(schema.uuidTest);
+// the line below will throw an error when using old version of uuid generator
+uuidSelectSchema.parse(res[0]);
+```
+</Callout>
+
+**استفاده**
+```ts
+await seed(db, schema);
+// or explicit
+await seed(db, schema, { version: '4' });
+```
+
+**برو به نسخه‌ی قدیمی**
+
+نسخه قبلی `uuid` generator نسخه v1 بود.
+```ts
+await seed(db, schema, { version: '1' });
+```
+برای استفاده از generatorهای v2 در حالی که generator `uuid` نسخهٔ v1 رو حفظ می‌کنی:
+```ts
+await seed(db, schema, { version: '2' });
+```
+برای اینکه از generatorهای v3 استفاده کنی و هم‌زمان generator `uuid` نسخهٔ v1 رو هم حفظ کنی:
+```ts
+await seed(db, schema, { version: '3' });
+```

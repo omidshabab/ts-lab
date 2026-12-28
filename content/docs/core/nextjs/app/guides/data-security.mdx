@@ -1,0 +1,601 @@
+---
+title: نگاه به امنیت داده — How to think about data security in Next.js
+description: فیچر‌های داخلی امنیت داده توی Next.js و بهترین روش‌ها برای محافظت از داده‌های اپت رو یاد بگیر.
+---
+
+[React Server Component‌ها](https://react.dev/reference/rsc/server-components) پرفورمنس رو بهتر می‌کنن و فچ داده رو ساده می‌کنن، ولی جای دسترسی به داده و چگونگی اون رو هم عوض می‌کنن؛ پس بعضی فرض‌های امنیتی سنتی هندل داده توی اپ‌های فرانت‌اند عوض می‌شن.
+
+این راهنما کمکت می‌کنه بفهمی توی Next.js چطور به امنیت داده فکر کنی و بهترین روش‌ها رو پیاده کنی.
+
+## روش‌های فچ داده
+
+سه روش اصلی که پیشنهاد می‌کنیم برای فچ داده توی Next.js، بسته به سایز و سن پروژه‌ت:
+
+- [API‌های HTTP](#external-http-apis): برای اپ‌های بزرگ موجود و سازمان‌ها.
+- [Data Access Layer](#data-access-layer): برای پروژه‌های جدید.
+- [دسترسی داده در سطح کامپوننت](#component-level-data-access): برای پروتوتایپ و یادگیری.
+
+پیشنهاد می‌شه یه روش فچ داده رو انتخاب کنی و از قاطی‌کردنشون دوری کنی. این برای دولوپر‌های کارکننده توی کدبیس‌ت و برای ممیز‌های امنیتی روشن می‌کنه چه چیزی رو انتظار داشته باشن.
+
+### API‌های HTTP خارجی
+
+وقتی Server Component‌ها رو توی یه پروژه‌ی موجود adopt می‌کنی، مدل **Zero Trust** رو دنبال کن. می‌تونی endpointهای API موجودت مثل REST یا GraphQL رو از Server Component‌ها با [`fetch`](/nextjs/app/api-reference/functions/fetch) صدا بزنی، درست مثل Client Component‌ها.
+
+```tsx
+import { cookies } from 'next/headers'
+
+export default async function Page() {
+  const cookieStore = await cookies()
+  const token = cookieStore.get('AUTH_TOKEN')?.value
+
+  const res = await fetch('https://api.example.com/profile', {
+    headers: {
+      Cookie: `AUTH_TOKEN=${token}`,
+      // هدرهای دیگه
+    },
+  })
+
+  // ....
+}
+```
+
+این روش وقتی خوب کار می‌کنه که:
+
+- از قبل روش‌های امنیتی جاافتاده داری.
+- تیم‌های بک‌اند جدا از زبان‌های دیگه استفاده می‌کنن یا API‌ها رو مستقل مدیریت می‌کنن.
+
+### Data Access Layer
+
+برای پروژه‌های جدید، پیشنهاد می‌کنیم یه **Data Access Layer (DAL)** اختصاصی بسازی. این یه لایبرری داخلیه که کنترل می‌کنه داده چطور و کی فچ بشه و چی به کانتکست رندرت پاس داده بشه.
+
+یه Data Access Layer باید:
+
+- فقط سمت سرور اجرا بشه.
+- چک‌های مجوز انجام بده.
+- **Data Transfer Objectهای (DTO)** امن و مینیمال برگردونه.
+
+این روش همه‌ی منطق دسترسی داده رو متمرکز می‌کنه، اعمال دسترسی داده‌ی یکدست رو راحت‌تر می‌کنه و ریسک باگ‌های مجوز رو کم می‌کنه. مزیت share کردن یه کش درون‌حافظه‌ای بین بخش‌های مختلف یه درخواست رو هم می‌گیری.
+
+```ts
+import { cache } from 'react'
+import { cookies } from 'next/headers'
+
+// هلپرهای کش‌شده گرفتن یه مقدار رو توی جاهای مختلف راحت می‌کنن
+// بدون اینکه دستی پاسش بدی دوروبر؛ این کار پاس دادن از Server
+// Component به Server Component رو دلسرد می‌کنه که ریسک پاس دادن به Client
+// Component رو کم می‌کنه.
+export const getCurrentUser = cache(async () => {
+  const cookieStore = await cookies()
+  const token = cookieStore.get('AUTH_TOKEN')
+  const decodedToken = await decryptAndValidate(token)
+  // توکن‌های سکرت یا اطلاعات خصوصی رو به‌عنوان فیلد عمومی نذار.
+  // از کلاس استفاده کن تا اتفاقی کل آبجکت رو به کلاینت پاس ندی.
+  return new User(decodedToken.id)
+})
+```
+
+```tsx
+import 'server-only'
+import { getCurrentUser } from './auth'
+
+function canSeeUsername(viewer: User) {
+  // فعلاً اطلاعات عمومیه، ولی ممکنه عوض بشه
+  return true
+}
+
+function canSeePhoneNumber(viewer: User, team: string) {
+  // قوانین حریم خصوصی
+  return viewer.isAdmin || team === viewer.team
+}
+
+export async function getProfileDTO(slug: string) {
+  // مقدار پاس نده، مقدار کش‌شده رو برگردون بخون؛ کانتکست رو هم حل می‌کنه و lazy کردنش هم راحت‌تره
+
+  // از API دیتابیس استفاده کن که تمپلیت امن کوئری پشتیبانی می‌کنه
+  const [rows] = await sql`SELECT * FROM user WHERE slug = ${slug}`
+  const userData = rows[0]
+
+  const currentUser = await getCurrentUser()
+
+  // فقط داده‌ی مربوط به همین کوئری رو برگردون، نه همه‌چیز رو
+  // <https://www.w3.org/2001/tag/doc/APIMinimization>
+  return {
+    username: canSeeUsername(currentUser) ? userData.username : null,
+    phonenumber: canSeePhoneNumber(currentUser, userData.team)
+      ? userData.phonenumber
+      : null,
+  }
+}
+```
+
+```tsx
+import { getProfileDTO } from '../../data/user-dto'
+
+export default async function Page({ params }) {
+  const { slug } = await params
+  // این صفحه حالا می‌تونه با خیال راحت پروفایل رو دوروبر پاس بده، چون
+  // می‌دونه نباید چیز حساسی داشته باشه.
+  const profile = await getProfileDTO(slug)
+  ...
+}
+```
+
+> **نکته:** سکرت‌کی‌ها باید توی متغیر‌های محیطی ذخیره بشن، ولی فقط Data Access Layer باید به `process.env` دسترسی داشته باشه. این سکرت‌ها رو از لو رفتن به بقیه‌ی بخش‌های اپ نگه می‌داره.
+
+### دسترسی داده در سطح کامپوننت
+
+برای پروتوتایپ سریع و iteration، کوئری‌های دیتابیس رو می‌تونی مستقیم توی Server Component‌ها بذاری.
+
+ولی این روش لو رفتن اتفاقی داده‌ی خصوصی به کلاینت رو راحت‌تر می‌کنه، مثلاً:
+
+```tsx
+import Profile from './components/profile.tsx'
+
+export default async function Page({ params }) {
+  const { slug } = await params
+  const [rows] = await sql`SELECT * FROM user WHERE slug = ${slug}`
+  const userData = rows[0]
+  // لو رفته: این کار همه‌ی فیلدهای userData رو به کلاینت نشون می‌ده چون داریم
+  // داده رو از Server Component به Client پاس می‌دیم.
+  return <Profile user={userData} />
+}
+```
+
+```tsx
+'use client'
+
+// بده: این اینترفیس prop بده چون خیلی بیشتر از نیاز Client Component داده
+// می‌گیره و Server Component‌ها رو تشویق می‌کنه همه‌ی اون داده رو پاس بدن.
+// راه بهتر اینه که فقط یه آبجکت محدود با فیلدهای لازم برای رندر پروفایل بگیری.
+export default async function Profile({ user }: { user: User }) {
+  return (
+    <div>
+      <h1>{user.name}</h1>
+      ...
+    </div>
+  )
+}
+```
+
+قبل از پاس دادن داده به Client Component باید تمیزش کنی:
+
+```ts
+import { sql } from './db'
+
+export async function getUser(slug: string) {
+  const [rows] = await sql`SELECT * FROM user WHERE slug = ${slug}`
+  const user = rows[0]
+
+  // فقط فیلدهای عمومی رو برگردون
+  return {
+    name: user.name,
+  }
+}
+```
+
+```tsx
+import { getUser } from '../data/user'
+import Profile from './ui/profile'
+
+export default async function Page({
+  params,
+}: {
+  params: Promise<{ slug: string }>
+}) {
+  const { slug } = await params
+  const publicProfile = await getUser(slug)
+  return <Profile user={publicProfile} />
+}
+```
+
+## خواندن داده
+
+### پاس دادن داده از سرور به کلاینت [#passing-data-from-server-to-client]
+
+توی لود اولیه، هم Server و هم Client Component‌ها روی سرور اجرا می‌شن تا HTML بسازن. ولی توی سیستم‌های ماژول جدا اجرا می‌شن. این مطمئن می‌کنه Server Component‌ها می‌تونن به داده و API‌های خصوصی دسترسی داشته باشن، درحالی‌که Client Component‌ها نمی‌تونن.
+
+**Server Component‌ها:**
+
+- فقط سمت سرور اجرا می‌شن.
+- می‌تونن با خیال راحت به متغیر‌های محیطی، سکرت‌ها، دیتابیس‌ها و API‌های داخلی دسترسی داشته باشن.
+
+**Client Component‌ها:**
+
+- موقع پری‌رندر سمت سرور اجرا می‌شن، ولی باید همون فرض‌های امنیتی کد اجراشده توی مرورگر رو دنبال کنن.
+- نباید به داده‌ی امتیازدار یا ماژول‌های فقط-سرور دسترسی داشته باشن.
+
+این مطمئن می‌کنه اپ پیش‌فرض امنه، ولی ممکنه اتفاقی از طریق نحوه‌ی فچ یا پاس دادن داده به کامپوننت‌ها داده‌ی خصوصی رو لو بدی.
+
+### آلوده‌کردن (Tainting)
+
+برای جلوگیری از لو رفتن اتفاقی داده‌ی خصوصی به کلاینت، می‌تونی از React Taint API‌ها استفاده کنی:
+
+- [`experimental_taintObjectReference`](https://react.dev/reference/react/experimental_taintObjectReference) برای آبجکت‌های داده.
+- [`experimental_taintUniqueValue`](https://react.dev/reference/react/experimental_taintUniqueValue) برای مقدار‌های خاص.
+
+می‌تونی استفاده از اون‌ها رو توی اپ Next.js‌ت با آپشن [`experimental.taint`](/nextjs/app/api-reference/config/next-config-js/taint) توی `next.config.js` فعال کنی:
+
+```js
+module.exports = {
+  experimental: {
+    taint: true,
+  },
+}
+```
+
+این جلوی پاس دادن آبجکت‌ها یا مقدار‌های آلوده به کلاینت رو می‌گیره. ولی این یه لایه‌ی اضافه‌ی محافظته؛ باز هم باید داده رو توی [DAL](#data-access-layer)‌ت قبل از پاس دادن به کانتکست رندر React فیلتر و تمیز کنی.
+
+> **نکته:**
+>
+> - پیش‌فرض متغیر‌های محیطی فقط روی سرور در دسترسن. Next.js هر متغیر محیطی با پیشوند `NEXT_PUBLIC_` رو به کلاینت نشون می‌ده. [بیشتر یاد بگیر](/nextjs/app/guides/environment-variables).
+> - تابع‌ها و کلاس‌ها پیش‌فرض از پاس داده‌شدن به Client Component‌ها بلاک شدن.
+
+### جلوگیری از اجرای سمت کلاینتی کد فقط-سرور
+
+برای جلوگیری از اجرای کد فقط-سرور روی کلاینت، می‌تونی یه ماژول رو با پکیج [`server-only`](https://www.npmjs.com/package/server-only) علامت بزنی:
+
+```ts
+import 'server-only'
+
+//...
+```
+
+این مطمئن می‌کنه کد اختصاصی یا منطق بیزینس داخلی روی سرور می‌مونه؛ چون اگه ماژول توی محیط کلاینت ایمپورت بشه خطای بیلد می‌ده.
+
+Next.js ایمپورت‌های `server-only` رو داخلی هندل می‌کنه. محتوای این پکیج‌ها از NPM استفاده نمی‌شه. ولی اگه قوانین لینت‌ت وابستگی‌های اضافی رو flag کنن، می‌تونی نصب‌شون کنی تا از ایراد‌ها دوری کنی.
+
+```bash
+npm install server-only
+```
+
+```bash
+yarn add server-only
+```
+
+```bash
+pnpm add server-only
+```
+
+```bash
+bun add server-only
+```
+
+درباره‌ی `server-only` بیشتر توی بخش [جلوگیری از مسموم‌سازی محیط](/nextjs/app/getting-started/server-and-client-components#preventing-environment-poisoning) بخون.
+
+## تغییر داده [#mutating-data]
+
+Next.js تغییر داده‌ها رو با [Server Action‌ها](https://react.dev/reference/rsc/server-functions) هندل می‌کنه.
+
+### فیچر‌های امنیتی داخلی Server Action‌ها [#built-in-server-actions-security-features]
+
+پیش‌فرض وقتی یه Server Action ساخته و اکسپورت می‌شه، با یه درخواست POST مستقیم هم در دسترسه، نه فقط از طریق UI اپت. یعنی حتی اگه یه Server Action یا تابع یوتیلیتی جای دیگه‌ای توی کدت ایمپورت نشده باشه، باز هم می‌شه از بیرون صداش زد.
+
+برای بهترکردن امنیت، Next.js این فیچر‌های داخلی رو داره:
+
+- **IDهای اکشن امن:** Next.js IDهای انکریپت‌شده و غیردیتِرمینیستیک می‌سازه تا کلاینت بتونه به Server Action رفرنس بده و صداش بزنه. این IDها برای امنیت بیشتر بین بیلد‌ها به‌صورت دوره‌ای دوباره محاسبه می‌شن.
+- **حذف کد مرده:** Server Action‌های استفاده‌نشده (که با IDهاشون رفرنس داده می‌شن) از باندل کلاینت حذف می‌شن تا از دسترسی عمومی جلوگیری بشه.
+
+> **نکته:**
+>
+> IDها موقع کامپایل ساخته می‌شن و حداکثر 14 روز کش می‌شن. وقتی بیلد جدیدی شروع بشه یا کش بیلد باطل بشه دوباره ساخته می‌شن.
+> این بهبود امنیتی ریسک رو توی کیس‌هایی که لایه‌ی احراز هویت وجود نداره کم می‌کنه. ولی باز هم باید Server Action‌ها رو از طریق درخواست‌های POST مستقیم در دسترس بدونی و احراز هویت و مجوز رو داخل هر کدوم تأیید کنی.
+
+```jsx
+// app/actions.js
+'use server'
+
+// اگه این اکشن **استفاده می‌شه** توی اپمون، Next.js
+// یه ID امن می‌سازه تا کلاینت بتونه به Server Action رفرنس بده
+// و صداش بزنه.
+export async function updateUserAction(formData) {}
+
+// اگه این اکشن **استفاده نمی‌شه** توی اپمون، Next.js
+// موقع `next build` خودکار این کد رو حذف می‌کنه
+// و endpoint عمومی نمی‌سازه.
+export async function deleteUserAction(formData) {}
+```
+
+### اعتبارسنجی ورودی کلاینت
+
+همیشه باید ورودی کلاینت رو اعتبارسنجی کنی، چون به‌راحتی قابل تغییره. مثلاً داده‌ی فرم، پارامتر‌های URL، هدر‌ها و searchParams:
+
+```tsx
+// بده: اعتماد مستقیم به searchParams
+export default async function Page({ searchParams }) {
+  const isAdmin = (await searchParams).isAdmin
+  if (isAdmin === 'true') {
+    // آسیب‌پذیر: به داده‌ی کلاینتِ بی‌اعتماد تکیه می‌کنه
+    return <AdminPanel />
+  }
+}
+
+// خوب: هر بار دوباره تأیید کن
+import { cookies } from 'next/headers'
+import { verifyAdmin } from './auth'
+
+export default async function Page() {
+  const cookieStore = await cookies()
+  const token = cookieStore.get('AUTH_TOKEN')
+  const isAdmin = await verifyAdmin(token)
+
+  if (isAdmin) {
+    return <AdminPanel />
+  }
+}
+```
+
+### احراز هویت و مجوز [#authentication-and-authorization]
+
+یه چک احراز هویت در سطح صفحه به Server Action‌های تعریف‌شده داخل اون صفحه گسترش پیدا نمی‌کنه. همیشه داخل اکشن دوباره تأیید کن:
+
+```tsx
+import { auth } from '@/lib/auth'
+import { redirect } from 'next/navigation'
+
+export default async function AdminPage() {
+  const session = await auth()
+  if (!session?.user?.isAdmin) {
+    redirect('/login')
+  }
+
+  return (
+    <form
+      action={async () => {
+        'use server'
+        const session = await auth()
+        if (!session?.user?.isAdmin) {
+          throw new Error('Unauthorized')
+        }
+        await db.record.deleteMany()
+      }}
+    >
+      <button>Delete Records</button>
+    </form>
+  )
+}
+```
+
+چک `auth()` هایلایت‌شده داخل اکشن حیاتیه. ریدایرکت در سطح صفحه روی خط 6 کنترل می‌کنه کدوم UI رندر بشه، ولی Server Action یه نقطه‌ی ورود جداست و باید خودش صدازننده رو تأیید کنه.
+
+فراتر از احراز هویت (آیا کاربر لاگین کرده؟)، یادت نره **مجوز** رو هم چک کنی (آیا این کاربر اجازه‌ی اقدام روی این ریسیورس خاص رو داره؟). این جلوی آسیب‌پذیری‌های [Insecure Direct Object Reference (IDOR)](https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html) رو می‌گیره:
+
+```tsx
+'use server'
+
+import { auth } from '@/lib/auth'
+import { db } from '@/lib/db'
+
+export async function deletePost(postId: string) {
+  const session = await auth()
+  if (!session?.user) {
+    throw new Error('Unauthorized')
+  }
+
+  const post = await db.post.findUnique({ where: { id: postId } })
+
+  // چک کن کاربر صاحب این ریسیورس باشه
+  if (post.authorId !== session.user.id) {
+    throw new Error('Forbidden')
+  }
+
+  await db.post.delete({ where: { id: postId } })
+}
+```
+
+درباره‌ی [احراز هویت](/nextjs/app/guides/authentication) توی Next.js بیشتر یاد بگیر.
+
+### استفاده از Data Access Layer برای تغییر داده‌ها [#using-a-data-access-layer-for-mutations]
+
+همون‌طور که [Data Access Layer](#data-access-layer) رو برای خواندن داده پیشنهاد می‌کنیم، می‌تونی همون الگو رو برای تغییر داده‌ها هم اعمال کنی. این احراز هویت، مجوز و منطق دیتابیس رو توی یه ماژول اختصاصی `server-only` نگه می‌داره، درحالی‌که اکشن‌های `"use server"` لاغر می‌مونن.
+
+```ts
+import 'server-only'
+
+import { auth } from '@/lib/auth'
+import { db } from '@/lib/db'
+
+export async function deletePost(postId: string) {
+  const session = await auth()
+  if (!session?.user) {
+    throw new Error('Unauthorized')
+  }
+
+  const post = await db.post.findUnique({ where: { id: postId } })
+
+  if (post.authorId !== session.user.id) {
+    throw new Error('Forbidden')
+  }
+
+  await db.post.delete({ where: { id: postId } })
+}
+```
+
+بعد اکشن `"use server"` به DAL واگذار می‌کنه:
+
+```ts
+'use server'
+
+import { deletePost } from '@/data/posts'
+import { revalidatePath } from 'next/cache'
+
+export async function deletePostAction(postId: string) {
+  await deletePost(postId) // احراز هویت و مجوز داخل DAL اتفاق می‌فته
+  revalidatePath('/posts')
+}
+```
+
+> **نکته:** می‌تونی از `import 'server-only'` هم توی Data Access Layer و هم توی خود فایل `"use server"` استفاده کنی. هر دو وقتی اکشن به یه Client Component ایمپورت می‌شه کار می‌کنن (مثلاً برای پاس دادنش به `useActionState`)، چون ماژول‌های `"use server"` توی یه لایه‌ی webpack فقط-سرور رزالو می‌شن.
+
+### کنترل مقدار‌های برگشتی [#controlling-return-values]
+
+مقدار‌های برگشتی Server Action سریال و به کلاینت فرستاده می‌شن. فقط چیزی رو برگردون که UI لازم داره، نه رکورد خام دیتابیس.
+
+```tsx
+'use server'
+
+import { auth } from '@/lib/auth'
+import { db } from '@/lib/db'
+
+// بده: کل رکورد دیتابیس رو برمی‌گردونه که ممکنه
+// فیلدهای داخلی داشته باشه که کلاینت نباید ببینه.
+export async function updateUser(data: FormData) {
+  const session = await auth()
+  if (!session?.user) {
+    throw new Error('Unauthorized')
+  }
+  return db.user.update({
+    where: { id: session.user.id },
+    data: { name: data.get('name') as string },
+  })
+}
+
+// خوب: فقط چیزی رو برمی‌گردونه که کلاینت لازم داره.
+export async function updateUserSafe(data: FormData) {
+  const session = await auth()
+  if (!session?.user) {
+    throw new Error('Unauthorized')
+  }
+  await db.user.update({
+    where: { id: session.user.id },
+    data: { name: data.get('name') as string },
+  })
+  return { success: true }
+}
+```
+
+### محدودکردن نرخ
+
+برای عملیات‌های گرون (فرستادن ایمیل، نوشتن توی دیتابیس)، اضافه‌کردن rate limiting برای جلوگیری از سوءاستفاده رو در نظر بگیر. نمونه‌ی [Rate limiting](/nextjs/app/guides/backend-for-frontend#rate-limiting) توی راهنمای Backend for Frontend رو ببین.
+
+### کلوزر‌ها و انکریپشن [#closures-and-encryption]
+
+تعریف یه Server Action داخل یه کامپوننت یه [closure](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Closures) می‌سازه که اکشن به اسکوپ تابع بیرونی دسترسی داره. مثلاً اکشن `publish` به متغیر `publishVersion` دسترسی داره:
+
+```tsx
+export default async function Page() {
+  const publishVersion = await getLatestVersion();
+
+  async function publish() {
+    "use server";
+    if (publishVersion !== await getLatestVersion()) {
+      throw new Error('The version has changed since pressing publish');
+    }
+    ...
+  }
+
+  return (
+    <form>
+      <button formAction={publish}>Publish</button>
+    </form>
+  );
+}
+```
+
+```jsx
+export default async function Page() {
+  const publishVersion = await getLatestVersion();
+
+  async function publish() {
+    "use server";
+    if (publishVersion !== await getLatestVersion()) {
+      throw new Error('The version has changed since pressing publish');
+    }
+    ...
+  }
+
+  return (
+    <form>
+      <button formAction={publish}>Publish</button>
+    </form>
+  );
+}
+```
+
+کلوزر‌ها وقتی مفیدن که نیاز داری یه _اسنپ‌شات_ از داده (مثل `publishVersion`) موقع رندر بگیری تا بعداً وقتی اکشن صدا زده می‌شه ازش استفاده کنی.
+
+ولی برای اینکه این اتفاق بیفته، متغیر‌های گرفته‌شده به کلاینت و برگشتی به سرور موقع صدا زده‌شدن اکشن فرستاده می‌شن. برای جلوگیری از لو رفتن داده‌های حساس به کلاینت، Next.js متغیر‌های بسته‌شده رو خودکار انکریپت می‌کنه. هر بار که یه اپ Next.js بیلد می‌شه یه کلید خصوصی جدید برای هر اکشن ساخته می‌شه. یعنی اکشن‌ها فقط برای یه بیلد مشخص می‌تونن صدا زده بشن.
+
+> **نکته:** پیشنهاد نمی‌کنیم فقط به انکریپشن تکیه کنی تا جلوی لو رفتن مقدار‌های حساس روی کلاینت رو بگیری.
+
+### بازنویسی کلید‌های انکریپشن (پیشرفته) [#overwriting-encryption-keys-advanced]
+
+وقتی اپ Next.jsـت رو روی چند سرور **self-host** می‌کنی، هر instance سرور ممکنه یه کلید انکریپشن متفاوت داشته باشه و باعث ناهماهنگی بالقوه بشه.
+
+برای کاهش این مشکل، می‌تونی کلید انکریپشن رو با متغیر محیطی `process.env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` بازنویسی کنی. مشخص‌کردن این متغیر مطمئن می‌کنه کلید‌های انکریپشن‌ت بین بیلد‌ها پایدار می‌مونن و همه‌ی instance‌های سرور از یه کلید استفاده می‌کنن.
+
+کلید باید یه مقدار base64-encoded باشه که طول decode‌شده‌اش با سایز معتبر کلید AES بخوره (16، 24 یا 32 بایت). Next.js پیش‌فرض کلید‌های 32 بایتی می‌سازه. می‌تونی با ابزار‌های کریپتوگرافی پلتفرمت یه کلید سازگار بسازی، مثلاً:
+
+```bash
+openssl rand -base64 32
+```
+
+این یه کیس استفاده‌ی پیشرفته‌ست که رفتار انکریپشن یکدست بین چند دیپلویمنت برای اپت حیاتیه. روش‌های استاندارد امنیتی مثل چرخش کلید و امضا رو دنبال کن. برای ملاحظات خاص دیپلوی، [راهنمای Self-Hosting](/nextjs/app/guides/self-hosting#server-functions-encryption-key) رو ببین.
+
+### مبدع‌های مجاز (پیشرفته)
+
+چون Server Action‌ها رو می‌شه توی یه المنت `<form>` صدا زد، این اون‌ها رو به [حملات CSRF](https://developer.mozilla.org/en-US/docs/Glossary/CSRF) باز می‌کنه.
+
+پشت صحنه Server Action‌ها از متد `POST` استفاده می‌کنن و فقط همین متد HTTP مجازه صداشون بزنه. این بیشتر آسیب‌پذیری‌های CSRF رو توی مرورگر‌های مدرن جلوش رو می‌گیره، مخصوصاً با پیش‌فرض‌بودن [کوکی‌های SameSite](https://web.dev/articles/samesite-cookies-explained).
+
+به‌عنوان محافظ اضافه، Server Action‌ها توی Next.js هدر [Origin](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Origin) رو با هدر [Host](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Host) (یا `X-Forwarded-Host`) مقایسه می‌کنن. اگه این‌ها match نشن، درخواست abort می‌شه. به‌عبارت دیگه، Server Action‌ها فقط می‌تونن روی همون هاستی صدا زده بشن که صفحه‌ی میزبان‌شون روشه.
+
+برای اپ‌های بزرگی که از reverse proxy یا معماری‌های بک‌اند چندلایه استفاده می‌کنن (جایی که API سرور با دامنه‌ی پروداکشن فرق داره)، پیشنهاد می‌شه از آپشن [`experimental.serverActions.allowedOrigins`](/nextjs/app/api-reference/config/next-config-js/serverActions) استفاده کنی تا هاست‌های مطمئن اضافه رو مشخص کنی. این آپشن یه آرایه از رشته‌ها می‌گیره.
+
+```js
+/** @type {import('next').NextConfig} */
+module.exports = {
+  experimental: {
+    serverActions: {
+      allowedOrigins: ['my-proxy.com', '*.my-proxy.com'],
+    },
+  },
+}
+```
+
+درباره‌ی [امنیت و Server Action‌ها](https://nextjs.org/blog/security-nextjs-server-components-actions) بیشتر یاد بگیر.
+
+### دوری از افکت‌های جانبی موقع رندر
+
+تغییر داده‌ها (مثل لاگ‌اوت‌کردن کاربر‌ها، آپدیت دیتابیس، باطل‌کردن کش‌ها) هیچ‌وقت نباید افکت جانبی باشن، نه توی Server و نه Client Component‌ها. Next.js صریحاً جلوی ست‌کردن کوکی یا تریگرکردن بازاعتبارسنجی کش داخل متد‌های رندر رو می‌گیره تا از افکت‌های جانبی ناخواسته جلوگیری کنه.
+
+```tsx
+// بده: تریگر کردن mutation موقع رندر
+export default async function Page({ searchParams }) {
+  if ((await searchParams).logout) {
+    const cookieStore = await cookies()
+    cookieStore.delete('AUTH_TOKEN')
+  }
+
+  return <UserProfile />
+}
+```
+
+به‌جاش باید برای هندل تغییر داده‌ها از Server Action‌ها استفاده کنی.
+
+```tsx
+// خوب: هندل mutationها با Server Action
+import { logout } from './actions'
+
+export default function Page() {
+  return (
+    <>
+      <UserProfile />
+      <form action={logout}>
+        <button type="submit">Logout</button>
+      </form>
+    </>
+  )
+}
+```
+
+> **نکته:** Next.js برای هندل تغییر داده‌ها از درخواست‌های `POST` استفاده می‌کنه. این جلوی افکت‌های جانبی اتفاقی از درخواست‌های GET رو می‌گیره و ریسک CSRF رو کم می‌کنه.
+
+## ممیزی
+
+اگه داری یه پروژه‌ی Next.js رو ممیزی می‌کنی، چند چیز هست که پیشنهاد می‌کنیم بیشتر بهشون نگاه کنی:
+
+- **Data Access Layer:** آیا روش جاافتاده‌ای برای یه Data Access Layer جدا وجود داره؟ تأیید کن پکیج‌های دیتابیس و متغیر‌های محیطی بیرون از Data Access Layer ایمپورت نمی‌شن.
+- **فایل‌های `"use client"`:** آیا propهای کامپوننت انتظار داده‌ی خصوصی دارن؟ آیا تایپ سیگنیچر‌ها بیش‌ازحد گسترده‌ان؟
+- **فایل‌های `"use server"`:** آیا آرگومان‌های اکشن توی اکشن یا داخل Data Access Layer اعتبارسنجی می‌شن؟ آیا کاربر داخل اکشن دوباره مجوز می‌گیره؟ آیا اکشن مالکیت ریسیورس رو چک می‌کنه (مجوز، نه فقط احراز هویت)؟ آیا مقدار‌های برگشتی فقط به چیزی که کلاینت لازم داره فیلتر شدن؟ آیا دسترسی دیتابیس به یه Data Access Layer به اسم `server-only` واگذار شده؟
+- **`/[param]/.`** پوشه‌های براکت‌دار ورودی کاربرن. آیا پارم‌ها اعتبارسنجی می‌شن؟
+- **`proxy.ts` و `route.ts`:** قدرت زیادی دارن. وقت اضافه بذار روش‌های سنتی ممیزشون کن. تست نفوذ یا اسکن آسیب‌پذیری رو به‌صورت منظم یا هم‌راسته با چرخه‌ی دولوپمنت نرم‌افزار تیم‌ت انجام بده.

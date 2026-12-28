@@ -1,0 +1,351 @@
+---
+title: 'Drizzle with Supabase Database'
+---
+
+این آموزش نشون میده چطور از Drizzle ORM با [Supabase Database](https://supabase.com/docs/guides/database/overview) استفاده کنی. هر پروژه Supabase یه دیتابیس کامل [Postgres](https://www.postgresql.org/docs) داره.
+
+<Callout type="info">
+پروژه Drizzle موجودت رو آپگرید می‌کنی؟ قبل از ادامه این آموزش، [راهنمای آپگرید](/drizzle/upgrade-v1) رو دنبال کن.
+</Callout>
+
+<Prerequisites>
+- باید Drizzle ORM و [Drizzle kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کرده باشی. می‌تونی این کار رو با اجرای دستور زیر انجام بدی:
+<Npm>
+  drizzle-orm@rc
+  -D drizzle-kit@rc
+</Npm>
+- باید پکیج `dotenv` رو برای مدیریت متغیرهای محیطی نصب کرده باشی. درباره این پکیج بیشتر بخون [اینجا](https://www.npmjs.com/package/dotenv)
+<Npm>
+  dotenv
+</Npm>
+
+- باید پکیج `postgres` رو برای اتصال به دیتابیس Postgres نصب کرده باشی. درباره این پکیج بیشتر بخون [اینجا](https://www.npmjs.com/package/postgres)
+<Npm>
+  postgres
+</Npm>
+
+</Prerequisites>
+
+[مستندات Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres#connecting-with-drizzle) رو ببین تا یاد بگیری چطور با Drizzle ORM به دیتابیس وصل شی.
+
+## راه‌اندازی Supabase و Drizzle ORM [#setup-supabase-and-drizzle-orm]
+
+<Steps>
+#### ساخت یه پروژه جدید Supabase [#create-a-new-supabase-project]
+
+می‌تونی پروژه جدید Supabase رو در [داشبورد](https://supabase.com/dashboard) یا با دنبال کردن این [لینک](https://database.new/) بسازی.
+
+#### تنظیم متغیر connection string [#setup-connection-string-variable]
+
+توی داشبورد پروژه Supabase روی **Connect** کلیک کن و URI **Direct connection** رو کپی کن. اگه شبکه‌ت فقط IPv4 رو پشتیبانی می‌کنه، به جاش از URI **Session pooler** استفاده کن. این اتصال هم توسط Drizzle ORM و هم مایگریشن‌های Drizzle Kit استفاده می‌شه. جای‌نگهدار رمز عبور رو با رمز دیتابیست عوض کن.
+
+متغیر `DATABASE_URL` رو به فایل `.env` یا `.env.local` اضافه کن.
+
+```plaintext copy
+DATABASE_URL=<YOUR_DATABASE_URL>
+```
+
+درباره Connection Pooler و حالت‌های pooling توی [مستندات](https://supabase.com/docs/guides/database/connecting-to-postgres#connection-pooler) بیشتر بخون.
+
+#### اتصال Drizzle ORM به دیتابیست [#connect-drizzle-orm-to-your-database]
+
+یه فایل `index.ts` توی دایرکتوری `src/db` بساز و تنظیمات دیتابیست رو راه‌اندازی کن:
+
+```typescript copy filename="src/db/index.ts"
+import { config } from 'dotenv';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+
+config({ path: '.env' }); // or .env.local
+
+const client = postgres(process.env.DATABASE_URL!);
+export const db = drizzle({ client });
+```
+
+#### ساخت جدول‌ها [#create-tables]
+
+یه فایل `schema.ts` توی دایرکتوری `src/db` بساز و جدول‌هات رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const usersTable = pgTable('users_table', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  age: integer('age').notNull(),
+  email: text('email').notNull().unique(),
+});
+
+export const postsTable = pgTable('posts_table', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  content: text('content').notNull(),
+  userId: integer('user_id')
+    .notNull()
+    .references(() => usersTable.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at')
+    .notNull()
+    .$onUpdate(() => new Date()),
+});
+
+export type InsertUser = typeof usersTable.$inferInsert;
+export type SelectUser = typeof usersTable.$inferSelect;
+
+export type InsertPost = typeof postsTable.$inferInsert;
+export type SelectPost = typeof postsTable.$inferSelect;
+```
+
+#### راه‌اندازی فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل تنظیماته که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همه اطلاعات مربوط به اتصال دیتابیس، پوشه مایگریشن و فایل‌های اسکیما رو داره.
+
+یه فایل `drizzle.config.ts` توی ریشه پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { config } from 'dotenv';
+import { defineConfig } from 'drizzle-kit';
+
+config({ path: '.env' });
+
+export default defineConfig({
+  schema: './src/db/schema.ts',
+  out: './drizzle',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### اعمال تغییرات روی دیتابیس [#applying-changes-to-the-database]
+
+می‌تونی با دستور `drizzle-kit generate` مایگریشن‌ها رو تولید کنی و بعد با دستور `drizzle-kit migrate` اجراشون کنی.
+
+تولید مایگریشن‌ها:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+این مایگریشن‌ها توی دایرکتوری `drizzle` ذخیره می‌شن، همون‌طور که توی `drizzle.config.ts` مشخص کردی. هر مایگریشن پوشه زمان‌دار خودش رو داره که شامل یه فایل `migration.sql` و یه فایل `snapshot.json` هست.
+
+نمونه‌ای از مایگریشن تولیدشده:
+
+```sql
+CREATE TABLE "posts_table" (
+	"id" serial PRIMARY KEY,
+	"title" text NOT NULL,
+	"content" text NOT NULL,
+	"user_id" integer NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "users_table" (
+	"id" serial PRIMARY KEY,
+	"name" text NOT NULL,
+	"age" integer NOT NULL,
+	"email" text NOT NULL UNIQUE
+);
+--> statement-breakpoint
+ALTER TABLE "posts_table" ADD CONSTRAINT "posts_table_user_id_users_table_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users_table"("id") ON DELETE CASCADE;
+```
+
+اجرای مایگریشن‌ها:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+درباره [فرایند مایگریشن](https://orm.drizzle.team/docs/migrations) بیشتر یاد بگیر. Drizzle Kit توی این آموزش مایگریشن‌ها رو مدیریت می‌کنه. اگه می‌خوای به جاش از Supabase به عنوان migration runner استفاده کنی، [روند اختیاری Supabase CLI](#optional-manage-migrations-with-supabase-cli) رو دنبال کن.
+
+به طور جایگزین، می‌تونی تغییرات رو مستقیم با [دستور push در Drizzle kit](https://orm.drizzle.team/docs/drizzle-kit-push) به دیتابیس پوش کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+<Callout type="warning">دستور Push برای موقعیت‌هایی خوبه که می‌خوای طرح اسکیمای جدید یا تغییرات رو سریع توی محیط توسعه محلی تست کنی، و بدون سربار مدیریت فایل‌های مایگریشن سریع تکرار کنی.</Callout>
+
+</Steps>
+
+## اختیاری: مدیریت مایگریشن‌ها با Supabase CLI [#optional-manage-migrations-with-supabase-cli]
+
+اگه می‌خوای Supabase مایگریشن‌ها رو اعمال کنه، Drizzle Kit رو برای تولید SQL نگه دار و از Supabase CLI به عنوان migration runner استفاده کن. این روند رو قبل از اعمال اولین مایگریشت انتخاب کن. دستورهای زیر از [Supabase CLI 3.x](https://supabase.com/docs/guides/cli/getting-started) استفاده می‌کنن.
+
+اگه تا حالا پروژه محلی Supabase رو راه‌اندازی نکردی، راه‌اندازی‌اش کن:
+
+```bash copy
+supabase init
+```
+
+یه مایگریشن از اسکیمای Drizzleت تولید کن:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+Drizzle Kit یه پوشه می‌سازه که شامل `migration.sql` و `snapshot.json` هست. Supabase انتظار فایل‌های تخت `<timestamp>_<name>.sql` توی `supabase/migrations` رو داره و زیرپوشه‌ها رو نادیده می‌گیره. با SQL تولیدشده یه مایگریشن Supabase بساز:
+
+```bash copy
+supabase migration new create_tables < drizzle/20261116131610_moaning_turbo/migration.sql
+```
+
+پوشه نمونه رو با پوشه‌ای که `drizzle-kit generate` تولید کرده جایگزین کن. این خروجی‌گیری رو برای هر مایگریشن جدید، به ترتیب تولید، یه بار تکرار کن. هر دو دایرکتوری رو توی کنترل نسخه نگه دار: Drizzle از اسنپ‌شات‌های خودش برای تولید تغییرات بعدی استفاده می‌کنه؛ Supabase از فایل‌های SQL و تاریخچه مایگریشنش برای اعمالشون استفاده می‌کنه.
+
+استک محلی Supabase رو با Docker در حال اجرا شروع کن، بعد مایگریشن‌های در انتظار رو اعمال کن:
+
+```bash copy
+supabase start
+supabase migration up
+```
+
+برای دیپلوی به پروژه هاست‌شده با Supabase CLI 3.x، پروژه رو لینک کن و هدف ریموت رو صریحاً انتخاب کن:
+
+```bash copy
+supabase link --project-ref=<REFERENCE_ID>
+supabase db push --remote
+```
+
+<Callout type="info">
+توی این ورک‌فلو، Supabase خودش SQL رو اجرا می‌کنه و تاریخچه‌ی migration هم دست خودشه. برای تغییرات schema از `drizzle-kit generate` استفاده کن و هر فایل SQL جدید رو export کن؛ بعد با Supabase CLI اجراش کن. همون دیتابیس رو همزمان با `drizzle-kit migrate` یا `drizzle-kit push` اجرا نکن. اگه قبلاً migrationها رو با Drizzle Kit اجرا کردی، قبل از اینکه runner رو عوض کنی، schema و تاریخچه‌ی migration موجود رو reconcile کن، نه اینکه دوباره همون migrationها رو replay کنی.
+</Callout>
+
+## ساختار پایه‌ی فایل‌ها [#basic-file-structure]
+
+این ساختار پایه‌ی فایل‌های پروژه‌ست. توی دایرکتوری `src/db`، فایل‌های مربوط به دیتابیس رو داریم، از جمله connection توی `index.ts` و تعریف‌های schema توی `schema.ts`.
+
+```plaintext
+📦 <project root>
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  ├ 📜 index.ts
+ │   │  └ 📜 schema.ts
+ ├ 📂 drizzle
+ │   └ 📂 20261116131610_moaning_turbo
+ │      ├ 📜 migration.sql
+ │      └ 📜 snapshot.json
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+## مثال‌های query [#query-examples]
+
+برای مثال، یه فولدر `src/db/queries` می‌سازیم و برای هر عملیات یه فایل جدا: insert، select، update، delete.
+
+#### اضافه کردن داده [#insert-data]
+
+درباره‌ی query مربوط به insert بیشتر توی [مستندات](https://orm.drizzle.team/docs/insert) بخون.
+
+```typescript copy filename="src/db/queries/insert.ts" {4, 8}
+import { db } from '../index';
+import { InsertPost, InsertUser, postsTable, usersTable } from '../schema';
+
+export async function createUser(data: InsertUser) {
+  await db.insert(usersTable).values(data);
+}
+
+export async function createPost(data: InsertPost) {
+  await db.insert(postsTable).values(data);
+}
+```
+
+#### خوندن داده [#select-data]
+
+درباره‌ی query مربوط به select بیشتر توی [مستندات](https://orm.drizzle.team/docs/select) بخون.
+
+
+```typescript copy filename="src/db/queries/select.ts" {5, 16, 41}
+import { asc, between, count, eq, getColumns, sql } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectUser, postsTable, usersTable } from '../schema';
+
+export async function getUserById(id: SelectUser['id']): Promise<
+  Array<{
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }>
+> {
+  return db.select().from(usersTable).where(eq(usersTable.id, id));
+}
+
+export async function getUsersWithPostsCount(
+  page = 1,
+  pageSize = 5,
+): Promise<
+  Array<{
+    postsCount: number;
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }>
+> {
+  return db
+    .select({
+      ...getColumns(usersTable),
+      postsCount: count(postsTable.id),
+    })
+    .from(usersTable)
+    .leftJoin(postsTable, eq(usersTable.id, postsTable.userId))
+    .groupBy(usersTable.id)
+    .orderBy(asc(usersTable.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+}
+
+export async function getPostsForLast24Hours(
+  page = 1,
+  pageSize = 5,
+): Promise<
+  Array<{
+    id: number;
+    title: string;
+  }>
+> {
+  return db
+    .select({
+      id: postsTable.id,
+      title: postsTable.title,
+    })
+    .from(postsTable)
+    .where(between(postsTable.createdAt, sql`now() - interval '1 day'`, sql`now()`))
+    .orderBy(asc(postsTable.title), asc(postsTable.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+}
+```
+
+یا می‌تونی از [سینتکس relational query](https://orm.drizzle.team/docs/rqb) استفاده کنی.
+#### به‌روزرسانی داده [#update-data]
+
+درباره‌ی query مربوط به update بیشتر توی [مستندات](https://orm.drizzle.team/docs/update) بخون.
+
+```typescript copy filename="src/db/queries/update.ts" {5}
+import { eq } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectPost, postsTable } from '../schema';
+
+export async function updatePost(id: SelectPost['id'], data: Partial<Omit<SelectPost, 'id'>>) {
+  await db.update(postsTable).set(data).where(eq(postsTable.id, id));
+}
+```
+
+#### حذف داده [#delete-data]
+
+درباره‌ی query مربوط به delete بیشتر توی [مستندات](https://orm.drizzle.team/docs/delete) بخون.
+
+```typescript copy filename="src/db/queries/delete.ts" {5}
+import { eq } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectUser, usersTable } from '../schema';
+
+export async function deleteUser(id: SelectUser['id']) {
+  await db.delete(usersTable).where(eq(usersTable.id, id));
+}
+```

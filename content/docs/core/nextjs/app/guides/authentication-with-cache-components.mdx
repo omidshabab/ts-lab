@@ -1,0 +1,301 @@
+---
+title: پیاده‌سازی احراز هویت با Cache Components — How to implement authentication with Cache Components
+description: یاد بگیر چطوری سشن کاربر رو بخونی، UI احراز هویت‌شده رو بدون کندکردن پیج نشون بدی و وقتی Cache Components فعاله دیتای مشتق از سشن رو کش کنی.
+---
+
+با فعال بودن [Cache Components](/nextjs/app/getting-started/caching)، خوندن سشن موقع درخواست اتفاق می‌فته، پس نمی‌تونه توی شل استاتیک prerender بشه. UI احراز هویت‌شده به‌جاش پشت یه باندری `<Suspense>` استریم می‌شه، و دیتای مشتق از سشن همچنان می‌تونه کش بشه.
+
+مثال‌ها از [iron-session](https://github.com/vvo/iron-session) برای سشن‌های کوکی رمزنگاری‌شده استفاده می‌کنن، ولی الگو‌ها روی هر کتابخونهٔ سشن یا احراز هویتی صدق می‌کنن. برای یه نسخهٔ کامل و قابل‌اجرا، [مثال with-iron-session-cache-components](https://github.com/vercel/next.js/tree/canary/examples/with-iron-session-cache-components) رو ببین.
+
+## پیش‌نیاز‌ها
+
+[`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو فعال کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+این راهنما الگو‌های کد احراز هویت با Cache Components رو پوشش می‌ده: خوندن سشن موقع درخواست، استریم UI احراز هویت‌شده و کش دیتای مشتق از سشن. فرضش اینه که با Cache Components راحتی (اگه نیستی، اول [Caching](/nextjs/app/getting-started/caching) رو بخون) و از قبل یه سشن موقع لاگین ست کردی.
+
+برای بنیان‌هایی که روش بنا می‌شه، دو راهنما رو پیشنهاد می‌کنیم:
+
+- [Authentication](/nextjs/app/guides/authentication) ثبت‌نام، لاگین، مدیریت سشن، مجوزدهی و Data Access Layer رو پوشش می‌ده.
+- [Data Security](/nextjs/app/guides/data-security) پوشش می‌ده نگه‌داشتن دسترسی دیتا روی سرور و دور نگه‌داشتن دیتای حساس از کلاینت رو.
+
+## مهاجرت یه اپ موجود
+
+با فعال بودن Cache Components، اعتبارسنجی ناوبری فوری هر روتی که سشن می‌خونه رو flag می‌کنه، چون یه خوندن درخواستی نمی‌تونه توی شل استاتیک prerender بشه. لازم نیست همه رو قبل از شیپ حل کنی. روی پیج یا لیاوت [`export const instant = false`](/nextjs/app/guides/instant-navigation#opting-out) ست کن تا بذاره همچنان روی سرور بلاک کنه، بعد الگو‌های زیر رو یکی‌یکی روی هر روت بگیر. برای ورک‌فلو مهاجرت کامل، [Migrating to Cache Components](/nextjs/app/guides/migrating-to-cache-components#following-validation) رو ببین.
+
+## قدم ۱: کاربر فعلی رو بخون
+
+خوندن کاربر فعلی یعنی خوندن کوکی سشن، بعد lookup کاربر. یه خوندن درخواستی نمی‌تونه بخشی از شل استاتیک باشه، پس همیشه پشت یه باندری [`<Suspense>`](/nextjs/app/api-reference/file-conventions/loading) می‌شینه و موقع هر ناوبری استریم می‌شه.
+
+چون سشن کاربر برای یه دورهٔ زمانی معتبره، اضافه‌کردن یه lifetime کش به فریم‌ورک اجازه می‌ده اون محتوا رو از قبل prefetch کنه.
+
+ولی دایرکتیو‌های سمت سرور نمی‌تونن اون lifetime رو بدن: نه [`use cache`](/nextjs/app/api-reference/directives/use-cache) ساده و نه [`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote) می‌تونن `cookies()` رو صدا بزنن، و نمی‌تونی هم [مقدار رو استخراج کنی و پاس بدی](/nextjs/app/getting-started/caching#passing-runtime-values-to-cached-functions) چون:
+
+- یه هلپر سشن کوکی رو عمیق داخل کد خودش می‌خونه، پس چیزی برای بیرون‌کشیدن نیست.
+- اعتبارسنجی‌ش انقضای یه توکن رو با زمان فعلی مقایسه می‌کنه (`unsealData`ـه iron-session یه سیل منقضی رو رد می‌کنه)، پس خوندن وابسته به درخواست و زمانه.
+
+اون‌جاست که [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) به کار میاد: مستقیم `cookies()` و `headers()` رو می‌خونه و نتیجه رو فقط توی مرورگر نگه می‌داره، هیچ‌وقت روی سرور نه.
+
+یه اسکوپ خصوصی توی مرورگر می‌مونه، پس هیچ‌وقت روی سرور کش نمی‌کنه. برای کش روی سرور به‌جاش، یه مقدار استخراج کن (مثلاً `userId`) و پاسش بده توی یه [`use cache`](/nextjs/app/api-reference/directives/use-cache) ساده یا [`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote). همون الگو دیتای مشتق از سشن رو کش می‌کنه، که توی [قدم ۴](#step-4-cache-session-derived-data) پوشش داده شده.
+
+```tsx
+import 'server-only'
+import { cookies } from 'next/headers'
+import { sealData, unsealData } from 'iron-session'
+
+export type SessionData = {
+  userId?: string
+}
+
+const COOKIE_NAME = 'app_session'
+const password = process.env.SESSION_PASSWORD!
+
+export async function getSession(): Promise<SessionData> {
+  const cookie = (await cookies()).get(COOKIE_NAME)?.value
+  if (!cookie) {
+    return {}
+  }
+  return unsealData<SessionData>(cookie, { password })
+}
+```
+
+```tsx
+import 'server-only'
+import { redirect } from 'next/navigation'
+import { getSession } from './session'
+import { findUserById } from './data'
+
+export type User = {
+  id: string
+  name: string
+}
+
+export async function getCurrentUser(): Promise<User> {
+  'use cache: private'
+
+  const { userId } = await getSession()
+  if (!userId) {
+    redirect('/login')
+  }
+
+  const user = await findUserById(userId)
+  if (!user) {
+    redirect('/login')
+  }
+
+  return { id: user.id, name: user.name }
+}
+```
+
+فراخوانی‌های `redirect()` پرتاب می‌کنن تا رندر رو قطع کنن به‌جای برگردوندن یه مقدار، پس کش نمی‌شن. فقط کاربر resolve‌شده کش می‌شه.
+
+> **نکته:** `use cache: private` مقدار‌های `cookies()`، `headers()` و `searchParams` رو قبول می‌کنه، ولی [`connection()`](/nextjs/app/api-reference/functions/connection) رو نه. لیست کامل رو توی [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) ببین.
+
+## قدم ۲: کاربر رو نشون بده بدون بلاک‌کردن پیج
+
+یه کامپوننتی که سشن می‌خونه باید پشت یه باندری [`<Suspense>`](/nextjs/app/api-reference/file-conventions/loading) بشینه. با Cache Components، خوندن `cookies()` بیرون یه باندری یه خطای بیلده. باندری همچنین چیزیه که بقیهٔ پیج رو سریع نگه می‌داره. هرچیزی بیرونش توی [شل استاتیک](/nextjs/app/getting-started/caching#prerendering) prerender می‌شه و فوری لود می‌شه، تا وقتی استاتیک باشه یا توی [`use cache`](/nextjs/app/api-reference/directives/use-cache) پیچیده شده باشه و دیتای runtime خودش رو نخونه. فقط بخش پشت باندری منتظر درخواست می‌مونه.
+
+```tsx
+import { Suspense } from 'react'
+import { getCurrentUser } from '@/lib/auth'
+import { getAnnouncements } from '@/lib/data'
+
+export default function Page() {
+  return (
+    <main>
+      {/* کش‌شده، پس توی شل استاتیک prerender می‌شه */}
+      <Announcements />
+
+      {/* سشن رو می‌خونه، پس پشت باندری استریم می‌شه */}
+      <Suspense fallback={<p>Loading your dashboard…</p>}>
+        <Dashboard />
+      </Suspense>
+    </main>
+  )
+}
+
+async function Announcements() {
+  'use cache'
+  const announcements = await getAnnouncements()
+  return (
+    <ul>
+      {announcements.map((announcement) => (
+        <li key={announcement}>{announcement}</li>
+      ))}
+    </ul>
+  )
+}
+
+async function Dashboard() {
+  const user = await getCurrentUser()
+  return <h1>Welcome, {user.name}</h1>
+}
+```
+
+یه `await` سطح بالا روی سشن توی یه لیاوت کل سگمنت رو، از جمله `{children}`، پشت اون درخواست نگه می‌داره، پس هلش بده توی یه کامپوننت داخل یه باندری. [Push dynamic access down](/nextjs/app/guides/streaming#push-dynamic-access-down) رو ببین.
+
+> **نکته:** `getCurrentUser` سشن رو می‌خونه، چک می‌کنه و یه کاربر باریک برمی‌گردونه. متمرکزشدن اون خوندن‌ها توی یه تابع الگوی [Data Access Layer](/nextjs/app/guides/authentication#creating-a-data-access-layer-dal)ـه.
+
+## قدم ۳: کاربر رو بین کامپوننت‌ها به اشتراک بذار
+
+لازم نیست سشن رو توی هر کامپوننتی که به کاربر نیاز داره دوباره بخونی. یه‌بار بخون، بعد به هر تعداد Server و Client Component که دلت می‌خواد بده.
+
+Server Componentها می‌تونن مستقیم `getCurrentUser()` رو صدا بزنن. برای رسیدن به Client Componentها بدون prop drilling، promise رو یه‌بار بساز، از طریق context پاس بده و با [`use()`](https://react.dev/reference/react/use) بازش کن. می‌تونی promise رو بالای یه لیاوت بسازی حتی وقتی `getCurrentUser()` از `use cache: private` استفاده می‌کنه. برای الگوی کلی، [Using React's `use` within a Context Provider](/nextjs/app/guides/single-page-applications#using-reacts-use-within-a-context-provider) رو ببین.
+
+```tsx
+'use client'
+
+import { createContext, use } from 'react'
+import type { ReactNode } from 'react'
+import type { User } from '@/lib/auth'
+
+const UserContext = createContext<Promise<User> | null>(null)
+
+export function UserProvider({
+  userPromise,
+  children,
+}: {
+  userPromise: Promise<User>
+  children: ReactNode
+}) {
+  return <UserContext value={userPromise}>{children}</UserContext>
+}
+
+export function useUser() {
+  const userPromise = use(UserContext)
+  if (!userPromise) {
+    throw new Error('useUser must be used within a UserProvider')
+  }
+  return use(userPromise)
+}
+```
+
+Server Component promise رو می‌سازه و بدون await به پرووایدر می‌ده. هر مصرف‌کننده بعد اونو پشت یه باندری `<Suspense>` می‌خونه، پس بقیهٔ لیاوت می‌تونه بدون منتظرموندن برای سشن رندر بشه:
+
+```tsx
+function Dashboard() {
+  const userPromise = getCurrentUser()
+
+  return (
+    <UserProvider userPromise={userPromise}>
+      <Suspense fallback={<span>Loading…</span>}>
+        <UserBadge />
+      </Suspense>
+    </UserProvider>
+  )
+}
+```
+
+Client Componentها `useUser()` رو صدا می‌زنن تا کاربر فعلی رو بگیرن. چون `use()` تا resolve‌شدن promise ساسپند می‌کنه، کامپوننت رو پشت یه باندری `<Suspense>` نگه دار:
+
+```tsx
+'use client'
+
+import { useUser } from './user-provider'
+
+export function UserBadge() {
+  const user = useUser()
+  return <span>Signed in as {user.name}</span>
+}
+```
+
+> **نکته:** فقط اون‌چه کلاینت نیاز داره رو در معرض بذار. هلپر `getCurrentUser` یه `{ id, name }` باریک برمی‌گردونه به‌جای سشن خام. برای جلوگیری از رسیدن فیلد‌های حساس به کلاینت، [`taintUniqueValue`](https://react.dev/reference/react/experimental_taintUniqueValue) رو ببین.
+
+## قدم ۴: دیتای مشتق از سشن رو کش کن
+
+حالا که کاربر رو داری، می‌تونی دیتایی که براش می‌گیری رو به یکی از دو راه کش کنی. پاس‌دادن user id توی یه تابع [`use cache`](/nextjs/app/api-reference/directives/use-cache) ساده نتیجه رو روی سرور نگه می‌داره، کلیدخورده با id (که بخشی از [کلید کش](/nextjs/app/api-reference/directives/use-cache#cache-keys) می‌شه)، جایی که یه [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) می‌تونه بعداً باطلش کنه. خوندنش داخل یه اسکوپ [`use cache: private`](/nextjs/app/api-reference/directives/use-cache-private) فقط توی مرورگر نگهش می‌داره، هیچ‌وقت روی سرور نه، که وقتی مهمه که بعضی دیتا رو نیازمندی‌ها ممنوع کنن ذخیرهٔ سمت سرور، حتی گذرا. مثال id رو پاس می‌ده، چون این نکته‌ها تگ‌دارن و وقتی عوض می‌شن رفرش می‌شن.
+
+یه اسکوپ `use cache` ساده نمی‌تونه `cookies()` رو بخونه، پس تابع اکسپورت‌شده کاربر رو resolve می‌کنه و فقط id رو به تابع کش‌شده پاس می‌ده:
+
+```tsx
+import 'server-only'
+import { cacheLife, cacheTag } from 'next/cache'
+import { getCurrentUser } from './auth'
+
+export async function getNotes() {
+  const user = await getCurrentUser()
+  return getNotesByUserId(user.id)
+}
+
+async function getNotesByUserId(userId: string) {
+  'use cache'
+  cacheTag(`notes:${userId}`)
+  cacheLife('minutes')
+
+  return db.query.notes.findMany({
+    where: (notes, { eq }) => eq(notes.userId, userId),
+  })
+}
+```
+
+`getNotesByUserId` رو اکسپورت‌نشده نگه دار تا یه caller نتونه با پاس‌دادن id دیگه‌ای نکته‌های کاربر دیگه‌ای رو درخواست کنه. resolve‌کردن کاربر داخل گتر اکسپورت‌شده چیزیه که اینو امن می‌کنه. [Data Security](/nextjs/app/guides/data-security#data-access-layer) رو ببین.
+
+از یه Server Component صدا بزن که نکته‌ها رو رندر می‌کنه. هیچ user id برای پاس‌دادن نیست، و فراخوانی `getCurrentUser()` داخل گتر به کش خصوصی می‌خوره، پس سشن دوباره خونده نمی‌شه:
+
+```tsx
+async function Notes() {
+  const notes = await getNotes()
+  // ...
+}
+```
+
+> **نکته: کلید‌های کش و تگ‌ها به‌صورت متن ساده ذخیره می‌شن.** آرگومان‌های یه تابع کش‌شده و متغیر‌های کپچرشده توی کلید کشش سریالایز می‌شن، و مقادیر `cacheTag` همون‌طوری که نوشته شدن ذخیره می‌شن. هیچ‌کدوم هش نمی‌شن: کش پیش‌فرض اونا رو به‌صورت کلید‌های مپ متن ساده و لیست‌های تگ نگه می‌داره، و یه [کش ریموت](/nextjs/app/api-reference/directives/use-cache-remote) همونا رو همون‌طوری می‌گیره. روی یه شناسهٔ پایدار مثل user id کلید و تگ بزن و سکرت‌ها و دیتای شخصی حساس (توکن‌ها، پسورد‌ها، ایمیل‌های خام) رو از آرگومان‌ها و تگ‌ها دور نگه دار.
+
+روی سرور، `use cache` ساده ورودی رو توی حافظه به‌صورت best effort نگه می‌داره: زیر فشار evict می‌شه و توی سرورلس، بین اینستنس‌ها persist نمی‌کنه. اگه اون دیتا باید بین اینستنس‌ها و درخواست‌ها بمونه، برای ذخیرهٔ پایدار و اشتراکی وارد [`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote) بشو، جایی که [کلید کشی که انتخاب می‌کنی](/nextjs/app/api-reference/directives/use-cache-remote#cache-key-considerations) نرخ هیتت رو می‌بره.
+
+## قدم ۵: دیتای مشتق از سشن رو آپدیت کن
+
+وقتی یه [Server Action](/nextjs/app/getting-started/mutating-data) دیتای کاربر رو عوض می‌کنه، [`updateTag`](/nextjs/app/api-reference/functions/updateTag) رو با همون تگ صدا بزن تا ورودی کش‌شده رو رفرش کنی. سشن رو داخل اکشن دوباره بخون تا خودش رو مجوز بده به‌جای اعتماد به کلاینت. ببین [احراز هویت با Server Actionها](/nextjs/app/guides/authentication#server-actions) چرا این مهمه.
+
+```ts
+'use server'
+import { redirect } from 'next/navigation'
+import { updateTag } from 'next/cache'
+import { getSession } from '@/lib/session'
+import { saveNote } from '@/lib/data'
+
+export async function addNote(formData: FormData) {
+  const { userId } = await getSession()
+  if (!userId) {
+    redirect('/login')
+  }
+
+  const note = String(formData.get('note') ?? '').trim()
+  if (note) {
+    await saveNote(userId, note)
+    updateTag(`notes:${userId}`)
+  }
+}
+```
+
+## قدم ۶: ناوبری‌های احراز هویت‌شده رو فوری کن
+
+خوندن‌های کش‌شده از قبل lifetime دارن، پس این بیشتر خودش اتفاق می‌فته. یه اسکوپ `use cache: private` از [پروفایل `default`](/nextjs/app/api-reference/functions/cacheLife#preset-cache-profiles) استفاده می‌کنه (یه `stale` پنج‌دقیقه‌ای) مگر این‌که خودت یکی ست کنی، و یه روتی که سشن می‌خونه یه [App Shell](/nextjs/app/glossary#app-shell) per-session با محتوای احراز هویت‌شده تولید می‌کنه، prefetch‌شده و کش‌شده به‌ازای هر سشن. ناوبری‌ها بهش از قبل فوری‌ان.
+
+دو چیز این‌طوری نگهش می‌دارن:
+
+- اگه lifetime رو با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) تیون می‌کنی، `stale` رو 30 ثانیه یا بیشتر نگه دار. زیر اون، اسکوپ از prefetching می‌فته بیرون. [رفتار کش کلاینتی `cacheLife`](/nextjs/app/api-reference/functions/cacheLife#client-cache-behavior) رو ببین.
+- یه روتی که _همچنین_ به URL وابسته‌ست (یه مقدار `params` یا `searchParams`) روی لینک‌هایی که بهش اشاره می‌کنن به [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch) نیاز داره. اون وارد [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) می‌شه، که دیتای per-link رو قبل از کلیک resolve می‌کنه.
+
+```tsx
+<Link href={`/notes/${note.id}`} prefetch={true}>
+  {note.text}
+</Link>
+```
+
+مقصد برای این به [Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) نیاز داره، پس یا فلگ [`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) رو فعال کن یا روی سگمنت `prefetch = 'partial'` ست کن. پراپ رو اون‌جا اضافه کن که منتظرموندن می‌ارزه: اون prefetch به‌ازای هر لینک یه فراخوانی سرور هزینه داره، پس یه سایدبار از لینک‌های `/chat/[id]` اون هزینه رو به‌ازای هر آیتم می‌ده.
+
+## دام‌های رایج
+
+- **خوندن `cookies()` یا `headers()` داخل یه تابع `use cache` ساده.** این پرتاب می‌کنه. درخواست رو بیرون بخون و مقدار رو پاس بده، یا از `use cache: private` استفاده کن.
+- **گذاشتن سکرت یا دیتای شخصی توی کلید‌ها یا تگ‌های کش.** آرگومان‌ها و مقادیر `cacheTag` به‌صورت متن ساده ذخیره می‌شن. روی یه شناسهٔ پایدار کلید و تگ بزن، نه روی ورودی حساس.
+- **اعتماد به کلاینت برای مجوزدهی.** چک‌های UI المان‌ها رو پنهان می‌کنن، ولی از دیتا محافظت نمی‌کنن. سشن رو توی هر Server Action و [Route Handler](/nextjs/app/api-reference/file-conventions/route) دوباره صحت‌سنجی کن، نزدیک دیتا. [Authorization](/nextjs/app/guides/authentication#authorization) رو ببین.

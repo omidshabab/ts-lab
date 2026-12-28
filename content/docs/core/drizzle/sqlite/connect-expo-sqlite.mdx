@@ -1,0 +1,138 @@
+---
+title: 'Drizzle <> Expo SQLite [#drizzle-expo-sqlite]'
+---
+
+طبق **[وب‌سایت رسمی](https://expo.dev/)**، Expo یه اکوسیستم از ابزارهاست برای توسعه، ساخت و انتشار اپلیکیشن‌ها روی React Native. 
+قدرتش رو از Hermes JavaScript runtime و Metro bundler می‌گیره، و درایور Drizzle Expo طوری ساخته شده که از هر دو به‌صورت بومی پشتیبانی کنه.  
+  
+Drizzle ORM بهترین مجموعه‌ابزار ممکن رو برای Expo SQLite داره:
+- درایور بومی ORM برای Expo SQLite ✅
+- پشتیبانی [Drizzle Kit](/drizzle/sqlite/kit-overview) برای تولید و باندل کردن مهاجرت‌ها توی اپلیکیشن ✅
+- پلاگین ابزار توسعه‌دهنده‌ی [Drizzle Studio](https://github.com/drizzle-team/drizzle-studio-expo) برای دیدن دیتابیس دستگاه ✅
+- کوئری‌های زنده ✅
+  
+<Npm>
+ drizzle-orm@rc expo-sqlite@next
+ -D drizzle-kit@rc
+</Npm>
+
+```ts
+import { drizzle } from "drizzle-orm/expo-sqlite";
+import { openDatabaseSync } from "expo-sqlite";
+
+const expo = openDatabaseSync("db.db");
+const db = drizzle(expo);
+
+await db.select().from(users);
+```
+#### کوئری‌های زنده [#live-queries]
+با هوک `useLiveQuery` می‌تونی هر کوئری Drizzle رو ری‌اکتیو کنی:
+```ts
+import { useLiveQuery, drizzle } from 'drizzle-orm/expo-sqlite';
+import { openDatabaseSync } from 'expo-sqlite';
+import { Text } from 'react-native';
+import * as schema from './schema';
+
+const expo = openDatabaseSync('db.db', { enableChangeListener: true }); // <-- enable change listeners
+const db = drizzle(expo);
+
+const App = () => {
+  // Re-renders automatically when data changes
+  const { data } = useLiveQuery(db.select().from(schema.users));
+  return <Text>{JSON.stringify(data)}</Text>;
+};
+
+export default App;
+```
+
+#### مهاجرت‌های Expo SQLite با Drizzle Kit [#expo-sqlite-migrations-with-drizzle-kit]
+می‌تونی از Drizzle Kit برای تولید مهاجرت‌های SQL استفاده کنی.  
+لطفاً قبل از ادامه حتماً چک کن که [Drizzle migrations](/drizzle/sqlite/kit-overview) چطور کار می‌کنه.  
+Expo / React Native لازم داره که مهاجرت‌های SQL توی اپ باندل بشن و ما این کار رو برات آماده کردیم.  
+
+<Steps>
+#### نصب پلاگین babel [#install-babel-plugin]
+برای اینکه فایل‌های مهاجرت SQL به‌صورت رشته مستقیم توی باندلت باندل بشن، این کار لازمه.
+```shell
+npm install babel-plugin-inline-import
+```
+
+#### آپدیت فایل‌های کانفیگ [#update-config-files]
+باید فایل‌های `babel.config.js`، `metro.config.js` و `drizzle.config.ts` رو آپدیت کنی
+```js filename='babel.config.js'
+module.exports = function(api) {
+  api.cache(true);
+
+  return {
+    presets: ['babel-preset-expo'],
+    plugins: [["inline-import", { "extensions": [".sql"] }]] // <-- add this
+  };
+};
+```
+
+```js filename="metro.config.js"
+const { getDefaultConfig } = require('expo/metro-config');
+
+/** @type {import('expo/metro-config').MetroConfig} */
+const config = getDefaultConfig(__dirname);
+
+config.resolver.sourceExts.push('sql'); // <--- add this
+
+module.exports = config;
+```
+
+حتماً `dialect: 'sqlite'` و `driver: 'expo'` رو توی کانفیگ Drizzle Kit داشته باش
+```ts filename="drizzle.config.ts"
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+	schema: './db/schema.ts',
+	out: './drizzle',
+  dialect: 'sqlite',
+	driver: 'expo', // <--- very important
+});
+```
+
+#### تولید مهاجرت‌ها [#generate-migrations]
+بعد از ساختن فایل اسکیمای SQL و فایل drizzle.config.ts، می‌تونی مهاجرت‌ها رو تولید کنی
+```bash
+npx drizzle-kit generate
+```
+
+#### اضافه کردن مهاجرت‌ها به اپت [#add-migrations-to-your-app]
+حالا باید فایل `migrations.js` رو از پوشه‌ی `./drizzle` توی اپ Expo/React Native ات ایمپورت کنی. 
+می‌تونی مهاجرت‌ها رو موقع استارت اپ با هوک مهاجرت سفارشی `useMigrations` اجرا کنی، یا هر جور که خواستی به‌صورت دستی توی هوک `useEffect` اجراشون کنی.
+
+```ts filename="App.tsx"
+import { drizzle } from "drizzle-orm/expo-sqlite";
+import { openDatabaseSync } from "expo-sqlite";
+import { useMigrations } from 'drizzle-orm/expo-sqlite/migrator';
+import migrations from './drizzle/migrations';
+
+const expoDb = openDatabaseSync("db.db");
+
+const db = drizzle(expoDb);
+
+export default function App() {
+  const { success, error } = useMigrations(db, migrations);
+
+  if (error) {
+    return (
+      <View>
+        <Text>Migration error: {error.message}</Text>
+      </View>
+    );
+  }
+
+  if (!success) {
+    return (
+      <View>
+        <Text>Migration is in progress...</Text>
+      </View>
+    );
+  }
+
+  return ...your application component;
+}
+```
+</Steps>

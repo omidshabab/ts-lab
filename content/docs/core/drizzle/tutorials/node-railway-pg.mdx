@@ -1,0 +1,452 @@
+---
+title: 'Drizzle with Node.js and PostgreSQL on Railway'
+---
+
+این آموزش نشون می‌ده چطور از Drizzle ORM با [Node.js](https://nodejs.org/) و یه دیتابیس PostgreSQL استفاده کنی، که همه‌ش روی [Railway](https://driz.link/railway) دیپلوی شده.
+
+<Prerequisites>
+  - باید [Node.js](https://nodejs.org/) روی سیستمت نصب باشه. می‌تونی با دنبال‌کردن [راهنمای رسمی](https://nodejs.org/en/download/) نصبش کنی.
+
+  - باید Drizzle ORM و [Drizzle kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کرده باشی. می‌تونی این کار رو با اجرای دستور زیر انجام بدی:
+  <Npm>
+      drizzle-orm@rc
+      -D drizzle-kit@rc
+  </Npm>
+
+  - باید پکیج `pg` رو به‌عنوان درایور PostgreSQL و `tsx` رو برای اجرای مستقیم فایل‌های TypeScript نصب کرده باشی.
+  <Npm>
+    pg
+    -D @types/pg tsx
+  </Npm>
+
+  - باید یه اکانت [Railway](https://driz.link/railway) داشته باشی.
+</Prerequisites>
+
+## راه‌اندازی Railway و Drizzle ORM [#setup-railway-and-drizzle-orm]
+
+<Steps>
+#### ساخت پروژه Railway [#create-a-railway-project]
+
+وارد [داشبورد Railway](https://railway.app/dashboard) شو و روی دکمه `New Project` کلیک کن.
+
+![](/drizzle/images/tutorials/railway-create-service-menu.png)
+
+#### راه‌اندازی یه دیتابیس PostgreSQL [#provision-a-postgresql-database]
+
+روی بوم پروژه، روی دکمه `New` گوشه بالا سمت راست کلیک کن و `Database` → `PostgreSQL` رو انتخاب کن. می‌تونی از command palette (<Shortcut mac="⌘ K" other="Ctrl K" />) هم استفاده کنی و PostgreSQL رو سرچ کنی. Railway یه نمونه PostgreSQL جدید برات راه‌اندازی می‌کنه.
+
+![](/drizzle/images/tutorials/railway-select-postgres.png)
+
+#### فعال‌کردن دسترسی عمومی به دیتابیس [#enable-public-access-on-the-database]
+
+به‌صورت پیش‌فرض، Railway دیتابیس رو روی شبکه خصوصی نگه می‌داره، برای همین نمی‌تونی از سیستم خودت بهش دسترسی داشته باشی. روی سرویس PostgreSQL کلیک کن، برو به تب `Settings`، بخش `Networking` رو پیدا کن و روی `Add Public Access` کلیک کن.
+
+![](/drizzle/images/tutorials/railway-add-public-access.png)
+
+بعد روی `Deploy` توی نوار بالا کلیک کن تا تغییر اعمال بشه. Railway یه هاست و پورت عمومی اضافه می‌کنه و متغیر `DATABASE_PUBLIC_URL` رو روی سرویس تنظیم می‌کنه.
+
+![](/drizzle/images/tutorials/railway-add-public-access-apply.png)
+
+#### گرفتن connection string [#get-your-connection-string]
+
+برو به تب `Variables` سرویس PostgreSQL و متغیر `DATABASE_PUBLIC_URL` رو پیدا کن. مقدارش رو کپی کن؛ باید شبیه این باشه:
+
+```bash
+postgresql://postgres:password@region.railway.app:port/railway
+```
+
+![](/drizzle/images/tutorials/railway-postgres-variables.png)
+
+<Callout type="warning">
+Railway دو نوع URL اتصال دیتابیس ارائه می‌ده:
+
+- **URL عمومی**: از هر جایی قابل دسترسه (سیستم محلی خودت، سرویس‌های خارجی). از یه TCP proxy استفاده می‌کنه و شبیه `postgresql://postgres:password@region.railway.app:port/railway` هست.
+- **URL خصوصی**: فقط از سرویس‌های داخل همون پروژه Railway از طریق شبکه داخلی قابل دسترسه. از `*.railway.internal` hostname استفاده می‌کنه.
+
+برای **توسعه محلی** (مثل اجرای `drizzle-kit push` یا `drizzle-kit studio`)، باید از **URL عمومی** استفاده کنی. hostname خصوصی `*.railway.internal` روی سیستم محلیت resolve نمی‌شه.
+</Callout>
+
+#### تنظیم متغیر connection string [#setup-connection-string-variable]
+
+یه فایل `.env` توی ریشه پروژه‌ت بساز و متغیر محیطی `DATABASE_URL` رو اضافه کن. از connection string **عمومی** Railway استفاده کن:
+
+```plaintext copy
+DATABASE_URL=postgresql://postgres:password@region.railway.app:port/railway
+```
+
+<Callout type="info">
+  این فایل `.env` فقط برای توسعه محلیه. وقتی روی Railway دیپلوی می‌کنی،
+  متغیر محیطی `DATABASE_URL` رو جداگانه توی
+  داشبورد Railway با یه service reference variable تنظیم می‌کنی.
+</Callout>
+
+#### وصل‌کردن Drizzle ORM به دیتابیس [#connect-drizzle-orm-to-your-database]
+
+یه فایل `db.ts` بساز و کانفیگ دیتابیست رو تنظیم کن:
+
+```typescript copy filename="src/db.ts"
+import { drizzle } from "drizzle-orm/node-postgres";
+
+export const db = drizzle(process.env.DATABASE_URL!);
+```
+
+#### ساخت جدول‌ها [#create-tables]
+
+یه فایل `schema.ts` بساز و جدول‌هات رو تعریف کن:
+
+```typescript copy filename="src/schema.ts"
+import * as p from "drizzle-orm/pg-core";
+
+export const usersTable = p.pgTable("users", {
+  id: p.serial().primaryKey(),
+  name: p.text().notNull(),
+  age: p.integer().notNull(),
+  email: p.text().notNull().unique(),
+});
+
+export const postsTable = p.pgTable("posts", {
+  id: p.serial().primaryKey(),
+  title: p.text().notNull(),
+  content: p.text().notNull(),
+  userId: p
+    .integer()
+    .notNull()
+    .references(() => usersTable.id, { onDelete: "cascade" }),
+  createdAt: p.timestamp().notNull().defaultNow(),
+  updatedAt: p
+    .timestamp()
+    .notNull()
+    .$onUpdate(() => new Date()),
+});
+
+export type InsertUser = typeof usersTable.$inferInsert;
+export type SelectUser = typeof usersTable.$inferSelect;
+
+export type InsertPost = typeof postsTable.$inferInsert;
+export type SelectPost = typeof postsTable.$inferSelect;
+```
+
+#### تنظیم فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**کانفیگ Drizzle** - یه فایل کانفیگه که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همه اطلاعات مربوط به اتصال دیتابیس، پوشه migrationها و فایل‌های schema توش هست.
+
+یه فایل `drizzle.config.ts` توی ریشه پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/schema.ts",
+  out: "./migrations",
+  dialect: "postgresql",
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### اعمال تغییرات روی دیتابیس [#applying-changes-to-the-database]
+
+می‌تونی migrationها رو با دستور `drizzle-kit generate` بسازی و بعد با دستور `drizzle-kit migrate` اجراشون کنی.
+
+ساخت migrationها:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+دستور `generate` فقط فایل‌های SQL مربوط به migration رو بر اساس schemaت می‌سازه؛ هیچ تغییری روی دیتابیس اعمال **نمی‌کنه**. این migrationها توی پوشه `migrations` ذخیره می‌شن، همون‌طور که توی `drizzle.config.ts` مشخص کردی. هر migration یه پوشه زمان‌دار مخصوص خودش داره که شامل یه فایل `migration.sql` و یه فایل `snapshot.json` هست.
+
+نمونه یه migration تولیدشده:
+
+```sql
+CREATE TABLE "posts" (
+	"id" serial PRIMARY KEY,
+	"title" text NOT NULL,
+	"content" text NOT NULL,
+	"userId" integer NOT NULL,
+	"createdAt" timestamp DEFAULT now() NOT NULL,
+	"updatedAt" timestamp NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "users" (
+	"id" serial PRIMARY KEY,
+	"name" text NOT NULL,
+	"age" integer NOT NULL,
+	"email" text NOT NULL UNIQUE
+);
+--> statement-breakpoint
+ALTER TABLE "posts" ADD CONSTRAINT "posts_userId_users_id_fkey" FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE CASCADE;
+```
+
+migrationهای تولیدشده رو روی دیتابیس اعمال کن:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+<Callout type="info">
+  توی این آموزش، migrationها موقع بالا اومدن اپلیکیشن به‌صورت خودکار اعمال می‌شن
+  با استفاده از `migrate()` از `drizzle-orm/node-postgres/migrator`. می‌تونی
+  برای تست محلی هم دستی با `drizzle-kit migrate` اعمالشون کنی.
+</Callout>
+
+یا می‌تونی تغییرات رو مستقیم با [دستور push در Drizzle kit](https://orm.drizzle.team/docs/drizzle-kit-push) روی دیتابیس پوش کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+<Callout type="warning">
+  دستور push برای پروتوتایپ سریع توی توسعه محلی خوبه و اجازه می‌ده
+  بدون مدیریت فایل‌های migration سریع iteration کنی. برای دیپلوی production،
+  بهتره از workflow `generate` + `migrate` استفاده کنی تا یه تاریخچه نسخه‌دار
+  از تغییرات schema نگه داری.
+</Callout>
+
+</Steps>
+
+## ساختار پایه فایل‌ها [#basic-file-structure]
+
+این ساختار پایه‌ی فایل‌های پروژه‌ست. توی دایرکتوری `src`، فایل‌های مربوط به دیتابیس رو داریم، از جمله اتصال توی `db.ts` و تعریف‌های اسکیما توی `schema.ts`.
+
+```plaintext
+📦 <project root>
+ ├ 📂 src
+ │  ├ 📜 db.ts
+ │  ├ 📜 schema.ts
+ │  └ 📜 index.ts
+ ├ 📂 migrations
+ │  └ 📂 20261116104358_clever_rocket_racer
+ │     ├ 📜 migration.sql
+ │     └ 📜 snapshot.json
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+## دیپلوی اپ روی Railway [#deploy-the-app-to-railway]
+
+<Steps>
+#### پروژه‌ت رو برای دیپلوی آماده کن [#prepare-your-project-for-deployment]
+
+وقتی [مایگریشن‌هات رو ساختی](#applying-changes-to-the-database)، دایرکتوری `migrations` رو توی ریپازیتوریت کامیت کن — این فایل‌ها وقتی اپت شروع می‌شه به‌صورت خودکار اعمال می‌شن.
+
+یه فایل `index.ts` به‌عنوان نقطه‌ی ورودی اپت بساز. این مثال موقع استارت مایگریشن‌ها رو اجرا می‌کنه و بعد یه سرور HTTP ساده با Node.js راه می‌ندازه:
+
+```typescript copy filename="src/index.ts"
+import { createServer } from "node:http";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { usersTable } from "./schema";
+
+const db = drizzle(process.env.DATABASE_URL!);
+
+await migrate(db, { migrationsFolder: "./migrations" });
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url!, `http://${req.headers.host}`);
+
+  if (url.pathname === "/users") {
+    const users = await db.select().from(usersTable);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(users));
+    return;
+  }
+
+  res.writeHead(200);
+  res.end("OK");
+});
+
+const port = process.env.PORT || 3000;
+server.listen(port, () => {
+  console.log(`Server running on port ${port}`);
+});
+```
+
+تابع `migrate()` فایل‌های SQL رو از دایرکتوری `migrations` می‌خونه و هر مایگریشنی که اعمال نشده رو روی دیتابیس اجرا می‌کنه. اجراش هر بار موقع استارت امنه — مایگریشن‌هایی که قبلاً اعمال شدن رد می‌شن.
+
+<Callout type="info">
+  استفاده‌ی سطح‌بالای `await` باعث می‌شه Node.js این فایل رو به‌عنوان یه ES module در نظر بگیره. مطمئن
+  شو که `package.json`ت `"type": "module"` رو داشته باشه.
+</Callout>
+
+مطمئن شو که `package.json`ت نوع ماژول و یه اسکریپت start داره:
+
+```json copy filename="package.json"
+{
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts"
+  }
+}
+```
+
+#### پروژه‌ت رو به GitHub پوش کن [#push-your-project-to-github]
+
+Railway از یه ریپازیتوری GitHub دیپلوی می‌کنه. یه ریپازیتوری git بساز و کدت رو پوش کن:
+
+```bash copy
+git init
+git add .
+git commit -m "initial commit"
+```
+
+یه ریپازیتوری جدید توی GitHub بساز و کدت رو توش پوش کن.
+
+#### ریپازیتوری GitHub ت رو به Railway وصل کن [#connect-your-github-repository-to-railway]
+
+توی پروژه‌ی Railway ت، دکمه‌ی `New` رو گوشه‌ی بالا سمت راست بوم بزن و `GitHub Repo` رو انتخاب کن. اگه ازت خواست، اکانت GitHub ت رو وصل کن، بعد همون ریپازیتوری‌ای که تازه پوش کردی رو انتخاب کن.
+
+![](/drizzle/images/tutorials/railway-canvas-postgres-add-service.png)
+
+![](/drizzle/images/tutorials/node-railway-github-repo-search.png)
+
+#### تنظیم متغیرهای محیطی [#configure-environment-variables]
+
+توی تنظیمات سرویس دیپلوی‌شده، برو به تب `Variables`. متغیر `DATABASE_URL` رو با رفرنس‌دادن به متغیر سرویس PostgreSQL اضافه کن:
+
+روی `Add Variable` کلیک کن، اسمش رو `DATABASE_URL` بذار، و مقدارش رو رفرنس متغیر Railway یعنی `${{Postgres.DATABASE_URL}}` قرار بده.
+
+<Callout type="info">
+متغیر رفرنس `${{Postgres.DATABASE_URL}}` موقع اجرا به‌صورت خودکار به استرینگ اتصال **خصوصی** داخلی تبدیل می‌شه، که برای ارتباط سرویس‌به‌سرویس داخل Railway عالیه. این با URL عمومی‌ای که توی فایل `.env` محلی‌ت استفاده می‌کنی فرق داره.
+</Callout>
+
+![](/drizzle/images/tutorials/node-railway-app-set-database-url.png)
+
+#### دیپلوی [#deploy]
+
+Railway وقتی به برنچ وصل‌شده پوش کنی، اپت رو خودکار دیپلوی می‌کنه. می‌تونی دیپلوی رو توی تب `Deployments` مانیتور کنی.
+
+![](/drizzle/images/tutorials/node-railway-deployment-successful.png)
+
+#### بررسی ستاپت [#verify-your-setup]
+
+بعد از دیپلوی، برو به تب `Architecture` توی پروژه‌ی Railway ت. باید ببینی که سرویس اپت به دیتابیس PostgreSQL وصل شده.
+
+![](/drizzle/images/tutorials/node-railway-canvas-app-postgres-full.png)
+
+<Callout type="warning" title="Alternative: Zero-downtime migrations">
+این آموزش موقع استارت اپ با `migrate()` مایگریشن‌ها رو اعمال می‌کنه. این ساده‌ترین روشه و برای بیشتر اپ‌ها خوب کار می‌کنه.
+
+اگه **دیپلوی بدون‌داون‌تایم** می‌خوای، شاید بخوای مایگریشن‌ها رو به‌عنوان یه **مرحله‌ی جدا** قبل از اینکه نسخه‌ی جدید اپت ترافیک بگیره اجرا کنی. اینطوری می‌تونی اپ رو مستقل از تغییرات دیتابیس رول‌بک کنی.
+
+توی Railway می‌تونی این کار رو با یه [دستور pre-deploy](https://docs.railway.com/deployments/pre-deploy-command) انجام بدی — بین فاز build و deploy اجرا می‌شه، به شبکه‌ی خصوصی و متغیرهای محیطیت دسترسی داره، و اگه شکست بخوره، دیپلوی ادامه پیدا نمی‌کنه.
+
+توی تنظیمات سرویست، برو پایین تا بخش **Deploy** و روی **Add pre-deploy step** کلیک کن:
+
+![](/drizzle/images/tutorials/node-railway-app-predeploy-migrate.png)
+
+این دستور رو وارد کن:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+با این روش، فراخوانی `await migrate(db, { migrationsFolder: "./migrations" })` رو از `index.ts`ت حذف کن — به‌جاش مایگریشن‌ها با دستور pre-deploy انجام می‌شن.
+
+برای جزئیات بیشتر، صفحه‌ی [مبانی مایگریشن‌های Drizzle](https://orm.drizzle.team/docs/migrations) رو ببین.
+
+</Callout>
+
+</Steps>
+
+## دیپلوی Drizzle Studio روی Railway [#deploy-drizzle-studio-to-railway]
+
+می‌تونی [Drizzle Studio](https://orm.drizzle.team/drizzle-studio/overview) رو کنار اپت روی Railway دیپلوی کنی تا دیتابیست رو مستقیم از مرورگر ببینی و مدیریت کنی.
+
+### گزینه‌ی ۱: دیپلوی با یک کلیک (پیشنهادی) [#option-1-one-click-deployment-recommended]
+
+<a
+  href="https://railway.com/new/template/drizzle-studio-1?referralCode=eobqmj&utm_medium=integration&utm_source=button&utm_campaign=drizzle-studio-1"
+  target="_blank"
+  rel="nofollow noreferrer"
+  style={{ display: "inline-block", margin: "16px 0" }}
+>
+  <img src="https://railway.com/button.svg" alt="Deploy on Railway" width="183" height="40" />
+</a>
+
+<Steps>
+#### پروژه‌ی Railway ت رو انتخاب کن [#choose-your-railway-project]
+
+منوی کشویی `Deploy to` رو باز کن و پروژه‌ای که دیتابیس PostgreSQL ت رو داره انتخاب کن. دیپلوی‌کردن توی همون پروژه باعث می‌شه Drizzle Studio بتونه به متغیرهای دیتابیس رفرنس بده.
+
+![](/drizzle/images/tutorials/railway-deploy-drizzle-studio-project.png)
+
+#### استرینگ اتصال دیتابیس رو تنظیم کن [#set-the-database-connection-string]
+
+روی `Configure` کلیک کن، متغیر `DATABASE_URL` رو برابر `${{Postgres.DATABASE_URL}}` بذار تا به سرویس PostgreSQL موجودت رفرنس بده، و روی `Save Config` کلیک کن. بعد روی `Review and deploy` کلیک کن.
+
+![](/drizzle/images/tutorials/railway-deploy-drizzle-studio-env.png)
+
+</Steps>
+
+### گزینه‌ی ۲: دیپلوی دستی [#option-2-manual-deployment]
+
+<details>
+<summary style={{ cursor: "pointer", userSelect: "none", marginBottom: "16px" }}>مرحله‌های دستی رو نشون بده</summary>
+
+<Steps>
+#### اضافه کردن یه سرویس جدید از روی تمپلیت [#add-a-new-service-from-a-template]
+
+توی پروژه‌ی Railway‌ت، روی دکمه‌ی `New` گوشه‌ی بالا-راست بوم کلیک کن و `Template` رو انتخاب کن.
+
+![](/drizzle/images/tutorials/node-railway-canvas-postgres-add-new-service.png)
+
+#### انتخاب تمپلیت Drizzle Studio [#select-the-drizzle-studio-template]
+
+دنبال `drizzle studio` بگرد و تمپلیت **Drizzle Studio** از Drizzle رو انتخاب کن.
+
+![](/drizzle/images/tutorials/railway-template-search-drizzle-studio.png)
+
+#### تنظیم متغیرهای محیطی و دیپلوی [#configure-environment-variables-and-deploy]
+
+این تمپلیت با سه تا متغیر محیطی از پیش تنظیم‌شده میاد:
+
+- `PASSCODE` - رمز عبور برای دسترسی امن به نمونه‌ی Studio‌ت. به‌طور پیش‌فرض روی `${{secret()}}` هست که یه سکرت تصادفی می‌سازه.
+- `DATABASE_URL` - رشته‌ی اتصال دیتابیس. مقدارش رو روی `${{Postgres.DATABASE_URL}}` بذار تا به سرویس PostgreSQL فعلی‌ت رفرنس بده.
+- `PORT` - پورتی که Drizzle Studio روش گوش می‌ده. به‌طور پیش‌فرض `4983` هست. همون‌جوری که هست ولش کن.
+
+برای دیپلوی روی `Deploy Template` کلیک کن.
+
+![](/drizzle/images/tutorials/railway-drizzle-studio-template-config.png)
+
+</Steps>
+
+</details>
+
+### بعد از دیپلوی [#after-deployment]
+
+<Steps>
+#### پیدا کردن URL دریزل استودیوت [#find-your-drizzle-studio-url]
+
+بعد از دیپلوی، روی سرویس Drizzle Studio توی پروژه‌ت کلیک کن، برو به تب `Settings` و تا بخش `Networking` اسکرول کن پایین. دامنه‌ی عمومی‌ت رو زیر **Public Networking** پیدا می‌کنی.
+
+![](/drizzle/images/tutorials/railway-drizzle-studio-networking.png)
+
+#### وارد کردن پاس‌کد [#enter-the-passcode]
+
+URL دریزل استودیو رو توی مرورگرت باز کن. اولین بار که بازش می‌کنی یه پاس‌کد می‌خواد.
+
+![](/drizzle/images/tutorials/railway-drizzle-studio-passcode-request.png)
+
+برگرد به سرویس Drizzle Studio توی Railway، تب `Variables` رو باز کن و مقدار متغیر `PASSCODE` رو کپی کن. تمپلیت خودش برات می‌سازدش، پس برای هر دیپلوی فرق می‌کنه.
+
+![](/drizzle/images/tutorials/railway-drizzle-studio-passcode.png)
+
+مقدار رو توی پرامپت پیست کن و روی `Continue` کلیک کن.
+
+#### گشتن توی دیتابیست با دریزل استودیو [#browse-your-database-with-drizzle-studio]
+
+الان باید جدول‌های دیتابیست رو ببینی و بتونی مستقیم داده‌ها رو بگردی، فیلتر کنی و ویرایش کنی.
+
+![](/drizzle/images/tutorials/drizzle-studio-posts-table.png)
+
+#### بررسی تنظیماتت [#verify-your-setup]
+
+برو به تب `Architecture` توی پروژه‌ی Railway‌ت. الان باید سه تا سرویس ببینی: اپلیکیشنت، دیتابیس PostgreSQL، و Drizzle Studio.
+
+![](/drizzle/images/tutorials/node-railway-canvas-all-services.png)
+
+</Steps>

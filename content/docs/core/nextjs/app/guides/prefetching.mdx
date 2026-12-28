@@ -1,0 +1,393 @@
+---
+title: پری‌فچینگ — Prefetching
+description: یاد بگیر چطور توی Next.js prefetching رو کانفیگ کنی.
+---
+
+## Prefetch چیه
+
+Prefetching ناوبری بین route‌ها رو فوری حس می‌کنه. به‌صورت پیش‌فرض، Next.js route‌ها رو بر اساس لینک‌های توی کد اپت prefetch می‌کنه.
+
+توی این راهنما توضیح می‌دیم prefetching چطور کار می‌کنه، Next.js برات چی رو prefetch می‌کنه و چطور کنترلش کنی:
+
+- [prefetching چطور کار می‌کنه؟](#how-does-prefetching-work)
+- [Next.js خودکار چی رو prefetch می‌کنه](#what-nextjs-prefetches-automatically)
+- [کنترل prefetching](#controlling-prefetching)
+- [تروبل‌شوتینگ](#troubleshooting)
+
+> **نکته:** داری از Partial Prefetching استفاده می‌کنی؟ با فعال بودن [`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching)، کامپوننت `<Link>` به‌صورت پیش‌فرض یه [App Shell](/nextjs/app/glossary#app-shell) per-route رو prefetch می‌کنه به‌جای کل صفحه. پایین [Partial Prefetching](#partial-prefetching) و [Adopting Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) رو برای مسیر adopt ببین.
+
+## prefetching چطور کار می‌کنه؟
+
+موقع ناوبری بین route‌ها، مرورگر اسست‌های صفحه مثل فایل‌های HTML و JavaScript رو درخواست می‌کنه. Prefetching فرایند fetch کردن این منابع *جلوتر* از زمانه، قبل از اینکه به یه route جدید ناوبری کنی.
+
+Next.js اپت رو خودکار بر اساس route‌ها به chunk‌های کوچیک‌تر JavaScript تقسیم می‌کنه. به‌جای لود کردن همه‌ی کد upfront مثل SPA‌های سنتی، فقط کد لازم برای route فعلی لود می‌شه. این زمان لود اولیه رو کم می‌کنه درحالی‌که بقیه‌ی بخش‌های اپ توی پس‌زمینه لود می‌شن. تا وقتی روی لینک کلیک می‌کنی، منابع route جدید از قبل توی کش مرورگر لود شدن.
+
+موقع ناوبری به صفحه‌ی جدید، نه ریلود کامل صفحه هست نه اسپینر لودینگ مرورگر. به‌جاش، Next.js یه [transition سمت کلاینت](/nextjs/app/getting-started/linking-and-navigating#client-side-transitions) انجام می‌ده، که ناوبری صفحه رو فوری حس می‌کنه.
+
+## Next.js خودکار چی رو prefetch می‌کنه
+
+Next.js توی پروداکشن خودکار prefetch می‌کنه. وقتی هر `<Link>` وارد viewport می‌شه، Next.js route پشتش رو prefetch می‌کنه و کار رو طوری زمان‌بندی می‌کنه که یه صفحه‌ی پر از لینک شبکه رو سیل نکنه. اینکه چقدر از هر route رو prefetch می‌کنه بستگی داره آیا route استاتیکه یا داینامیک، و وقتی [Partial Prefetching](#partial-prefetching) فعال می‌شه عوض می‌شه.
+
+### Prefetch کردن route‌های استاتیک در برابر داینامیک
+
+بدون Cache Components، یه route استاتیک به‌صورت کامل prefetch می‌شه، درحالی‌که یه route داینامیک رد می‌شه مگر اینکه مرز [`loading.js`](/nextjs/app/api-reference/file-conventions/loading) داشته باشه.
+
+| | **صفحه‌ی استاتیک** | **صفحه‌ی داینامیک** |
+| --- | --- | --- |
+| **Prefetch‌شده** | بله، کل route | نه، مگر [`loading.js`](/nextjs/app/api-reference/file-conventions/loading) |
+| [**Client Cache TTL**](/nextjs/app/glossary#client-cache) | 5 دقیقه (پیش‌فرض) | خاموش، مگر [فعال بشه](/nextjs/app/api-reference/config/next-config-js/staleTimes) |
+| **راندتریپ سرور موقع کلیک** | نه | بله، بعد از [shell](/nextjs/app/getting-started/caching) استریم می‌شه |
+
+> **نکته:** موقع ناوبری اولیه، مرورگر HTML، JavaScript و React Server Components (RSC) Payload رو fetch می‌کنه. برای ناوبری‌های بعدی، مرورگر RSC Payload برای Server Component‌ها و باندل JS برای Client Component‌ها رو fetch می‌کنه.
+
+### Prefetch خودکار
+
+```tsx
+import Link from 'next/link'
+
+export default function NavLink() {
+  return <Link href="/about">About</Link>
+}
+```
+
+```jsx
+import Link from 'next/link'
+
+export default function NavLink() {
+  return <Link href="/about">About</Link>
+}
+```
+
+| **کانتکست** | **payload ‏prefetch‌شده** | **Client Cache TTL** |
+| --- | --- | --- |
+| بدون `loading.js` | کل صفحه | 5 دقیقه ([`staleTimes.static`](/nextjs/app/api-reference/config/next-config-js/staleTimes)) |
+| با `loading.js` | Layout تا اولین مرز لودینگ | به‌صورت پیش‌فرض خاموش ([`staleTimes.dynamic`](/nextjs/app/api-reference/config/next-config-js/staleTimes)) |
+
+prefetch خودکار فقط توی پروداکشن اجرا می‌شه. با `prefetch={false}` غیرفعالش کن یا از رپر توی [Disabled Prefetch](#disabled-prefetch) استفاده کن.
+
+### زمان‌بندی prefetch [#prefetch-scheduling]
+
+Next.js یه صف تسک کوچیک نگه می‌داره که به این ترتیب prefetch می‌کنه:
+
+1. لینک‌های توی viewport
+2. لینک‌هایی که نشونه‌ی قصد کاربر رو نشون می‌دن (hover یا touch)
+3. لینک‌های جدید‌تر جای لینک‌های قدیمی‌تر رو می‌گیرن
+4. لینک‌هایی که از اسکرین اسکرول شدن بیرون دور ریخته می‌شن
+
+زمان‌بند ناوبری‌های احتمالی رو در اولویت می‌ذاره درحالی‌که دانلود‌های بی‌استفاده رو کمینه می‌کنه.
+
+> **نکته:** با فعال بودن کانفیگ آزمایشی [`useOffline`](/nextjs/app/guides/offline-support)، prefetch‌های pending از طریق این صف resume می‌شن وقتی اپ از قطع اتصال ریکاور می‌شه.
+
+### کش کلاینت
+
+Next.js payload‌های React Server Component ‏prefetch‌شده رو توی حافظه ذخیره می‌کنه، کلید‌خورده بر اساس سگمنت‌های route. موقع ناوبری بین route‌های خواهر (مثلاً `/dashboard/settings` → `/dashboard/analytics`)، Next.js layout والد رو reuse می‌کنه و فقط صفحه‌ی برگ آپدیت‌شده رو fetch می‌کنه.
+
+### Partial Prefetching
+
+با فعال بودن [Partial Prefetching](/nextjs/app/glossary#partial-prefetching) از طریق کانفیگ [`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) (که نیاز به [Cache Components](/nextjs/app/getting-started/caching) داره)، prefetching از مدل همه-یا-هیچ بالا به یه [App Shell](/nextjs/app/glossary#app-shell) per-route سوییچ می‌کنه:
+
+- **یه shell برای هر route، مشترک بین لینک‌ها.** کامپوننت `<Link>`، App Shell اون route رو prefetch می‌کنه که خروجی استاتیک و سشنش رو نگه می‌داره. هر تعداد لینک به همون route اون یه shell رو reuse می‌کنن، یه بار fetch می‌شه وقتی اولین لینک وارد viewport می‌شه، پس یه صفحه با لینک‌های زیاد ریکوئست‌های prefetch کمتری نسبت به prefetch کامل هر route می‌ده.
+- **بقیه استریم می‌شه.** دیتای کش‌نشده بعد از ناوبری، پشت مرز‌های `<Suspense>` توی shell استریم می‌شه. یه لینک می‌تونه دیتای URLش (`searchParams`، ‏`params`) رو هم موقع prefetch با [`prefetch={true}`](/nextjs/app/guides/optimizing-prefetching) resolve کنه.
+- **invalidation‌های فوری prefetch‌ها رو پاک می‌کنن.** invalidation‌های دیتا از Server Action‌ها (`updateTag`، ‏`revalidatePath` یا `revalidateTag` با expire فوری) route‌های prefetch‌شده رو پاک می‌کنن. برای فرق بین API‌های revalidation، [رفتار کش کلاینت](/nextjs/app/api-reference/functions/cacheLife#client-cache-behavior) رو ببین.
+
+برای تغییر رفتار و مسیر adopt پیشنهادی، [Adopting Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) رو ببین. برای resolve کردن محتوای کش‌شده‌ی مخصوص URL قبل از ناوبری با `prefetch={true}`، [Optimizing prefetching](/nextjs/app/guides/optimizing-prefetching) رو ببین.
+
+## کنترل prefetching
+
+Next.js با پیش‌فرض‌هایی prefetch می‌کنه که می‌تونی per-link تنظیمشون کنی وقتی با بودجت منابعت یا پترن‌های ناوبریت نمی‌خورن.
+
+### Prefetch دستی
+
+برای prefetch دستی، هوک `useRouter` رو از `next/navigation` ایمپورت کن، بعد `router.prefetch()` رو صدا بزن تا route‌ها رو بیرون viewport یا در پاسخ به آنالیتیکس، hover یا اسکرول گرم کنی.
+
+با [Partial Prefetching](#partial-prefetching)، ‏`router.prefetch(href)` همون App Shell رو درخواست می‌کنه که یه `<Link>` پیش‌فرض درخواست می‌کنه. ‏`{ kind: 'full' }` رو پاس بده تا استیج per-link رو هم درخواست کنی، مطابق `<Link prefetch={true}>`. استیج per-link می‌تونه محتوای قابل کش زیر [`await prefetch()`](/nextjs/app/api-reference/functions/prefetch) رو شامل بشه. ‏`{ kind: 'navigation' }` رو پاس بده تا محتوای زیر [`await navigation()`](/nextjs/app/api-reference/functions/navigation) رو هم درخواست کنی، مطابق [`<Link prefetch="navigation">`](/nextjs/app/api-reference/components/link#prefetch).
+
+```tsx
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { CustomLink } from '@components/link'
+
+export function PricingCard() {
+  const router = useRouter()
+
+  return (
+    <div onMouseEnter={() => router.prefetch('/pricing', { kind: 'full' })}>
+      {/* بقیه‌ی المنت‌های UI */}
+      <CustomLink href="/pricing">View Pricing</CustomLink>
+    </div>
+  )
+}
+```
+
+برای prefetch کردن یه URL وقتی کامپوننت لود می‌شه، [Extending or ejecting link](#extending-or-ejecting-link) رو ببین.
+
+### Prefetch تریگرشده با hover [#hover-triggered-prefetch]
+
+> **هشدار:** اکستند کردن `Link` تو رو آپت‌این می‌کنه به نگهداری prefetching، invalidation کش و دغدغه‌های دسترس‌پذیری. این کار رو فقط وقتی بکن که پیش‌فرض‌ها کافی نیستن.
+
+به‌صورت پیش‌فرض، `<Link>` وقتی وارد viewport می‌شه prefetch می‌کنه. برای اینکه فقط لینک‌هایی رو prefetch کنی که احتمالاً کاربر بازدیدشون می‌کنه، prefetch رو عقب بنداز تا وقتی روی یه لینک hover می‌کنه:
+
+```tsx
+'use client'
+
+import Link from 'next/link'
+import { useState } from 'react'
+
+export function HoverPrefetchLink({
+  href,
+  children,
+}: {
+  href: string
+  children: React.ReactNode
+}) {
+  const [active, setActive] = useState(false)
+
+  return (
+    <Link
+      href={href}
+      prefetch={active ? null : false}
+      onMouseEnter={() => setActive(true)}
+    >
+      {children}
+    </Link>
+  )
+}
+```
+
+‏`prefetch={null}` وقتی کاربر قصد نشون می‌ده prefetch پیش‌فرض رو برمی‌گردونه.
+
+با [Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching)، به‌جاش از `prefetch={active ? true : 'auto'}` استفاده کن. مقدار `'auto'`، App Shell مشترک رو قبل از اینکه کاربر قصد نشون بده prefetch‌شده نگه می‌داره، درحالی‌که `true` محتوای کش‌شده‌ی مخصوص URL رو بعد از نشون دادن قصد، قبل از ناوبری resolve می‌کنه. استفاده از `false` قبل از قصد، prefetch ‏App Shell رو غیرفعال می‌کنه.
+
+اگه route با [`navigation()`](/nextjs/app/api-reference/functions/navigation) محتوا رو عقب می‌اندازه، از `'navigation'` به‌جای `true` استفاده کن تا وقتی کاربر قصد نشون می‌ده اون محتوا رو هم لود کنی. وقتی اون محتوا دیتای ریکوئست می‌خونه، مثل cookieها، هرکدوم از این prefetch‌ها یه رندر سرور برای یه کاربر و یه لینکه.
+
+### اکستند یا eject کردن لینک [#extending-or-ejecting-link]
+
+می‌تونی کامپوننت `<Link>` رو اکستند کنی تا استراتژی prefetch سفارشی خودت رو بسازی. مثلاً با استفاده از لایبرری [ForesightJS](https://foresightjs.com/docs/integrations/nextjs) که لینک‌ها رو با پیش‌بینی جهت کرسر کاربر prefetch می‌کنه.
+
+یه جایگزین دیگه اینه که از [`useRouter`](/nextjs/app/api-reference/functions/use-router) استفاده کنی تا بعضی از رفتار‌های نیتیو `<Link>` رو بازسازی کنی. با این حال، آگاه باش که این کار تو رو آپت‌این می‌کنه به نگهداری prefetching و invalidation کش.
+
+```tsx
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { useEffect } from 'react'
+
+function ManualPrefetchLink({
+  href,
+  children,
+}: {
+  href: string
+  children: React.ReactNode
+}) {
+  const router = useRouter()
+
+  useEffect(() => {
+    let cancelled = false
+    const poll = () => {
+      if (!cancelled) router.prefetch(href, { onInvalidate: poll })
+    }
+    poll()
+    return () => {
+      cancelled = true
+    }
+  }, [href, router])
+
+  return (
+    <a
+      href={href}
+      onClick={(event) => {
+        event.preventDefault()
+        router.push(href)
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+```
+
+Next.js ‏[`onInvalidate`](/nextjs/app/api-reference/functions/use-router#userouter) رو صدا می‌زنه وقتی شک می‌کنه دیتای کش‌شده stale ئه، تا بتونی prefetch رو ریفرش کنی.
+
+> **نکته:** یه تگ `a` یه ناوبری کامل صفحه تریگر می‌کنه. از `onClick` استفاده کن تا جلوش رو بگیری، بعد `router.push` رو صدا بزن تا سمت کلاینت ناوبری کنی.
+
+### prefetch غیرفعال
+
+می‌تونی prefetch رو برای route‌های مشخص کاملاً غیرفعال کنی تا کنترل ریز‌تری روی مصرف منابع داشته باشی.
+
+```tsx
+'use client'
+
+import Link, { LinkProps } from 'next/link'
+
+function NoPrefetchLink({
+  prefetch,
+  ...rest
+}: LinkProps & { children: React.ReactNode }) {
+  return <Link {...rest} prefetch={false} />
+}
+```
+
+مثلاً ممکنه باز هم بخوای استفاده‌ی سازگار از `<Link>` توی اپت داشته باشی، ولی لینک‌های توی فوترت ممکنه موقع ورود به viewport نیازی به prefetch نداشته باشن.
+
+## تروبل‌شوتینگ
+
+### تریگر کردن ساید افکت‌های ناخواسته موقع prefetching
+
+اگه layout‌ها یا صفحه‌هات [خالص](https://react.dev/learn/keeping-components-pure#purity-components-as-formulas) نیستن و ساید افکت دارن (مثلاً ترک آنالیتیکس)، Next.js ممکنه اون‌ها رو وقتی route prefetch می‌شه اجرا کنه، نه وقتی کاربر از صفحه بازدید می‌کنه.
+
+برای جلوگیری از این، ساید افکت‌ها رو ببر توی یه هوک `useEffect` یا یه Server Action که از یه Client Component تریگر می‌شه.
+
+**قبل**:
+
+```tsx
+import { trackPageView } from '@/lib/analytics'
+
+export default function Layout({ children }: { children: React.ReactNode }) {
+  // این موقع prefetch اجرا می‌شه
+  trackPageView()
+
+  return <div>{children}</div>
+}
+```
+
+```jsx
+import { trackPageView } from '@/lib/analytics'
+
+export default function Layout({ children }) {
+  // این موقع prefetch اجرا می‌شه
+  trackPageView()
+
+  return <div>{children}</div>
+}
+```
+
+**بعد**:
+
+```tsx
+'use client'
+
+import { useEffect } from 'react'
+import { trackPageView } from '@/lib/analytics'
+
+export function AnalyticsTracker() {
+  useEffect(() => {
+    trackPageView()
+  }, [])
+
+  return null
+}
+```
+
+```jsx
+'use client'
+
+import { useEffect } from 'react'
+import { trackPageView } from '@/lib/analytics'
+
+export function AnalyticsTracker() {
+  useEffect(() => {
+    trackPageView()
+  }, [])
+
+  return null
+}
+```
+
+```tsx
+import { AnalyticsTracker } from '@/app/ui/analytics-tracker'
+
+export default function Layout({ children }: { children: React.ReactNode }) {
+  return (
+    <div>
+      <AnalyticsTracker />
+      {children}
+    </div>
+  )
+}
+```
+
+```jsx
+import { AnalyticsTracker } from '@/app/ui/analytics-tracker'
+
+export default function Layout({ children }) {
+  return (
+    <div>
+      <AnalyticsTracker />
+      {children}
+    </div>
+  )
+}
+```
+
+### جلوگیری از prefetch ‏Route Handler‌ها
+
+کامپوننت `<Link>` ‏`href` خودش رو یه صفحه در نظر می‌گیره. اگه به یه [Route Handler](/nextjs/app/api-reference/file-conventions/route) اشاره کنه، prefetching اون URL رو درخواست می‌کنه و هندلر رو اجرا می‌کنه، حتی اگه کاربر هیچ‌وقت روی لینک کلیک نکنه. برای هندلر‌هایی با ساید افکت، مثل یه هندلر `GET` که کاربر رو لاگ‌اوت می‌کنه، این کار ساید افکت رو زود تریگر می‌کنه.
+
+از یه المنت ساده‌ی `<a>` استفاده کن تا به Route Handler‌ها، دانلود فایل‌ها و بقیه‌ی URL‌هایی که صفحه نیستن لینک بدی و برای اکشن‌هایی مثل لاگ‌اوت از ریکوئست‌های `POST` استفاده کن. [Linking to Route Handlers and downloads](/nextjs/app/api-reference/components/link#linking-to-route-handlers-and-downloads) رو ببین.
+
+### جلوگیری از prefetch‌های خیلی زیاد
+
+Next.js لینک‌های توی viewport رو خودکار prefetch می‌کنه وقتی داری از کامپوننت `<Link>` استفاده می‌کنی.
+
+ممکنه بخوای از این جلوگیری کنی تا از مصرف بی‌جهت منابع جلوگیری کنی، مثل وقتی داری یه لیست بزرگ از لینک‌ها رندر می‌کنی (مثلاً یه جدول infinite scroll).
+
+می‌تونی prefetching رو غیرفعال کنی با ست کردن پراپ `prefetch` توی کامپوننت `<Link>` روی `false`.
+
+```tsx
+<Link prefetch={false} href={`/blog/${post.id}`}>
+  {post.title}
+</Link>
+```
+
+با این حال این یعنی route‌های استاتیک فقط موقع کلیک fetch می‌شن و route‌های داینامیک منتظر رندر سرور می‌مونن قبل از ناوبری.
+
+برای کم کردن مصرف منابع بدون غیرفعال کردن کامل prefetch، می‌تونی prefetch رو عقب بندازی تا وقتی کاربر روی یه لینک hover می‌کنه. این فقط لینک‌هایی رو هدف می‌گیره که احتمالاً کاربر بازدیدشون می‌کنه.
+
+```tsx
+'use client'
+
+import Link from 'next/link'
+import { useState } from 'react'
+
+export function HoverPrefetchLink({
+  href,
+  children,
+}: {
+  href: string
+  children: React.ReactNode
+}) {
+  const [active, setActive] = useState(false)
+
+  return (
+    <Link
+      href={href}
+      prefetch={active ? null : false}
+      onMouseEnter={() => setActive(true)}
+    >
+      {children}
+    </Link>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import Link from 'next/link'
+import { useState } from 'react'
+
+export function HoverPrefetchLink({ href, children }) {
+  const [active, setActive] = useState(false)
+
+  return (
+    <Link
+      href={href}
+      prefetch={active ? null : false}
+      onMouseEnter={() => setActive(true)}
+    >
+      {children}
+    </Link>
+  )
+}
+```

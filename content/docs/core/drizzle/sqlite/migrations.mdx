@@ -1,0 +1,399 @@
+---
+title: 'مبانی migration در Drizzle [#drizzle-migrations-fundamentals]'
+---
+
+دیتابیس‌های SQL ازت می‌خوان که یه **اسکیمای دقیق و سخت‌گیرانه** از موجودیت‌هایی که می‌خوای ذخیره کنی، از همون اول مشخص کنی 
+و اگه (وقتی که) لازم شد شکل اون موجودیت‌ها رو عوض کنی، باید این کار رو از طریق **schema migration** انجام بدی.
+
+راه‌های متعدد و production-grade برای مدیریت migrationهای دیتابیس وجود داره. 
+Drizzle طوری طراحی شده که دقیقاً با همه‌شون جور دربیاد، فرقی نمی‌کنه **database first** بری یا **codebase first**.
+
+**Database first** یعنی وقتی اسکیمای دیتابیس منبع حقیقتته. اسکیمای دیتابیست رو یا مستقیم روی خود دیتابیس مدیریت می‌کنی یا 
+از طریق ابزارهای migration دیتابیس، و بعد اسکیمای دیتابیست رو می‌کشی به موجودیت‌های سطح اپلیکیشن توی کدبیست.  
+ 
+**Codebase first** یعنی وقتی اسکیمای دیتابیس توی کدبیست منبع حقیقته و تحت کنترل نسخه‌ست. اسکیمای دیتابیست رو توی JavaScript/TypeScript تعریف و مدیریت می‌کنی
+و بعد اون اسکیما رو یا با خود Drizzle، یا مستقیم، یا از طریق ابزارهای migration خارجی روی خود دیتابیس اعمال می‌کنی. 
+
+#### Drizzle چطور می‌تونه کمکت کنه؟ [#how-can-drizzle-help]
+ما [**drizzle-kit**](/drizzle/sqlite/kit-overview) رو ساختیم؛ یه اپ CLI برای مدیریت migrationها با Drizzle. 
+```shell
+drizzle-kit migrate
+drizzle-kit generate
+drizzle-kit push
+drizzle-kit pull
+drizzle-kit export
+```
+طوری طراحی شده که خودت انتخاب کنی بر اساس نیازهای فعلی کسب‌وکارت چطور به migrationها نزدیک شی. 
+
+هم با رویکرد database first جور درمیاد هم codebase first؛ می‌ذاره **اسکیمات رو push کنی** یا فایل‌های **SQL migration بسازی** یا **اسکیما رو از دیتابیس pull کنی**. 
+چه تنها کار کنی چه توی تیم، عالیه.
+<br/>
+
+<hr/>
+<rem/>
+
+**حالا بیا بهترین گزینه رو برای پروژه‌ت انتخاب کنیم:**
+<rem/>
+
+<Tag style={{ fontSize: "12px" }}>**گزینه ۱**</Tag>
+> اسکیمای دیتابیس رو خودم با ابزارهای migration خارجی یا با اجرای مستقیم SQL migrationها روی دیتابیسم مدیریت می‌کنم.
+> از Drizzle فقط می‌خوام وضعیت فعلی اسکیما رو از دیتابیسم بگیره و به‌عنوان یه فایل اسکیمای TypeScript ذخیره‌ش کنه.
+
+<Callout collapsed="Expand details">
+این رویکرد **database first** هست. اسکیمای دیتابیست رو به‌عنوان **منبع حقیقت** داری و 
+Drizzle می‌ذاره اسکیمای دیتابیس رو با دستور [`drizzle-kit pull`](/drizzle/sqlite/drizzle-kit-pull) به TypeScript بکشی.
+
+<Section>
+```
+                                  ┌────────────────────────┐      ┌───────────────────────────────────────┐ 
+                                  │                        │ <---  CREATE TABLE `users` (
+┌──────────────────────────┐      │                        │        `id` integer primary key autoincrement,
+│ ~ drizzle-kit pull       │      │                        │        `name` TEXT,
+└─┬────────────────────────┘      │        DATABASE        │        `email` TEXT UNIQUE
+  │                               │                        │       );
+  └ Pull datatabase schema -----> │                        │
+  ┌ Generate Drizzle       <----- │                        │
+  │ schema TypeScript file        └────────────────────────┘
+  │
+  v
+```
+```typescript
+import * as p from "drizzle-orm/sqlite-core";
+
+export const users = p.sqliteTable("users", {
+	id: p.integer().primaryKey({ autoIncrement: true }),
+	name: p.text(),
+	email: p.text().unique(),
+});
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style={{ fontSize: "12px" }}>**گزینه ۲**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه، 
+> نمی‌خوام با فایل‌های SQL migration سر و کله بزنم.  
+> می‌خوام Drizzle اسکیمام رو مستقیم "push" کنه توی دیتابیس
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو به‌عنوان **منبع حقیقت** داری و 
+Drizzle می‌ذاره تغییرات اسکیما رو با دستور [`drizzle-kit push`](/drizzle/sqlite/drizzle-kit-push) به دیتابیس push کنی.
+
+این بهترین رویکرد برای rapid prototyping هست و دیده‌ایم ده‌ها تیم 
+و توسعه‌دهنده تکی با موفقیت ازش به‌عنوان جریان اصلی migration توی اپلیکیشن‌های productionشون استفاده می‌کنن.
+
+<Section>
+```typescript {6} filename="src/schema.ts"
+import * as p from "drizzle-orm/sqlite-core";
+
+export const users = p.sqliteTable("users", {
+  id: p.integer().primaryKey({ autoIncrement: true }),
+  name: p.text(),
+  email: p.text(), // <--- added column
+});
+```
+```
+Add column to `users` table                                                                          
+┌──────────────────────────┐                  
+│ + email: text()          │                  
+└─┬────────────────────────┘                  
+  │                                           
+  v                                           
+┌──────────────────────────┐                  
+│ ~ drizzle-kit push       │                  
+└─┬────────────────────────┘                  
+  │                                           ┌──────────────────────────┐
+  └ Pull current datatabase schema ---------> │                          │
+                                              │                          │
+  ┌ Generate alternations based on diff <---- │         DATABASE         │
+  │                                           │                          │
+  └ Apply migrations to the database -------> │                          │
+                                       │      └──────────────────────────┘
+                                       │
+  ┌────────────────────────────────────┴─┐
+   ALTER TABLE `users` ADD `email` text; 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style={{ fontSize: "12px" }}>**گزینه ۳**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه، 
+> می‌خوام Drizzle برام فایل‌های SQL migration بسازه و روی دیتابیسم اعمالشون کنه
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو به‌عنوان منبع حقیقت داری و 
+Drizzle می‌ذاره بر اساس تغییرات اسکیما با [`drizzle-kit generate`](/drizzle/sqlite/drizzle-kit-generate) فایل‌های SQL migration بسازی
+و بعد با دستورهای [`drizzle-kit migrate`](/drizzle/sqlite/drizzle-kit-migrate) روی دیتابیس اعمالشون کنی. 
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/sqlite-core";
+
+export const users = p.sqliteTable("users", {
+  id: p.integer().primaryKey({ autoIncrement: true }),
+  name: p.text(),
+  email: p.text().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit generate │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read previous migration folders
+    2. find diff between current and previous schema
+    3. prompt developer for renames if necessary
+  ┌ 4. generate SQL migration and persist to file
+  │    ┌─┴───────────────────────────────────────┐  
+  │      📂 drizzle       
+  │      └ 📂 20242409125510_premium_mister_fear
+  │        ├ 📜 snapshot.json
+  │        └ 📜 migration.sql
+  v
+```
+```sql
+-- drizzle/20242409125510_premium_mister_fear/migration.sql
+
+CREATE TABLE `users` (
+	`id` integer PRIMARY KEY AUTOINCREMENT,
+	`name` text,
+	`email` text UNIQUE
+);
+```
+```
+┌───────────────────────┐                  
+│ $ drizzle-kit migrate │                  
+└─┬─────────────────────┘                  
+  │                                                         ┌──────────────────────────┐                                         
+  └ 1. read migration.sql files in migrations folder        │                          │
+    2. fetch migration history from database -------------> │                          │
+  ┌ 3. pick previously unapplied migrations <-------------- │         DATABASE         │
+  └ 4. apply new migration to the database ---------------> │                          │
+                                                            │                          │
+                                                            └──────────────────────────┘
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style={{ fontSize: "12px" }}>**گزینه ۴**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه،
+> می‌خوام Drizzle برام فایل‌های SQL migration بسازه و می‌خوام Drizzle موقع runtime اعمالشون کنه
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو به‌عنوان منبع حقیقت داری و 
+Drizzle می‌ذاره بر اساس تغییرات اسکیما با [`drizzle-kit generate`](/drizzle/sqlite/drizzle-kit-generate) فایل‌های SQL migration بسازی و بعد 
+می‌تونی موقع runtime اپلیکیشنت اعمالشون کنی روی دیتابیس.
+
+این رویکرد به‌طور گسترده برای اپلیکیشن‌های **monolithic** استفاده می‌شه، وقتی migrationهای دیتابیس رو 
+موقع zero downtime deployment اعمال می‌کنی و اگه چیزی خراب شد DDL تغییرات رو rollback می‌کنی. 
+این هم توی deploymentهای **serverless** استفاده می‌شه که migrationها یک بار موقع فرایند deployment توی **custom resource** اجرا می‌شن.
+
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/sqlite-core";
+
+export const users = p.sqliteTable("users", {
+  id: p.integer().primaryKey({ autoIncrement: true }),
+  name: p.text(),
+  email: p.text().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit generate │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read previous migration folders
+    2. find diff between current and previous schema
+    3. prompt developer for renames if necessary
+  ┌ 4. generate SQL migration and persist to file
+  │    ┌─┴───────────────────────────────────────┐  
+  │      📂 drizzle       
+  │      └ 📂 20242409125510_premium_mister_fear
+  │        ├ 📜 snapshot.json
+  │        └ 📜 migration.sql
+  v
+```
+```sql
+-- drizzle/20242409125510_premium_mister_fear/migration.sql
+
+CREATE TABLE `users` (
+	`id` integer PRIMARY KEY AUTOINCREMENT,
+	`name` text,
+	`email` text UNIQUE
+);
+```
+```ts
+// index.ts
+import { drizzle } from "drizzle-orm/better-sqlite3"
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+
+const db = drizzle(process.env.DATABASE_URL);
+
+await migrate(db);
+```
+```
+┌───────────────────────┐                  
+│ npx tsx src/index.ts  │                  
+└─┬─────────────────────┘                  
+  │                                                      
+  ├ 1. init database connection                             ┌──────────────────────────┐                                         
+  └ 2. read migration.sql files in migrations folder        │                          │
+    3. fetch migration history from database -------------> │                          │
+  ┌ 4. pick previously unapplied migrations <-------------- │         DATABASE         │
+  └ 5. apply new migration to the database ---------------> │                          │
+                                                            │                          │
+                                                            └──────────────────────────┘
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style={{ fontSize: "12px" }}>**گزینه ۵**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه،
+> می‌خوام Drizzle برام فایل‌های SQL migration بسازه،
+> ولی خودم یا با ابزارهای migration خارجی اعمالشون می‌کنم روی دیتابیسم 
+
+<Callout collapsed="Expand details">
+این رویکرد **codebase first** هست. اسکیمای TypeScript Drizzleت رو به‌عنوان منبع حقیقت داری و 
+Drizzle می‌ذاره بر اساس تغییرات اسکیما با [`drizzle-kit generate`](/drizzle/sqlite/drizzle-kit-generate) فایل‌های SQL migration بسازی و بعد 
+می‌تونی یا مستقیم یا از طریق ابزارهای migration خارجی روی دیتابیس اعمالشون کنی.
+
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/sqlite-core";
+
+export const users = p.sqliteTable("users", {
+  id: p.integer().primaryKey({ autoIncrement: true }),
+  name: p.text(),
+  email: p.text().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit generate │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read previous migration folders
+    2. find diff between current and previous scheama
+    3. prompt developer for renames if necessary
+  ┌ 4. generate SQL migration and persist to file
+  │    ┌─┴───────────────────────────────────────┐  
+  │      📂 drizzle       
+  │      └ 📂 20242409125510_premium_mister_fear
+  │        ├ 📜 snapshot.json
+  │        └ 📜 migration.sql
+  v
+```
+```sql
+-- drizzle/20242409125510_premium_mister_fear/migration.sql
+
+CREATE TABLE `users` (
+	`id` integer PRIMARY KEY AUTOINCREMENT,
+	`name` text,
+	`email` text UNIQUE
+);
+```
+```
+┌───────────────────────────────────┐                  
+│ (._.) now you run your migrations │           
+└─┬─────────────────────────────────┘  
+  │
+ directly to the database
+  │                                         ┌────────────────────┐
+  ├────────────────────────────────────┬───>│                    │  
+  │                                    │    │      Database      │           
+ or via external tools                 │    │                    │   
+  │                                    │    └────────────────────┘
+  │  ┌────────────────────┐            │      
+  └──│ Bytebase           ├────────────┘         
+     ├────────────────────┤  
+     │ Liquibase          │
+     ├────────────────────┤ 
+     │ Atlas              │
+     ├────────────────────┤ 
+     │ etc…               │
+     └────────────────────┘
+
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>
+<rem/>
+
+<Tag style={{ fontSize: "12px" }}>**گزینه ۶**</Tag>
+> می‌خوام اسکیمای دیتابیس توی کدبیس TypeScriptم باشه،
+> می‌خوام Drizzle نمایش SQL اسکیمای Drizzleم رو توی کنسول چاپ کنه،
+> و خودم از طریق [Atlas](https://atlasgo.io/guides/orms/drizzle) اعمالشون می‌کنم روی دیتابیسم
+
+<Callout collapsed="Expand details">
+این یه رویکرد **اول کدبیس** (codebase first) هست. شما schema مربوط به TypeScript Drizzle رو به‌عنوان منبع حقیقت داری و 
+Drizzle بهت اجازه می‌ده بر اساس تغییرات schema، دستورات SQL رو با [`drizzle-kit export`](/drizzle/sqlite/drizzle-kit-generate) اکسپورت کنی و بعد 
+می‌تونی اون‌ها رو از طریق [Atlas](https://atlasgo.io/guides/orms/drizzle) یا بقیه ابزارهای مهاجرت SQL خارجی روی دیتابیس اعمال کنی.
+
+<Section>
+```typescript filename="src/schema.ts"
+import * as p from "drizzle-orm/sqlite-core";
+
+export const users = p.sqliteTable("users", {
+  id: p.integer().primaryKey({ autoIncrement: true }),
+  name: p.text(),
+  email: p.text().unique(),
+});
+```
+```                                  
+┌────────────────────────┐                  
+│ $ drizzle-kit export   │                  
+└─┬──────────────────────┘                  
+  │                                           
+  └ 1. read your drizzle schema
+    2. generated SQL representation of your schema
+  ┌ 3. outputs to console
+  │    
+  │        
+  v
+```
+```sql
+CREATE TABLE `users` (
+        `id` integer PRIMARY KEY AUTOINCREMENT,
+        `name` text,
+        `email` text UNIQUE
+);
+```
+```
+┌───────────────────────────────────┐                  
+│ (._.) now you run your migrations │           
+└─┬─────────────────────────────────┘  
+  │
+ via Atlas
+  │                                    ┌──────────────┐
+  │  ┌────────────────────┐            │              │
+  └──│ Atlas              ├───────────>│  Database    │      
+     └────────────────────┘            │              │       
+                                       └──────────────┘
+
+[✓] done!                                                 
+```
+</Section>
+</Callout>
+
+<rem/>
+<rem/>

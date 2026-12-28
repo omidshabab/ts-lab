@@ -3,7 +3,7 @@ import { Steps, Step } from "fumadocs-ui/components/steps";
 import { Files, File, Folder } from "fumadocs-ui/components/files";
 import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import {
   AgentSetupPrompt,
   Breadcrumbs,
@@ -94,9 +94,20 @@ function MdxImage(props: ComponentProps<"img">) {
   );
 }
 
+/**
+ * Upstream Starlight content uses `<Fragment slot="collapsed-title">` to give a
+ * `Callout` a rich title. MDX only provides `Fragment` when the file imports
+ * it, so register a transparent passthrough: `Callout` reads the `slot` prop
+ * off its children and nobody else needs the element.
+ */
+function MDXFragment({ children }: { children?: ReactNode }) {
+  return <>{children}</>;
+}
+
 export function getMDXComponents(components?: MDXComponents) {
   return {
     ...defaultMdxComponents,
+    Fragment: MDXFragment,
     img: MdxImage,
     Accordion,
     Accordions,

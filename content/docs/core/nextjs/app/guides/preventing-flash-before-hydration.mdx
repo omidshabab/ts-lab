@@ -1,0 +1,617 @@
+---
+title: جلوگیری از فلش قبل از هایدریشن — How to prevent flash before hydration
+description: یاد بگیر چطور فلش محتوای بدون استایل (FOUC) توی Next.js رو از استایل‌شیت‌ها و state فقط-کلاینتی مثل تم دارک جلوگیری کنی و جابه‌جایی فونت رو کم کنی.
+---
+
+فلش محتوای بدون استایل (FOUC) که بهش سوسو زدن موقع لود صفحه هم می‌گن، وقتی اتفاق می‌فته که مرورگر صفحه رو قبل از رسیدن چیزی که صفحه بهش وابسته‌ست پینت کنه. اون چیز می‌تونه یه استایل‌شیت باشه، یا مقداری که فقط توی مرورگر هست، مثل تم، locale یا یه ترجیح ذخیره‌شده. فونت وب دیررسیده هم یه فلش مرتبط داره: متن اول با فونت فال‌بک رندر می‌شه و بعد سوییچ می‌کنه، که بهش فلش متن بدون استایل (FOUT) می‌گن.
+
+Next.js جلوی FOUC از [CSS](/nextjs/app/getting-started/css)ی که ایمپورت می‌کنی رو می‌گیره و با [`next/font`](/nextjs/app/getting-started/fonts) هم FOUT رو کم می‌کنه. این گاید هر دو رو پوشش می‌ده و بعد نشون می‌ده چطور با یه اسکریپت اینلاین که قبل از پینت اول اجرا می‌شه، جلوی FOUC از state فقط-کلاینتی رو بگیری.
+
+## استایل‌شیت‌ها و فونت‌ها [#stylesheets-and-fonts]
+
+### استایل‌شیت‌ها
+
+وقتی [CSS ایمپورت می‌کنی](/nextjs/app/getting-started/css)، Next.js براش یه تگ `<link rel="stylesheet">` توی `<head>`ی HTML رندرشده‌ی سرور می‌ذاره. مرورگر قبل از پینت منتظر استایل‌شیت‌های `<head>` می‌مونه، پس پینت اول استایل داره. توی ناوبری کلاینتی، React قبل از نشون‌دادن روت منتظر لود استایل‌شیت‌های روت جدید می‌مونه.
+
+### CSS-in-JS
+
+لایبرری‌هایی که موقع رندر کامپوننت‌هات رول CSS می‌سازن، فایل استایل‌شیتی ندارن که Next.js لینکش کنه. برای این‌که رول‌ها توی HTML رندرشده‌ی سرور باشن، اون‌ها رو توی یه style registry جمع کن و با [`useServerInsertedHTML`](/nextjs/app/api-reference/functions/use-server-inserted-html) بذار توی صفحه. بدون رجیستری، رول‌ها از HTML گم می‌شن و صفحه ممکنه تا وقتی لایبرری توی مرورگر اجرا بشه بدون استایل پینت بشه. ستاپش رو توی [CSS-in-JS](/nextjs/app/guides/css-in-js) ببین.
+
+### فونت‌ها [#fonts]
+
+بدون پری‌لود، فونت وب بعد از استایل‌شیتی که تعریفش می‌کنه دانلودش شروع می‌شه، پس متن اول می‌تونه با فونت فال‌بک رندر بشه و بعد سوییچ کنه. به‌صورت پیش‌فرض، ماژول [`next/font`](/nextjs/app/api-reference/components/font) این سوییچ رو کم‌دیدنی می‌کنه:
+
+- فایل‌های فونت رو با بقیه‌ی assetهای استاتیک‌ت سرو می‌کنه، پس مرورگر لازم نیست به origin دیگه‌ای وصل بشه.
+- فایل‌های فونت رو برای روت‌هایی که استفاده‌شون می‌کنن [پری‌لود](/nextjs/app/api-reference/components/font#preloading) می‌کنه.
+- یه [فونت فال‌بک](/nextjs/app/api-reference/components/font#adjustfontfallback) با متریک‌های تنظیم‌شده می‌سازه تا با فونت وب مچ بشه، پس متن قبل و بعد از سوییچ تقریباً همون فضا رو می‌گیره.
+
+مقدار پیش‌فرض [`display`](/nextjs/app/api-reference/components/font#display) برابر `swap`ـه، پس متن موقع لود فونت وب با فونت فال‌بک خوندنی می‌مونه.
+
+فایل‌های فونت از `/_next/static/` با هدر `Cache-Control` برابر `public, max-age=31536000, immutable` سرو می‌شن، پس مرورگر می‌تونه توی بازدید‌های بعدی بدون ریکوئست ازشون دوباره استفاده کنه. اگه پشت CDN یا reverse proxy خودمیزبان هستی، چک کن هدر رو فوروارد کنه. فونتی که هر لود صفحه دوباره ریکوئست بشه، هر بار فونت فال‌بک رو نشون می‌ده. [کش CDN](/nextjs/app/guides/cdn-caching#static-assets) رو ببین.
+
+استایل‌شیت‌ها و فونت‌ها موقع رندر سرور مشخصن. state فقط-کلاینتی مشخص نیست، و بقیه‌ی این گاید همین رو حل می‌کنه.
+
+## state فقط-کلاینتی
+
+ترجیح‌های کاربر، تنظیمات مرورگر و استوریج کلاینتی موقع رندر سرور در دسترس نیستن. سرور یه پیش‌فرض منطقی می‌فرسته، ولی UI وابسته به state فقط-کلاینتی (locale، timezone، تم، تعامل‌های ذخیره‌شده) ممکنه لازم باشه توی مرورگر آپدیت بشه. درست‌کردنش بعد از این‌که مرورگر پینت کرد، می‌تونه FOUC بسازه.
+
+چند راه رایج برای این مشکل:
+
+- Client Componentی که اول مقادیر متفاوت سرور و کلاینت رو رندر کنه، باعث ارور هایدریشن می‌شه.
+- آپدیت state توی `useEffect` بعد از هایدریشن از ارور جلوگیری می‌کنه، ولی می‌تونه فلش دیدنی بسازه و یه رندر اضافه می‌کنه.
+- رندر فقط-سروری یعنی کلاً از فرمت‌بندی مخصوص کلاینت بگذری.
+
+با یه **اسکریپت اینلاین** که همزمان با پارس HTML توسط مرورگر اجرا می‌شه، می‌تونی DOM رو **قبل از پینت اول** آپدیت کنی. این گاید تاریخ‌ها، تم‌ها و state ذخیره‌شده‌ی UI رو پوشش می‌ده.
+
+## مثال
+
+[دمو](https://preventing-flash-before-hydration.labs.vercel.dev/) ([سورس](https://github.com/nextjs/preventing-flash-before-hydration)) با `LANG=ja_JP.UTF-8` ساخته شده تا mismatch لوکال سرور/کلاینت رو شبیه‌سازی کنه. باهاش می‌تونی این‌ها رو مقایسه کنی:
+
+- فرمت‌بندی تاریخ با اسکریپت اینلاین، بدون فلش و بدون ارور هایدریشن
+- Client Componentی که مستقیم `toLocaleDateString()` رو صدا می‌زنه و ارور هایدریشن رو نشون می‌ده
+- یه آکاردئون که سکشن بازش رو با lazy initializer در `useState` توی `localStorage` ذخیره می‌کنه
+
+برای override کردن locale‌ت (مثلاً `ru-RU`) از [Sensors](https://developer.chrome.com/docs/devtools/sensors) توی Chrome DevTools استفاده کن و ببین هر راه چطور رفتار می‌کنه.
+
+## تاریخ‌ها و فرمت‌بندی
+
+یه تایم‌استمپ UTC مثل `2026-06-15T18:00:00Z` یه نقطه‌ی ثابت از زمان رو نشون می‌ده، ولی فرمت نمایشیش به locale و timezone کاربر بستگی داره. `toLocaleDateString()` و `Intl.DateTimeFormat` روی سرور از تنظیمات سرور استفاده می‌کنن، که ممکنه با کاربر مچ نباشه.
+
+### مشکل
+
+یه راه طبیعی اینه که یه Client Component تاریخ رو فرمت کنه:
+
+```tsx
+'use client'
+
+export function EventDate({ date }: { date: string }) {
+  return <p>{new Date(date).toLocaleDateString()}</p>
+}
+```
+
+```jsx
+'use client'
+
+export function EventDate({ date }) {
+  return <p>{new Date(date).toLocaleDateString()}</p>
+}
+```
+
+موقع SSR، `toLocaleDateString()` توی Node.js اجرا می‌شه و با locale سرور فرمت می‌کنه (مثلاً `6/15/2026`). موقع هایدریشن، React کامپوننت رو توی مرورگر دوباره اجرا می‌کنه و locale کاربر رو تولید می‌کنه (مثلاً `2026/6/15`). React mismatch رو پیدا می‌کنه، ارور هایدریشن می‌ده و کاربر فلش می‌بینه.
+
+می‌تونی با `useEffect` بعد از هایدریشن تاریخ رو آپدیت کنی، ولی کاربر اول تاریخ فرمت‌شده‌ی سرور رو می‌بینه. Server Component کلاً از ارور جلوگیری می‌کنه، ولی تاریخ دائماً با locale سرور می‌مونه.
+
+> **نکته:** اگه locale ماشینت با مرورگرت یکی باشه، این مشکل توی دولوپمنت لوکال راحت از دست می‌ره. سرور دولوپمنتت رو با `TZ` و `LANG` متفاوت از مرورگرت اجرا کن تا mismatch‌ها رو زود بگیری (مثلاً `TZ=UTC LANG=ja_JP.UTF-8 next dev`). `TZ=UTC` پیش‌فرض خوبیه چون بیشتر سرور‌ها توی UTC اجرا می‌شن.
+
+### درست‌کردنش با اسکریپت اینلاین
+
+وقتی تاریخِ فرمت‌شده‌ی مرورگر باید قبل از لود React دیدنی باشه، از این راه استفاده کن. اگه مقدار فرمت‌شده‌ی سرور یا placeholder قابل قبوله، [رندر محتوای مخصوص کلاینت](#rendering-client-specific-content) رو ببین.
+
+1. سرور تاریخ رو با locale خودش توی یه `<p>` رندر می‌کنه.
+2. بعد از المنت یه `<script>` بذار (با [`dangerouslySetInnerHTML`](https://react.dev/reference/react-dom/components/common#dangerously-setting-the-inner-html)). مرورگر اون رو **همزمان** موقع پارس HTML، قبل از پینت اول اجرا می‌کنه.
+3. به المنت [`suppressHydrationWarning`](https://react.dev/reference/react-dom/client/hydrateRoot#suppressing-unavoidable-hydration-mismatch-errors) اضافه کن، چون اسکریپت اینلاین قبل از هایدریشن React متن رو عوض می‌کنه. پایین‌تر [فهمیدن `suppressHydrationWarning`](#understanding-suppresshydrationwarning) رو ببین.
+
+```tsx
+import { getEvent } from '@/app/lib/events'
+
+export default async function Page() {
+  const event = await getEvent('nextjs-conf')
+
+  return (
+    <section>
+      <h1>{event.name}</h1>
+      <p id="event-date" suppressHydrationWarning>
+        {new Date(event.date).toLocaleDateString()}
+      </p>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `document.getElementById("event-date").textContent=new Date("${event.date}").toLocaleDateString()`,
+        }}
+      />
+    </section>
+  )
+}
+```
+
+```jsx
+import { getEvent } from '@/app/lib/events'
+
+export default async function Page() {
+  const event = await getEvent('nextjs-conf')
+
+  return (
+    <section>
+      <h1>{event.name}</h1>
+      <p id="event-date" suppressHydrationWarning>
+        {new Date(event.date).toLocaleDateString()}
+      </p>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `document.getElementById("event-date").textContent=new Date("${event.date}").toLocaleDateString()`,
+        }}
+      />
+    </section>
+  )
+}
+```
+
+این روی لود کامل صفحه (بازدید مستقیم، رفرش) کار می‌کنه. برای ناوبری‌های کلاینتی با `<Link>`، [کشیدن یه کامپوننت قابل استفاده‌ی دوباره](#extracting-a-reusable-component) رو ببین.
+
+### فهمیدن `suppressHydrationWarning`
+
+وقتی React هایدریت می‌کنه و mismatch متنی پیدا می‌کنه:
+
+- **بدون `suppressHydrationWarning`**: React این رو ارور هایدریشن می‌دونه و با رندر کلاینتی از نزدیک‌ترین باندری ارور یا Suspense ریکاور می‌کنه. این باعث فلش می‌شه و اصلاحات اسکریپت اینلاین روی **بقیه‌ی کامپوننت‌های داخل اون باندری گم می‌شن**، چون وقتی React DOM رو از نو می‌سازه اسکریپت‌ها دوباره اجرا نمی‌شن.
+- **با `suppressHydrationWarning`**: React هرچی توی DOM هست رو نگه می‌داره و خروجی کلاینت برای اون المنت رو دور می‌ندازه. DOM برنده‌ست.
+
+اسکریپت اینلاین قبل از هایدریشن React مقدار درست رو توی DOM می‌ذاره. حتی برای Server Componentها، React موقع هایدریشن DOM رو با RSC payload مقایسه می‌کنه و اسکریپت اینلاین متن رو عوض کرده. `suppressHydrationWarning` به React می‌گه DOM رو به‌جای payload قبول کنه.
+
+### کشیدن یه کامپوننت قابل استفاده‌ی دوباره
+
+اسکریپت‌هایی که با آپدیت DOM وارد می‌شن توی مرورگر اجرا نمی‌شن. توی ناوبری‌های کلاینتی، React کامپوننت رو از RSC payload رندر می‌کنه و اسکریپت اجرا نمی‌شه. Client Component کردن کامپوننت این رو حل می‌کنه: `toLocaleDateString()` توی ناوبری‌های نرم مستقیم توی مرورگر اجرا می‌شه، و اسکریپت اینلاین ناوبری‌های سخت رو هندل می‌کنه. [`useId`](https://react.dev/reference/react/useId) برای هر اینستنس یه ID یکتای پایدار می‌سازه.
+
+React هم موقع دولوپمنت وقتی رندر تگ `<script>` تولید کنه هشدار می‌ده. برای جلوگیری، اسکریپت رو توی یه هلپر بپیچ که روی سرور `type="text/javascript"` و روی کلاینت `type="text/plain"` ست می‌کنه. هلپر رو با `'use client'` مارک کن تا وقتی Server Component مستقیم ایمپورتش می‌کنه هم کار کنه. `suppressHydrationWarning` mismatch تایپ رو هندل می‌کنه.
+
+```tsx
+'use client'
+
+export function InlineScript({ html }: { html: string }) {
+  return (
+    <script
+      type={typeof window === 'undefined' ? 'text/javascript' : 'text/plain'}
+      suppressHydrationWarning
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
+}
+```
+
+```jsx
+'use client'
+
+export function InlineScript({ html }) {
+  return (
+    <script
+      type={typeof window === 'undefined' ? 'text/javascript' : 'text/plain'}
+      suppressHydrationWarning
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
+}
+```
+
+> **نکته:** [`useServerInsertedHTML`](/nextjs/app/api-reference/functions/use-server-inserted-html) هم از هشدار جلوگیری می‌کنه، ولی این‌جا نمی‌تونه جای `InlineScript` رو بگیره. اسکریپت رو جلوتر از مارکاپ کامپوننت می‌ذاره، پس اسکریپت قبل از این‌که المنت `<time>` وجود داشته باشه اجرا می‌شه. برای اسکریپت‌هایی که به‌جاش روی داکیومنت عمل می‌کنن خوبه، مثل اسکریپت تم توی [تم‌ها](#themes).
+
+```tsx
+'use client'
+
+import { useId } from 'react'
+import { InlineScript } from './inline-script'
+
+export function LocalDate({
+  date,
+  options,
+}: {
+  date: string
+  options?: Intl.DateTimeFormatOptions
+}) {
+  const id = useId()
+
+  return (
+    <>
+      <time id={id} dateTime={date} suppressHydrationWarning>
+        {new Date(date).toLocaleDateString(undefined, options)}
+      </time>
+      <InlineScript
+        html={`{var n=document.getElementById("${id}");if(n)n.textContent=new Date("${date}").toLocaleDateString(undefined,${JSON.stringify(options)})}`}
+      />
+    </>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import { useId } from 'react'
+import { InlineScript } from './inline-script'
+
+export function LocalDate({ date, options }) {
+  const id = useId()
+
+  return (
+    <>
+      <time id={id} dateTime={date} suppressHydrationWarning>
+        {new Date(date).toLocaleDateString(undefined, options)}
+      </time>
+      <InlineScript
+        html={`{var n=document.getElementById("${id}");if(n)n.textContent=new Date("${date}").toLocaleDateString(undefined,${JSON.stringify(options)})}`}
+      />
+    </>
+  )
+}
+```
+
+- **ناوبری سخت** (لود اولیه، رفرش): اسکریپت موقع پارس HTML اجرا می‌شه و تاریخ رو درست می‌کنه. `suppressHydrationWarning` به React می‌گه DOM رو قبول کنه.
+- **ناوبری کلاینتی** (با `<Link>`): `toLocaleDateString()` موقع رندر Client Component توی مرورگر اجرا می‌شه. اسکریپت `text/plain`ـه و نادیده گرفته می‌شه.
+
+```tsx
+import { LocalDate } from '@/app/components/local-date'
+import { getEvent } from '@/app/lib/events'
+
+export default async function Page() {
+  const event = await getEvent('nextjs-conf')
+
+  return (
+    <section>
+      <h1>{event.name}</h1>
+      <LocalDate
+        date={event.date}
+        options={{ year: 'numeric', month: 'long', day: 'numeric' }}
+      />
+    </section>
+  )
+}
+```
+
+```jsx
+import { LocalDate } from '@/app/components/local-date'
+import { getEvent } from '@/app/lib/events'
+
+export default async function Page() {
+  const event = await getEvent('nextjs-conf')
+
+  return (
+    <section>
+      <h1>{event.name}</h1>
+      <LocalDate
+        date={event.date}
+        options={{ year: 'numeric', month: 'long', day: 'numeric' }}
+      />
+    </section>
+  )
+}
+```
+
+> **نکته:**
+>
+> - از المنت [`<time>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/time) با اتربیوت `dateTime` استفاده کن تا موتور‌های جست‌وجو و اسکرین‌ریدر‌ها بتونن رشته‌ی ISO رو فارغ از متن نمایشی پارس کنن.
+> - اسکریپت‌های اینلاین با `dangerouslySetInnerHTML` توسط [Content Security Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP)های سختی که `'unsafe-inline'` رو مجاز نمی‌دونن بلاک می‌شن. اگه اپ‌ت CSP داره، باید یه [nonce](/nextjs/app/guides/content-security-policy) اضافه کنی.
+
+## تم‌ها
+
+ممکنه صفحه‌ت با یه تم پیش‌فرض (مثلاً روشن) رندر سرور بشه، ولی کاربر ترجیح دارک مود رو توی `localStorage` ذخیره کرده باشه. همون تکنیک اسکریپت اینلاین کار می‌کنه: مقدار رو بخون و قبل از پینت مرورگر اتربیوت `data-theme` رو روی `<html>` ست کن.
+
+```tsx
+export default function RootLayout({ children }: LayoutProps<'/'>) {
+  return (
+    <html lang="en" data-theme="light" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}})()`,
+          }}
+        />
+      </head>
+      <body>{children}</body>
+    </html>
+  )
+}
+```
+
+```jsx
+export default function RootLayout({ children }) {
+  return (
+    <html lang="en" data-theme="light" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}})()`,
+          }}
+        />
+      </head>
+      <body>{children}</body>
+    </html>
+  )
+}
+```
+
+```css
+[data-theme='light'] {
+  --background: #ffffff;
+  --foreground: #000000;
+}
+
+[data-theme='dark'] {
+  --background: #0a0a0a;
+  --foreground: #ededed;
+}
+```
+
+اسکریپت توی `<head>` اجرا می‌شه، پس تم درست قبل از پینت هر محتوایی اعمال می‌شه. `try/catch` کیس‌هایی که `localStorage` در دسترس نیست رو هندل می‌کنه.
+
+> **نکته:** می‌تونی اسکریپت تم رو از [`useServerInsertedHTML`](/nextjs/app/api-reference/functions/use-server-inserted-html) توی یه Client Component هم برگردونی، با فلگ `useRef` تا فقط یه بار وارد بشه. این از هشدار اسکریپت جلوگیری می‌کنه، ولی اسکریپت فقط روی داکیومنت اولیه اجرا می‌شه. برای تم اشکالی نداره، چون اتربیوتی که روی `<html>` ست می‌کنه بین ناوبری‌ها می‌مونه.
+
+### ذخیره‌ی تم توی کوکی
+
+برخلاف `localStorage`، کوکی با هر ریکوئست فرستاده می‌شه، پس سرور _می‌تونه_ با [`cookies()`](/nextjs/app/api-reference/functions/cookies) بخوندش. ولی خوندنش توی روت لی‌اوت کل اپ رو از پری‌رندر استاتیک بیرون می‌کنه (و زیر [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)، هر سگمنت زیر لی‌اوت رو مجبور به بلاک می‌کنه). برای این‌که صفحه با یه پیش‌فرض جنریک استاتیک پری‌رندر بمونه و باز هم از فلش جلوگیری کنی، به‌جاش کوکی رو توی اسکریپت اینلاین بخون:
+
+```tsx
+export default function RootLayout({ children }: LayoutProps<'/'>) {
+  return (
+    <html lang="en" data-theme="light" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var m=document.cookie.match(/(?:^|; )theme=([^;]*)/);if(m)document.documentElement.setAttribute("data-theme",decodeURIComponent(m[1]))}catch(e){}})()`,
+          }}
+        />
+      </head>
+      <body>{children}</body>
+    </html>
+  )
+}
+```
+
+```jsx
+export default function RootLayout({ children }) {
+  return (
+    <html lang="en" data-theme="light" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var m=document.cookie.match(/(?:^|; )theme=([^;]*)/);if(m)document.documentElement.setAttribute("data-theme",decodeURIComponent(m[1]))}catch(e){}})()`,
+          }}
+        />
+      </head>
+      <body>{children}</body>
+    </html>
+  )
+}
+```
+
+برای سوییچ تم، اتربیوت رو روی `<html>` ست کن و انتخاب رو توی کوکی ذخیره کن:
+
+```js
+const theme = 'dark'
+document.documentElement.setAttribute('data-theme', theme)
+document.cookie = `theme=${encodeURIComponent(theme)}; path=/; max-age=31536000; SameSite=Lax`
+```
+
+## سینک با state ری‌اکت
+
+وقتی یه Client Component state تعاملی رو مدیریت می‌کنه (مثل این‌که کدوم سکشن آکاردئون بازه)، state اولیه‌ی React باید با DOMی که اسکریپت اینلاین ست کرده مچ بشه. از یه **lazy state initializer** استفاده کن که از همون سورس اسکریپت می‌خونه.
+
+```tsx
+'use client'
+
+import { useState, useCallback } from 'react'
+import { InlineScript } from './inline-script'
+
+const STORAGE_KEY = 'open-section'
+
+const sections = [
+  {
+    id: 'setup',
+    title: 'Setup',
+    content: 'Install dependencies and create your project.',
+  },
+  {
+    id: 'usage',
+    title: 'Usage',
+    content: 'Import the component and pass your data.',
+  },
+  {
+    id: 'deploy',
+    title: 'Deploy',
+    content: 'Push to your Git provider and deploy.',
+  },
+]
+
+const DEFAULT_ID = sections[0].id
+const SECTION_IDS = sections.map((s) => s.id)
+
+export function Accordion() {
+  const [openId, setOpenId] = useState(() => {
+    if (typeof window === 'undefined') return DEFAULT_ID
+    return localStorage.getItem(STORAGE_KEY) ?? DEFAULT_ID
+  })
+
+  const handleToggle = useCallback(
+    (id: string) => (e: React.ToggleEvent<HTMLDetailsElement>) => {
+      if (e.newState === 'open') {
+        setOpenId(id)
+        localStorage.setItem(STORAGE_KEY, id)
+      }
+    },
+    []
+  )
+
+  return (
+    <div>
+      {sections.map((section) => (
+        <details
+          key={section.id}
+          name="accordion"
+          id={`section-${section.id}`}
+          open={openId === section.id}
+          onToggle={handleToggle(section.id)}
+        >
+          <summary>{section.title}</summary>
+          <p>{section.content}</p>
+        </details>
+      ))}
+      <InlineScript
+        html={`{var id=localStorage.getItem("${STORAGE_KEY}")??"${DEFAULT_ID}";${JSON.stringify(SECTION_IDS)}.forEach(function(s){var el=document.getElementById("section-"+s);if(el){if(s===id)el.setAttribute("open","");else el.removeAttribute("open")}})}`}
+      />
+    </div>
+  )
+}
+```
+
+```jsx
+'use client'
+
+import { useState, useCallback } from 'react'
+import { InlineScript } from './inline-script'
+
+const STORAGE_KEY = 'open-section'
+
+const sections = [
+  {
+    id: 'setup',
+    title: 'Setup',
+    content: 'Install dependencies and create your project.',
+  },
+  {
+    id: 'usage',
+    title: 'Usage',
+    content: 'Import the component and pass your data.',
+  },
+  {
+    id: 'deploy',
+    title: 'Deploy',
+    content: 'Push to your Git provider and deploy.',
+  },
+]
+
+const DEFAULT_ID = sections[0].id
+const SECTION_IDS = sections.map((s) => s.id)
+
+export function Accordion() {
+  const [openId, setOpenId] = useState(() => {
+    if (typeof window === 'undefined') return DEFAULT_ID
+    return localStorage.getItem(STORAGE_KEY) ?? DEFAULT_ID
+  })
+
+  const handleToggle = useCallback(
+    (id) => (e) => {
+      if (e.newState === 'open') {
+        setOpenId(id)
+        localStorage.setItem(STORAGE_KEY, id)
+      }
+    },
+    []
+  )
+
+  return (
+    <div>
+      {sections.map((section) => (
+        <details
+          key={section.id}
+          name="accordion"
+          id={`section-${section.id}`}
+          open={openId === section.id}
+          onToggle={handleToggle(section.id)}
+        >
+          <summary>{section.title}</summary>
+          <p>{section.content}</p>
+        </details>
+      ))}
+      <InlineScript
+        html={`{var id=localStorage.getItem("${STORAGE_KEY}")??"${DEFAULT_ID}";${JSON.stringify(SECTION_IDS)}.forEach(function(s){var el=document.getElementById("section-"+s);if(el){if(s===id)el.setAttribute("open","");else el.removeAttribute("open")}})}`}
+      />
+    </div>
+  )
+}
+```
+
+اسکریپت اینلاین و lazy initializer در `useState` هر دو از `localStorage` می‌خونن. همیشه با هم موافقن، پس state اولیه‌ی React با DOM مچ می‌شه.
+
+## اعمال دوباره‌ی اتربیوت‌ها توی دولوپمنت
+
+اسکریپت اینلاین موقع پارس اتربیوت رو ست می‌کنه، و همین برای بیلد پروداکشن کافیه. ولی توی دولوپمنت، [Strict Mode](https://react.dev/reference/react/StrictMode) ری‌اکت کامپوننت‌ها رو یه بار ریمونت می‌کنه تا باگ‌ها رو نشون بده، و موقع اون ریمونت `<html>`، `<head>` و `<body>` رو فقط با اتربیوت‌هایی که از JSX مدیریت می‌کنه ریست می‌کنه و اتربیوت ست‌شده توسط اسکریپت رو پاک می‌کنه. بعد صفحه بدون اون اتربیوت رندر می‌شه و منبع حقیقت مقدار رو نادیده می‌گیره.
+
+یه راه درست‌کردنش اینه که همون کاری رو بکنی که بدون اسکریپت اینلاین می‌کردی. مقدار ذخیره‌شده رو روی کلاینت بخون و توی کامپوننتی که مالک تمه، توی [`useLayoutEffect`](https://react.dev/reference/react/useLayoutEffect) که [قبل از پینت](#why-not-useeffect) اجرا می‌شه، اعمالش کن:
+
+```tsx
+'use client'
+
+import { useLayoutEffect } from 'react'
+
+export function ThemeToggle() {
+  // بعد از این‌که React موقع ریمونت دولوپمنت پاکش کرد، دوباره اعمالش کن. توی پروداکشن بی‌اثره.
+  useLayoutEffect(() => {
+    const theme = localStorage.getItem('theme')
+    if (theme) document.documentElement.setAttribute('data-theme', theme)
+  }, [])
+
+  function toggle() {
+    const next =
+      (localStorage.getItem('theme') ?? 'light') === 'dark' ? 'light' : 'dark'
+    localStorage.setItem('theme', next)
+    document.documentElement.setAttribute('data-theme', next)
+  }
+
+  return <button onClick={toggle}>Toggle theme</button>
+}
+```
+
+## کی از راه‌های دیگه استفاده کنی
+
+اگه مرورگر می‌تونه از مقدار ساخته‌شده‌ی سرور دوباره استفاده کنه، [به‌عنوان prop پاسش بده](/nextjs/app/getting-started/server-and-client-components#passing-data-from-server-to-client-components). فقط وقتی از اسکریپت اینلاین استفاده کن که مقدار مخصوص مرورگر باید قبل از پینت اول دیدنی باشه.
+
+| موقعیت | راه |
+| --- | --- |
+| تاریخ به دیتای ریکوئست وابسته‌ست (کوکی‌ها، هدر‌ها) | از [`headers()`](/nextjs/app/api-reference/functions/headers) یا [`cookies()`](/nextjs/app/api-reference/functions/cookies) برای خوندن دیتای ریکوئست استفاده کن و سمت سرور فرمت کن |
+| تاریخ زنده آپدیت می‌شه (تایمر شمارش معکوس، ساعت‌ها) | همون مقدار اولیه رو روی سرور و کلاینت استفاده کن، بعد [توی یه افکت آپدیتش کن](/nextjs/messages/blocking-prerender-current-time-client#move-into-effect-or-event-handler) |
+| صفحه همین حالا کاملاً داینامیکه | تاریخ رو روی سرور با هدر `Accept-Language` فرمت کن |
+| ترجمه‌ی محتوا بین زبان‌ها | از [بین‌المللی‌سازی](/nextjs/app/guides/internationalization) با بیلد استاتیک per-locale یا رندر داینامیک استفاده کن |
+| محتوای مخصوص مرورگر می‌تونه تا هایدریشن صبر کنه | یه [فال‌بک رندرشده‌ی سرور](#rendering-client-specific-content) نشون بده |
+| UI به مقدار در حال تغییر مرورگر سابسکرایب می‌شه، مثل وضعیت شبکه | از [`useSyncExternalStore` with a server snapshot](https://react.dev/reference/react/useSyncExternalStore#adding-support-for-server-rendering) استفاده کن تا هایدریشن با مقدار رندرشده‌ی سرور شروع بشه |
+
+### رندر محتوای مخصوص کلاینت [#rendering-client-specific-content]
+
+اگه تاریخ فرمت‌شده‌ی سرور توی پینت اول به درد می‌خوره، به‌عنوان فال‌بک برای یه [کامپوننت فقط-مرورگری](/nextjs/app/guides/single-page-applications#rendering-components-only-in-the-browser) نشونش بده. لیبل رو یه بار روی سرور حساب کن:
+
+```jsx
+import { LocalDateWithFallback } from '@/app/components/browser-date'
+
+export default function Page() {
+  const date = '2026-06-15T18:00:00Z'
+  const serverLabel = new Date(date).toLocaleDateString()
+
+  return <LocalDateWithFallback date={date} serverLabel={serverLabel} />
+}
+```
+
+همون لیبل رو بدون تغییر توی فال‌بک استفاده کن. مرورگر نسخه‌ی خودش رو بعد از resolve شدن `use(browser())` فرمت می‌کنه:
+
+```jsx
+'use client'
+
+import { Suspense, use } from 'react'
+import { browser } from 'react-dom'
+
+function BrowserDate({ date }) {
+  use(browser())
+
+  return <time dateTime={date}>{new Date(date).toLocaleDateString()}</time>
+}
+
+export function LocalDateWithFallback({ date, serverLabel }) {
+  return (
+    <Suspense fallback={<time dateTime={date}>{serverLabel}</time>}>
+      <BrowserDate date={date} />
+    </Suspense>
+  )
+}
+```
+
+وقتی React فال‌بک رو جایگزین می‌کنه تاریخ می‌تونه عوض بشه. اگه تاریخ فرمت‌شده‌ی مرورگر باید توی پینت اول دیدنی باشه، از [اسکریپت اینلاین](#fixing-it-with-an-inline-script) استفاده کن. برای کامپوننتی که [بعد از کلیک لود و برای اولین بار رندر می‌شه](/nextjs/app/guides/lazy-loading#loading-on-interaction)، محتوای رندرشده‌ی سروری برای هایدریت شدن اون کامپوننت وجود نداره.
+
+### چرا نه `useEffect`؟ [#why-not-useeffect]
+
+[مثال رندر دوگذری](https://react.dev/reference/react/useEffect#displaying-different-content-on-the-server-and-the-client) ری‌اکت همون placeholder رو روی سرور و موقع هایدریشن استفاده می‌کنه، بعد توی یه افکت آپدیتش می‌کنه. کاربر می‌تونه قبل از اجرای افکت placeholder رو ببینه. ست همزمان state توی افکت هم یه رندر اضافه می‌کنه و [`react-hooks/set-state-in-effect`](https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect) رو تریگر می‌کنه.
+
+`useLayoutEffect` قبل از پینت ولی بعد از هایدریشن اجرا می‌شه. جلوی فلش بین هایدریشن و پینت رو می‌گیره، ولی نه فلش بین رسیدن HTML و هایدریت React رو. روی کانکشن‌های کند، مرورگر HTML سرور رو قبل از لود React پینت می‌کنه. اسکریپت اینلاین موقع **پارس** HTML اجرا می‌شه، قبل از این‌که React دخیل بشه.
+
+### چرا موقع ریکوئست از هدر‌ها یا کوکی‌ها نخونی؟
+
+خوندن `Accept-Language` با `await headers()` به سرور اجازه می‌ده per-request فرمت کنه. با Cache Components می‌تونی فقط تاریخ رو توی یه فال‌بک Suspense بپیچی تا بقیه‌ی صفحه استاتیک بمونه. ولی باید به‌جای محتوای فوری یه فال‌بک نشون بدی، و `Accept-Language` اطلاعات timezone رو شامل نمی‌شه.
+
+## قدم‌های بعدی
+
+- وقتی لازم داری بر اساس دیتای ریکوئست فرمت کنی، [کوکی‌ها](/nextjs/app/api-reference/functions/cookies) یا [هدر‌ها](/nextjs/app/api-reference/functions/headers) رو بخون.
+- برای پشتیبانی چندزبانه [بین‌المللی‌سازی](/nextjs/app/guides/internationalization) رو کانفیگ کن.
+- برای راه‌حل‌های بقیه‌ی علت‌های رایج mismatch هایدریشن، [ارور هایدریشن ری‌اکت](/nextjs/messages/react-hydration-error) رو ببین.

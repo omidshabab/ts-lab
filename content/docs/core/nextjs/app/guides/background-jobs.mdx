@@ -1,0 +1,432 @@
+---
+title: چطور جاب‌های پس‌زمینه و تسک‌های طولانی اجرا کنی — How to run background jobs and long-running tasks
+description: یاد بگیر کی از `after` برای کار‌های best-effort استفاده کنی و چطور با Workflow SDK جاب‌های پس‌زمینه‌ی ماندگار و تسک‌های طولانی بسازی.
+---
+
+## جاب‌های پس‌زمینه و تسک‌های طولانی
+
+بعضی کار‌ها نباید کاربر رو منتظر بذارن: ثبت آنالیتیکس، فرستادن ایمیل، پردازش آپلود‌ها، صدا زدن مدل‌های AI، یا سینک کردن دیتا با یه سرویس دیگه. Next.js دو راه می‌ده تا اون کار‌ها رو بیرون از ریکوئست اجرا کنی:
+
+- [`after`](/nextjs/app/api-reference/functions/after) یه کال‌بک رو بعد از فرستاده شدن جواب، توی همون ریکوئست، اجرا می‌کنه.
+- [Workflow SDK](https://workflow-sdk.dev) جاب‌های پس‌زمینه رو روی یه صف اجرا می‌کنه، استپ‌های فیل‌شده رو ریترای می‌کنه، و پیشرفت رو سیو می‌کنه تا جاب حتی وسط کرش‌ها و دیپلوی‌ها هم تموم بشه.
+
+این گاید نشون می‌ده کی از هر کدوم استفاده کنی و چطور Workflow SDK رو توی اپ Next.js ستاپ کنی.
+
+برای یه اپ کامل که پیشرفت یه ورک‌فلو رو به صفحه استریم می‌کنه، [Workflow example](https://github.com/vercel/next.js/tree/canary/examples/workflow) رو ببین.
+
+## انتخاب رویکرد
+
+| | `after` | Workflow SDK |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| **کجا اجرا می‌شه** | توی همون ریکوئست، بعد از فرستاده شدن جواب | روی یه صف، بیرون از ریکوئستی که استارتش کرد |
+| **چقدر می‌تونه طول بکشه** | تا [`maxDuration`](/nextjs/app/api-reference/file-conventions/route-segment-config/maxDuration) روت | دقیقه‌ها، روز‌ها یا ماه‌ها، تقسیم‌شده به استپ‌ها |
+| **وقتی چیزی فیل می‌شه** | کال‌بک فیل می‌شه و کار از دست می‌ره | استپ فیل‌شده ریترای می‌شه و استپ‌های تموم‌شده تکرار نمی‌شن |
+| **کرش‌ها و دیپلوی‌ها** | کاری که تموم نشده از دست می‌ره | جاب از آخرین استپ تموم‌شده رزیوم می‌شه |
+| **قابلیت مشاهده** | لاگ خودت | هر ران، استپ و ریترای ثبت می‌شه و قابل بازرسیه |
+| **برای چی استفاده کن** | لاگینگ، آنالیتیکس و بقیه‌ی افکت‌های جانبی best-effort | ایمیل‌ها، پرداخت‌ها، پردازش دیتا، ایجنت‌های AI و پروسس‌های چند استپی |
+
+یه قاعده‌ی سرانگشتی خوب: اگه از دست رفتن کار یه باگ حساب می‌شه، از ورک‌فلو استفاده کن.
+
+## کار best-effort با `after`
+
+از [`after`](/nextjs/app/api-reference/functions/after) برای افکت‌های جانبی کوچیکی استفاده کن که نباید جواب رو عقب بندازن:
+
+```ts
+import { after } from 'next/server'
+import { db } from '@/lib/db'
+import { logEvent } from '@/lib/analytics'
+
+export async function POST(request: Request) {
+  const post = await db.post.create({ data: await request.json() })
+
+  after(async () => {
+    await logEvent('post_created', { postId: post.id })
+  })
+
+  return Response.json(post)
+}
+```
+
+```js
+import { after } from 'next/server'
+import { db } from '@/lib/db'
+import { logEvent } from '@/lib/analytics'
+
+export async function POST(request) {
+  const post = await db.post.create({ data: await request.json() })
+
+  after(async () => {
+    await logEvent('post_created', { postId: post.id })
+  })
+
+  return Response.json(post)
+}
+```
+
+`after` best-effortـه. کال‌بک توی همون پروسسی اجرا می‌شه که ریکوئست توشه و نه ریترای می‌شه نه جایی سیو می‌شه. کار وقتی از دست می‌ره که:
+
+- کال‌بک ارور بده.
+- ریکوئست به [`maxDuration`](/nextjs/app/api-reference/file-conventions/route-segment-config/maxDuration)ش برسه.
+- سرور یا اینستنس سرورلس کرش کنه، اسکیل‌داون بشه، یا با دیپلوی جدیدی جایگزین بشه.
+
+## کار ماندگار با Workflow SDK
+
+[Workflow SDK](https://workflow-sdk.dev) یه لایبرری اوپن‌سورسه برای جاب‌های پس‌زمینه‌ی ماندگار. جاب رو به‌شکل یه تابع async عادی می‌نویسی و با دو دایرکتیو مارکش می‌کنی:
+
+- `'use workflow'` تابعی رو مارک می‌کنه که جاب رو کوئوردینیت می‌کنه.
+- `'use step'` هر واحد کار رو مارک می‌کنه. استپ‌ها با دسترسی کامل Node.js اجرا می‌شن و نتیجه‌هاشون به‌محض این‌که تموم بشن سیو می‌شن.
+
+وقتی استپی فیل می‌شه، Workflow SDK ریترایش می‌کنه. وقتی پروسس متوقف می‌شه، جاب از آخرین استپ تموم‌شده رزیوم می‌شه به‌جای این‌که از اول شروع کنه.
+
+### استپ 1: نصب Workflow SDK
+
+پکیج `workflow` رو نصب کن:
+
+```bash
+pnpm add workflow
+```
+
+```bash
+npm install workflow
+```
+
+```bash
+yarn add workflow
+```
+
+```bash
+bun add workflow
+```
+
+بعد کانفیگ Next.js‌ت رو با `withWorkflow` بپیچ:
+
+```ts
+import type { NextConfig } from 'next'
+import { withWorkflow } from 'workflow/next'
+
+const nextConfig: NextConfig = {
+  // کانفیگ Next.js‌ت
+}
+
+export default withWorkflow(nextConfig)
+```
+
+```js
+const { withWorkflow } = require('workflow/next')
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  // کانفیگ Next.js‌ت
+}
+
+module.exports = withWorkflow(nextConfig)
+```
+
+`withWorkflow` ورک‌فلو‌هات رو کامپایل می‌کنه و روت‌هایی که اجراشون می‌کنن رو زیر `/.well-known/workflow/` اضافه می‌کنه. اگه اپ‌ت [Proxy](/nextjs/app/api-reference/file-conventions/proxy) داره، این روت‌ها رو از matcherاش اکسکلود کن:
+
+```ts
+export const config = {
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|.well-known/workflow/).*)',
+  ],
+}
+```
+
+> **نکته:** `withWorkflow` دایرکتیو‌های `"use workflow"` و `"use step"` رو موقع بیلد پردازش می‌کنه و خروجی مثل هر Route Handler دیگه‌ای اجرا می‌شه. پس می‌تونی اپ‌ت رو هر جایی که Next.js اجرا می‌شه دیپلوی کنی. ببین [Deploying](#deploying) که Workflow SDK ران‌ها رو روی هر پلتفرم کجا ذخیره می‌کنه.
+
+### استپ 2: یه ورک‌فلو بنویس
+
+یه ورک‌فلو بساز که کاربر رو ساین‌آپ می‌کنه، ایمیل خوش‌آمد می‌فرسته، و سه روز بعد یه ایمیل فالوآپ می‌فرسته:
+
+```ts
+import { sleep } from 'workflow'
+import { db } from '@/lib/db'
+import { sendEmail } from '@/lib/email'
+
+export async function onboardUser(email: string) {
+  'use workflow'
+
+  const user = await createUser(email)
+  await sendWelcomeEmail(user.email)
+
+  // ورک‌فلو رو بدون استفاده از هیچ محاسباتی پاز می‌کنه
+  await sleep('3d')
+
+  await sendFollowUpEmail(user.email)
+
+  return { userId: user.id }
+}
+
+async function createUser(email: string) {
+  'use step'
+  // آپسرت کن، تا ریترای بعد از از دست رفتن نتیجه همون کاربر رو دوباره استفاده کنه
+  return db.user.upsert({
+    where: { email },
+    create: { email },
+    update: {},
+  })
+}
+
+async function sendWelcomeEmail(email: string) {
+  'use step'
+  // اگه پرووایدر ایمیل فیل بشه، این استپ ریترای می‌شه
+  await sendEmail({ to: email, template: 'welcome' })
+}
+
+async function sendFollowUpEmail(email: string) {
+  'use step'
+  await sendEmail({ to: email, template: 'follow-up' })
+}
+```
+
+```js
+import { sleep } from 'workflow'
+import { db } from '@/lib/db'
+import { sendEmail } from '@/lib/email'
+
+export async function onboardUser(email) {
+  'use workflow'
+
+  const user = await createUser(email)
+  await sendWelcomeEmail(user.email)
+
+  // ورک‌فلو رو بدون استفاده از هیچ محاسباتی پاز می‌کنه
+  await sleep('3d')
+
+  await sendFollowUpEmail(user.email)
+
+  return { userId: user.id }
+}
+
+async function createUser(email) {
+  'use step'
+  // آپسرت کن، تا ریترای بعد از از دست رفتن نتیجه همون کاربر رو دوباره استفاده کنه
+  return db.user.upsert({
+    where: { email },
+    create: { email },
+    update: {},
+  })
+}
+
+async function sendWelcomeEmail(email) {
+  'use step'
+  // اگه پرووایدر ایمیل فیل بشه، این استپ ریترای می‌شه
+  await sendEmail({ to: email, template: 'welcome' })
+}
+
+async function sendFollowUpEmail(email) {
+  'use step'
+  await sendEmail({ to: email, template: 'follow-up' })
+}
+```
+
+> **نکته:**
+>
+> - تابع ورک‌فلو توی یه VM دترمینیستیک Node.js داخل اپ‌ت اجرا می‌شه، نه روی یه ماشین جدا، و برای بازگردوندن حالتش ری‌پلی می‌شه. افکت‌های جانبی مثل صدا زدن دیتابیس و ریکوئست‌های شبکه‌ای رو توی استپ‌ها نگه دار. [Workflows and steps](https://workflow-sdk.dev/docs/how-it-works/understanding-directives#workflows-and-steps-primer) رو ببین.
+> - هر استپ توی یه اینوکیشن تابع تکی اجرا می‌شه، پس کاری که بیشتر از حداکثر طول عمر تابع پلتفرم‌ت طول می‌کشه رو به چند استپ تقسیم کن.
+> - آرگومان‌های ورک‌فلو و نتیجه‌های استپ سیو می‌شن، پس باید سریالایزبل باشن.
+> - یه استپ می‌تونه بیشتر از یه بار اجرا بشه، مثلاً وقتی بعد از نوشتن توی دیتابیس ولی قبل از سیو شدن نتیجه‌ش فیل می‌شه. استپ‌ها رو طوری بنویس که اجراشون دوباره امن باشه. [Idempotency](https://workflow-sdk.dev/docs/foundations/idempotency) رو ببین.
+> - برای این‌که از ریترای شدن یه استپ جلوگیری کنی، [`FatalError`](https://workflow-sdk.dev/docs/foundations/errors-and-retries) پرت کن.
+
+### استپ 3: ورک‌فلو رو استارت کن
+
+`start` رو از یه [Route Handler](/nextjs/app/api-reference/file-conventions/route) یا [Server Function](/nextjs/app/getting-started/mutating-data) صدا بزن. جاب رو به صف اضافه می‌کنه و فوری برمی‌گرده، بدون این‌که منتظر تموم شدن ورک‌فلو بمونه:
+
+```ts
+import { start } from 'workflow/api'
+import { onboardUser } from '@/workflows/onboarding'
+
+export async function POST(request: Request) {
+  const { email } = await request.json()
+  const run = await start(onboardUser, [email])
+
+  return Response.json({ runId: run.runId })
+}
+```
+
+```js
+import { start } from 'workflow/api'
+import { onboardUser } from '@/workflows/onboarding'
+
+export async function POST(request) {
+  const { email } = await request.json()
+  const run = await start(onboardUser, [email])
+
+  return Response.json({ runId: run.runId })
+}
+```
+
+```ts
+'use server'
+
+import { start } from 'workflow/api'
+import { onboardUser } from '@/workflows/onboarding'
+
+export async function signUp(formData: FormData) {
+  const email = formData.get('email') as string
+  await start(onboardUser, [email])
+}
+```
+
+```js
+'use server'
+
+import { start } from 'workflow/api'
+import { onboardUser } from '@/workflows/onboarding'
+
+export async function signUp(formData) {
+  const email = formData.get('email')
+  await start(onboardUser, [email])
+}
+```
+
+### استپ 4: وضعیت یه ران رو چک کن
+
+از `runId`ای که `start` برمی‌گردونه استفاده کن تا با `getRun` یه ران رو پیدا کنی. مثلاً یه Route Handler که یه صفحه می‌تونه پولش کنه:
+
+```ts
+import { getRun } from 'workflow/api'
+
+export async function GET(
+  request: Request,
+  { params }: RouteContext<'/api/runs/[runId]'>
+) {
+  const { runId } = await params
+  const run = getRun(runId)
+
+  if (!(await run.exists)) {
+    return Response.json({ error: 'Run not found' }, { status: 404 })
+  }
+
+  return Response.json({ status: await run.status })
+}
+```
+
+```js
+import { getRun } from 'workflow/api'
+
+export async function GET(request, { params }) {
+  const { runId } = await params
+  const run = getRun(runId)
+
+  if (!(await run.exists)) {
+    return Response.json({ error: 'Run not found' }, { status: 404 })
+  }
+
+  return Response.json({ status: await run.status })
+}
+```
+
+برای فرستادن پیشرفت به UI وقتی ورک‌فلو در حال اجراست، از یه استپ توی استریم ران بنویس و با `run.getReadable()` بخونش. [Streaming](https://workflow-sdk.dev/docs/foundations/streaming) رو ببین.
+
+### استپ 5: منتظر یه ایونت بمون
+
+یه ورک‌فلو می‌تونه پاز بشه تا وقتی چیزی بیرون ازش اتفاق بیفته، مثل یه آپرووال یا وب‌هوک. یه هوک با توکنی بساز که بعداً می‌تونی بازسازیش کنی و awaitش کن:
+
+```ts
+import { createHook } from 'workflow'
+import { refundOrder } from '@/lib/payments'
+
+export async function refundRequest(orderId: string) {
+  'use workflow'
+
+  const hook = createHook<{ approved: boolean }>({
+    token: `refund:${orderId}`,
+  })
+
+  // تا وقتی هوک رزیوم بشه پاز می‌کنه، بدون استفاده از هیچ محاسباتی
+  const { approved } = await hook
+
+  if (approved) {
+    await issueRefund(orderId)
+  }
+}
+
+async function issueRefund(orderId: string) {
+  'use step'
+  await refundOrder(orderId)
+}
+```
+
+```js
+import { createHook } from 'workflow'
+import { refundOrder } from '@/lib/payments'
+
+export async function refundRequest(orderId) {
+  'use workflow'
+
+  const hook = createHook({
+    token: `refund:${orderId}`,
+  })
+
+  // تا وقتی هوک رزیوم بشه پاز می‌کنه، بدون استفاده از هیچ محاسباتی
+  const { approved } = await hook
+
+  if (approved) {
+    await issueRefund(orderId)
+  }
+}
+
+async function issueRefund(orderId) {
+  'use step'
+  await refundOrder(orderId)
+}
+```
+
+ورک‌فلو رو از یه Server Function با `resumeHook` رزیوم کن. توکن ران رو مشخص می‌کنه، ولی کالر رو اتورایز نمی‌کنه، پس اول کاربر رو وریفای کن:
+
+```ts
+'use server'
+
+import { resumeHook } from 'workflow/api'
+import { verifyAdmin } from '@/lib/auth'
+
+export async function reviewRefund(orderId: string, approved: boolean) {
+  await verifyAdmin()
+  await resumeHook(`refund:${orderId}`, { approved })
+}
+```
+
+```js
+'use server'
+
+import { resumeHook } from 'workflow/api'
+import { verifyAdmin } from '@/lib/auth'
+
+export async function reviewRefund(orderId, approved) {
+  await verifyAdmin()
+  await resumeHook(`refund:${orderId}`, { approved })
+}
+```
+
+برای دریافت ریکوئست HTTP از یه سرویس دیگه به‌جاش، از یه [webhook](https://workflow-sdk.dev/docs/foundations/hooks#understanding-webhooks) استفاده کن.
+
+## بازرسی ران‌ها
+
+Workflow SDK هر ران، استپ، ریترای و sleep رو ثبت می‌کنه. موقع دولوپمنت، `next dev` رو اجرا کن و داشبورد لوکال رو باز کن:
+
+```bash
+npx workflow web
+```
+
+وقتی روی Vercel دیپلوی می‌کنی، ران‌ها توی داشبورد پروژه‌ت میان. پرووایدر هاستینگ‌ت ممکنه داشبورد مخصوص ورک‌فلو‌ها داشته باشه.
+
+## دیپلوی
+
+Workflow SDK ران‌ها رو ذخیره می‌کنه و جاب‌ها رو توی یه بک‌اند پلاگین‌پذیر به اسم World صف می‌کنه. یه World از [deployment adapter](/nextjs/app/getting-started/deploying#adapters)‌ت جداست: اداپتر روت‌های ورک‌فلو رو مثل هر Route Handler دیگه‌ای دیپلوی می‌کنه، و World ران‌ها رو ذخیره می‌کنه و وقتی کاری صف می‌شه اون روت‌ها رو صدا می‌زنه.
+
+- **Vercel**: نیازی به کانفیگ نیست. ورک‌فلو‌ها روی [Vercel Workflow](https://vercel.com/docs/workflows) اجرا می‌شن.
+- **سرور Node.js یا کانتینر Docker**: وقتی [سلف‌هاست](/nextjs/app/guides/self-hosting) می‌کنی، از [Postgres World](https://workflow-sdk.dev/worlds/postgres) استفاده کن. ورکرش به یه پروسس طولانی‌مدت نیاز داره که از [`instrumentation.ts`](/nextjs/app/guides/instrumentation) استارتش می‌کنی. روت اجرای ورک‌فلوش به‌صورت پیش‌فرض بدون احراز هویته، پس [دسترسی رو توی ingress یا ریورس پروکسی‌ت محدود کن](https://workflow-sdk.dev/worlds/postgres#security) قبل از این‌که اپ رو عمومی اکسپوز کنی.
+- **پلتفرم‌های سرورلس**: از یه World استفاده کن که صفش اپ‌ت رو با HTTP صدا می‌زنه. [Worlds](https://workflow-sdk.dev/worlds) رو ببین.
+
+یه World رو با متغیر محیطی `WORKFLOW_TARGET_WORLD` انتخاب کن. بیرون از Vercel، Workflow SDK از World لوکال استفاده می‌کنه مگه این‌که یکی ست کرده باشی. World لوکال ران‌ها رو روی فایل‌سیستم سرور نگه می‌داره و برای دولوپمنته.
+
+## قدم‌های بعدی
+
+این گاید اصول رو پوشش می‌ده. برای یه اپ کامل، [Workflow example](https://github.com/vercel/next.js/tree/canary/examples/workflow) رو ببین. برای بیشتر، [داکیومنت Workflow SDK](https://workflow-sdk.dev/docs) رو ببین:
+
+- [Workflows and steps](https://workflow-sdk.dev/docs/foundations/workflows-and-steps)
+- [Errors and retries](https://workflow-sdk.dev/docs/foundations/errors-and-retries)
+- [Hooks and webhooks](https://workflow-sdk.dev/docs/foundations/hooks)
+- [Idempotency](https://workflow-sdk.dev/docs/foundations/idempotency)
+- [آپشن‌های `withWorkflow`](https://workflow-sdk.dev/docs/api-reference/workflow-next/with-workflow)، از جمله `basePath` و پیشوند‌های روت

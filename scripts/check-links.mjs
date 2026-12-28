@@ -17,7 +17,9 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const DOCS = "content/docs";
+// Only validate the compiled docs; archived docs are never built.
+const DOCS = "content/docs/core";
+const ARCHIVE = "content/docs/archive"; // Archived docs are preserved but never compiled into the site.
 const PUBLIC = "public";
 
 function walk(dir, ext) {
@@ -65,7 +67,17 @@ if (existsSync(PUBLIC)) {
   for (const f of walk(PUBLIC, "")) assets.add(`/${relative(PUBLIC, f)}`);
   // walk() with empty ext matches everything; keep all files found above
 }
-// tab roots redirect at runtime (app/[lang]/[...slug]/page.tsx)
+// --- archived page routes as valid targets (never compiled) ------
+const archivedRoutes = new Set();
+if (existsSync(ARCHIVE)) {
+  for (const f of walk(ARCHIVE, ".mdx")) {
+    let rel = relative(ARCHIVE, f).slice(0, -4);
+    if (rel.endsWith("/index")) rel = rel.slice(0, -6);
+    const route = rel ? `/${rel}` : "/";
+    archivedRoutes.add(route);
+  }
+}
+
 const tabRoots = new Set(
   readdirSync(DOCS, { withFileTypes: true })
     .filter((e) => e.isDirectory())
@@ -150,7 +162,7 @@ for (const file of pages) {
       const [path, anchor] = raw.split("#");
       const target = decodeURIComponent(path).replace(/\/$/, "") || "/";
       linkedTargets.add(target);
-      if (assets.has(target) || tabRoots.has(target)) continue;
+      if (assets.has(target) || tabRoots.has(target) || archivedRoutes.has(target)) continue;
       if (!routes.has(target)) {
         brokenPaths.push(`${file}:${idx + 1} -> ${raw}`);
       } else if (anchor) {

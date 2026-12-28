@@ -1,0 +1,454 @@
+---
+title: 'مبانی Relations در Drizzle [#drizzle-relations-fundamentals]'
+---
+
+توی دنیای دیتابیس‌ها، مخصوصاً دیتابیس‌های رابطه‌ای، مفهوم relations کاملاً پایه‌ای و اساسی‌ه.
+«relations» رو مثل ارتباط‌ها و پیوندهای بین بخش‌های مختلف داده در نظر بگیر. دقیقاً مثل زندگی واقعی، 
+که آدم‌ها با هم رابطه دارن، یا اشیا به دسته‌بندی‌ها مرتبطن، دیتابیس‌ها هم از relations استفاده می‌کنن تا مدل کنن چطور 
+انواع مختلف اطلاعات به هم وصلن و با هم کار می‌کنن.
+
+### نرمال‌سازی [#normalization]
+نرمال‌سازی فرآیند سازمان‌دهی داده‌ها توی دیتابیسته تا تکرار (duplication) رو کم کنه و یکپارچگی داده (data integrity) رو بهتر کنه 
+(دقت و سازگاری). مثل مرتب کردن یه بایگانی شلوغه. به جای اینکه همه جور کاغذی 
+توی یه پوشه فشرده بشه، اونا رو توی پوشه‌ها و دسته‌بندی‌های منطقی مرتب می‌کنی تا پیدا کردن و مدیریت همه‌چیز راحت‌تر بشه.
+
+<Callout collapsed="Why is Normalization Important?">
+- **کاهش تکرار داده**: تصور کن هر بار که یه مشتری سفارش می‌ده، آدرسش رو ذخیره کنی. اگه آدرس عوض بشه، باید توی چند جا آپدیتش کنی! نرمال‌سازی کمکت می‌کنه اطلاعات رو یه جا ذخیره کنی و از جاهای دیگه بهش ارجاع بدی، و این‌طوری تکرار رو به کمترین حد می‌رسونه.
+- **بهبود یکپارچگی داده**: تکرار کمتر یعنی احتمال ناسازگاری کمتر. اگه آدرس رو یه جا آپدیت کنی، همه‌جا که لازمه آپدیت می‌شه.
+- **جلوگیری از ناهنجاری‌ها**: نرمال‌سازی کمک می‌کنه از مشکلاتی مثل این‌ها جلوگیری کنی:
+  1. **ناهنجاری درج**: سختی اضافه کردن داده جدید چون اطلاعات مرتبط رو نداری.
+  2. **ناهنجاری به‌روزرسانی**: مجبور شدن به آپدیت کردن یه اطلاعات توی چندین ردیف.
+  3. **ناهنجاری حذف**: از دست دادن تصادفی اطلاعات باارزش وقتی یه چیز به‌ظاهر بی‌ربط رو حذف می‌کنی.
+- **درک و نگهداری راحت‌تر**: یه دیتابیس نرمال‌شده معمولاً ساختار منطقی‌تری داره و درکش، کوئری زدن روش و تغییر دادنش راحت‌تره.
+</Callout>
+
+نرمال‌سازی رو معمولاً بر اساس «normal forms» (1NF، 2NF، 3NF و بعد از اون) توصیف می‌کنن. هرچند جزئیاتش می‌تونه خیلی تکنیکال بشه، اما ایده‌های اصلیش ساده‌ست:
+
+#### 1NF (فرم نرمال اول): `Atomic Values` [#1nf-first-normal-form]
+
+**هدف**: هر ستون باید فقط یه مقدار واحد و تجزیه‌ناپذیر نگه داره. هیچ گروه داده تکراری‌ای توی یه سلول نباید باشه
+
+**مثال**: به جای اینکه یه ستون `address` داشته باشی که `123 Main St, City, USA` رو ذخیره می‌کنه، 
+اون رو به ستون‌های جداگانه تقسیم می‌کنی: `street_address`، `city`، `state`، `zip_code`.
+
+```sql
+-- Unnormalized (violates 1NF)
+CREATE TABLE Customers_Unnormalized (
+    customer_id INTEGER PRIMARY KEY,
+    name TEXT,
+    address TEXT -- Problem: Multiple pieces of info in one column
+);
+
+-- Normalized to 1NF
+CREATE TABLE Customers_1NF (
+    customer_id INTEGER PRIMARY KEY,
+    name TEXT,
+    street_address TEXT,
+    city TEXT,
+    state TEXT,
+    zip_code TEXT
+);
+```
+
+#### 2NF (فرم نرمال دوم): `Eliminate Redundant Data Dependent on Part of the Key` [#2nf-second-normal-form]
+
+**هدف**: وقتی کاربرد داره که یه جدول با کلید اصلی ترکیبی (primary key ترکیبی از دو یا چند ستون) داری. 
+2NF مطمئن می‌شه که همه ویژگی‌های غیرکلیدی کاملاً به کل کلید اصلی ترکیبی وابسته باشن، نه فقط به بخشی از اون.
+
+تصور کن یه جدول به اسم `order_items` داریم. این جدول آیتم‌های داخل سفارش‌ها رو دنبال می‌کنه و ما از یه کلید اصلی ترکیبی (`order_id`، `product_id`) استفاده می‌کنیم 
+چون یه سفارش می‌تونه چند تا از یه محصول داشته باشه (هرچند توی این مثال ساده‌شده، بیایم فرض کنیم هر محصول فقط 
+یه بار توی هر سفارش ظاهر می‌شه تا واضح‌تر باشه، ولی منطق کلید ترکیبی همچنان برقراره).
+
+<Callout collapsed="Expand for visual example">
+```sql
+CREATE TABLE OrderItems_Unnormalized (
+    order_id INTEGER,
+    product_id TEXT,
+    product_name TEXT,
+    product_price REAL,
+    quantity INTEGER,
+    order_date TEXT,
+    PRIMARY KEY (order_id, product_id) -- Composite Primary Key
+);
+
+INSERT INTO OrderItems_Unnormalized (order_id, product_id, product_name, product_price, quantity, order_date) VALUES
+(101, 'A123', 'Laptop', 1200.00, 1, '2023-10-27'),
+(101, 'B456', 'Mouse', 25.00, 2, '2023-10-27'),
+(102, 'A123', 'Laptop', 1200.00, 1, '2023-10-28'),
+(103, 'C789', 'Keyboard', 75.00, 1, '2023-10-29');
+```
+```
++------------------------------------------------------------------------------------+
+| OrderItems_Unnormalized                                                            |
++------------------------------------------------------------------------------------+
+| PK (order_id, product_id) | product_name | product_price | quantity | order_date   |
++------------------------------------------------------------------------------------+
+| 101, A123               | Laptop       | 1200.00       | 1        | 2023-10-27     |
+| 101, B456               | Mouse        | 25.00         | 2        | 2023-10-27     |
+| 102, A123               | Laptop       | 1200.00       | 1        | 2023-10-28     |
+| 103, C789               | Keyboard     | 75.00         | 1        | 2023-10-29     |
++------------------------------------------------------------------------------------+
+```
+</Callout>
+
+**مشکل**: حواست باشه که `product_name` و `product_price` هر بار که همون `product_id` توی سفارش‌های مختلف ظاهر می‌شه، تکرار می‌شن. 
+این ویژگی‌ها فقط به `product_id` وابسته‌ان، که بخشی از کلید اصلی ترکیبی (`order_id`، `product_id`) هست، ولی نه کل کلید. 
+این یه وابستگی جزئیه.
+
+برای رسیدن به 2NF، باید ویژگی‌های با وابستگی جزئی (`product_name`، `product_price`) رو حذف کنیم و توی یه جدول جدا بذاریمشون که توش 
+کاملاً به کلید اصلی همون جدول جدید وابسته باشن.
+
+<Callout collapsed="Normalization to 2NF: Visual explanation">
+```
++-------------------+     1:M     +---------------------------+
+| Products          | <---------- | OrderItems_2NF            |
++-------------------+             +---------------------------+
+| PK product_id     |             | PK (order_id, product_id) |
+| product_name      |             | quantity                  |
+| product_price     |             | order_date                |
++-------------------+             | FK product_id             |
+                                  +---------------------------+
+```
+```sql
+CREATE TABLE Products (
+    product_id TEXT PRIMARY KEY,
+    product_name TEXT,
+    product_price REAL
+);
+
+CREATE TABLE OrderItems_2NF (
+    order_id INTEGER,
+    product_id TEXT,
+    quantity INTEGER,
+    order_date TEXT,
+    PRIMARY KEY (order_id, product_id), -- Composite Primary Key remains
+    FOREIGN KEY (product_id) REFERENCES Products(product_id) -- Foreign Key to Products
+);
+
+-- Insert data into Products
+INSERT INTO Products (product_id, product_name, product_price) VALUES
+('A123', 'Laptop', 1200.00),
+('B456', 'Mouse', 25.00),
+('C789', 'Keyboard', 75.00);
+
+-- Insert data into OrderItems_2NF (referencing Products)
+INSERT INTO OrderItems_2NF (order_id, product_id, quantity, order_date) VALUES
+(101, 'A123', 1, '2023-10-27'),
+(101, 'B456', 2, '2023-10-27'),
+(102, 'A123', 1, '2023-10-28'),
+(103, 'C789', 1, '2023-10-29');
+```
+</Callout>
+
+#### 3NF (فرم نرمال سوم): `Eliminate Redundant Data Dependent on Non-Key Attributes` [#3nf-third-normal-form]
+
+**هدف**: حذف داده‌هایی که به ویژگی‌های غیرکلیدی دیگه‌ای وابسته‌ن. این درباره حذف وابستگی‌های گذراست.
+
+**مشکل**: فرض کن یه جدول `suppliers` داریم. اطلاعات تأمین‌کننده رو ذخیره می‌کنیم، از جمله `zip_code`، `city` و `state` شون. `supplier_id` کلید اصلیه.
+
+<Callout collapsed="">
+```sql
+CREATE TABLE suppliers (
+    supplier_id TEXT PRIMARY KEY,
+    supplier_name TEXT,
+    zip_code TEXT,
+    city TEXT,
+    state TEXT
+);
+
+INSERT INTO suppliers (supplier_id, supplier_name, zip_code, city, state) VALUES
+('S1', 'Acme Corp', '12345', 'Anytown', 'NY'),
+('S2', 'Beta Inc', '67890', 'Otherville', 'CA'),
+('S3', 'Gamma Ltd', '12345', 'Anytown', 'NY');
+```
+```
++---------------------------------------------------------------+
+| suppliers                                                     |
++---------------------------------------------------------------+
+| PK supplier_id | supplier_name | zip_code | city      | state |
++---------------------------------------------------------------+
+| S1             | Acme Corp     | 12345    | Anytown    | NY   |
+| S2             | Beta Inc      | 67890    | Otherville | CA   |
+| S3             | Gamma Ltd     | 12345    | Anytown    | NY   |
++---------------------------------------------------------------+
+```
+</Callout>
+
+**راه‌حل**: برای رسیدن به 3NF، ویژگی‌هایی که به ویژگی غیرکلیدی وابسته‌ن (`city` و `state` وابسته به `zip_code`) رو حذف می‌کنیم و 
+توی یه جدول جدا می‌ذاریمشون که کلیدش خود همون ویژگی غیرکلیدیه (`zip_code`).
+
+<Callout collapsed="Normalization to 3NF: Visual explanation">
+```
++-------------------+     1:M     +--------------------+
+| zip_codes         | <---------- | suppliers          |
++-------------------+             +--------------------+
+| PK zip_code       |             | PK supplier_id     |
+| city              |             | supplier_name      |
+| state             |             | FK zip_code        |
++-------------------+             +--------------------+
+```
+```sql
+CREATE TABLE zip_codes (
+    zip_code TEXT PRIMARY KEY,
+    city TEXT,
+    state TEXT
+);
+
+CREATE TABLE suppliers (
+    supplier_id TEXT PRIMARY KEY,
+    supplier_name TEXT,
+    zip_code TEXT, -- Foreign Key to zip_codes
+    FOREIGN KEY (zip_code) REFERENCES zip_codes(zip_code)
+);
+
+-- Insert data into zip_codes
+INSERT INTO zip_codes (zip_code, city, state) VALUES
+('12345', 'Anytown', 'NY'),
+('67890', 'Otherville', 'CA');
+
+-- Insert data into suppliers (referencing zip_codes)
+INSERT INTO suppliers (supplier_id, supplier_name, zip_code) VALUES
+('S1', 'Acme Corp', '12345'),
+('S2', 'Beta Inc', '67890'),
+('S3', 'Gamma Ltd', '12345');
+```
+</Callout>
+
+<Callout title="Good to know">
+فرم‌های نرمال دیگه‌ای هم هستن، مثل `4NF`، `5NF`، `6NF`، `EKNF`، `ETNF` و `DKNF`. این‌ها رو اینجا پوشش نمی‌دیم، ولی یه 
+مجموعه آموزش اختصاصی براشون توی بخش راهنماها و آموزش‌های ما درست می‌کنیم.
+</Callout>
+
+### روابط دیتابیس [#database-relationships]
+#### یک‌به‌یک [#one-to-one]
+
+توی یه رابطه یک‌به‌یک، هر رکورد توی `table A` حداکثر به یه رکورد توی `table B` مربوطه، و هر رکورد توی `table B` 
+حداکثر به یه رکورد توی `table A` مربوطه. این یه جفت‌شدن خیلی مستقیم و اختصاصیه.
+
+<Callout collapsed="Use Cases & Examples">
+1. **پروفایل‌های کاربر و جزئیات حساب کاربر**: یه وب‌سایت رو در نظر بگیر. هر حساب کاربری (توی جدول Users) ممکنه دقیقاً یه پروفایل کاربر (توی جدول UserProfiles) داشته باشه که اطلاعات ریزتری داره.
+2. **کارمندها و جای پارک‌ها**: یه جدول Employees و یه جدول ParkingSpaces. هر کارمند ممکنه حداکثر یه جای پارک بهش اختصاص داده بشه، و هر جای پارک هم حداکثر به یه کارمند اختصاص داده می‌شه.
+۳. **تقسیم جدول‌ها برای سازمان‌دهی**: بعضی وقت‌ها ممکنه یه جدول خیلی عریض رو به دو تا تقسیم کنی تا سازمان‌دهی بهتری داشته باشی یا به دلایل امنیتی، و بینشون یه رابطه‌ی ۱-۱ حفظ کنی.
+
+```
+Table A (One Side)      Table B (One Side)
++---------+             +---------+
+| PK (A)  | <---------> | FK (A)  | (Foreign Key referencing Table A)
+| ...     |             | ...     |
++---------+             +---------+
+```
+</Callout>
+
+
+#### یک‌به‌چند [#one-to-many]
+
+در رابطه‌ی یک‌به‌چند، یه رکورد توی `table A` می‌تونه به کلی رکورد توی `table B` مرتبط باشه، ولی هر 
+رکورد توی `table B` حداکثر به یه رکورد توی `table A` مرتبط می‌شه. بهش مثل یه رابطه‌ی "والد-فرزند" فکر کن.
+
+<Callout collapsed="Use Cases & Examples">
+۱. **مشتری‌ها و سفارش‌ها**: یه مشتری می‌تونه کلی سفارش ثبت کنه، ولی هر سفارش فقط به یه مشتری تعلق داره.
+۲. **نویسنده‌ها و کتاب‌ها**: یه نویسنده می‌تونه کلی کتاب بنویسه، ولی (فعلاً ساده‌ش کنیم و بگیم) هر کتاب رو یه نویسنده‌ی اصلی نوشته.
+۳. **دپارتمان‌ها و کارمندها**: یه دپارتمان می‌تونه کلی کارمند داشته باشه، ولی هر کارمند فقط به یه دپارتمان تعلق داره.
+
+```
+Table A (One Side)      Table B (Many Side)
++---------+             +---------+
+| PK (A)  | ----------> | FK (A)  | (Foreign Key referencing Table A)
+| ...     |             | ...     |
++---------+             +---------+
+     (One)                  (Many)
+```
+</Callout>
+
+#### چندبه‌چند [#many-to-many]
+
+در رابطه‌ی چندبه‌چند، یه رکورد توی `table A` می‌تونه به کلی رکورد توی `table B` مرتبط باشه، و یه 
+رکورد توی `table B` هم می‌تونه به کلی رکورد توی `table A` مرتبط باشه. این یه رابطه‌ی پیچیده‌تر و دوطرفه‌ست.
+
+<Callout collapsed="Use Cases & Examples">
+۱. **دانشجوها و دوره‌ها**: یه دانشجو می‌تونه توی کلی دوره ثبت‌نام کنه، و یه دوره هم می‌تونه کلی دانشجوی ثبت‌نام‌شده داشته باشه.
+۲. **محصول‌ها و دسته‌بندی‌ها**: یه محصول می‌تونه متعلق به چندتا دسته‌بندی باشه (مثلاً یه "تیشرت" می‌تونه
+توی دسته‌های "پوشاک" و "لباس تابستونی" باشه)، و یه دسته‌بندی هم می‌تونه کلی محصول داشته باشه.
+۳. **نویسنده‌ها و کتاب‌ها**: یه کتاب می‌تونه توسط چند نویسنده نوشته بشه، و یه نویسنده هم می‌تونه چند کتاب بنویسه.
+
+```
+Table A (Many Side)    Junction Table      Table B (Many Side)
++---------+          +-------------+     +---------+
+| PK (A)  | -------->| FK (A)      | <----| FK (B)  |
+| ...     |          | FK (B)      |     | ...     |
++---------+          +-------------+     +---------+
+     (Many)             (Junction)          (Many)
+```
+</Callout>
+
+رابطه‌های چندبه‌چند مستقیماً با foreign key بین دو جدول اصلی پیاده‌سازی نمی‌شن. 
+به جاش، به یه جدول `junction` نیاز داری (که بهش جدول واسط یا جدول پل هم می‌گن). 
+این جدول نقش واسطه رو بازی می‌کنه تا رکوردهای هر دو جدول رو به هم وصل کنه.
+
+```sql
+-- Table for Students (Many side)
+CREATE TABLE students (
+    id INTEGER PRIMARY KEY,
+    name TEXT
+);
+
+-- Table for Courses (Many side)
+CREATE TABLE courses (
+    id INTEGER PRIMARY KEY,
+    name TEXT,
+    credits INTEGER
+);
+
+-- Junction Table: Enrollments (Connects Students and Courses - M-M relationship)
+CREATE TABLE enrollments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, -- Optional, but good practice for junction tables
+    student_id INTEGER,
+    course_id INTEGER,
+    enrollment_date TEXT,
+    -- Composite Foreign Keys (often part of a composite primary key or unique constraint)
+    FOREIGN KEY (student_id) REFERENCES students(id),
+    FOREIGN KEY (course_id) REFERENCES courses(id),
+    UNIQUE (student_id, course_id) -- Prevent duplicate enrollments for the same student and course
+);
+```
+
+### چرا Foreign Keyها؟ [#why-foreign-keys]
+
+ممکنه فکر کنی محدودیت‌های foreign key فقط یه راه برای اعتبارسنجی داده‌ست - یعنی مطمئن می‌شه 
+که وقتی یه مقدار توی ستون foreign key وارد می‌کنی، اون مقدار واقعاً توی primary key 
+ستون یه جدول دیگه وجود داره. و تا حدی درست فکر می‌کنی! این بررسی مقدار همون مکانیزمیه که foreign keyها استفاده می‌کنن.
+
+ولی فهمیدن این نکته خیلی مهمه که این اعتبارسنجی هدف نهایی نیست، بلکه وسیله‌ست 
+برای یه هدف خیلی بزرگ‌تر. محدودیت‌های foreign key در اصل درباره‌ی این‌هاست:
+
+<Callout collapsed="1. Explicitly Defining and Enforcing Relationships">
+
+درباره‌ی رابطه‌هایی مثل `One-to-Many` بین Customers و Orders صحبت کردیم. 
+foreign key روشیه که زبان SQL با اون به دیتابیس می‌گه: 
+
+> هی دیتابیس، من می‌خوام اینجا یه رابطه‌ی ۱-M رو اجرا کنم. هر مقداری توی ستون customer_id جدول
+Orders باید با یه customer_id معتبر توی جدول Customers مطابقت داشته باشه.
+
+این فقط یه پیشنهاد نیست؛ بلکه یه محدودیتیه که دیتابیس فعالانه اجراش می‌کنه. 
+دیتابیس به خاطر foreign key نسبت به رابطه‌ها آگاه می‌شه.
+</Callout>
+
+<Callout collapsed="2. Maintaining Referential Integrity">
+- این هسته‌ی "data integrity" یا یکپارچگی داده در زمینه‌ی رابطه‌هاست. Referential integrity یعنی 
+اینکه رابطه‌های بین جدول‌ها در طول زمان سازگار و معتبر بمونن.
+- foreign keyها جلوی رکوردهای یتیم رو می‌گیرن. رکورد یتیم چیه؟ توی مثال Customer-Order ما، 
+یه سفارش که توی جدول Orders هست ولی مشتری متناظرش توی جدول Customers 
+وجود نداره، یه رکورد یتیم حساب می‌شه. foreign keyها جلوی این اتفاق رو می‌گیرن (یا کنترل می‌کنن که چی بشه 
+اگه بخوای مشتری‌ای رو که سفارش داره حذف کنی - مثلاً با CASCADE، SET NULL و غیره).
+- چرا جلوگیری از یتیم‌شدن مهمه؟ رکوردهای یتیم ساختار منطقی داده‌هات رو خراب می‌کنن. 
+اگه یه سفارش بدون مشتری داشته باشی، یه کانتکست حیاتی رو از دست می‌دی. کوئری‌ها غیرقابل‌اعتماد می‌شن، گزارش‌ها
+ نادرست می‌شن، و منطق اپلیکیشنت هم می‌تونه از کار بیفته.
+
+**مثال**:
+```
+Without a foreign key, you could accidentally delete a customer from the Customers 
+table while their orders still exist in the Orders table. Suddenly, you have orders that point to 
+a customer that no longer exists! A foreign key constraint prevents this data inconsistency.
+```
+</Callout>
+
+<Callout collapsed="3. Facilitating Database Design and Understanding">
+- foreign keyها فقط درباره‌ی اجرای فنی نیستن؛ بلکه بخش حیاتی مستندسازی طراحی دیتابیس هم هستن.
+- وقتی یه foreign key توی schema دیتابیس می‌بینی، بلافاصله بهت می‌گه: 
+`Table 'X' is related to Table 'Y' in this way.` این یه نشانگر بصری و ساختاری واضح از رابطه‌هاست.
+- این کار درک، نگهداری و تکامل دیتابیس‌ها رو در طول زمان راحت‌تر می‌کنه. توسعه‌دهنده‌های جدید می‌تونن سریع 
+بفهمن بخش‌های مختلف دیتابیس چطور به هم وصلن.
+</Callout>
+
+در اصل، محدودیت‌های foreign key فقط درباره‌ی بررسی مقدارها نیستن؛ بلکه درباره‌ی این‌هاست:
+
+۱. تعریف قواعد رابطه‌های داده‌هات
+۲. اجرای فعالانه‌ی اون قواعد در سطح دیتابیس
+۳. تضمین یکپارچگی و سازگاری داده در اون رابطه‌ها
+۴. مقاوم‌تر، قابل‌اعتمادتر و قابل‌فهم‌تر کردن دیتابیست
+
+### چرا Foreign Key نه؟ [#why-not-foreign-keys]
+
+با اینکه خیلی مفیدن، بعضی سناریوها هستن که ممکنه دوباره درباره‌شون فکر کنی یا با احتیاط از Foreign Keyها استفاده کنی. 
+این‌ها معمولاً موارد حاشیه‌ای‌ان و اغلب شامل بده‌بستان (trade-off) می‌شن.
+
+<Callout collapsed="1. Performance Overhead in Very High-Write Environments">
+- **سناریو**: سیستم‌های تراکنشی با حجم فوق‌العاده بالا (مثلاً لاگ‌گیری لحظه‌ای، پلتفرم‌های
+معاملاتی با فرکانس خیلی بالا، دریافت داده‌های عظیم IoT).
+- **توضیح**: هر بار که داده‌ای رو توی جدولی که foreign key داره درج یا آپدیت می‌کنی، سیستم دیتابیس 
+باید بررسی‌هایی انجام بده تا referential integrity تضمین بشه. توی سناریوهای با نوشتن فوق‌العاده بالا، این 
+بررسی‌ها می‌تونن یه سربار عملکردی کوچیک ولی بالقوه محسوس ایجاد کنن.
+</Callout>
+
+<Callout collapsed="2. Distributed Database Systems and Cross-Node Foreign Keys:">
+- **سناریو**: سیستم‌هایی که داده‌هاشون بین چند نود یا کلاستر دیتابیس پخش شده (معمولاً توی دیتابیس‌های شاردشده، محیط‌های کلاد و میکروسرویس‌ها).
+- **توضیح**:  کلیدهای خارجی بین نودها می‌تونن پیچیدگی و سربار عملکردی خیلی زیادی ایجاد کنن. اعتبارسنجی یکپارچگی ارجاعی نیازمند ارتباط بین نودهاست که باعث افزایش تأخیر می‌شه. تراکنش‌های توزیع‌شده‌ای هم که برای حفظ سازگاری لازم‌اند پیچیده‌ترن و می‌تونن از تراکنش‌های محلی کندتر باشن. تو چنین معماری‌هایی، ممکنه بررسی‌های یکپارچگی داده در سطح اپلیکیشن یا مدل‌های سازگاری نهایی به‌عنوان جایگزین در نظر گرفته بشن.
+</Callout>
+
+<Callout collapsed="3. Legacy Systems and Data Integration with Non-Relational Data:">
+- **سناریو**: یکپارچه‌سازی یه دیتابیس رابطه‌ای با سیستم‌های قدیمی‌تر یا ذخیره‌گاه‌های داده غیررابطه‌ای (مثلاً NoSQL، فایل‌های مسطح، APIهای خارجی).
+- **توضیح**:  سیستم‌های قدیمی یا داده‌های غیررابطه‌ای ممکنه همیشه قواعد یکپارچگی ارجاعی‌ای که کلیدهای خارجی اعمال می‌کنن رو رعایت نکنن.  تحمیل کلید خارجی تو چنین سناریوهایی می‌تونه به مشکلات ایمپورت داده و ناسازگاری داده منجر بشه و ممکنه مدیریت پیچیده‌ی تبدیل داده یا یکپارچگی در سطح اپلیکیشن رو لازم کنه. ممکنه لازم باشه کیفیت و سازگاری داده‌ی منابع خارجی رو با دقت ارزیابی کنی و به‌جای اعمال سخت‌گیرانه‌ی کلیدهای خارجی در سطح دیتابیس، به منطق اپلیکیشن یا فرآیندهای ETL برای تضمین یکپارچگی داده تکیه کنی.
+</Callout>
+
+همچنین می‌تونی چند تا توضیح عالی از تیم PlanetScale رو تو [مقاله](https://planetscale.com/docs/learn/operating-without-foreign-key-constraints#why-does-planetscale-not-recommend-constraints)شون ببینی
+
+### روابط پلی‌مورفیک [#polymorphic-relations]
+
+روابط پلی‌مورفیک یه مفهوم پیشرفته‌تره که اجازه می‌ده یه رابطه‌ی واحد به 
+انواع مختلف موجودیت‌ها یا جدول‌ها اشاره کنه. بحثش سر ساختن رابطه‌های انعطاف‌پذیرتر و سازگارتره وقتی 
+انواع مختلفی از داده داری که یه سری ویژگی مشترک دارن.
+
+تصور کن یه لاگ `activities` داری. یه اکتیویتی می‌تونه یه `comment`، یه `like` یا یه `share` باشه.
+هر کدوم از این `activity` نوع جزئیات متفاوتی دارن. به‌جای ساختن جدول‌های جداگانه و 
+رابطه‌های جداگانه برای هر نوع اکتیویتی و چیزهایی که بهشون مربوط می‌شن، می‌تونی از یه رویکرد پلی‌مورفیک استفاده کنی.
+
+<Callout collapsed="Common Scenarios & Examples">
+- **کامنت‌ها/نظرات**: یه "کامنت" ممکنه به انواع مختلفی از محتوا مربوط باشه: مقاله‌ها، محصولات، ویدیوها و غیره. 
+به‌جای این‌که تو یه جدول Comments ستون‌های جداگانه‌ی article_id، product_id، video_id داشته باشی، می‌تونی از یه 
+رابطه‌ی پلی‌مورفیک استفاده کنی.
+```
++---------------------+
+| **Comments**        |
++---------------------+
+| PK comment_id       |
+| commentable_type    | ------>  [Polymorphic Relationship]
+| commentable_id      | -------->
+| user_id             |
+| comment_text        |
+| ...                 |
++---------------------+
+          ^
+          |
++---------------------+    +---------------------+    +---------------------+
+| **Articles**        |    | **Products**        |    | **Videos**          |
++---------------------+    +---------------------+    +---------------------+
+| PK article_id       |    | PK product_id       |    | PK video_id         |
+| ...                 |    | ...                 |    | ...                 |
++---------------------+    +---------------------+    +---------------------+
+```
+- **نوتیفیکیشن‌ها:** یه نوتیفیکیشن می‌تونه به یه کاربر، یه سفارش، یه رویداد سیستمی و غیره مربوط باشه.
+```
++----------------------+
+| **Notifications**    |
++----------------------+
+| PK notification_id  |
+| notifiable_type     | ------>  [Polymorphic Relationship]
+| notifiable_id       | -------->
+| user_id             |
+| message             |
+| ...                  |
++----------------------+
+           ^
+           |
++---------------------+    +---------------------+    +-----------------------+
+| **Users**           |    | **Orders**          |    | **System Events**     |
++---------------------+    +---------------------+    +-----------------------+
+| PK user_id          |    | PK order_id         |    | PK event_id           |
+| ...                 |    | ...                 |    | ...                   |
++---------------------+    +---------------------+    +-----------------------+
+```
+</Callout>
+
+روابط پلی‌مورفیک پیچیده‌ترن و معمولاً در سطح اپلیکیشن یا 
+با استفاده از قابلیت‌های پیشرفته‌تر دیتابیس (بسته به سیستم دیتابیس خاص) مدیریت می‌شن. SQL استاندارد 
+پشتیبانی مستقیم و داخلی‌ای برای اعمال محدودیت‌های کلید خارجی پلی‌مورفیک به همون شکلی که برای کلیدهای خارجی معمولی هست نداره.

@@ -1,0 +1,276 @@
+---
+title: 'Drizzle with Node.js and PostgreSQL on Fly.io'
+---
+
+این آموزش نشون می‌ده چطور می‌شه از Drizzle ORM با [Node.js](https://nodejs.org/) و [Fly.io Managed Postgres](https://docs.fly.io/postgres) استفاده کرد، در حالی که اپ روی [Fly.io](https://fly.io/) دیپلوی می‌شه.
+
+<Prerequisites>
+  - باید [Node.js](https://nodejs.org/) نصب شده باشه. می‌تونی با دنبال کردن [راهنمای رسمی](https://nodejs.org/en/download/) نصبش کنی.
+
+  - باید یه حساب [Fly.io](https://fly.io/) داشته باشی و [flyctl](https://docs.fly.io/flyctl/install) هم نصب باشه.
+</Prerequisites>
+
+## راه‌اندازی Drizzle ORM [#setup-drizzle-orm]
+
+<Steps>
+#### ساختن پروژه [#create-a-project]
+
+یه پوشه‌ی خالی بساز و یه فایل `package.json` اضافه کن. اسکریپت `start` سرور رو اجرا می‌کنه و اسکریپت `migrate` مایگریشن‌ها رو روی Fly.io اعمال می‌کنه.
+
+```json copy filename="package.json"
+{
+  "name": "drizzle-fly-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx server.ts",
+    "migrate": "tsx migrate.ts"
+  }
+}
+```
+
+#### نصب پکیج‌ها [#install-packages]
+
+Drizzle ORM و `tsx` رو نصب کن تا فایل‌های TypeScript رو مستقیم اجرا کنی:
+
+```bash copy
+npm install drizzle-orm@rc tsx
+npm install -D drizzle-kit@rc
+```
+
+`tsx` یه وابستگی معمولیه چون ایمیج پروداکشن فایل‌های TypeScript رو با اون اجرا می‌کنه.
+
+#### ساختن جدول‌ها [#create-tables]
+
+یه فایل `schema.ts` بساز و جدولت رو تعریف کن:
+
+```typescript copy filename="schema.ts"
+import * as p from "drizzle-orm/pg-core";
+
+export const messagesTable = p.pgTable("messages", {
+  id: p.integer().primaryKey(),
+  body: p.text().notNull(),
+});
+```
+
+#### راه‌اندازی فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**کانفیگ Drizzle** - یه فایل کانفیگه که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همه‌ی اطلاعات مربوط به اتصال دیتابیس، پوشه‌ی مایگریشن و فایل‌های اسکیما رو توش داره.
+
+یه فایل `drizzle.config.ts` توی ریشه‌ی پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./schema.ts",
+  out: "./migrations",
+  dialect: "postgresql",
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### تولید مایگریشن‌ها [#generate-migrations]
+
+```bash copy
+npx drizzle-kit generate
+```
+
+دستور `generate` فایل‌های SQL مایگریشن رو از اسکیمات می‌سازه. به دیتابیس وصل نمی‌شه، پس می‌تونی قبل از اینکه دیتابیس وجود داشته باشه اجراش کنی. پوشه‌ی `migrations` رو همراه بقیه‌ی کدت کامیت کن.
+
+</Steps>
+
+## ساختار پایه‌ی فایل‌ها [#basic-file-structure]
+
+```plaintext
+📦 <project root>
+ ├ 📂 migrations
+ │  └ 📂 20261217104358_clever_rocket_racer
+ │     ├ 📜 migration.sql
+ │     └ 📜 snapshot.json
+ ├ 📜 .dockerignore
+ ├ 📜 Dockerfile
+ ├ 📜 drizzle.config.ts
+ ├ 📜 migrate.ts
+ ├ 📜 package.json
+ ├ 📜 schema.ts
+ └ 📜 server.ts
+```
+
+## دیپلوی اپ روی Fly.io [#deploy-the-app-to-flyio]
+
+<Steps>
+#### ساختن اسکریپت مایگریشن [#create-a-migration-script]
+
+یه فایل `migrate.ts` بساز. Fly.io قبل از هر ریلیز اجراش می‌کنه. هر مایگریشن جدیدی رو اعمال می‌کنه و یه ردیف نمونه درج می‌کنه. مقدارهای ثابت `id` و `onConflictDoNothing()` باعث می‌شن دیپلوی‌های بعدی دوباره اون ردیف رو درج نکنن.
+
+```typescript copy filename="migrate.ts"
+import { drizzle } from "drizzle-orm/postgres";
+import { migrate } from "drizzle-orm/postgres/migrator";
+import { messagesTable } from "./schema";
+
+const db = drizzle(process.env.DATABASE_URL!);
+
+try {
+  await migrate(db, { migrationsFolder: "./migrations" });
+  await db
+    .insert(messagesTable)
+    .values({ id: 1, body: "Hello from Fly.io" })
+    .onConflictDoNothing();
+} finally {
+  await db.$client.end();
+}
+```
+
+#### ساختن سرور [#create-the-server]
+
+یه فایل `server.ts` بساز. روی پورت `8080` روی همه‌ی اینترفیس‌ها گوش می‌ده و ردیف نمونه رو برمی‌گردونه. طبق [توصیه‌های کلاینت](https://docs.fly.io/postgres/client-configuration) Fly.io برای Managed Postgres، پول اتصال، اتصال‌هایی که ۵ دقیقه بی‌کار می‌مونن رو می‌بنده، قبل از اینکه پروکسی Fly.io ببندشون:
+
+```typescript copy filename="server.ts"
+import { createServer } from "node:http";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres";
+import { messagesTable } from "./schema";
+
+const db = drizzle({
+  connection: {
+    url: process.env.DATABASE_URL!,
+    idleTimeoutMillis: 300_000,
+  },
+});
+
+createServer(async (req, res) => {
+  if (req.url !== "/") {
+    res.writeHead(404).end();
+    return;
+  }
+  try {
+    const rows = await db
+      .select()
+      .from(messagesTable)
+      .where(eq(messagesTable.id, 1));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(rows));
+  } catch (err) {
+    console.error(err);
+    res.writeHead(503).end("Database unavailable");
+  }
+}).listen(8080, "0.0.0.0");
+```
+
+#### اضافه کردن Dockerfile [#add-a-dockerfile]
+
+یه `Dockerfile` توی ریشه‌ی پروژه‌ت بساز. ایمیج اسکریپت مایگریشن و فایل‌های SQL رو شامل می‌شه. Drizzle Kit یه وابستگی dev هست، پس از ایمیج بیرون می‌مونه.
+
+```dockerfile copy filename="Dockerfile"
+FROM node:22-slim
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY schema.ts migrate.ts server.ts ./
+COPY migrations ./migrations
+USER node
+EXPOSE 8080
+CMD ["npm", "start"]
+```
+
+یه فایل `.dockerignore` بساز تا فایل‌های لوکال از ایمیج بیرون بمونن:
+
+```plaintext copy filename=".dockerignore"
+node_modules
+.env
+```
+
+#### ساختن اپ و دیتابیس [#create-the-app-and-the-database]
+
+به Fly.io لاگین کن و اپ رو با یه دیتابیس Managed Postgres راه‌اندازی کن:
+
+```bash copy
+fly auth login
+fly launch --db=mpg --no-deploy --internal-port 8080
+```
+
+`fly launch` اپ رو می‌سازه، یه فایل `fly.toml` می‌نویسه، یه کلاستر Managed Postgres می‌سازه و سکرت `DATABASE_URL` رو روی اپ ست می‌کنه. `--no-deploy` اولین دیپلوی رو رد می‌کنه، پس می‌تونی اول مرحله‌ی مایگریشن رو اضافه کنی.
+
+<Callout type="warning">
+هزینه‌ی Managed Postgres ماهانه حساب می‌شه. قبل از تأیید، خط Postgres رو توی خلاصه‌ی راه‌اندازی چک کن. پلن Basic ماهانه ۳۸ دلار می‌شه و [پلن Developer](https://docs.fly.io/postgres/developer-plan) ۴ دلار. flyctl اجازه می‌ده قبل از اینکه چیزی ساخته بشه، پلن رو توی Fly.io web UI عوض کنی.
+</Callout>
+
+`fly launch` مقدار `DATABASE_URL` رو چاپ می‌کنه. ذخیره‌ش کن برای اینکه بعداً Drizzle Studio رو از سیستم خودت اجرا کنی.
+
+#### اجرای مایگریشن‌ها قبل از هر ریلیز [#run-migrations-before-each-release]
+
+یه [دستور ریلیز](https://docs.fly.io/reference/configuration/#run-one-off-commands-before-releasing-a-deployment) به `fly.toml` تولیدشده اضافه کن. Fly.io قبل از اینکه اپ رو شروع کنه، اون رو روی یه Machine موقت با ایمیج جدید اجرا می‌کنه. اگه مایگریشن شکست بخوره، دیپلوی متوقف می‌شه و نسخه‌ی در حال اجرا سر جاش می‌مونه.
+
+```toml copy filename="fly.toml"
+[deploy]
+  release_command = "npm run migrate"
+```
+
+#### دیپلوی [#deploy]
+
+```bash copy
+fly deploy
+```
+
+لاگ دیپلوی بعد از اجرای مایگریشن، `release_command ... completed successfully` رو نشون می‌ده.
+
+#### بررسی ستاپت [#verify-your-setup]
+
+اپ رو توی مرورگرت باز کن:
+
+```bash copy
+fly apps open
+```
+
+باید ردیف نمونه رو ببینی:
+
+```json
+[{"id":1,"body":"Hello from Fly.io"}]
+```
+
+دوباره `fly deploy` رو اجرا کن. مایگریشن دوباره اجرا می‌شه، ولی چیز جدیدی برای اعمال وجود نداره و صفحه همون یه ردیف تنها رو نشون می‌ده.
+
+اگه صفحه `Database unavailable` رو برگردوند، لاگ‌های اپ رو چک کن:
+
+```bash copy
+fly logs --no-tail
+```
+
+</Steps>
+
+## دیدن دیتابیست با Drizzle Studio [#browse-your-database-with-drizzle-studio]
+
+Managed Postgres فقط از شبکه‌ی خصوصی Fly.io قابل دسترسیه. برای اینکه از سیستم خودت از [Drizzle Studio](https://orm.drizzle.team/drizzle-studio/overview) یا `drizzle-kit migrate` استفاده کنی، با flyctl یه پروکسی باز کن.
+
+<Steps>
+#### شروع پروکسی [#start-the-proxy]
+
+شناسه‌ی کلاسترت رو پیدا کن و پروکسی رو استارت کن. توی یه ترمینال جدا روشن نگهش دار.
+
+```bash copy
+fly mpg list
+fly mpg proxy <cluster-id>
+```
+
+پروکسی روی `localhost:16380` گوش می‌ده.
+
+#### تنظیم متغیر connection string [#setup-connection-string-variable]
+
+یه فایل `.env` توی ریشه‌ی پروژه‌ت بساز. از `DATABASE_URL` استفاده کن که `fly launch` چاپ کرد، و هاست رو با `localhost:16380` جایگزین کن. `.env` رو به `.gitignore` خودت اضافه کن تا پسورد از git بیرون بمونه.
+
+```plaintext copy
+DATABASE_URL=postgresql://fly-user:password@localhost:16380/fly-db
+```
+
+#### اجرای Drizzle Studio [#run-drizzle-studio]
+
+```bash copy
+npx drizzle-kit studio
+```
+
+لینکی رو که Drizzle Studio چاپ می‌کنه باز کن، باید جدول `messages` رو با ردیف نمونه ببینی.
+
+</Steps>

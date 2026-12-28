@@ -6,7 +6,7 @@ import { defineDocs } from "fumadocs-mdx/macro";
 import { metaSchema, pageSchema } from "fumadocs-core/source/schema";
 
 const docs = defineDocs({
-  dir: "content/docs",
+  dir: "content/docs/core",
   docs: {
     schema: pageSchema,
     // Load each page's MDX on demand. Eagerly importing every page made the

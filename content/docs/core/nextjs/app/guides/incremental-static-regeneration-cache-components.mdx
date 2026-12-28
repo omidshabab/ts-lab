@@ -1,0 +1,239 @@
+---
+title: Incremental Static Regeneration با Cache Components — Incremental Static Regeneration with Cache Components
+description: یاد بگیر چطور بخشی از route‌های داینامیک رو prerender کنی و برای بقیه App Shell سرو کنی.
+---
+
+## ISR با Cache Components
+
+[Incremental Static Regeneration (ISR)](/nextjs/app/glossary#incremental-static-regeneration-isr) با [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) و [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) به هر route یه اولین بازدید فوری می‌ده، حتی برای URL‌هایی که توی بیلد نبودن.
+
+موقع build، Partial Prerendering هر رندر رو به دو بخش تقسیم می‌کنه:
+
+- **App Shell:** بخش جنریک و قابل reuse صفحه که به دیتای URL وابسته نیست
+- بقیه‌ی محتوای استاتیک-قابل-رندر: ‏prerender‌های مخصوص پارامتر برای URL‌هایی که توی [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) لیست کردی
+
+برای بازدید از یه URL که پارامتر‌هاش توی `generateStaticParams` بودن، Next.js صفحه‌ی کاملاً prerender‌شده رو از کش سرو می‌کنه. برای بازدید از یه URL که پارامتر‌هاش نبودن، Next.js فوری App Shell رو سرو می‌کنه، بعد توی پس‌زمینه با پارامتر‌های الان-معلوم آپگریدش می‌کنه. بازدید‌های بعدی از اون URL نتیجه‌ی آپگرید‌شده رو از کش می‌گیرن و کلاً از App Shell رد می‌شن.
+
+اگه از [ISR](/nextjs/app/guides/incremental-static-regeneration) یا [`fallback: true`](https://nextjs.org/docs/pages/api-reference/functions/get-static-paths#fallback-true) توی Pages Router استفاده کرده باشی، این معادل Cache Components ئه.
+
+هر دو‌ی [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) و [`partialPrefetching`](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) رو توی `next.config` فعال کن. اکسپورت per-route به اسم [`prefetch = 'partial'`](/nextjs/app/api-reference/file-conventions/route-segment-config/prefetch) نحوه‌ی prefetch لینک‌های به اون route رو عوض می‌کنه، ولی App Shell‌ها رو آپگرید نمی‌کنه.
+
+Cache Components یه shell استاتیک prerender می‌کنه که می‌تونه UI ‏fallback رو شامل بشه. برای مسیر‌هایی که `generateStaticParams` برنگردونده، Next.js می‌تونه مسیر رو در صورت نیاز رندر کنه و نتیجه‌ی کامل رو توی کش ISR ذخیره کنه.
+
+Partial Prefetching تعیین می‌کنه fallback قبل از کامل شدن رندر مخصوص URL سرو بشه یا نه:
+
+- **با Partial Prefetching:** می‌تونی `params` رو داخل `<Suspense>` ‏await کنی. Next.js می‌تونه فوراً fallback رو برای یه مسیر لیست‌نشده سرو کنه، محتوای مخصوص URL رو رندر کنه و نتیجه‌ی کامل رو توی کش ISR ذخیره کنه.
+- **بدون Partial Prefetching:** اولین ریکوئست برای یه مسیر لیست‌نشده باید منتظر بمونه تا رندر مخصوص URL کامل بشه. ‏`params` رو بیرون هر مرز `<Suspense>` ‏await کن، از جمله یکی که [`loading.tsx`](/nextjs/app/api-reference/file-conventions/loading) می‌سازه، تا Next.js یه ورودی ISR برای اون URL بسازه.
+
+> **نکته:** بدون Partial Prefetching، ‏await کردن `params` داخل `<Suspense>` باعث می‌شه Next.js به‌جای ساختن یه ورودی ISR مخصوص URL، به سرو کردن fallback مشترک ادامه بده. دیتای فچ‌شده توسط route باز هم می‌تونه مستقل کش بشه.
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+}
+
+export default nextConfig
+```
+
+## نمونه
+
+یه کاتالوگ محصول می‌سازیم با layout‌های دسته‌بندی و صفحه‌های جزئیات محصول با استفاده از [Recipe API](https://next-recipe-api.vercel.dev/). منابع استفاده‌شده توی این نمونه رو اینجا پیدا می‌کنی:
+
+- [Demo](https://partial-fallbacks.labs.vercel.dev/)
+- [Code](https://github.com/nextjs/partial-fallbacks)
+
+### آماده کردن route‌هات
+
+از [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) استفاده کن تا تعریف کنی کدوم مقادیر پارامتر prerender بشن. وقتی این route‌ها رندر می‌شن، مقادیر پارامتر موقع build معلومن. فرایند prerender یه shell استاتیک می‌سازه تا وقتی به یه [Request-time API](/nextjs/app/glossary#request-time-apis) یا دیتای کش‌نشده برسه. برای جزئیات بیشتر، [Prerendering](/nextjs/app/getting-started/caching#prerendering) رو ببین.
+
+layout دسته‌بندی دو دسته رو prerender می‌کنه:
+
+```tsx
+import Link from 'next/link'
+import { Suspense } from 'react'
+import { getCategory, getTopCategories } from '../lib/data'
+
+export async function generateStaticParams() {
+  const categories = await getTopCategories()
+  return categories.map((c) => ({ category: c.slug }))
+}
+
+async function CategoryHeader({
+  params,
+}: Pick<LayoutProps<'/[category]'>, 'params'>) {
+  const { category } = await params
+  const data = await getCategory(category)
+
+  return (
+    <div>
+      <Link href="/">&larr; All categories</Link>
+      <h1>{data?.name ?? 'Category'}</h1>
+      {data?.description && <p>{data.description}</p>}
+    </div>
+  )
+}
+
+export default function CategoryLayout(props: LayoutProps<'/[category]'>) {
+  return (
+    <div>
+      <Suspense fallback={<div>Loading...</div>}>
+        <CategoryHeader params={props.params} />
+      </Suspense>
+      {props.children}
+    </div>
+  )
+}
+```
+
+توجه کن که `CategoryLayout` خودش `await props.params` نمی‌کنه. به‌جاش Promise ‏`params` رو داخل `<Suspense>` به `CategoryHeader` پاس می‌ده. ‏`await` داخل مرز رخ می‌ده، پس برای دسته‌های ناشناخته Next.js باز هم می‌تونه App Shell تولید کنه. خوندن رو حتی برای دسته‌هایی که `generateStaticParams` کاورشون می‌کنه داخل مرز نگه دار. یه پارامتر استاتیک-معلوم باز هم به یه URL تعلق داره، پس await کردنش بالای مرز Suspense این layout رو به اون URL گره می‌زنه و App Shellش رو به همون URL محدود می‌کنه. برای ساختاردهی route‌ها به این شکل، [Instant navigation](/nextjs/app/guides/instant-navigation) رو ببین.
+
+صفحه‌ی محصول برای هر دسته یه محصول رو prerender می‌کنه. ‏`generateStaticParams` پارامتر والد `category` رو دریافت می‌کنه:
+
+```tsx
+import { Suspense } from 'react'
+import Link from 'next/link'
+import { getProduct, getPopularProducts } from '../../lib/data'
+
+export async function generateStaticParams({
+  params,
+}: {
+  params: { category: string }
+}) {
+  const products = await getPopularProducts(params.category)
+  return products.map((p) => ({ product: p.slug }))
+}
+
+async function ProductDetails(props: PageProps<'/[category]/[product]'>) {
+  const { category, product } = await props.params
+  const data = await getProduct(category, product)
+
+  if (!data) {
+    return <p>Product not found.</p>
+  }
+
+  return (
+    <>
+      <Link href={`/${category}`} prefetch={true}>
+        &larr; Back to products
+      </Link>
+      <h2>{data.name}</h2>
+      <p>${data.price}</p>
+      <p>{data.description}</p>
+    </>
+  )
+}
+
+export default function ProductPage(props: PageProps<'/[category]/[product]'>) {
+  return (
+    <div>
+      <Suspense fallback={<div>Loading product...</div>}>
+        <ProductDetails {...props} />
+      </Suspense>
+    </div>
+  )
+}
+```
+
+> **نکته:** می‌تونی به‌جای `<Suspense>` توی JSX از فایل‌های [`loading.tsx`](/nextjs/app/api-reference/file-conventions/loading) هم استفاده کنی. ‏`loading.tsx` مرز رو روی لبه‌ی سگمنت می‌ذاره، درحالی‌که `<Suspense>` این‌لاین اجازه می‌ده هرجا توی درخت بذاریش.
+
+هلپر‌های دیتا از `'use cache'` توی سطح ماژول استفاده می‌کنن تا همه‌ی تابع‌های اکسپورت‌شده کش بشن. این اجازه می‌ده نتایجشون توی shell استاتیک قرار بگیرن:
+
+```ts
+'use cache'
+
+const API = 'https://next-recipe-api.vercel.dev'
+
+export async function getCategory(slug: string) {
+  const res = await fetch(`${API}/categories/${slug}`)
+  if (!res.ok) return null
+  return res.json()
+}
+
+export async function getProduct(category: string, slug: string) {
+  const res = await fetch(`${API}/products/${category}/${slug}`)
+  if (!res.ok) return null
+  return res.json()
+}
+
+export async function getTopCategories() {
+  const res = await fetch(`${API}/categories`)
+  const categories = await res.json()
+  return categories.slice(0, 2)
+}
+
+export async function getPopularProducts(category: string) {
+  const res = await fetch(`${API}/products?category=${category}`)
+  const products = await res.json()
+  return products.slice(0, 1)
+}
+```
+
+اگه کامپوننتی به یه Request-time API مثل `cookies()` یا `headers()` دسترسی پیدا می‌کنه، دورتادورش `<Suspense>` بپیچ. موقع prerendering، Next.js نزدیک‌ترین fallback رو توی shell استاتیک قرار می‌ده. برای اینکه کامپوننت رو از یه `<Link prefetch={true}>` هم بیرون نگه داری، قبل از دسترسی به request-time، [`navigation()`](/nextjs/app/api-reference/functions/navigation) رو await کن. [Keep the prefetch static](/nextjs/app/guides/optimizing-prefetching#keep-the-prefetch-static) رو ببین.
+
+### توی build time
+
+وقتی `next build` اجرا می‌کنی، Next.js layout رو برای هر دسته‌ی شناخته‌شده (`tops`، ‏`shorts`) prerender می‌کنه، به‌علاوه‌ی یه رندر که توش `await params` ‏suspend می‌شه و App Shell برای `[category]` تولید می‌شه.
+
+همچنین صفحه رو برای هر محصول شناخته‌شده زیر هر دسته (`tee` زیر `tops`، ‏`joggers` زیر `shorts`) prerender می‌کنه، به‌علاوه‌ی یه رندر که توش `await params` ‏suspend می‌شه و App Shell برای `[product]` تولید می‌شه.
+
+این‌ها ترکیب می‌شن به:
+
+- ‏`/tops/tee`، ‏`/shorts/joggers`: صفحه‌های کاملاً استاتیک، هر دو پارامتر معلوم
+- ‏`/tops/[product]`، ‏`/shorts/[product]`: هدر دسته رندر شده، محصول fallback نشون می‌ده
+- ‏`/[category]/[product]`: هر دو fallback نشون می‌دن
+
+پارامتر‌های ناشناخته‌ی یه shell همیشه آخر میان، به ترتیب route. یه URL نمی‌تونه سگمنت ناشناخته وسط داشته باشه، پس shell ‏`/[category]/tee` وجود نداره. یه بازدید با دسته‌ی لیست‌نشده، ‏`/[category]/[product]` رو می‌گیره، هر محصولی که باشه.
+
+### توی runtime [#at-runtime]
+
+یه بازدید‌کننده می‌ره به `/tops/tee`. هر دو پارامتر prerender شده بودن. یه صفحه‌ی کاملاً استاتیک می‌گیره.
+
+اولین بازدید از `/tops/overshirt`. محصول `overshirt` ناشناخته‌ست، ولی دسته‌ی `tops` prerender شده بود. Next.js App Shell برای `/tops/[product]` رو با هدر دسته‌ای که از قبل رندر شده سرو می‌کنه. محصول استریم می‌شه.
+
+اولین بازدید از `/shoes/basketball-shoes`. هیچ پارامتری prerender نشده بود. Next.js App Shell جنریک برای `/[category]/[product]` رو سرو می‌کنه. هم دسته و هم محصول استریم می‌شن.
+
+بعد از اولین بازدید، Next.js این route‌ها رو توی پس‌زمینه با پارامتر‌های الان-معلوم رندر می‌کنه. بازدید‌کننده‌ی بعدی از همون URL‌ها نتیجه‌ی آپگرید‌شده رو می‌گیره.
+
+وقتی یه [`<Link prefetch={true}>`](/nextjs/app/api-reference/components/link#prefetch) به یه URL لیست‌نشده وارد viewport می‌شه، Next.js آپگرید پس‌زمینه رو قبل از کلیک شروع می‌کنه، درست مثل اولین بازدید، پس ناوبری روی نتیجه‌ی آپگرید‌شده فرود میاد.
+
+لینک‌های به این صفحه‌ها به `prefetch={true}` نیاز دارن. یه `<Link>` پیش‌فرض فقط App Shell رو prefetch می‌کنه، که لینک‌های به همون route به اشتراک می‌ذارنش.
+
+> **نکته:** App Shell برای پارامتر‌های لیست‌نشده از Next.js 16.3 سرو می‌شه. نسخه‌های قبلی منتظر کامل شدن رندر سرور می‌مونن قبل از فرستادن ریسپانس.
+
+### صبر برای خروجی استاتیک کامل
+
+برای یه پارامتر لیست‌نشده، [`ensureStatic = 'navigation'`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) باعث می‌شه اولین ریکوئست منتظر صفحه‌ی استاتیک کامل بمونه. بدون این نیاز، Next.js می‌تونه موقع تولید صفحه توی پس‌زمینه یه fallback ‏prerender‌شده برگردونه. Next.js صفحه‌ی کامل رو برای ریکوئست‌های بعدی ذخیره می‌کنه.
+
+### آپگرید چی تولید می‌کنه
+
+بعد از اولین بازدید، Next.js صفحه رو توی پس‌زمینه با پارامتر‌های معلوم رندر می‌کنه و سعی می‌کنه مرز استاتیک رو تا جای ممکن پایین درخت کامپوننت هل بده:
+
+- اگه هر دسترسی به دیتا کش شده باشه و همه‌ی پارامتر‌ها resolve شده باشن، آپگرید یه **صفحه‌ی کاملاً استاتیک** تولید می‌کنه.
+- اگه همه‌ی پارامتر‌ها resolve شده باشن ولی رندر باز هم به دیتای کش‌نشده یا Request-time API‌ها (`cookies()`، ‏`headers()`) که توی مرز‌های `<Suspense>` پیچیده شدن برسه، آپگرید یه **صفحه‌ی کش‌شده با اون fallback‌ها** تولید می‌کنه. بخش‌های کش‌نشده یا مخصوص ریکوئست موقع request time استریم می‌شن.
+
+## انتخاب اینکه چی رو prerender کنی
+
+هر route‌ای لازم نیست prerender بشه. هر صفحه‌ای که prerender می‌کنی کار build رو زیاد می‌کنه و خروجی‌ای تولید می‌کنه که باید ذخیره و دیپلوی بشه. خیلی از route‌ها ممکنه قبل از دیپلوی بعدی‌ت هیچ‌وقت بازدید نشن، که اون کار رو بی‌فایده می‌کنه.
+
+به‌جاش از [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) استفاده کن تا route‌هایی رو prerender کنی که بیشترین سود رو از آماده بودن جلوتر از وقت می‌برن، مثل صفحه‌های محبوب یا محتوای قابل پیش‌بینی. route‌های کم‌بازدیدتر در صورت نیاز ساخته و بعد از اولین بازدیدشون آپگرید می‌شن، پس توی وقت build و استوریج روی صفحه‌هایی که ممکنه هیچ‌وقت درخواست نشن خرج نمی‌کنی.
+
+## اومدن از Pages Router
+
+اگه داری از Pages Router مهاجرت می‌کنی:
+
+- ‏`fallback: true` توی `getStaticPaths` به Cache Components با Partial Prefetching مپ می‌شه. بازدید‌کننده‌ها یه fallback ‏`<Suspense>` رو فوری می‌گیرن و Next.js route کامل رو برای بازدید‌های بعدی ذخیره می‌کنه.
+- [`fallback: 'blocking'`](https://nextjs.org/docs/pages/api-reference/functions/get-static-paths#fallback-blocking) به Cache Components بدون Partial Prefetching مپ می‌شه. ‏`params` رو بیرون `<Suspense>` ‏await کن تا اولین ریکوئست منتظر route کامل بمونه، که Next.js بعد برای بازدید‌های بعدی ذخیره‌ش می‌کنه.
+- ‏`router.isFallback` لازم نیست. قدم prerendering یه shell استاتیک تولید می‌کنه و می‌تونی با `'use cache'` بیشتر روش رشدش بدی.
+- ‏`getStaticProps` با `revalidate` به `'use cache'` با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) مپ می‌شه.
+- ‏`getStaticPaths` به [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) مپ می‌شه.
+
+## قدم‌های بعدی
+
+- [Caching with Cache Components](/nextjs/app/getting-started/caching) برای مدل کامل کش
+- [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) برای کنترل اینکه کدوم ترکیب‌های پارامتر prerender بشن
+- [`loading.tsx`](/nextjs/app/api-reference/file-conventions/loading) برای دادن UI اسکلتونی توی App Shell‌ها
+- [Streaming](/nextjs/app/guides/streaming) برای یادگیری رندر تدریجی UI وقتی دیتا در دسترس می‌شه
+- [Self-hosting](/nextjs/app/guides/self-hosting#caching-and-isr) برای نگه داشتن یه [`cacheHandler`](/nextjs/app/api-reference/config/next-config-js/incrementalCacheHandlerPath) موجود از ISR، کنار [`cacheHandlers`](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) برای `'use cache'`

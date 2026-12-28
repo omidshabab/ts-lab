@@ -1,0 +1,79 @@
+---
+title: 'ساخت کوئری داینامیک [#dynamic-query-building]'
+---
+
+به‌صورت پیش‌فرض، چون همه‌ی کوئری‌بیلدرهای Drizzle تا جای ممکن سعی می‌کنن به SQL نزدیک باشن، از بیشتر متدها فقط یک بار می‌تونی استفاده کنی.
+برای مثال، توی یه دستور `SELECT` ممکنه فقط یه بند `WHERE` وجود داشته باشه، پس `.where()` رو فقط یک بار می‌تونی صدا بزنی:
+
+```ts
+const query = db
+	.select()
+	.from(users)
+	.where(eq(users.id, 1))
+	.where(eq(users.name, 'John')); // ❌ Type error - where() can only be invoked once
+```
+
+توی نسخه‌های قبلی ORM، وقتی این محدودیت‌ها پیاده‌سازی نشده بودن، به‌خصوص همین مثال باعث سردرگمی خیلی از کاربرا می‌شد، چون انتظار داشتن کوئری‌بیلدر چند تا فراخوانی `.where()` رو توی یه شرط واحد «ادغام» کنه.
+
+این رفتار برای ساخت کوئری به روش معمول مفیده، یعنی وقتی کل کوئری رو یه‌جا می‌سازی.
+اما وقتی بخوای کوئری رو داینامیک بسازی به مشکل می‌خوری، یعنی وقتی یه تابع مشترک داری که یه کوئری‌بیلدر می‌گیره و بهش قابلیت اضافه می‌کنه.
+برای حل این مشکل، Drizzle یه حالت ویژه‌ی «داینامیک» برای کوئری‌بیلدرها در نظر گرفته که محدودیت فراخوانی یک‌باره‌ی متدها رو برمی‌داره.
+برای فعال کردنش، باید روی کوئری‌بیلدر `.$dynamic()` رو صدا بزنی.
+
+بیا ببینیم چطور کار می‌کنه؛ با پیاده‌سازی یه تابع ساده‌ی `withPagination` که بر اساس شماره‌ی صفحه‌ی داده‌شده و اندازه‌ی صفحه‌ی اختیاری، بندهای `LIMIT` و `OFFSET` رو به کوئری اضافه می‌کنه:
+
+```ts
+function withPagination<T extends SQLiteSelect>(
+	qb: T,
+	page: number = 1,
+	pageSize: number = 10,
+) {
+	return qb.limit(pageSize).offset((page - 1) * pageSize);
+}
+
+const query = db.select().from(users).where(eq(users.id, 1));
+withPagination(query, 1); // ❌ Type error - the query builder is not in dynamic mode
+
+const dynamicQuery = query.$dynamic();
+withPagination(dynamicQuery, 1); // ✅ OK
+```
+
+دقت کن که تابع `withPagination` جنریکه، که این اجازه رو بهت می‌ده نوع نتیجه‌ی کوئری‌بیلدر رو توش تغییر بدی، مثلاً با اضافه کردن یه join:
+
+```ts
+function withFriends<T extends SQLiteSelect>(qb: T) {
+	return qb.leftJoin(friends, eq(friends.userId, users.id));
+}
+
+let query = db.select().from(users).where(eq(users.id, 1)).$dynamic();
+query = withFriends(query);
+```
+
+این امکان‌پذیره چون `SQLiteSelect` و بقیه‌ی تایپ‌های مشابهش دقیقاً برای استفاده توی ساخت کوئری داینامیک طراحی شدن. این‌ها فقط توی حالت داینامیک قابل استفاده‌ان.
+
+اینجا لیست همه‌ی تایپ‌هایی هست که می‌شه ازشون به‌عنوان پارامتر جنریک توی ساخت کوئری داینامیک استفاده کرد:
+
+| کوئری  | تایپ                              |
+|:--------|:-----------------------------------|
+| Select | `SQLiteSelect` / `SQLiteSelectQueryBuilder` |
+| Insert | `SQLiteInsert`                        |
+| Update | `SQLiteUpdate`                        |
+| Delete | `SQLiteDelete`                        |
+
+<Callout type='info'>
+	تایپ‌های `...QueryBuilder` برای استفاده با [نمونه‌های کوئری‌بیلدر مستقل
+	](/drizzle/sqlite/goodies#standalone-query-builder) هستن. کوئری‌بیلدرهای DB
+	زیرکلاس‌های اون‌ها هستن، پس می‌تونی ازشون هم استفاده کنی.
+
+    ```ts
+    	import { QueryBuilder } from 'drizzle-orm/sqlite-core';
+
+    	function withFriends<T extends SQLiteSelectQueryBuilder>(qb: T) {
+    		return qb.leftJoin(friends, eq(friends.userId, users.id));
+    	}
+
+    	const qb = new QueryBuilder();
+    	let query = qb.select().from(users).where(eq(users.id, 1)).$dynamic();
+    	query = withFriends(query);
+    ```
+</Callout>

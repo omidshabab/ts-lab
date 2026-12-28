@@ -1,0 +1,538 @@
+---
+title: 'Drizzle with Vercel Edge Functions'
+---
+
+این آموزش از Drizzle ORM و Drizzle Kit v1 release candidate همراه با [Vercel Functions](https://vercel.com/docs/functions) توی [Edge runtime](https://vercel.com/docs/functions/runtimes/edge-runtime) استفاده می‌کنه.
+
+<Prerequisites>
+- از Node.js ۲۲ یا جدیدتر برای درایور serverless Neon و ابزارهای لوکال استفاده کن.
+- باید آخرین نسخهٔ [Vercel CLI](https://vercel.com/docs/cli#) رو نصب کرده باشی.
+<Npm>
+-g vercel
+</Npm>
+
+- از یه پروژهٔ Next.js با App Router، یه دایرکتوری `src` و الیاس ایمپورت `@/*` که به `src/*` اشاره می‌کنه استفاده کن. برای ساختنش، دستور زیر رو اجرا کن و اون گزینه‌ها رو انتخاب کن. بقیهٔ دستورها رو از دایرکتوری پروژه اجرا کن:
+
+```bash copy
+npx create-next-app@latest --typescript
+```
+- باید Drizzle ORM و [Drizzle kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کرده باشی. می‌تونی این کار رو با اجرای دستور زیر انجام بدی:
+<Npm>
+  drizzle-orm@rc
+  -D drizzle-kit@rc
+</Npm>
+</Prerequisites>
+
+## درایور سازگار با Edge [#edge-compatible-driver]
+
+وقتی از Drizzle ORM با فانکشن‌های Vercel Edge استفاده می‌کنی، باید از درایورهای سازگار با Edge استفاده کنی، چون فانکشن‌ها توی [Edge runtime](https://vercel.com/docs/functions/runtimes/edge-runtime) اجرا می‌شن نه توی Node.js runtime، برای همین یه سری محدودیت برای APIهای استاندارد Node.js وجود داره.
+
+می‌تونی بر اساس دیالکت دیتابیس‌ت یکی از این درایورها رو انتخاب کنی:
+
+- [Neon serverless driver](https://orm.drizzle.team/docs/connect-neon) بهت اجازه می‌ده دیتابیس‌های Neon Postgres رو از محیط‌های serverless و edge، روی HTTP یا WebSockets به‌جای TCP کوئری بزنی. ما پیشنهاد می‌کنیم برای وصل‌شدن به `Neon Postgres` از همین درایور استفاده کنی.
+- برای Postgresی که از طریق Vercel Marketplace تهیه می‌شه، از درایور پرووایدر انتخاب‌شده استفاده کن. [Neon integration](https://vercel.com/marketplace/neon) از همون درایور serverless Neon که پایین‌تر می‌بینی استفاده می‌کنه.
+- [PlanetScale serverless driver](/drizzle/mysql/connect-planetscale) اجازه می‌ده به هر `MySQL` کلاینت دسترسی داشته باشی و کوئری‌ها رو روی یه اتصال HTTP اجرا کنی، که معمولاً توسط کلاد پرووایدرها بلاک نمی‌شه.
+- [libSQL client](/drizzle/sqlite/connect-turso) بهت اجازه می‌ده به دیتابیس [Turso](https://docs.turso.tech/introduction) دسترسی داشته باشی.
+
+## ناوبری [#navigation]
+
+- مستقیم برو به بخش [Neon Postgres](/drizzle/tutorials/drizzle-with-vercel-edge-functions#neon-postgres).
+- مستقیم برو به بخش [Vercel Postgres](/drizzle/tutorials/drizzle-with-vercel-edge-functions#vercel-postgres).
+- مستقیم برو به بخش [PlanetScale](/drizzle/tutorials/drizzle-with-vercel-edge-functions#planetscale).
+- مستقیم برو به بخش [Turso](/drizzle/tutorials/drizzle-with-vercel-edge-functions#turso).
+
+### Neon Postgres [#neon-postgres]
+
+<Steps>
+#### نصب درایور `@neondatabase/serverless` [#install-the-driver]
+
+درایور `@neondatabase/serverless` رو نصب کن:
+
+<Npm>
+@neondatabase/serverless
+dotenv
+</Npm>
+
+#### ساخت جدول [#create-a-table]
+
+یه فایل `schema.ts` توی دایرکتوری `src/db` بساز و اسکیمای جدول رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { pgTable, serial, text } from "drizzle-orm/pg-core";
+
+export const usersTable = pgTable('users_table', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  age: text('age').notNull(),
+  email: text('email').notNull().unique(),
+})
+```
+
+#### راه‌اندازی فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگه که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همهٔ اطلاعات مربوط به اتصال دیتابیس، پوشهٔ migration و فایل‌های schema رو داره.
+
+یه فایل `drizzle.config.ts` توی روت پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { config } from 'dotenv';
+import { defineConfig } from "drizzle-kit";
+
+config({ path: '.env.local' });
+
+export default defineConfig({
+  schema: "./src/db/schema.ts",
+  dialect: "postgresql",
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+رشتهٔ اتصال دیتابیس‌ت رو توی فایل `.env.local` کانفیگ کن:
+
+```plaintext filename=".env.local"
+DATABASE_URL="postgres://[user]:[password]@[host]-[region].aws.neon.tech:5432/[db-name]?sslmode=[ssl-mode]"
+```
+
+#### اعمال تغییرات روی دیتابیس [#applying-changes-to-the-database]
+
+می‌تونی با دستور `drizzle-kit generate` migrationها رو بسازی و بعد با دستور `drizzle-kit migrate` اجراشون کنی.
+
+migrationها رو بساز:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+این migrationها به‌طور پیش‌فرض توی دایرکتوری `drizzle` ذخیره می‌شن. هر migration یه پوشهٔ تایم‌استمپ‌دار مخصوص خودش داره که شامل یه فایل `migration.sql` و یه فایل `snapshot.json` می‌شه.
+
+نمونهٔ یه migration تولیدشده:
+
+```sql
+CREATE TABLE "users_table" (
+	"id" serial PRIMARY KEY,
+	"name" text NOT NULL,
+	"age" text NOT NULL,
+	"email" text NOT NULL UNIQUE
+);
+```
+
+migrationها رو اجرا کن:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+یا می‌تونی تغییرات رو مستقیم با [Drizzle kit push command](https://orm.drizzle.team/docs/drizzle-kit-push) به دیتابیس پوش کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+<Callout type="warning">دستور push برای موقعیت‌هایی خوبه که لازمه طرح‌های جدید schema یا تغییرات رو توی محیط توسعهٔ لوکال سریع تست کنی، و اجازه می‌ده بدون دردسر مدیریت فایل‌های migration سریع تکرار کنی.</Callout>
+
+#### وصل‌کردن Drizzle ORM به دیتابیس‌ت [#connect-drizzle-orm-to-your-database]
+
+یه فایل `index.ts` توی دایرکتوری `src/db` بساز و کانفیگ دیتابیس‌ت رو تنظیم کن:
+
+```typescript copy filename="src/db/index.ts"
+import { drizzle } from 'drizzle-orm/neon-http';
+import { neon } from '@neondatabase/serverless';
+
+const sql = neon(process.env.DATABASE_URL!);
+export const db = drizzle({ client: sql });
+```
+
+#### ساخت یه روت API [#create-an-api-route]
+
+یه فایل `route.ts` توی دایرکتوری `src/app/api/hello` بساز. برای یادگیری بیشتر دربارهٔ این که چطور یه فانکشن بنویسی، [Functions API Reference](https://vercel.com/docs/functions/functions-api-reference) و [Vercel Functions Quickstart](https://vercel.com/docs/functions/quickstart) رو ببین.
+
+```ts copy filename="src/app/api/hello/route.ts"
+import { db } from "@/db";
+import { usersTable } from "@/db/schema";
+import { NextResponse } from "next/server";
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'edge' // specify the runtime to be edge
+
+export async function GET() {
+  const users = await db.select().from(usersTable)
+
+  return NextResponse.json({ users, message: 'success' });
+}
+```
+
+#### تست کدت به‌صورت لوکال [#test-your-code-locally]
+
+دستور `next dev` رو اجرا کن تا سرور توسعهٔ لوکال‌ت بالا بیاد:
+
+```bash copy
+npx next dev
+```
+
+توی مرورگرت برو به روتی که ساختی `(e.g. /api/hello)`:
+
+```plaintext
+{
+  "users": [],
+  "message": "success"
+}
+```
+
+#### دیپلوی پروژه‌ت [#deploy-your-project]
+
+یه پروژهٔ جدید توی [dashboard](https://vercel.com/new) بساز یا دستور `vercel` رو برای دیپلوی پروژه‌ت اجرا کن:
+
+```bash copy
+vercel
+```
+
+متغیر محیطی `DATABASE_URL` رو اضافه کن:
+
+```bash copy
+vercel env add DATABASE_URL
+```
+
+پروژه‌ت رو دوباره دیپلوی کن تا متغیرهای محیطی‌ت آپدیت بشن:
+
+```bash copy
+vercel
+```
+</Steps>
+
+در نهایت، می‌تونی از URL پروژهٔ دیپلوی‌شده استفاده کنی و بری به روتی که ساختی `(e.g. /api/hello)` تا به فانکشن edge‌ت دسترسی داشته باشی.
+
+### Vercel Postgres [#vercel-postgres]
+
+[Vercel Postgres دیگه در دسترس نیست](https://vercel.com/docs/postgres). برای یه دیتابیس جدید، این آموزش از Neon به‌عنوان ارائه‌دهنده‌ی Marketplace استفاده می‌کنه. [Neon رو از طریق Vercel Marketplace](https://vercel.com/marketplace/neon) به پروژه‌ت وصل کن، بعد [مراحل Neon Postgres بالا](#neon-postgres) رو دنبال کن. برای هم Drizzle Kit و هم اپلیکیشن‌ات از `DATABASE_URL` این integration استفاده کن. اگه یه variable prefix تنظیم کردی، از همون اسم استفاده کن.
+
+آموزش [Postgres روی Vercel](/drizzle/tutorials/drizzle-with-vercel) راه‌اندازی Marketplace و گرفتن متغیرهای محیطی به‌صورت لوکال رو پوشش می‌ده.
+
+### PlanetScale [#planetscale]
+
+تو این آموزش از [PlanetScale MySQL](https://planetscale.com) استفاده می‌کنیم.
+
+<Steps>
+#### نصب درایور `@planetscale/database` [#install-the-driver]
+
+درایور `@planetscale/database` رو نصب کن:
+
+<Npm>
+@planetscale/database
+</Npm>
+
+#### ساختن جدول [#create-a-table]
+
+یه فایل `schema.ts` تو دایرکتوری `src/db` بساز و یه schema جدول تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { mysqlTable, serial, text, varchar } from "drizzle-orm/mysql-core";
+
+export const usersTable = mysqlTable('users_table', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  age: text('age').notNull(),
+  email: varchar('email', { length: 255 }).notNull().unique(),
+})
+```
+
+#### راه‌اندازی فایل config در Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل تنظیماته که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همه‌ی اطلاعات مربوط به اتصال دیتابیس، پوشه‌ی migration و فایل‌های schema رو داره.
+
+یه فایل `drizzle.config.ts` تو ریشه‌ی پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/db/schema.ts",
+  dialect: "mysql",
+  dbCredentials: {
+    url: process.env.MYSQL_URL!,
+  },
+});
+```
+
+connection string دیتابیس‌ت رو تو فایل `.env` تنظیم کن:
+
+```plaintext filename=".env"
+MYSQL_URL="mysql://[user]:[password]@[host].[region].psdb.cloud/[db-name]?ssl={'rejectUnauthorized':[ssl-rejectUnauthorized]}"
+```
+
+#### اعمال تغییرات روی دیتابیس [#applying-changes-to-the-database]
+
+می‌تونی با دستور `drizzle-kit generate` migrationها رو بسازی و بعد با دستور `drizzle-kit migrate` اجراشون کنی.
+
+ساختن migrationها:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+این migrationها به‌صورت پیش‌فرض تو دایرکتوری `drizzle` ذخیره می‌شن. هر migration پوشه‌ی خودش رو با timestamp داره که شامل یه فایل `migration.sql` و یه فایل `snapshot.json` هست.
+
+نمونه‌ای از یه migration تولیدشده:
+
+```sql
+CREATE TABLE `users_table` (
+	`id` serial PRIMARY KEY,
+	`name` text NOT NULL,
+	`age` text NOT NULL,
+	`email` varchar(255) NOT NULL,
+	CONSTRAINT `email_unique` UNIQUE INDEX(`email`)
+);
+```
+
+اجرای migrationها:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+به‌طور جایگزین، می‌تونی تغییرات رو مستقیم با [دستور push در Drizzle kit](https://orm.drizzle.team/docs/drizzle-kit-push) به دیتابیس push کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+<Callout type="warning">دستور push برای موقعیت‌هایی خوبه که می‌خوای سریع طرح‌های جدید schema یا تغییرات رو تو یه محیط توسعه‌ی لوکال تست کنی، و اجازه می‌ده بدون دردسر مدیریت فایل‌های migration سریع تکرار کنی.</Callout>
+
+#### وصل کردن Drizzle ORM به دیتابیس‌ت [#connect-drizzle-orm-to-your-database]
+
+یه فایل `index.ts` تو دایرکتوری `src/db` بساز و تنظیمات دیتابیس‌ت رو راه‌اندازی کن:
+
+```typescript copy filename="src/db/index.ts"
+import { drizzle } from "drizzle-orm/planetscale-serverless";
+
+export const db = drizzle(process.env.MYSQL_URL!)
+```
+
+#### ساختن یه API route [#create-an-api-route]
+
+یه `route.ts` تو دایرکتوری `src/app/api/hello` بساز. برای یادگیری بیشتر درباره‌ی نحوه‌ی نوشتن یه function، [Functions API Reference](https://vercel.com/docs/functions/functions-api-reference) و [Vercel Functions Quickstart](https://vercel.com/docs/functions/quickstart) رو ببین.
+
+```ts copy filename="src/app/api/hello/route.ts"
+import { db } from "@/app/db/db";
+import { usersTable } from "@/app/db/schema";
+import { NextResponse } from "next/server";
+
+export const dynamic = 'force-dynamic'; // static by default, unless reading the request
+export const runtime = 'edge' // specify the runtime to be edge
+
+export async function GET(request: Request) {
+  const users = await db.select().from(usersTable)
+
+  return NextResponse.json({ users, message: 'success' });
+}
+```
+
+#### تست کدت به‌صورت لوکال [#test-your-code-locally]
+
+دستور `next dev` رو اجرا کن تا سرور توسعه‌ی لوکال‌ت شروع بشه:
+
+```bash copy
+npx next dev
+```
+
+تو مرورگرت به route‌ای که ساختی `(e.g. /api/hello)` برو:
+
+```plaintext
+{
+  "users": [],
+  "message": "success"
+}
+```
+
+#### دیپلوی کردن پروژه‌ت [#deploy-your-project]
+
+تو [dashboard](https://vercel.com/new) یه پروژه‌ی جدید بساز یا دستور `vercel` رو برای دیپلوی پروژه‌ت اجرا کن:
+
+```bash copy
+vercel
+```
+
+`MYSQL_URL` رو به‌عنوان environment variable اضافه کن:
+
+```bash copy
+vercel env add MYSQL_URL
+```
+
+پروژه‌ت رو دوباره دیپلوی کن تا environment variableهات آپدیت بشن:
+
+```bash copy
+vercel
+```
+</Steps>
+
+در نهایت، می‌تونی از URL پروژه‌ی دیپلوی‌شده استفاده کنی و به route‌ای که ساختی `(e.g. /api/hello)` بری تا به edge function‌ت دسترسی پیدا کنی.
+
+### Turso [#turso]
+
+می‌تونی [راهنمای quickstart](/drizzle/sqlite/connect-turso) یا [آموزش](/drizzle/tutorials/drizzle-with-turso) Drizzle با Turso رو تو مستندات ببینی.
+
+<Steps>
+#### نصب درایور `@libsql/client` [#install-the-driver]
+
+درایور `@libsql/client` رو نصب کن:
+
+<Npm>
+@libsql/client
+</Npm>
+
+#### ساختن جدول [#create-a-table]
+
+یه فایل `schema.ts` تو دایرکتوری `src/db` بساز و یه schema جدول تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const usersTable = sqliteTable('users_table', {
+  id: integer('id').primaryKey(),
+  name: text('name').notNull(),
+  age: text('age').notNull(),
+  email: text('email').notNull().unique(),
+})
+```
+
+#### راه‌اندازی فایل config در Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل تنظیماته که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همه‌ی اطلاعات مربوط به اتصال دیتابیس، پوشه‌ی migration و فایل‌های schema رو داره.
+
+یه فایل `drizzle.config.ts` تو ریشه‌ی پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./src/db/schema.ts",
+  dialect: "turso",
+  dbCredentials: {
+    url: process.env.TURSO_CONNECTION_URL!,
+    authToken: process.env.TURSO_AUTH_TOKEN!,
+  },
+});
+```
+
+connection string دیتابیس و auth token‌ت رو تو فایل `.env` تنظیم کن:
+
+```plaintext filename=".env"
+TURSO_CONNECTION_URL="libsql://[db-name].turso.io"
+TURSO_AUTH_TOKEN="[auth-token]"
+```
+
+#### اعمال تغییرات روی دیتابیس [#applying-changes-to-the-database]
+
+می‌تونی با دستور `drizzle-kit generate` migrationها رو بسازی و بعد با دستور `drizzle-kit migrate` اجراشون کنی.
+
+ساختن migrationها:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+این migrationها به‌صورت پیش‌فرض تو دایرکتوری `drizzle` ذخیره می‌شن. هر migration پوشه‌ی خودش رو با timestamp داره که شامل یه فایل `migration.sql` و یه فایل `snapshot.json` هست.
+
+نمونه‌ای از یه migration تولیدشده:
+
+```sql
+CREATE TABLE `users_table` (
+	`id` integer PRIMARY KEY,
+	`name` text NOT NULL,
+	`age` text NOT NULL,
+	`email` text NOT NULL UNIQUE
+);
+```
+
+اجرای migrationها:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+به‌طور جایگزین، می‌تونی تغییرات رو مستقیم با [دستور push در Drizzle kit](https://orm.drizzle.team/docs/drizzle-kit-push) به دیتابیس push کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+<Callout type="warning">دستور push برای موقعیت‌هایی خوبه که می‌خوای سریع طرح‌های جدید schema یا تغییرات رو تو یه محیط توسعه‌ی لوکال تست کنی، و اجازه می‌ده بدون دردسر مدیریت فایل‌های migration سریع تکرار کنی.</Callout>
+
+#### وصل کردن Drizzle ORM به دیتابیس‌ت [#connect-drizzle-orm-to-your-database]
+
+یه فایل `index.ts` تو دایرکتوری `src/db` بساز و تنظیمات دیتابیس‌ت رو راه‌اندازی کن:
+
+```typescript copy filename="src/db/index.ts"
+import { drizzle } from 'drizzle-orm/libsql';
+
+export const db = drizzle({ connection: {
+  url: process.env.TURSO_CONNECTION_URL!,
+  authToken: process.env.TURSO_AUTH_TOKEN!,
+}})
+```
+
+#### ساختن یه API route [#create-an-api-route]
+
+توی مسیر `src/app/api/hello` یه `route.ts` بساز. برای اینکه بیشتر یاد بگیری چطور یه فانکشن بنویسی، [Functions API Reference](https://vercel.com/docs/functions/functions-api-reference) و [Vercel Functions Quickstart](https://vercel.com/docs/functions/quickstart) رو ببین.
+
+```ts copy filename="src/app/api/hello/route.ts"
+import { db } from "@/app/db/db";
+import { usersTable } from "@/app/db/schema";
+import { NextResponse } from "next/server";
+
+export const dynamic = 'force-dynamic'; // static by default, unless reading the request
+export const runtime = 'edge' // specify the runtime to be edge
+
+export async function GET(request: Request) {
+  const users = await db.select().from(usersTable)
+
+  return NextResponse.json({ users, message: 'success' });
+}
+```
+
+#### کدت رو لوکال تست کن [#test-your-code-locally]
+
+دستور `next dev` رو اجرا کن تا سرور توسعه لوکالت راه بیفته:
+
+```bash copy
+npx next dev
+```
+
+توی مرورگرت به مسیری که ساختی `(e.g. /api/hello)` برو:
+
+```plaintext
+{
+  "users": [],
+  "message": "success"
+}
+```
+
+#### پروژه‌ت رو دیپلوی کن [#deploy-your-project]
+
+یه پروژه جدید توی [داشبورد](https://vercel.com/new) بساز یا دستور `vercel` رو اجرا کن تا پروژه‌ت دیپلوی بشه:
+
+```bash copy
+vercel
+```
+
+متغیر محیطی `TURSO_CONNECTION_URL` رو اضافه کن:
+
+```bash copy
+vercel env add TURSO_CONNECTION_URL
+```
+
+متغیر محیطی `TURSO_AUTH_TOKEN` رو اضافه کن:
+
+```bash copy
+vercel env add TURSO_AUTH_TOKEN
+```
+
+پروژه‌ت رو دوباره دیپلوی کن تا متغیرهای محیطیت آپدیت بشن:
+
+```bash copy
+vercel
+```
+</Steps>
+
+در نهایت، می‌تونی از URL پروژه دیپلوی‌شده استفاده کنی و به مسیری که ساختی `(e.g. /api/hello)` بری تا به edge function دسترسی پیدا کنی.

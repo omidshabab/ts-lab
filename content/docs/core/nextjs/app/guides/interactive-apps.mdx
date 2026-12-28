@@ -1,0 +1,813 @@
+---
+title: ساختن اپ‌های تعاملی — Building interactive apps
+description: یاد بگیر چطوری با Server Functionها، transitionها، UI خوش‌بینانه و فیدبک pending تعامل‌های پاسخگو بسازی.
+---
+
+وقتی یه تعامل کاربر نیاز به کار سمت سرور داره، نتیجه فوراً در دسترس نیست. درخواست‌های شبکه مدت نامعلومی طول می‌کشن و ممکنه موفق یا فیل بشن. موقع انتظار، کلاینت باید فیدبک بده و به اون استیت‌ها پاسخ بده. وگرنه کاربرا به دیتای کهنه خیره می‌مونن و شاید تعجب کنن چیزی اتفاق می‌فته یا نه.
+
+این راهنما فیدبک پاسخگو رو به یه اپ مدیریت تسک به اسم _Taskboard_ اضافه می‌کنه. هر قدم نوع متفاوتی از کار pending رو هندل می‌کنه، از استریم خوندن‌های کند تا تأیید mutationها قبل از پاسخ سرور.
+
+> **نکته:** الگو‌های این راهنما [Core Web Vitals](https://web.dev/articles/vitals) رو هم بهتر می‌کنن. استریمینگ با [`<Suspense>`](https://react.dev/reference/react/Suspense)، [FCP](https://web.dev/articles/fcp) و [LCP](https://web.dev/articles/lcp) رو پایین میاره با اجازه‌دادن به شل برای paint درحالی‌که خوندن‌های کند تموم می‌شن. UI خوش‌بینانه و transitionها [INP](https://web.dev/articles/inp) رو پایین می‌آرن با سریع نگه‌داشتن فریم کلیک. Prefetch روت بعدی FCP، LCP و INP رو روی صفحهٔ مقصد نزدیک-فوری می‌کنه. این الگو‌ها کمک می‌کنن، ولی جایگزین کار‌های معمول INP نیستن: شیپ‌کردن JavaScript کلاینتی کمتر و اجتناب از roundtripهای بلاک‌کننده موقع تعامل‌ها.
+
+## مثال
+
+الگو‌ها به ترتیب ساخته می‌شن: استریم دیتای کند پشت باندری‌های لودینگ، اضافه‌کردن یه تاگل اولویت فوری، ساختن یه فیلتر قابل‌استفادهٔ مجدد با پراپ callback، نشون‌دادن کامنت‌ها قبل از تأیید، جابه‌جاکردن کارت‌ها بین ستون‌ها موقع دراپ، مدیریت lifecycle فرم توی یه دیالوگ ساخت، و سیگنال‌دادن حذف pending به والد. قدم آخر خوندن‌های قابل‌استفادهٔ مجدد رو کش می‌کنه تا ناوبری‌ها فوری بمونن.
+
+[دموی همراه Taskboard](https://async-react-demo.labs.vercel.dev) ([سورس](https://github.com/nextjs/async-react-demo)) بهت اجازه می‌ده هر الگوی این راهنما رو در عمل ببینی.
+
+اپ بر اساس فیچر سازمان‌دهی شده. همه‌چیز برای دامنهٔ تسک (کوئری‌ها، Server Functionها و کامپوننت‌ها) زیر `features/task/` زندگی می‌کنه. پریمیتیو‌های مشترک UI توی `components/ui/`‌ان و پیج‌ها توی `app/` کامپوننت‌های فیچر رو ترکیب می‌کنن. مسیر‌های فایلی توی این راهنما همون ساختار رو دنبال می‌کنن.
+
+نقطهٔ شروع یه اپ Server Componentـه که تسک‌ها و کامنت‌ها رو از دیتابیس می‌خونه، بدون باندری‌های [`<Suspense>`](/nextjs/app/guides/streaming) و بدون کش. Client Componentها [Server Function](/nextjs/app/getting-started/mutating-data)ها رو صدا می‌زنن تا اون دیتا رو mutate کنن. بعد از هر mutation، Server Function تابع [`refresh()`](/nextjs/app/api-reference/functions/refresh) رو صدا می‌زنه تا سرور با دیتای تازه ری‌رندر کنه:
+
+```ts
+'use server'
+
+import { refresh } from 'next/cache'
+import { PRIORITY_CYCLE } from '@/lib/data'
+import { getTaskById, updateTaskPriority } from '@/lib/db'
+
+export async function cyclePriority(taskId: string) {
+  const task = await getTaskById(taskId)
+  if (!task) return null
+  const newPriority = PRIORITY_CYCLE[task.priority]
+  await updateTaskPriority(taskId, newPriority)
+  refresh()
+  return newPriority
+}
+```
+
+### قدم ۱: دیتای کند رو با Suspense استریم کن
+
+پیج جزئیات تسک تسک و کامنت‌هاش رو می‌خونه. وقتی هر دو بالای کامپوننت پیج await می‌شن، کل پیج تا resolve‌شدن کندترین خوندن بلاک می‌شه.
+
+```tsx
+import { getTask } from '@/features/task/task-queries'
+import { TaskDetail } from '@/features/task/components/task-detail'
+import { CommentSection } from '@/features/task/components/comment-section'
+
+export default async function TaskPage({ params }) {
+  const { id } = await params
+  const task = await getTask(id)
+
+  return (
+    <div>
+      <TaskDetail task={task} />
+      <CommentSection taskId={id} />
+    </div>
+  )
+}
+```
+
+با این نسخه، هیچ‌چیز تا resolve‌شدن `getTask` رندر نمی‌شه و خوندن کامنت‌ها فقط بعد از اون شروع می‌شه.
+
+خوندن‌ها رو به کامپوننت‌های جدا تقسیم کن، به هرکدوم یه promise بده و توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ. پیج همگام می‌شه، شل رو فوراً برمی‌گردونه و سرور هر بخش رو وقتی دیتاش resolve شد استریم می‌کنه:
+
+```tsx
+import { Suspense } from 'react'
+import {
+  TaskDetail,
+  TaskDetailSkeleton,
+} from '@/features/task/components/task-detail'
+import {
+  CommentSection,
+  CommentSectionSkeleton,
+} from '@/features/task/components/comment-section'
+
+export default function TaskPage({ params }) {
+  return (
+    <div>
+      <Suspense fallback={<TaskDetailSkeleton />}>
+        {params.then(({ id }) => (
+          <>
+            <TaskDetail id={id} />
+            <Suspense fallback={<CommentSectionSkeleton />}>
+              <CommentSection taskId={id} />
+            </Suspense>
+          </>
+        ))}
+      </Suspense>
+    </div>
+  )
+}
+```
+
+هر کامپوننت بخش دیتای خودش رو await می‌کنه:
+
+```tsx
+export async function TaskDetail({ id }) {
+  const task = await getTask(id)
+  return <TaskHeader task={task} />
+}
+```
+
+صداکردن `params.then()` اینلاین توی JSX پیج رو همگام نگه می‌داره. `<Suspense>` بیرونی resolve‌شدن params و خوندن جزئیات تسک رو پوشش می‌ده. وقتی `TaskDetail` resolve شد، React هدر تسک و باندری `<Suspense>` تو در تو رو نشون می‌ده که موقع لود کامنت‌ها `CommentSectionSkeleton` نشون می‌ده.
+
+شل پیج حالا فوراً paint می‌شه، هدر تسک وقتی `getTask` resolve شد استریم می‌شه و بخش کامنت‌ها وقتی `getComments` resolve شد دنبالش میاد.
+
+برای بیشتر روی الگو‌های استریمینگ، [راهنمای Streaming](/nextjs/app/guides/streaming) رو ببین.
+
+### قدم ۲: فوراً به یه تاگل پاسخ بده
+
+هر کارت تسک یه نشانگر اولویت داره که موقع کلیک بین low، medium و high می‌چرخه.
+
+دکمه پراپ `priority` رو از سرور رندر می‌کنه. صداکردن یه Server Function mutation رو شروع می‌کنه، ولی اون پراپ رو توی رندر فعلی عوض نمی‌کنه.
+
+این‌جا Server Function مستقیم صدا زده می‌شه:
+
+```tsx
+'use client'
+
+import { cyclePriority } from '@/features/task/task-actions'
+
+export function TaskCard({ id, priority }) {
+  return (
+    <button onClick={() => cyclePriority(id)} className={priorityDot[priority]}>
+      {priority}
+    </button>
+  )
+}
+```
+
+اگه روی نقطه کلیک کنی، Server Function اجرا می‌شه، ولی دکمه همچنان پراپ `priority` قدیمی رو رندر می‌کنه تا رندر سرور بعدی برسه.
+
+فراخوانی مستقیم رو با [`useOptimistic`](https://react.dev/reference/react/useOptimistic) و [`useTransition`](https://react.dev/reference/react/useTransition) جایگزین کن. `useOptimistic` یه مقدار برای رندر به‌جای پراپ کهنه می‌ده و `useTransition` Server Function رو به‌عنوان بخشی از یه transition اجرا می‌کنه. مقدار خوش‌بینانه تا وقتی اون transition pendingـه اعمال می‌شه:
+
+```tsx
+'use client'
+
+import { useOptimistic, useTransition } from 'react'
+import { cyclePriority } from '@/features/task/task-actions'
+import { PRIORITY_CYCLE } from '@/lib/data'
+
+export function TaskCard({ id, priority }) {
+  const [optimisticPriority, setOptimisticPriority] = useOptimistic(priority)
+  const [, startTransition] = useTransition()
+
+  function handlePriority() {
+    startTransition(async () => {
+      setOptimisticPriority(PRIORITY_CYCLE[optimisticPriority])
+      await cyclePriority(id)
+    })
+  }
+
+  return (
+    <button
+      onClick={handlePriority}
+      className={priorityDot[optimisticPriority]}
+    >
+      {optimisticPriority}
+    </button>
+  )
+}
+```
+
+فراخوانی `setOptimisticPriority` UI رو توی فریم فعلی با مقدار بعدی توی چرخه آپدیت می‌کنه. خوندن از `optimisticPriority` به‌جای پراپ یعنی دابل‌کلیک‌های سریع درست می‌چرخن به‌جای خوندن یه مقدار closure کهنه.
+
+وقتی transition تموم می‌شه و دیتای تازه می‌رسه، مقدار خوش‌بینانه به پراپ جدید رندرشدهٔ سرور برمی‌گرده. اگه Server Function داخل `useTransition` پرتاب کنه، خطا بدون یه `try`/`catch` دستی به نزدیک‌ترین [باندری خطا](/nextjs/app/api-reference/file-conventions/error) فوروارد می‌شه.
+
+رنگ حالا همون لحظه‌ای عوض می‌شه که موس بلند می‌شه. کلیک دوباره بدون منتظرموندن برای تموم‌شدن اولین mutation به مقدار بعدی می‌چرخه.
+
+### قدم ۳: با فیدبک pending فیلتر کن [#step-3-filter-with-pending-feedback]
+
+بورد چیپ‌های فیلتر برچسب داره (Design، Frontend، Backend). کلیک روی یه چیپ یه کوئری پارام رو آپدیت می‌کنه تا لیست تسک‌ها فیلتر بشه.
+
+فیلتر انتخاب‌شده از URL میاد. صداکردن `router.push()` یه ناوبری کلاینتی رو شروع می‌کنه و سرور بورد رو با search paramهای جدید ری‌رندر می‌کنه. تا تموم‌شدن اون ناوبری، پیج همچنان استیت URL قدیمی رو رندر می‌کنه.
+
+این‌جا `router.push()` مستقیم صدا زده می‌شه:
+
+```tsx
+'use client'
+
+import { useRouter, useSearchParams } from 'next/navigation'
+
+export function LabelFilter() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+
+  function handleFilter(value: string | null) {
+    const params = new URLSearchParams(searchParams.toString())
+    if (value) params.set('label', value)
+    else params.delete('label')
+    router.push(`/?${params.toString()}`)
+  }
+
+  // ...render chips with onClick={handleFilter}
+}
+```
+
+با این نسخه، `router.push()` ناوبری رو شروع می‌کنه، ولی هیچ استیت pending لوکالی نیست. چیپ همچنان مقدار URL قدیمی رو رندر می‌کنه و بورد هیچ نشانی نمی‌ده که یه رندر سرور جدید در حال لوده.
+
+فیلتر رو به دو کامپوننت جدا کن. `LabelFilter` مالک آپدیت کوئری استرینگه و callback ناوبری رو به یه `ChipGroup` قابل‌استفادهٔ مجدد پاس می‌ده که همهٔ فیدبک pending رو هندل می‌کنه:
+
+```tsx
+'use client'
+
+import { useRouter, useSearchParams } from 'next/navigation'
+import { ChipGroup } from '@/components/ui/chip-group'
+
+const labels = [
+  { label: 'Design', value: 'design' },
+  { label: 'Frontend', value: 'frontend' },
+  { label: 'Backend', value: 'backend' },
+]
+
+export function LabelFilter() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const current = searchParams.get('label') ?? null
+
+  function filterAction(value: string | null) {
+    const params = new URLSearchParams(searchParams.toString())
+    if (value) {
+      params.set('label', value)
+    } else {
+      params.delete('label')
+    }
+    router.push(`/?${params.toString()}`)
+  }
+
+  return (
+    <ChipGroup items={labels} value={current} changeAction={filterAction} />
+  )
+}
+```
+
+`LabelFilter` تصمیم می‌گیره اپ کجا ناوبری کنه و هیچ استیت pending خودش رو نگه نمی‌داره.
+
+#### فیدبک pending رو داخلی هندل کن
+
+`ChipGroup` یه پراپ `changeAction` می‌گیره و داخل `startTransition` خودش صداش می‌کنه. از دو هوک `useOptimistic` استفاده می‌کنه: یکی برای چیپ انتخاب‌شده و یکی برای اتریبیوت `data-pending` که کامپوننت‌های ancestor می‌تونن باهاش استایل بدن:
+
+```tsx
+'use client'
+
+import { startTransition, useOptimistic } from 'react'
+
+export function ChipGroup({ items, value, changeAction }) {
+  const [optimisticValue, setOptimisticValue] = useOptimistic(value)
+  const [isPending, setIsPending] = useOptimistic(false)
+
+  function handleClick(newValue) {
+    startTransition(async () => {
+      setOptimisticValue(newValue)
+      setIsPending(true)
+      await changeAction(newValue)
+    })
+  }
+
+  return (
+    <div className="flex gap-1.5" data-pending={isPending ? '' : undefined}>
+      {items.map((item) => (
+        <button
+          key={item.value}
+          onClick={() =>
+            handleClick(item.value === optimisticValue ? null : item.value)
+          }
+          className={item.value === optimisticValue ? 'active' : ''}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+```
+
+مصرف‌کننده یه callback (`changeAction`) پاس می‌ده و کامپوننت دیزاین اونو داخل یه transition اجرا می‌کنه. بر اساس قرارداد، پراپ‌هایی که اسم‌شون `action`ـه یا پسوند `Action` دارن این رفتار رو نشون می‌دن. این الگو رو توی مستندات React توی [Exposing `action` props from components](https://react.dev/reference/react/useTransition#exposing-action-props-from-components) ببین.
+
+اتریبیوت `data-pending` روی المان ریشهٔ `ChipGroup` به کامپوننت‌های ancestor اجازه می‌ده بدون هیچ هماهنگی از طریق CSS واکنش بدن. بورد روی صفحهٔ اصلی از `group-has-data-pending:opacity-50` استفاده می‌کنه تا موقع اجرای transition کم‌رنگ بشه، بدون جایگزین‌کردن بورد با یه اسکلتون. چون `ChipGroup` داخل المان `group` رندر می‌شه، اتریبیوت برای هر ancestor برای استایلینگ در دسترسه.
+
+> **نکته:** `group-has-data-pending:` و `has-data-pending:` به سلکتور CSS‌ی [`:has()`](https://developer.mozilla.org/en-US/docs/Web/CSS/:has) کامپایل می‌شن که مرورگر هر وقت `data-pending` تاگل بشه روی زیردرخت انکورشده دوباره ارزیابی‌ش می‌کنه. این این‌جا ارزون می‌مونه چون بورد فقط دوبار به‌ازای هر فیلتر تاگلش می‌کنه و درگ‌کردن (قدم ۵) عمداً ردش می‌کنه. به‌جاش وقتی یه تعامل پرتکرار مثل درگ یا اسکرول روی یه انکر گستردهٔ `:has()` تاگل می‌شه به استیت کلاینت برو، جایی که محاسبهٔ تکراری روی یه زیردرخت بزرگ جمع می‌شه.
+
+چیپ «Frontend» حالا توی فریم فعلی هایلایت می‌شه. بورد موقع لود دیتای فیلترشده کم‌رنگ می‌شه، بعد با تسک‌های فیلترشده آپدیت می‌شه.
+
+### قدم ۴: کامنت‌ها رو با فیدبک فوری اضافه کن
+
+پیج جزئیات تسک یه بخش کامنت داره. سابمیت کامنت دیتای جدید روی سرور می‌نویسه، ولی یه کامپوننت سرور لیست persist‌شده رو رندر می‌کنه، پس نمی‌تونه کامنت جدید رو شامل بشه تا رندر سرور بعدی برسه.
+
+این‌جا یه فرم کامنت از استیت کنترل‌شده برای ورودی استفاده می‌کنه و Server Function رو مستقیم صدا می‌زنه:
+
+```tsx
+'use client'
+
+import { useState } from 'react'
+import { addComment } from '@/features/task/task-actions'
+
+export function CommentForm({ taskId }) {
+  const [content, setContent] = useState('')
+
+  async function handleSubmit() {
+    if (!content.trim()) return
+    await addComment(taskId, content)
+    setContent('')
+  }
+
+  return (
+    <div>
+      <input
+        value={content}
+        onChange={(e) => setContent(e.target.value)}
+        placeholder="Write a comment..."
+      />
+      <button onClick={handleSubmit}>Send</button>
+    </div>
+  )
+}
+```
+
+با این نسخه، Server Function موقع سابمیت اجرا می‌شه، ولی ورودی پر می‌مونه و لیست تا پاسخ سرور عوض نمی‌شه.
+
+لیست کامنت رو به دو بخش تقسیم کن. یه کامپوننت سرور کامنت‌های persist‌شده رو رندر می‌کنه و یه کامپوننت کلاینت فقط کامنت‌های **pending** رو با `useOptimistic([])` و یه آرایهٔ خالی اولیه ترک می‌کنه. وقتی transition کامل شد و یه رندر جدید با دیتای تازه رسید، لیست pending به خالی ریست می‌شه و کامنت واقعی توی لیست رندرشدهٔ سرور ظاهر می‌شه:
+
+```tsx
+'use client'
+
+import { useOptimistic, useRef } from 'react'
+import { addComment } from '@/features/task/task-actions'
+import { CommentCard } from './comment-card'
+
+export function OptimisticComments({ taskId }) {
+  const [pendingComments, setPendingComments] = useOptimistic([])
+  const formRef = useRef(null)
+
+  return (
+    <>
+      <form
+        ref={formRef}
+        action={async (formData) => {
+          const content = formData.get('content')?.trim()
+          if (!content) return
+          formRef.current?.reset()
+
+          const id = crypto.randomUUID()
+          setPendingComments((current) => [
+            {
+              id,
+              content,
+              userName: 'You',
+              createdAt: new Date().toISOString(),
+            },
+            ...current,
+          ])
+
+          await addComment(taskId, content)
+        }}
+      >
+        <input name="content" placeholder="Write a comment..." required />
+        <button type="submit">Send</button>
+      </form>
+      {pendingComments.map((comment) => (
+        <CommentCard key={comment.id} comment={comment} pending />
+      ))}
+    </>
+  )
+}
+```
+
+سه چیز موقع سابمیت اتفاق می‌فته:
+
+1. `formRef.current?.reset()` ورودی رو از طریق دستکاری مستقیم DOM پاک می‌کنه. داخل یه transition، ستر‌های [`useState`](https://react.dev/reference/react/useState) تا تموم‌شدن transition به تأخیر می‌افتن، ولی ستر‌های `useOptimistic` و فراخوانی‌های مستقیم DOM مثل `formRef.reset()` توی فریم فعلی اعمال می‌شن.
+2. `setPendingComments` کامنت جدید رو با یه UUID تولیدشده توسط کلاینت به لیست pending اضافه می‌کنه.
+3. `action` فرم هندلر رو داخل یه transition اجرا می‌کنه.
+
+کامپوننت سرور لیست واقعی رو کنارش رندر می‌کنه:
+
+```tsx
+import { getComments } from '@/features/task/task-queries'
+import { CommentCard } from './comment-card'
+import { OptimisticComments } from './optimistic-comments'
+
+async function CommentSection({ taskId }) {
+  const comments = await getComments(taskId)
+
+  return (
+    <div>
+      <OptimisticComments taskId={taskId} />
+      {comments.map((comment) => (
+        <CommentCard key={comment.id} comment={comment} />
+      ))}
+    </div>
+  )
+}
+```
+
+ورودی حالا موقع سابمیت پاک می‌شه و یه کارت کامنت کم‌رنگ بالای لیست ظاهر می‌شه. وقتی سرور تأیید کرد، کارت کم‌رنگ ناپدید می‌شه و کامنت واقعی جاش رو توی لیست رندرشدهٔ سرور می‌گیره.
+
+### قدم ۵: کارت‌ها رو بین ستون‌ها جابه‌جا کن
+
+بورد سه ستون داره: Todo، In Progress و Done. هر ستون تسک‌ها رو از پراپ `tasks` داده‌شده توسط سرور رندر می‌کنه.
+
+دراپ یه کارت یه Server Function رو شروع می‌کنه که استاتوس جدید رو می‌نویسه. پراپ `tasks` تا رسیدن رندر سرور بعدی عوض نمی‌شه، پس کلاینت برای جابه‌جایی pending به یه لیست موقت تسک نیاز داره.
+
+این‌جا Server Function موقع دراپ صدا زده می‌شه:
+
+```tsx
+'use client'
+
+import { use } from 'react'
+import { updateStatus } from '@/features/task/task-actions'
+
+export function Board({ tasksPromise }) {
+  const tasks = use(tasksPromise)
+
+  function handleDrop(targetStatus, taskId) {
+    updateStatus(taskId, targetStatus)
+  }
+
+  // ...render columns from tasks
+}
+```
+
+کامپوننت یه promise از کامپوننت سرور والد می‌گیره (باندری `<Suspense>` قدم ۱ رو ببین) و با [`use`](https://react.dev/reference/react/use) بازش می‌کنه. با این نسخه، کارتی که از «Todo» به «In Progress» درگ شده توی ستون قدیمی می‌مونه درحالی‌که سرور آپدیت رو پروسس می‌کنه، بعد بعد از رسیدن پاسخ به ستون جدید می‌پره.
+
+یه `useOptimistic` با یه reducer اضافه کن تا استاتوس کارت رو توی فریم فعلی remap کنی. reducer لیست کامل تسک‌ها و یه اکشن توصیف‌کنندهٔ این‌که کدوم کارت کجا جابه‌جا شده رو می‌گیره:
+
+```tsx
+'use client'
+
+import { startTransition, use, useOptimistic } from 'react'
+import { toast } from 'sonner'
+import { updateStatus } from '@/features/task/task-actions'
+
+export function Board({ tasksPromise }) {
+  const tasks = use(tasksPromise)
+  const [optimisticTasks, moveTask] = useOptimistic(
+    tasks,
+    (currentTasks, action: { taskId: string; status: Status }) =>
+      currentTasks.map((t) =>
+        t.id === action.taskId ? { ...t, status: action.status } : t
+      )
+  )
+
+  function handleDrop(targetStatus, taskId) {
+    startTransition(async () => {
+      moveTask({ taskId, status: targetStatus })
+      const result = await updateStatus(taskId, targetStatus)
+      if (!result.success) toast.error(result.error)
+    })
+  }
+
+  return (
+    <div className="grid grid-cols-3 gap-4">
+      {columns.map((col) => (
+        <Column
+          key={col.status}
+          tasks={optimisticTasks.filter((t) => t.status === col.status)}
+          onDrop={(taskId) => handleDrop(col.status, taskId)}
+        />
+      ))}
+    </div>
+  )
+}
+```
+
+reducer روی لیست تسک‌ها مپ می‌کنه و استاتوس کارت درگ‌شده رو آپدیت می‌کنه و بقیه رو بدون تغییر می‌ذاره. اگه یه رفرش پس‌زمینه وسط درگ برسه، مثلاً از polling یا mutation کاربر دیگه‌ای، React reducer رو با دیتای پایهٔ آپدیت‌شده دوباره اجرا می‌کنه تا جابه‌جایی خوش‌بینانه روی دیتای تازه بشینه. Server Function وقتی تسک دیگه وجود نداره یه نتیجهٔ خطا برمی‌گردونه، که کلاینت توی یه toast نشونش می‌ده.
+
+این قدم به‌جای `useTransition` از `startTransition` مستقل استفاده می‌کنه چون `isPending` هوک فید بورد قدم ۳ رو تریگر می‌کنه. جابه‌جایی خوش‌بینانه از قبل فیدبک بصری رو پوشش می‌ده، پس نیازی به اندیکاتور pending نیست. اگه Server Function یه خطای موردانتظار برگردونه، کارت برمی‌گرده. خطا‌های غیرمنتظره به نزدیک‌ترین [باندری خطا](/nextjs/app/getting-started/error-handling) فوروارد می‌شن.
+
+کارتی که از «Todo» به «In Progress» درگ شده حالا همون لحظه‌ای که رهاش می‌کنی توی ستون هدف فرود میاد.
+
+### قدم ۶: lifecycle فرم رو مدیریت کن [#step-6-manage-form-lifecycle]
+
+بورد یه دکمهٔ «New Task» داره که یه دیالوگ ساخت باز می‌کنه. اکشن فرم تسک رو روی سرور می‌سازه، بعد بورد رو رفرش می‌کنه. مثال‌ها از یه کامپوننت `Dialog` استفاده می‌کنن که `open` و `onOpenChange` می‌گیره و محتویاتش رو موقع بستن آن‌مونت می‌کنه، مثل [دیالوگ Taskboard](https://github.com/nextjs/async-react-demo/blob/main/src/components/ui/dialog.tsx).
+
+دیالوگ سه قطعه استیت کلاینت رو موقع pending اکشن هماهنگ می‌کنه: دکمهٔ سابمیت، مقادیر فیلد و این‌که دیالوگ بازه یا نه. [`useActionState`](https://react.dev/reference/react/useActionState) هر سه رو هندل می‌کنه.
+
+این‌جا یه فرم استیت سابمیت رو دستی مدیریت می‌کنه و Server Function رو توی یه هندلر `onSubmit` صدا می‌زنه:
+
+```tsx
+'use client'
+
+import { useState } from 'react'
+import { createTask } from '@/features/task/task-actions'
+
+export function CreateTaskModal() {
+  const [isOpen, setIsOpen] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    const formData = new FormData(e.currentTarget)
+    const title = formData.get('title')
+    if (!title.trim()) return
+
+    setIsSubmitting(true)
+    await createTask(formData)
+    setIsSubmitting(false)
+    setIsOpen(false)
+  }
+
+  return (
+    <Dialog open={isOpen} onOpenChange={setIsOpen}>
+      <form onSubmit={handleSubmit}>
+        <input name="title" placeholder="Task title..." required />
+        <button type="submit" disabled={isSubmitting}>
+          {isSubmitting ? 'Creating...' : 'Create Task'}
+        </button>
+      </form>
+    </Dialog>
+  )
+}
+```
+
+با این نسخه، هندلر سابمیت اجرا می‌شه، ولی دو فراخوانی جدا `useState` استیت pending رو مدیریت می‌کنن. دیالوگ قبل از این‌که بورد تسک جدید رو نشون بده بسته می‌شه، چون `setIsOpen(false)` بیرون یه transition فایر می‌شه.
+
+`useActionState` هر سه دغدغه رو هندل می‌کنه: `isPending` برای دکمه، استیت برگردونده‌شده برای فیلد‌ها و یه wrap دور بستن دیالوگ.
+
+اول، اعتبارسنجی رو ببر توی Server Function. وقتی اعتبارسنجی فیل می‌شه، `createTask` خطا‌های فیلد رو همراه متن سابمیت‌شده برمی‌گردونه:
+
+```ts
+'use server'
+
+import { z } from 'zod'
+import { refresh } from 'next/cache'
+import { insertTask } from '@/lib/db'
+
+const createTaskSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required'),
+  description: z.string().optional().default(''),
+})
+
+export async function createTask(formData: FormData) {
+  const title = String(formData.get('title') ?? '')
+  const description = String(formData.get('description') ?? '')
+  const parsed = createTaskSchema.safeParse({ title, description })
+  if (!parsed.success) {
+    return {
+      success: false as const,
+      values: { title, description },
+      errors: z.flattenError(parsed.error).fieldErrors,
+    }
+  }
+
+  await insertTask(parsed.data)
+  refresh()
+  return { success: true as const }
+}
+```
+
+بعد فرم رو توی کامپوننت خودش داخل دیالوگ رندر کن و چیزی که موقع موفقیت باید اتفاق بیفته رو به‌عنوان یه پراپ `successAction` پاس بده:
+
+```tsx
+'use client'
+
+import { useActionState, startTransition, useState } from 'react'
+import { toast } from 'sonner'
+import { createTask } from '@/features/task/task-actions'
+
+export function CreateTaskModal() {
+  const [isOpen, setIsOpen] = useState(false)
+
+  function taskCreatedAction() {
+    setIsOpen(false)
+    toast.success('Task created')
+  }
+
+  return (
+    <Dialog open={isOpen} onOpenChange={setIsOpen}>
+      <CreateTaskForm successAction={taskCreatedAction} />
+    </Dialog>
+  )
+}
+
+function CreateTaskForm({ successAction }) {
+  const [state, formAction, isPending] = useActionState(
+    async (_prev, formData) => {
+      const result = await createTask(formData)
+      if (!result.success) return result
+
+      startTransition(successAction)
+      return null
+    },
+    null
+  )
+  const titleError = state?.errors.title?.[0]
+
+  return (
+    <form action={formAction}>
+      <input
+        name="title"
+        placeholder="Task title..."
+        defaultValue={state?.values.title}
+        aria-required="true"
+        aria-invalid={titleError ? true : undefined}
+      />
+      {titleError && <p role="alert">{titleError}</p>}
+      <input
+        name="description"
+        placeholder="Describe the task..."
+        defaultValue={state?.values.description}
+      />
+      <button type="submit" disabled={isPending}>
+        {isPending ? 'Creating...' : 'Create Task'}
+      </button>
+    </form>
+  )
+}
+```
+
+React فیلد‌های کنترل‌نشدهٔ فرم رو بعد از تموم‌شدن اکشن ریست می‌کنه، حتی وقتی خطا برمی‌گردونه. برای نگه‌داشتن اون‌چه کاربر تایپ کرده، هر ورودی مقادیر برگردونده‌شده رو از طریق `defaultValue` می‌خونه. [Preserving form values after an Action](https://react.dev/reference/react-dom/components/form#preserve-form-values-after-an-action) توی مستندات React رو ببین. تایتل به‌جای `required` از `aria-required` استفاده می‌کنه، پس تایتل خالی یا فقط-وایت‌اسپیس به سرور می‌رسه و خطای اعتبارسنجی رو نشون می‌ده به‌جای این‌که توسط مرورگر بلاک بشه.
+
+وقتی دیالوگ `CreateTaskForm` رو آن‌مونت می‌کنه، React استیت اکشن فرم رو دور می‌ندازه. بازکردن دوبارهٔ دیالوگ بعد از یه ذخیره یا dismiss یه فرم تازه شروع می‌کنه.
+
+`useActionState` اکشن رو به‌عنوان یه transition اجرا می‌کنه، پس دیالوگ باز می‌مونه و `isPending` موقع اجرای `createTask` روی `true` می‌مونه. آپدیت‌های استیت بعد از `await` خودکار بخشی از اون transition نیستن، پس `CreateTaskForm` تابع `successAction` رو داخل `startTransition` صدا می‌زنه. مثل `changeAction` توی [قدم ۳](#handle-pending-feedback-internally)، پسوند `Action` نشون می‌ده پراپ داخل یه transition اجرا می‌شه.
+
+با اون wrap سر جاش، React بستن دیالوگ رو با آپدیت بوردی که `refresh()` داخل `createTask` تریگر می‌کنه بچ می‌کنه، پس تسک جدید همون لحظه‌ای ظاهر می‌شه که دیالوگ بسته می‌شه. بدون اون، دیالوگ اول بسته می‌شه و بورد یه فریم بعد آپدیت می‌شه.
+
+> **نکته:** این محدودیت توی React زیر [React doesn't treat my state update after `await` as a transition](https://react.dev/reference/react/useTransition#react-doesnt-treat-my-state-update-after-await-as-a-transition) مستند شده. تا وقتی فیکس بشه، پیچیدن تغییر‌های استیت بعد از `await` توی `startTransition` ورک‌اراوند توصیه‌شده‌ست.
+
+اکشن موفقیت همچنین جاییه که ساید افکت‌هایی مثل toastها جاشونه. `taskCreatedAction` فقط بعد از موفق‌شدن `createTask` اجرا می‌شه، پس toast هیچ‌وقت برای یه اعتبارسنجی فیل‌شده فایر نمی‌شه.
+
+متن دکمه حالا موقع سابمیت به «Creating...» عوض می‌شه و کم‌رنگ می‌شه. بعد از یه ذخیرهٔ موفق، دیالوگ بسته می‌شه، تسک جدید روی بورد ظاهر می‌شه و یه toast اکشن رو تأیید می‌کنه.
+
+> **نکته:** اپ همراه status، priority، assignee و label pickerها رو به مادال اضافه می‌کنه. ورودی‌های پنهان استیت React هر picker رو سابمیت می‌کنن. انتخاب‌های picker بعد از یه خطای اعتبارسنجی می‌مونن و وقتی `CreateTaskForm` آن‌مونت بشه ریست می‌شن.
+
+### قدم ۷: حذف pending رو به والد سیگنال بده
+
+هر کارت کامنت یه دکمهٔ حذف داره که کامنت رو روی سرور حذف می‌کنه و کامنت بعد از رندر بعدی از لیست ناپدید می‌شه.
+
+بین کلیک و اون رندر، کارت همچنان دیتای قدیمی رو نشون می‌ده. خود لیست نمی‌تونه حذف pending رو نشون بده، پس سیگنال باید از دکمه بیاد.
+
+این قدم از هوک CSS `data-pending` قدم ۳ دوباره استفاده می‌کنه، ولی با `useOptimistic(false)` به‌جای `isPending` از `useTransition` درایوش می‌کنه.
+
+این‌جا Server Function مستقیم صدا زده می‌شه:
+
+```tsx
+'use client'
+
+import { Trash2 } from 'lucide-react'
+import { deleteComment } from '@/features/task/task-actions'
+
+export function DeleteButton({ commentId }) {
+  return (
+    <button
+      onClick={() => deleteComment(commentId)}
+      aria-label="Delete comment"
+    >
+      <Trash2 className="size-3" />
+    </button>
+  )
+}
+```
+
+با این نسخه، کامنت تا رندر سرور بعدی کاملاً قابل‌مشاهده می‌مونه.
+
+اکشن رو توی یه `<form>` بپیچ، استیت pending رو با `useOptimistic(false)` ترک کن و از طریق یه اتریبیوت `data-pending` در معرض بذار. اکشن رو به‌عنوان یه پراپ `deleteAction` بگیر تا کارت کامنت والد بتونه با CSS واکنش بده:
+
+```tsx
+'use client'
+
+import { useOptimistic } from 'react'
+import { Trash2 } from 'lucide-react'
+
+export function DeleteButton({
+  deleteAction,
+}: {
+  deleteAction: () => void | Promise<void>
+}) {
+  const [isPending, setIsPending] = useOptimistic(false)
+
+  return (
+    <form
+      action={async () => {
+        setIsPending(true)
+        await deleteAction()
+      }}
+    >
+      <button
+        type="submit"
+        disabled={isPending}
+        data-pending={isPending ? '' : undefined}
+        aria-label="Delete comment"
+      >
+        <Trash2 className="size-3" />
+      </button>
+    </form>
+  )
+}
+```
+
+کارت کامنت والد از واریانت `has-data-pending:` تیلویند استفاده می‌کنه تا خودش رو فید کنه وقتی هر descendantای اتریبیوت `data-pending` رو ست کنه. دکمه تنها کامپوننتیه که می‌دونه حذف کی pendingـه، پس در معرض‌گذاشتن اون استیت به‌عنوان یه اتریبیوت CSS به هر ancestor اجازه می‌ده خودش رو کم‌رنگ کنه بدون لیفت‌کردن استیت یا نخ‌کردن callbackها:
+
+```tsx
+<div className="rounded-lg px-3 transition-all has-data-pending:opacity-30">
+  {/* محتوای کامنت */}
+  {deleteAction && <DeleteButton deleteAction={deleteAction} />}
+</div>
+```
+
+کامپوننت سرور والد Server Function رو به کامنت ID بایند می‌کنه، که `DeleteButton` رو قابل‌استفادهٔ مجدد نگه می‌داره:
+
+```tsx
+<CommentCard
+  comment={comment}
+  deleteAction={
+    comment.userName === 'You'
+      ? deleteComment.bind(null, comment.id)
+      : undefined
+  }
+/>
+```
+
+کارت حالا همون لحظه‌ای که کلیک ثبت می‌شه به opacity 30% فید می‌شه. وقتی سرور تأیید کرد و رندر بعدی رسید، کارت از لیست آن‌مونت می‌شه.
+
+### قدم ۸: ناوبری تکراری رو فوری کن
+
+هر الگویی تا حالا یه تعامل تکی رو هموار می‌کنه. بین ناوبری‌ها، همون خوندن‌ها دوباره اجرا می‌شن و همون fallbackها دوباره paint می‌شن. [کش‌کردن](/nextjs/app/getting-started/caching) خوندن‌های قابل‌استفادهٔ مجدد و [prefetch](/nextjs/app/guides/prefetching) کردنشون با درخواست واقعی اون خلأ رو می‌بنده بدون بردن مدل دیتا توی مرورگر.
+
+این قدم از [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) استفاده می‌کنه که توی Next.js 16 معرفی شد. قدم‌های ۱ تا ۷ بدون اون هم کار می‌کنن. اگه از Cache Components استفاده نمی‌کنی، [Caching without Cache Components](/nextjs/app/guides/caching-without-cache-components) رو ببین.
+
+توی `next.config.ts` فعالش کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+فعال‌کردن Cache Components اعتبارسنجی prerender رو توی همهٔ روت‌ها اعمال می‌کنه، نه فقط اون‌هایی که توی این قدم‌ان. روتی که دیتای درخواستی مثل `cookies()`، `headers()` یا `searchParams` رو بیرون [`<Suspense>`](https://react.dev/reference/react/Suspense) می‌خونه حالا prerender رو بلاک می‌کنه و به درمان قدم ۱ نیاز داره. برای روشن‌کردنش توی یه اپ موجود، [Migrating to Cache Components](/nextjs/app/guides/migrating-to-cache-components) رو ببین.
+
+#### خوندن‌های قابل‌استفادهٔ مجدد رو کش کن
+
+برای هر خوندن سروری، بپرس آیا باید بین درخواست‌ها reuse بشه و آیا هر نوشتار می‌تونه دقیقاً باطلش کنه. یه تسک برای کش پایدار کافیه و یه تگ per-id واضح داره:
+
+```ts
+import { cacheLife, cacheTag } from 'next/cache'
+import { getTaskById } from '@/lib/db'
+
+export async function getTask(id: string) {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('tasks', `task-${id}`)
+
+  return getTaskById(id)
+}
+```
+
+تگ per-id `task-${id}` به یه تسک تکی دستهٔ خودش رو می‌ده. تگ گسترده‌تر `tasks` لیست رو پوشش می‌ده. برای اسکوپ کش (`'use cache: private'`، `'use cache: remote'`)، lifetimeهای کش و الگو‌های تگ [راهنمای Caching](/nextjs/app/getting-started/caching) رو ببین.
+
+#### از mutationها باطل کن
+
+[`refresh()`](/nextjs/app/api-reference/functions/refresh) کار داینامیک رو دوباره اجرا می‌کنه ولی ورودی‌های کش‌شده رو سر جاشون می‌ذاره. با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) برای تگ‌هایی که هر نوشتار لمس کرده جایگزینش کن:
+
+```ts
+'use server'
+
+import { updateTag } from 'next/cache'
+import { updateTaskStatus } from '@/lib/db'
+
+export async function updateStatus(taskId: string, newStatus: Status) {
+  const updated = await updateTaskStatus(taskId, newStatus)
+  if (!updated) {
+    return { success: false as const, error: 'Task no longer exists' }
+  }
+
+  updateTag('tasks')
+  updateTag(`task-${taskId}`)
+  return { success: true as const, status: newStatus }
+}
+```
+
+هر Server Function همون شکل رو دنبال می‌کنه: نوشتار رو اجرا کن، بعد برای خوندن‌های کش‌شده‌ای که عوض شدن `updateTag` رو صدا بزن. خوندن‌های داینامیک تگ برای باطل‌کردن ندارن، پس برای اون mutationها از `refresh()` استفاده کن.
+
+توی این دمو، رشتهٔ کامنت داینامیک می‌مونه چون خواننده‌ها انتظار دارن بحث فعلی روی پیج تسک باز فوراً آپدیت بشه. اضافه یا حذف یه کامنت `refresh()` رو صدا می‌زنه، که خوندن داینامیک کامنت رو برای روت فعلی دوباره اجرا می‌کنه درحالی‌که کش‌های تسک سر جاشونن. برای الگو‌های تگ، revalidation زمانی و باطل‌سازی on-demand از route handlerها [راهنمای Revalidating](/nextjs/app/getting-started/revalidating) رو ببین.
+
+#### مقصد رو با درخواست واقعی prefetch کن
+
+زیر [Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching) (Next.js 16.3 و بعدتر)، `<Link>`، [App Shell](/nextjs/app/glossary#app-shell) مقصد رو prefetch می‌کنه: خروجی روتی که بین لینک‌ها برای کاربر فعلی به اشتراک گذاشته شده. شل [دیتای URL](/nextjs/app/glossary#url-data) رو شامل نمی‌شه، چون `params` و `searchParams` مختص لینک‌ان. لینک رو با `prefetch={true}` وارد [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) کن تا اون دیتای URL رو قبل از کلیک resolve کنی:
+
+```tsx
+<Link href={`/task/${id}`} prefetch={true}>
+  {/* … */}
+</Link>
+```
+
+Prefetch برای هر لینک وقتی بیشترین ارزش رو داره که مقصد کار وابسته به URL داره که کاربرا احتمالاً بعداً نیاز دارن. خوندن‌های کش‌شده خروجی prefetch‌شده رو توی [Client Cache](/nextjs/app/glossary#client-cache) قابل‌استفادهٔ مجدد و قابل‌باطل‌سازی با تگ می‌کنن؛ خوندن‌های داینامیک باز هم می‌تونن قبل از کلیک resolve بشن، ولی هر prefetch می‌تونه کار واقعی سروری بکنه. توی اپ همراه، کارت‌های تسک پیج جزئیات رو موقع اسکرول به داخل viewport prefetch می‌کنن، پس تا وقتی کاربر کلیک می‌کنه فوراً paint می‌شه.
+
+## قدم‌های بعدی
+
+الگو‌های این راهنما چند primitive رو ترکیب می‌کنن:
+
+| موقعیت | استفاده کن |
+|---|---|
+| دیتای کند باید بدون بلاک‌کردن پیج استریم بشه | [`<Suspense>`](https://react.dev/reference/react/Suspense) |
+| یه مقدار باید موقع اجرای کار async آپدیت بشه | [`useOptimistic`](https://react.dev/reference/react/useOptimistic) |
+| کار async نیاز به استیت pending، هندل خطا یا آپدیت‌های UI هماهنگ داره | [`useTransition`](https://react.dev/reference/react/useTransition) |
+| یه فرم نیاز به استیت pending، reset و result داره | [`useActionState`](https://react.dev/reference/react/useActionState) |
+| یه ancestor باید استیت pending برای کاری که جای دیگه اتفاق می‌فته نشون بده | اتریبیوت [`data-pending`](https://react.dev/reference/react-dom/components/form#props) استایل‌شده با CSS |
+| خوندن‌های قابل‌استفادهٔ مجدد باید بین درخواست‌ها بمونن و بعد از نوشتار‌ها تازه بشن | [`'use cache'`](/nextjs/app/api-reference/directives/use-cache) با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag)، revalidate‌شده با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) یا [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) |
+| ناوبری بین پیج‌های یه اپ تعاملی باید فوری حس بشه | Prefetch با [`<Link>`](/nextjs/app/api-reference/components/link) با [Partial Prefetching](/nextjs/app/guides/adopting-partial-prefetching)، و [prefetch برای هر لینک](/nextjs/app/guides/optimizing-prefetching) از طریق `prefetch={true}` برای محتوای وابسته به دیتای URL |
+
+بیشتر الگو‌ها دو یا چند تا از اینا رو ترکیب می‌کنن. به هر primitive‌ای که به محدودیتی که حل می‌کنی می‌خوره برو.
+
+راهنما‌های مرتبط:
+
+- [واکشی دیتای سمت کلاینت](/nextjs/app/guides/client-side-data-fetching) برای فچ مستقیم مرورگری، دادن دیتای اولیه از یه Server Component و هماهنگی کش کلاینت
+- [Streaming](/nextjs/app/guides/streaming) برای باندری‌های لودینگ و الگو‌های `<Suspense>`
+- [ناوبری فوری](/nextjs/app/guides/instant-navigation) برای صحت‌سنجی این‌که ناوبری‌ها فوری می‌مونن
+- [View Transitions](/nextjs/app/guides/view-transitions) برای انیمیت تغییر‌های استیت
+- [اپ‌های تک‌صفحه‌ای](/nextjs/app/guides/single-page-applications#mutating-data-with-server-actions) برای یه مثال `useOptimistic` با reducer مشترک که آپدیت‌های لیست کلاینت و سرور رو همگام نگه می‌داره

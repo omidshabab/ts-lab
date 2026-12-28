@@ -1,0 +1,106 @@
+---
+title: پیاده‌کردن Partial Prerendering روی پلتفرم خودت — Implementing Partial Prerendering on your platform
+description: یه راهنما برای مهندس‌های پلتفرم روی پیاده‌کردن ساپورت PPR، از رندر ساده‌ی origin تا یکپارچگی بهینه با CDN.
+---
+
+## PPR چطور کار می‌کنه
+
+Partial Prerendering (PPR) رندر استاتیک و داینامیک رو توی یه route با هم ترکیب می‌کنه. موقع build، Next.js برای هر route فعال‌شده با PPR یه shell استاتیک HTML و یه بلاب `postponedState` تولید می‌کنه. موقع ریکوئست، shell فوری سرو می‌شه و بخش‌های داینامیک رندر و به کلاینت استریم می‌شن.
+
+اینجا توضیح می‌دیم پلتفرم‌ها چطور می‌تونن ساپورت PPR رو توی سطوح مختلف پیچیدگی پیاده کنن.
+
+### موقع build
+
+برای هر route توی PPR، Next.js این‌ها رو تولید می‌کنه:
+
+- یه **shell استاتیک HTML** که شامل همه‌ی محتواییه که می‌تونه prerender بشه، با fallback‌های [Suspense](/nextjs/app/guides/streaming#what-is-streaming) جایی که محتوای داینامیک ظاهر می‌شه.
+- یه مقدار **`postponedState`:** یه استرینگ سریالایزشده. اون رو opaque در نظر بگیر: بدون پارس یا تغییر، پاسش بده. دستکاری کردن `postponedState` خروجی رندر داینامیک اشتباه تولید می‌کنه.
+- یه **RSC payload** برای بخش‌های استاتیک صفحه.
+
+### موقع ریکوئست
+
+وقتی ریکوئستی برای یه route توی PPR میاد:
+
+1. سرور shell استاتیک HTML رو فوری به کلاینت می‌فرسته.
+2. سرور با استفاده از postponed state رندر بخش‌های داینامیک رو از سر می‌گیره.
+3. محتوای داینامیک به کلاینت استریم می‌شه تا React بتونه مرز‌های Suspense عقب‌افتاده رو hydrate کنه.
+
+کلاینت shell استاتیک رو فوری می‌بینه، بعد محتوای داینامیک وقتی resolve می‌شه ظاهر می‌شه.
+
+## ذخیره کردن آرتیفکت‌های PPR
+
+هر route توی PPR نیاز داره دو آرتیفکت با هم ذخیره بشن:
+
+1. shell استاتیک HTML.
+2. بلاب `postponedState`.
+
+این‌ها باید اتمیک ذخیره و آپدیت بشن. وقتی یه route توی PPR ‏revalidate می‌شه (با [revalidation زمان‌محور](/nextjs/app/guides/incremental-static-regeneration) یا [revalidation درخواستی](/nextjs/app/api-reference/functions/revalidateTag))، Next.js هر دو‌ی shell و postponed state رو با هم بازتولید می‌کنه. سرو کردن یه shell جدید با یه postponed state قدیمی، یا برعکس، محتوای داینامیک اشتباه تولید می‌کنه.
+
+از [`requestMeta.onCacheEntryV2`](/nextjs/app/api-reference/adapters/implementing-ppr-in-an-adapter) توی adapterت استفاده کن تا آپدیت‌های کش رو ببینی و به بک‌اند استوریجت منتشرشون کنی.
+
+## پیاده‌سازی فقط-Origin
+
+**این ساده‌ترین روشه و روی هر پلتفرمی که ریسپانس‌های HTTP استریم‌شونده رو ساپورت می‌کنه کار می‌کنه.**
+
+همه‌ی ریکوئست‌ها مستقیم به سرور Next.js میرن. سرور shell رو از کش لوکالش می‌خونه، می‌فرستتش، بعد محتوای داینامیک رو رندر و استریم می‌کنه. این همون کاریه که `next start` به‌صورت پیش‌فرض انجام می‌ده.
+
+نیازی به زیرساخت اضافی نیست. اگه پلتفرمت ریسپانس‌های HTTP استریم‌شونده رو ساپورت می‌کنه، PPR رو هم ساپورت می‌کنه.
+
+## CDN Shell + محاسبه‌ی Origin
+
+برای TTFB بهتر، shell استاتیک HTML می‌تونه توی لبه‌ی CDN کش بشه. وقتی ریکوئستی میاد:
+
+1. CDN shell کش‌شده رو فوری سرو می‌کنه (تأخیر edge).
+2. CDN یه ریکوئست resume به سرور origin می‌فرسته (ایده‌آلش موازی با استریم shell).
+3. سرور origin فقط بخش‌های داینامیک رو رندر می‌کنه و برمی‌گردونه استریمشون می‌کنه.
+4. CDN، shell و محتوای داینامیک رو به یه ریسپانس استریم‌شونده‌ی تکی برای کلاینت به هم می‌چسبونه.
+
+این نیاز داره CDN یه مکانیزم برای ترکیب محتوای کش‌شده و داینامیک توی یه ریسپانس استریم‌شونده‌ی تکی ساپورت کنه. TTFB shell استاتیک میاد پایین تا تأخیر edge، درحالی‌که محتوای داینامیک باز هم از origin استریم می‌شه.
+
+برای کمترین تأخیر ممکن، shell می‌تونه از استوریج edge سرو بشه (مثلاً یه KV store که موقع `onBuildComplete` پر شده) به‌جای کش CDN. این یه تصمیم معماری پلتفرمه و نیازی به تغییری توی اپ Next.js نداره.
+
+## پروتکل Resume
+
+**پروتکل resume** به هندلر Next.js می‌گه shell رو رد کنه و فقط بخش‌های داینامیک رو رندر کنه. توسط معماری‌های CDN-to-origin و دیپلوی‌های مبتنی بر adapter استفاده می‌شه که shell رو جدا سرو می‌کنن.
+
+توی `next start` استاندارد، سرور هم shell و هم رندر داینامیک رو توی یه پاس تکی خودکار هندل می‌کنه.
+
+### CDN-to-origin
+
+وقتی CDN یه ریکوئست HTTP به یه origin جدا‌ی Next.js می‌فرسته:
+
+- یه ریکوئست **POST** به route بفرست با هدر `next-resume: 1`.
+- بلاب `postponedState` رو به‌عنوان **request body** قرار بده.
+- سرور فقط مرز‌های Suspense عقب‌افتاده رو رندر می‌کنه و نتیجه رو استریم می‌کنه.
+
+> **نکته:** وقتی یه ریکوئست POST یه Server Action رو با یه resume توی PPR ترکیب می‌کنه، request body شامل postponed state و بعد بدنه‌ی اکشنه. هدر `x-next-resume-state-length` طول بایتی پیشوند postponed state رو نگه می‌داره تا هندلر بتونه این دوتا رو جدا کنه. برای یه resume خالص توی PPR (حالت رایج)، کل request body همون postponed state ئه و این هدر لازم نیست.
+
+### مبتنی بر adapter
+
+وقتی پلتفرم تابع هندلر رو مستقیم صدا می‌زنه:
+
+- هندلر entrypoint رو صدا بزن با `req.method` ست‌شده روی `'POST'`، هدر `next-resume: 1` روی ریکوئست و `postponedState` به‌عنوان request body. (می‌تونی `requestMeta: { postponed: postponedState }` رو هم به‌عنوان آرگومان سوم به فراخوانی هندلر پاس بدی، که معادله ولی کلاً لایه‌ی HTTP رو bypass می‌کنه.)
+- هندلر فقط مرز‌های Suspense عقب‌افتاده رو رندر می‌کنه و نتیجه رو به `res` استریم می‌کنه.
+- نیازی به HTTP round-trip نیست: هندلر in-process صدا زده می‌شه.
+
+### پیدا کردن route‌های PPR توی خروجی build
+
+توی [خروجی adapter](/nextjs/app/api-reference/adapters/output-types)، route‌های PPR با `renderingMode: 'PARTIALLY_STATIC'` توی آرایه‌ی prerenders مشخص می‌شن. روی `outputs.prerenders` ایتره کن تا این ورودی‌ها رو پیدا کنی و `fallback.postponedState` رو بخونی.
+
+‏`pprChain.headers` شامل هدر‌های موردنیاز برای پروتکل resume ئه: ‏`{ 'next-resume': '1' }`.
+
+برای پیاده‌سازی دقیق با مثال‌های کد، [Implementing PPR in an Adapter](/nextjs/app/api-reference/adapters/implementing-ppr-in-an-adapter) رو ببین.
+
+## چک‌لیست پیاده‌سازی
+
+1. **خروجی‌های PPR رو موقع build بخون.** توی `onBuildComplete` توی adapterت، prerender‌هایی رو پیدا کن که `renderingMode: 'PARTIALLY_STATIC'` دارن. HTML shell و `postponedState` رو توی کشت ذخیره کن.
+
+2. **Shell رو موقع ریکوئست سرو کن.** برای ریکوئست‌های ورودی به route‌های PPR، shell کش‌شده رو فوری سرو کن و استریم رو شروع کن.
+
+3. **رندر داینامیک رو resume کن.** برای CDN-to-origin: یه ریکوئست POST به هندلر Next.js بفرست با هدر `next-resume: 1` و postponed state به‌عنوان بدنه. برای مبتنی بر adapter: هندلر رو مستقیم صدا بزن با متد POST و postponed state توی request body (یا `requestMeta: { postponed: postponedState }` رو پاس بده). ریسپانس رو برگردون استریمش کن به کلاینت.
+
+4. **آپدیت‌های کش رو هندل کن.** از `requestMeta.onCacheEntryV2` استفاده کن تا جفت‌های جدید shell + postponed state رو بعد از revalidation بگیری و کشت رو اتمیک آپدیت کنی.
+
+5. **از تخریب graceful ساپورت کن.** اگه postponed state در دسترس نیست یا stale ئه، به یه رندر کامل سرور برگرد. کاربر یه صفحه‌ی کامل بدون بهینه‌سازی shell-first می‌گیره.
+
+برای مرجع کامل API اداپتر و مثال‌های پیاده‌سازی، [Deployment Adapter API](/nextjs/app/api-reference/config/next-config-js/adapterPath) رو ببین.

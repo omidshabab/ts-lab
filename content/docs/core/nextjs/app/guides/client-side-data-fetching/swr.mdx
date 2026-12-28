@@ -1,0 +1,424 @@
+---
+title: چطور با SWR دیتای سمت کلاینت رو فچ کنی — How to fetch client-side data with SWR
+description: با SWR دیتای سمت کلاینت رو فچ کن و اگه خواستی دیتای اولیه رو از Server Component بده.
+---
+
+## فچ کردن دیتا سمت کلاینت
+
+از [SWR](https://swr.vercel.app) استفاده کن تا توی Client Component‌ها دیتا فچ کنی، دیتای اولیه رو از Server Component‌ها بدی و mutation‌های مرورگر رو با دیتای کش‌شده‌ی سرور هماهنگ کنی. برای انتخاب یه پترن، [Client-side data fetching](/nextjs/app/guides/client-side-data-fetching) رو ببین.
+
+SWR می‌تونه کاملاً توی مرورگر فچ کنه وقتی نمای اولیه می‌تونه منتظر یه ریکوئست مرورگر بعد از hydration بمونه. بر اساس اینکه UI لودینگ کجا باید ظاهر بشه، [حالت لودینگ این‌لاین یا Suspense](/nextjs/app/guides/client-side-data-fetching#choose-a-client-fetching-pattern) رو انتخاب کن. توی این مثال‌ها، `query` خالی شروع می‌شه و بعد از hydration از state کلاینت آپدیت می‌شه.
+
+وقتی کامپوننت باید حالت‌های لودینگ و ارور خودش رو رندر کنه از `useSWR` استفاده کن. یه کلید شرطی ریکوئست رو عقب می‌اندازه تا interaction یه اینپوت بده:
+
+```tsx
+'use client'
+
+import useSWR from 'swr'
+
+type Product = { id: string; name: string }
+
+async function fetcher(url: string): Promise<Product[]> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('Failed to fetch products')
+  return response.json()
+}
+
+export function ProductAutocomplete({ query }: { query: string }) {
+  const {
+    data = [],
+    error,
+    isLoading,
+  } = useSWR(
+    query ? `/api/products?query=${encodeURIComponent(query)}` : null,
+    fetcher
+  )
+
+  if (!query) return null
+  if (error) return <p>Failed to load products.</p>
+  if (isLoading) return <p>Loading products...</p>
+
+  return (
+    <ul>
+      {data.map((product) => (
+        <li key={product.id}>{product.name}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+## استفاده از Suspense برای دیتای کلاینت
+
+وقتی نزدیک‌ترین مرز Suspense باید UI لودینگ رو تعریف کنه از `suspense: true` استفاده کن. پوسته‌ی تعاملی رو بیرون مرز نگه دار تا موقع لود نتایج در دسترس بمونه:
+
+```tsx
+'use client'
+
+import { Suspense } from 'react'
+import useSWR from 'swr'
+
+type Product = { id: string; name: string }
+
+async function fetcher(url: string): Promise<Product[]> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('Failed to fetch products')
+  return response.json()
+}
+
+export function ProductAutocomplete({ query }: { query: string }) {
+  if (!query) return null
+
+  return (
+    <Suspense fallback={<p>Loading products...</p>}>
+      <ProductResults query={query} />
+    </Suspense>
+  )
+}
+
+function ProductResults({ query }: { query: string }) {
+  const { data } = useSWR(
+    `/api/products?query=${encodeURIComponent(query)}`,
+    fetcher,
+    { suspense: true }
+  )
+
+  return (
+    <ul>
+      {data.map((product) => (
+        <li key={product.id}>{product.name}</li>
+      ))}
+    </ul>
+  )
+}
+```
+
+با یه کلید بدون شرط، SWR بعد از resolve شدن Suspense ‏`data` رو تعریف می‌کنه. ارور‌های ریکوئست رو با نزدیک‌ترین [error boundary](/nextjs/app/getting-started/error-handling#nested-error-boundaries) هندل کن.
+
+مقدار `isLoading` وقتی `true` ئه که یه ریکوئست در حال انجامه و دیتای لودشده‌ای برای نشون دادن نیست. مقدار `isValidating` هر وقت یه ریکوئست در حال انجامه `true` ئه، از جمله revalidation پس‌زمینه.
+
+توی کلید SWR از اینپوت‌های ریکوئست پایدار استفاده کن. مقدار‌هایی که موقع رندر ساخته می‌شن، مثل `Date.now()` یا `new Date()`، بعد از remount یه ورودی کش جدید تولید می‌کنن. برای یه بازه‌ی زمانی غلتان، کلید رو توی بازه‌ی ریفرش موردنظرت آپدیت کن.
+
+با `suspense: true`، Suspense حالت اولیه‌ی بدون-دیتا رو هندل می‌کنه. revalidation بعدی برای همون کلید دیتای فعلی رو رندر‌شده نگه می‌داره به‌جای اینکه دوباره fallback ‏Suspense رو نشون بده. از `isValidating` برای فیدبک ریفرش پس‌زمینه استفاده کن. درباره‌ی [حالت‌های لودینگ SWR](https://swr.vercel.app/docs/advanced/understanding#combining-with-isloading-and-isvalidating-for-better-ux) بیشتر یاد بگیر.
+
+بیشتر یاد بگیر: [SWR data fetching](https://swr.vercel.app/docs/data-fetching).
+
+> **نکته:** خوندن‌های مستقل Suspense وقتی توی کامپوننت‌های خواهر رندر می‌شن می‌تونن موازی شروع بشن. چند خوندن Suspense توی یه کامپوننت به‌صورت ترتیبی اجرا می‌شن. درباره‌ی [network waterfalls](/nextjs/app/guides/migrating/from-create-react-app#network-waterfalls) و [SWR Suspense](https://swr.vercel.app/docs/suspense) بیشتر یاد بگیر.
+
+## دادن دیتای اولیه از یه Server Component
+
+وقتی رندر اولیه به دیتا نیاز داره و SWR باید توی مرورگر مدیریت‌ش کنه، از [پترن دیتای داده‌شده توسط سرور](/nextjs/app/guides/client-side-data-fetching#choose-a-client-fetching-pattern) استفاده کن. با SWR 2.3.0 و React 19، یه Server Component می‌تونه قبل از اینکه کلاینت دست بگیره، دیتای fallback بده.
+
+‏`<SWRConfig>` رو به سگمنت route‌ای که مالک دیتاست محدود کن. پرووایدر `fallback` رو نزدیک مصرف‌کننده‌ش نگه می‌داره و از اضافه کردن دیتای فیچر به یه layout مشترک جلوگیری می‌کنه:
+
+```tsx
+import { Suspense } from 'react'
+import { SWRConfig } from 'swr'
+import { getProduct } from './data' // یه تابع سمت سرور
+import { productCache } from './product-cache'
+import { ProductView } from './product-view'
+
+export default function Page({ params }: PageProps<'/products/[id]'>) {
+  return (
+    <Suspense fallback={<p>Loading…</p>}>
+      {params.then(({ id }) => (
+        <ProductData id={id} />
+      ))}
+    </Suspense>
+  )
+}
+
+function ProductData({ id }: { id: string }) {
+  return (
+    <SWRConfig
+      value={{
+        fallback: {
+          // await نشده: فقط کامپوننت‌هایی که این کلید رو می‌خونن suspend می‌شن
+          [productCache.key(id)]: getProduct(id),
+        },
+      }}
+    >
+      <ProductView id={id} />
+    </SWRConfig>
+  )
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+import { SWRConfig } from 'swr'
+import { getProduct } from './data' // یه تابع سمت سرور
+import { productCache } from './product-cache'
+import { ProductView } from './product-view'
+
+export default function Page({ params }) {
+  return (
+    <Suspense fallback={<p>Loading…</p>}>
+      {params.then(({ id }) => (
+        <ProductData id={id} />
+      ))}
+    </Suspense>
+  )
+}
+
+function ProductData({ id }) {
+  return (
+    <SWRConfig
+      value={{
+        fallback: {
+          // await نشده: فقط کامپوننت‌هایی که این کلید رو می‌خونن suspend می‌شن
+          [productCache.key(id)]: getProduct(id),
+        },
+      }}
+    >
+      <ProductView id={id} />
+    </SWRConfig>
+  )
+}
+```
+
+fallback و Client Component باید از همون کلید SWR استفاده کنن. کلید رو یه بار تعریف کن تا هر دو محل فراخوانی یه هویت مشترک داشته باشن:
+
+```ts
+export const productCache = {
+  key: (id: string) => `/api/products/${id}`,
+}
+```
+
+```js
+export const productCache = {
+  key: (id) => `/api/products/${id}`,
+}
+```
+
+توی نمونه‌ی صفحه، Promise برگشتی از `params.then()` fallback رو visible نگه می‌داره تا پارامتر‌های route resolve بشن. بعد `ProductData` یه Promise جداگانه و await-نشده‌ی `getProduct(id)` برای fallback توی SWR می‌سازه. React اون Promise رو از طریق React Server Component payload پاس می‌ده و کامپوننتی که کلید منطبق رو می‌خونه suspend می‌شه تا دیتا resolve بشه.
+
+Client Component دیتا رو با `useSWR` و با همون کلید می‌خونه:
+
+```tsx
+'use client'
+
+import useSWR from 'swr'
+import { productCache } from './product-cache'
+
+type Product = { id: string; name: string }
+
+async function fetcher(url: string): Promise<Product> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('Failed to fetch product')
+  return response.json()
+}
+
+export function ProductView({ id }: { id: string }) {
+  const { data } = useSWR(productCache.key(id), fetcher, { suspense: true })
+
+  return <h1>{data.name}</h1>
+}
+```
+
+```jsx
+'use client'
+
+import useSWR from 'swr'
+import { productCache } from './product-cache'
+
+async function fetcher(url) {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('Failed to fetch product')
+  return response.json()
+}
+
+export function ProductView({ id }) {
+  const { data } = useSWR(productCache.key(id), fetcher, { suspense: true })
+
+  return <h1>{data.name}</h1>
+}
+```
+
+> **نکته:** کلید `fallback` و کلید `useSWR` باید دقیقاً یکی باشن. اگه از هم جداشن، SWR مقدار fallback رو نادیده می‌گیره و سمت کلاینت فچ می‌کنه.
+
+‏`fallback` مقدار اولیه‌ی هوک رو می‌ده. به‌صورت پیش‌فرض، SWR دیتای fallback رو stale در نظر می‌گیره و بعد از hydration یه revalidation مرورگر شروع می‌کنه.
+
+SWR برای دیتای fallback یه پنجره‌ی تازگی زمان‌محور نمی‌ده. تنظیم کردن `revalidateIfStale: false` وقتی هوک با دیتای کش‌شده mount می‌شه revalidation رو رد می‌کنه. این تنظیم برای هر mount اعمال می‌شه، برخلاف `staleTime` توی TanStack Query.
+
+Focus، reconnect، polling و `mutate` هنوز می‌تونن کلید رو revalidate کنن. برای ریفرش طبق زمان‌بندی، [`refreshInterval`](https://swr.vercel.app/docs/revalidation#revalidate-on-interval) رو ست کن.
+
+کلید SWR به یه [Route Handler](/nextjs/app/api-reference/file-conventions/route) با متد `GET` اشاره می‌کنه. Route Handler می‌تونه همون تابع `getProduct` رو صدا بزنه که fallback رو می‌ده، درحالی‌که مرورگر از URL برای revalidation و polling استفاده می‌کنه.
+
+بیشتر یاد بگیر: [SWR arguments and keys](https://swr.vercel.app/docs/arguments) و [SWR with Next.js App Router](https://swr.vercel.app/docs/with-nextjs).
+
+## کش کردن دیتای داده‌شده توسط سرور با Cache Components
+
+قبل از استفاده از این پترن، [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو توی `next.config.ts` فعال کن. بعد می‌تونی دیتای سروری رو که به‌عنوان fallback ‏SWR استفاده می‌شه کش کنی. [`use cache`](/nextjs/app/api-reference/directives/use-cache) رو اضافه کن، یه پروفایل [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) انتخاب کن و [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) رو اعمال کن تا mutation‌ها بتونن invalidateش کنن:
+
+```ts
+import { cacheLife, cacheTag } from 'next/cache'
+
+export async function getProduct(id: string) {
+  'use cache'
+  cacheLife('max')
+  cacheTag(`product:${id}`)
+
+  const product = await db.product.findUnique({ where: { id } })
+  if (!product) throw new Error('Product not found')
+  return product
+}
+```
+
+```js
+import { cacheLife, cacheTag } from 'next/cache'
+
+export async function getProduct(id) {
+  'use cache'
+  cacheLife('max')
+  cacheTag(`product:${id}`)
+
+  const product = await db.product.findUnique({ where: { id } })
+  if (!product) throw new Error('Product not found')
+  return product
+}
+```
+
+این نمونه از `cacheLife('max')` استفاده می‌کنه چون write‌ها تگ product رو invalidate می‌کنن. داخل پروفایل کش، `stale` کنترل می‌کنه کش کلاینت Next.js چقدر می‌تونه یه payload ‏prefetch‌شده رو reuse کنه، درحالی‌که `revalidate` و `expire` کش سرور رو کنترل می‌کنن. وقتی مقدار سرور باید با زمان ریفرش بشه، یه پروفایل کوتاه‌تر انتخاب کن.
+
+SWR مالک یه کش مرورگر جداست، پس آپشن‌های revalidationش لازم نیست با `cacheLife` یکی باشن.
+
+وقتی همون mutation کش مرورگر رو آپدیت می‌کنه و دیتای کش‌شده‌ی سرور رو invalidate می‌کنه، ممکنه هر دو هویت رو توی یه قرارداد مشترک تعریف کنی:
+
+```diff
+ export const productCache = {
+   key: (id: string) => `/api/products/${id}`,
++  tag: (id: string) => `product:${id}`,
+ }
+```
+
+```diff
+ export const productCache = {
+   key: (id) => `/api/products/${id}`,
++  tag: (id) => `product:${id}`,
+ }
+```
+
+بعد تابع سرور می‌تونه `cacheTag(productCache.tag(id))` رو صدا بزنه. این قرارداد رو از ایمپورت‌های فقط-سرور و فقط-کلاینت خالی نگه دار تا هر دو لایه‌ی کش بتونن reuseش کنن.
+
+## هماهنگ کردن کش‌های سرور و کلاینت بعد از mutation‌ها
+
+fallback مقدار اولیه رو می‌ده. بعد از hydration، SWR کش مرورگر و revalidation رو مدیریت می‌کنه. برای دیتای reuse‌شده، کلید SWR و تگ سرور رو توی همون قرارداد کش نگه دار:
+
+```ts
+export const activityCache = {
+  key: '/api/activity/unread',
+  tag: (userId: string) => `activity:${userId}`,
+}
+```
+
+```js
+export const activityCache = {
+  key: '/api/activity/unread',
+  tag: (userId) => `activity:${userId}`,
+}
+```
+
+از همون کلید برای fallback، خوندن Client Component و mutation استفاده کن. با SWR، write رو به [`mutate`](https://swr.vercel.app/docs/mutation) پاس بده و `optimisticData` بده. SWR مقدار optimistic رو فوراً نشون می‌ده و اگه write فیل بشه برمی‌گردونتش. این نمونه مقدار optimistic رو بعد از موفق شدن اکشن نگه می‌داره چون مقدار نهایی معلومه:
+
+```tsx
+'use client'
+
+import { useSWRConfig } from 'swr'
+import { markActivityReadAction } from './actions'
+import { activityCache } from './activity-cache'
+
+export function MarkReadButton() {
+  const { mutate } = useSWRConfig()
+
+  function markRead() {
+    return mutate(
+      activityCache.key,
+      async () => {
+        await markActivityReadAction()
+        return { count: 0 }
+      },
+      {
+        optimisticData: { count: 0 },
+        revalidate: false,
+        rollbackOnError: true,
+        throwOnError: false,
+      }
+    )
+  }
+
+  return <button onClick={markRead}>Mark read</button>
+}
+```
+
+```jsx
+'use client'
+
+import { useSWRConfig } from 'swr'
+import { markActivityReadAction } from './actions'
+import { activityCache } from './activity-cache'
+
+export function MarkReadButton() {
+  const { mutate } = useSWRConfig()
+
+  function markRead() {
+    return mutate(
+      activityCache.key,
+      async () => {
+        await markActivityReadAction()
+        return { count: 0 }
+      },
+      {
+        optimisticData: { count: 0 },
+        revalidate: false,
+        rollbackOnError: true,
+        throwOnError: false,
+      }
+    )
+  }
+
+  return <button onClick={markRead}>Mark read</button>
+}
+```
+
+Server Action توی دیتابیس می‌نویسه و دیتای تگ‌دار سرور رو با [`updateTag`](/nextjs/app/api-reference/functions/updateTag) expire می‌کنه. کوئری کش‌شده‌ی سرور رو با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) تگ کن تا تگ یکی بشه:
+
+```ts
+'use server'
+
+import { updateTag } from 'next/cache'
+import {
+  getCurrentUserId,
+  markActivityRead as markActivityReadInDatabase,
+} from './data'
+import { activityCache } from './activity-cache'
+
+export async function markActivityReadAction() {
+  const userId = await getCurrentUserId()
+  await markActivityReadInDatabase(userId)
+  updateTag(activityCache.tag(userId))
+}
+```
+
+```js
+'use server'
+
+import { updateTag } from 'next/cache'
+import {
+  getCurrentUserId,
+  markActivityRead as markActivityReadInDatabase,
+} from './data'
+import { activityCache } from './activity-cache'
+
+export async function markActivityReadAction() {
+  const userId = await getCurrentUserId()
+  await markActivityReadInDatabase(userId)
+  updateTag(activityCache.tag(userId))
+}
+```
+
+مقدار optimistic توی SWR اسکرین فعلی رو آپدیت می‌کنه. ‏`updateTag` مطمئن می‌شه خوندن کش‌شده‌ی بعدی سرور activity تازه برمی‌گردونه.
+
+> **نکته:** وقتی Server Action یه خوندن کش‌شده رو تغییر می‌ده که باید write رو فوراً نشون بده، `updateTag` رو صدا بزن. یه خوندن بدون کش تگ سروری برای آپدیت کردن نداره. برای رفتار‌های دیگه‌ی invalidation، [Client-side data fetching](/nextjs/app/guides/client-side-data-fetching#coordinate-mutations) رو ببین.
+
+دمو‌ی لایو [`next-spa-patterns`](https://next-spa-patterns.labs.vercel.dev/swr) و [سورس کدش](https://github.com/nextjs/next-spa-patterns/tree/main/app/swr) رو ببین. درباره‌ی [SWR mutation و optimistic update‌ها](https://swr.vercel.app/docs/mutation) و [داکیومنت SWR](https://swr.vercel.app/docs/getting-started) بیشتر یاد بگیر.

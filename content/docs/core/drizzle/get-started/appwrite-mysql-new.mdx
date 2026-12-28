@@ -1,0 +1,241 @@
+---
+title: "شروع کار با Drizzle و Appwrite MySQL"
+---
+
+<Breadcrumbs/>
+
+
+<Prerequisites>
+  - **dotenv** - پکیج برای مدیریت متغیرهای محیطی - [اینجا بخون](https://www.npmjs.com/package/dotenv)
+  - **tsx** - پکیج برای اجرای فایل‌های TypeScript - [اینجا بخون](https://tsx.hirok.io/)
+  - **Appwrite MySQL** - دیتابیس MySQL بومی Appwrite - [اینجا بخون](https://appwrite.io/docs/products/databases/mysql)
+  - **mysql2** - پکیج برای کوئری گرفتن از دیتابیس MySQLت - [اینجا بخون](https://github.com/sidorares/node-mysql2)
+</Prerequisites>
+
+<Callout title='Appwrite PostgreSQL هم ارائه می‌ده.' type='info'>
+دنبال PostgreSQL می‌گردی؟ [راهنمای Appwrite Postgres](/drizzle/get-started/appwrite-postgres-new) ما رو ببین
+</Callout>
+
+Appwrite دیتابیس‌های MySQL اختصاصی و بومی ارائه می‌ده که مستقیم از طریق TLS بهشون وصل می‌شی. درایور مخصوص Appwrite وجود نداره، برای همین این راهنما از درایور استاندارد `mysql2` از طریق پکیج `drizzle-orm/mysql2` استفاده می‌کنه.
+
+برای دستورالعمل‌های دقیق درباره ساخت دیتابیس Appwrite MySQL، [مستندات Appwrite MySQL](https://appwrite.io/docs/products/databases/mysql) رو ببین.
+
+#### ساختار پایه فایل‌ها [#basic-file-structure]
+
+این ساختار پایه فایل‌های پروژه‌ست. توی دایرکتوری `src/db`، تعریف جدول رو توی `schema.ts` داریم. توی پوشه `drizzle` هم فایل مایگریشن sql و اسنپ‌شات‌ها هست.
+
+```plaintext
+📦 <project root>
+ ├ 📂 drizzle
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  └ 📜 schema.ts
+ │   └ 📜 index.ts
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+#### قدم ۱ - نصب پکیج **mysql2** [#step-1---install-mysql2-package]
+
+<Npm>
+    drizzle-orm@rc mysql2 dotenv
+    -D drizzle-kit@rc tsx
+</Npm>
+
+#### قدم ۲ - تنظیم متغیرهای اتصال [#step-2---setup-connection-variables]
+
+یه فایل `.env` توی روت پروژه‌ت بساز و متغیر اتصال دیتابیس رو اضافه کن:
+
+```plaintext copy
+DATABASE_URL=mysql://admin.<hash>:<password>@db-<hash>.<region>.appwrite.center:3306/default?ssl=true
+```
+
+<Callout title='نکته‌ها'>
+می‌تونی connection stringت رو از Appwrite Console بگیری؛ دیتابیست رو باز کن و روی **"Credentials"** کلیک کن. نام کاربری `admin.<hash>` هست، جایی که هش با هش توی hostname مطابقت داره، و اسم دیتابیس هم همیشه `default` هست. Appwrite اتصالت رو با این نام کاربری مسیریابی می‌کنه، پس همیشه مقدار کامل connection string رو استفاده کن. برای قدم‌های دقیق، [راهنمای اتصال‌های Appwrite MySQL](https://appwrite.io/docs/products/databases/mysql/connections) رو ببین.
+</Callout>
+
+#### قدم ۳ - وصل کردن Drizzle ORM به دیتابیس [#step-3---connect-drizzle-orm-to-the-database]
+
+یه فایل `index.ts` توی دایرکتوری `src/db` بساز و اتصال رو مقداردهی اولیه کن:
+
+<CodeTabs items={['mysql2', 'mysql2 with config', 'your mysql2 driver']}>
+```typescript copy
+import 'dotenv/config';
+import { drizzle } from "drizzle-orm/mysql2";
+
+const db = drizzle(process.env.DATABASE_URL!);
+```
+```typescript copy
+import 'dotenv/config';
+import { drizzle } from "drizzle-orm/mysql2";
+
+// You can specify any property from the mysql2 connection options
+const db = drizzle({
+  connection: {
+    uri: process.env.DATABASE_URL!,
+    ssl: { rejectUnauthorized: true },
+  },
+});
+```
+```typescript copy
+import 'dotenv/config';
+import { drizzle } from "drizzle-orm/mysql2";
+import mysql from "mysql2/promise";
+
+const poolConnection = mysql.createPool({
+  uri: process.env.DATABASE_URL!,
+});
+const db = drizzle({ client: poolConnection });
+
+// or if you need client connection
+async function main() {
+  const connection = await mysql.createConnection(process.env.DATABASE_URL!);
+  const db = drizzle({ client: connection });
+}
+main();
+```
+</CodeTabs>
+
+<Callout type="warning" emoji="⚙️">
+  اتصال‌ها توی Appwrite Cloud با TLS رمزنگاری می‌شن. اگه رانتایمت یا تنظیمات `mysql2`ت TLS رو از connection string تشخیص نمی‌ده، `ssl: { rejectUnauthorized: true }` رو توی گزینه‌های اتصال پاس بده.
+
+  برای تابع داخلی `migrate` با مایگریشن‌های DDL، ما و درایورها شدیداً توصیه می‌کنیم از یه اتصال `client` تک استفاده کنی.
+</Callout>
+
+<Callout title='پورت‌های اتصال' type='info'>
+Appwrite MySQL از دو پورت اتصال روی همون hostname پشتیبانی می‌کنه:
+- **پورت 3306** — اتصال مستقیم به موتور MySQL. برای مایگریشن‌ها و introspection در Drizzle Kit ازش استفاده کن.
+- **پورت 6033** — اتصال از طریق [connection pooler](https://appwrite.io/docs/products/databases/mysql/connection-pooling) در حالت transaction. برای محیط‌های serverless و edge توصیه می‌شه. برای جزئیات، [راهنمای اتصال Appwrite MySQL](/drizzle/mysql/connect-appwrite-mysql#connection-pooling-for-serverless) رو ببین.
+</Callout>
+
+#### قدم ۴ - ساخت جدول [#step-4---create-a-table]
+
+یه فایل `schema.ts` توی دایرکتوری `src/db` بساز و جدولت رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { int, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
+
+export const usersTable = mysqlTable('users_table', {
+  id: int().primaryKey().autoincrement(),
+  name: varchar({ length: 255 }).notNull(),
+  age: int().notNull(),
+  email: varchar({ length: 255 }).notNull().unique(),
+});
+```
+
+#### قدم ۵ - تنظیم فایل کانفیگ Drizzle [#step-5---setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگه که [Drizzle Kit](/drizzle/mysql/kit-overview) ازش استفاده می‌کنه و همه اطلاعات مربوط به اتصال دیتابیس، پوشه مایگریشن و فایل‌های اسکیمات رو داره.
+
+یه فایل `drizzle.config.ts` توی روت پروژه‌ت بساز و محتوای زیر رو اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import 'dotenv/config';
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  out: './drizzle',
+  schema: './src/db/schema.ts',
+  dialect: 'mysql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### قدم ۶ - اعمال تغییرات روی دیتابیس [#step-6---applying-changes-to-the-database]
+
+می‌تونی تغییرات رو مستقیم با دستور `drizzle-kit push` روی دیتابیست اعمال کنی. این یه روش راحته برای سریع تست کردن طراحی‌های جدید اسکیما یا تغییرات توی محیط توسعه محلی، و بهت اجازه می‌ده بدون نیاز به مدیریت فایل‌های مایگریشن، سریع تکرار کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+درباره دستور push بیشتر توی [مستندات](/drizzle/mysql/drizzle-kit-push) بخون.
+
+<Callout type='info' title='نکته‌ها' emoji='💡'>
+به‌عنوان جایگزین، می‌تونی با دستور `drizzle-kit generate` مایگریشن‌ها رو تولید کنی و بعد با دستور `drizzle-kit migrate` اعمالشون کنی:
+
+تولید مایگریشن‌ها:
+```bash copy
+npx drizzle-kit generate
+```
+
+اعمال مایگریشن‌ها:
+```bash copy
+npx drizzle-kit migrate
+```
+
+درباره فرایند مایگریشن بیشتر توی [مستندات](/drizzle/mysql/kit-overview) بخون.
+</Callout>
+
+#### قدم ۷ - سید کردن و کوئری زدن به دیتابیس [#step-7---seed-and-query-the-database]
+
+بیا فایل `src/index.ts` رو با کوئری‌هایی برای ساخت، خوندن، آپدیت و حذف کاربران **آپدیت** کنیم
+
+```typescript copy filename="src/index.ts"
+import 'dotenv/config';
+import { drizzle } from 'drizzle-orm/mysql2';
+import { eq } from 'drizzle-orm';
+import { $usersImport$ } from './db/schema';
+  
+const db = drizzle(process.env.DATABASE_URL!);
+
+async function main() {
+  const user: typeof usersTable.$inferInsert = {
+    name: 'John',
+    age: 30,
+    email: 'john@example.com',
+  };
+
+  await db.insert(usersTable).values(user);
+  console.log('New user created!')
+
+  const users = await db.select().from(usersTable);
+  console.log('Getting all users from the database: ', users)
+  /*
+  const users: {
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }[]
+  */
+
+  await db
+    .update(usersTable)
+    .set({
+      age: 31,
+    })
+    .where(eq(usersTable.email, user.email));
+  console.log('User info updated!')
+
+  await db.delete(usersTable).where(eq(usersTable.email, user.email));
+  console.log('User deleted!')
+}
+
+main()$closeClient$;
+```
+
+#### قدم ۸ - اجرای فایل index.ts [#step-8---run-indexts-file]
+
+برای اجرای هر فایل TypeScript چند تا گزینه داری، ولی بیا با یکی بمونیم: استفاده از `tsx`
+
+قبلاً `tsx` رو نصب کردی، پس الان می‌تونیم کوئری‌هامون رو اجرا کنیم
+
+**اجرای اسکریپت `index.ts`**
+<Npx>
+  tsx src/index.ts
+</Npx>
+
+<Callout title='نکته‌ها'>
+  پیشنهاد می‌کنیم برای اجرای فایل‌های TypeScript از `bun` استفاده کنی. با `bun`، این‌جور اسکریپت‌ها بدون مشکل یا تنظیمات اضافی اجرا می‌شن، مهم نیست پروژه‌ت با CommonJS (CJS)، ECMAScript Modules (ESM) یا هر فرمت ماژول دیگه‌ای کانفیگ شده باشه. 
+  برای اجرای یه اسکریپت با `bun`، از دستور زیر استفاده کن:
+  ```bash copy
+  bun src/index.ts
+  ```
+
+  اگه bun رو نصب نداری، [مستندات نصب Bun](https://bun.sh/docs/installation#installing) رو ببین
+</Callout>

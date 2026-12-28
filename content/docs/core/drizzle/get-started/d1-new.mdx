@@ -1,0 +1,183 @@
+---
+title: "شروع کار با Drizzle و D1"
+---
+
+<Breadcrumbs/>
+
+
+<Prerequisites>  
+  - **dotenv** - پکیجی برای مدیریت متغیرهای محیطی - [اینجا رو بخون](https://www.npmjs.com/package/dotenv)
+  - **tsx** - پکیجی برای اجرای فایل‌های TypeScript - [اینجا رو بخون](https://tsx.hirok.io/)
+  - **Cloudflare D1** - دیتابیس SQL سرورلس برای کوئری زدن روی پروژه‌های Workers و Pages ات - [اینجا رو بخون](https://developers.cloudflare.com/d1/)
+  - **wrangler** - رابط خط فرمان Cloudflare Developer Platform - [اینجا رو بخون](https://developers.cloudflare.com/workers/wrangler)
+</Prerequisites>
+
+#### ساختار پایه‌ی فایل‌ها [#basic-file-structure]
+
+این ساختار پایه‌ی فایل‌های پروژه‌ست. توی دایرکتوری `src/db`، تعریف جدول رو توی `schema.ts` داریم. توی پوشه‌ی `drizzle` هم فایل مایگریشن sql و اسنپ‌شات‌ها هستن.
+
+```plaintext
+📦 <project root>
+ ├ 📂 drizzle
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  └ 📜 schema.ts
+ │   └ 📜 index.ts
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+#### مرحله‌ی ۱ - نصب پکیج‌های مورد نیاز [#step-1---install-required-packages]
+<Npm>
+    drizzle-orm@rc wrangler dotenv
+    -D drizzle-kit@rc tsx
+</Npm>
+
+#### مرحله‌ی ۲ - تنظیم wrangler.toml [#step-2---setup-wranglertoml]
+
+برای دیتابیس D1 به یه فایل `wrangler.toml` نیاز داری که یه چیزی شبیه این می‌شه:
+```toml
+name = "YOUR PROJECT NAME"
+main = "src/index.ts"
+compatibility_date = "2022-11-07"
+node_compat = true
+
+[[ d1_databases ]]
+binding = "DB"
+database_name = "YOUR DB NAME"
+database_id = "YOUR DB ID"
+migrations_dir = "drizzle"
+```
+
+#### مرحله‌ی ۳ - اتصال Drizzle ORM به دیتابیس [#step-3---connect-drizzle-orm-to-the-database]
+
+```typescript copy
+import { drizzle } from 'drizzle-orm/d1';
+
+export interface Env {
+  <BINDING_NAME>: D1Database;
+}
+export default {
+  async fetch(request: Request, env: Env) {
+    const db = drizzle(env.<BINDING_NAME>);
+  },
+};
+```
+
+#### مرحله‌ی ۴ - تولید تایپ‌های wrangler [#step-4---generate-wrangler-types-]
+
+<Npx>
+wrangler types
+</Npx>
+
+<Callout>
+خروجی این دستور یه فایل `worker-configuration.d.ts` می‌شه.
+</Callout>
+
+#### مرحله‌ی ۵ - ساخت یه جدول [#step-5---create-a-table]
+
+یه فایل `schema.ts` توی دایرکتوری `src/db` بساز و جدولت رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { int, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const usersTable = sqliteTable("users_table", {
+  id: int().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+  age: int().notNull(),
+  email: text().notNull().unique(),
+});
+```
+
+#### مرحله‌ی ۶ - تنظیم فایل کانفیگ Drizzle [#step-6---setup-drizzle-config-file]
+
+**کانفیگ Drizzle** - یه فایل تنظیماته که [Drizzle Kit](/drizzle/kit-overview) ازش استفاده می‌کنه و همه‌ی اطلاعات مربوط به اتصال دیتابیس‌ت، پوشه‌ی مایگریشن و فایل‌های اسکیما رو توی خودش داره.
+
+توی روت پروژه‌ت یه فایل `drizzle.config.ts` بساز و محتوای زیر رو بهش اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import 'dotenv/config';
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  out: './drizzle',
+  schema: './src/db/schema.ts',
+  dialect: 'sqlite',
+  driver: 'd1-http',
+  dbCredentials: {
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+    databaseId: process.env.CLOUDFLARE_DATABASE_ID!,
+    token: process.env.CLOUDFLARE_D1_TOKEN!,
+  },
+});
+```
+<Callout title='نکته‌ها'>
+توی [آموزشمون](https://orm.drizzle.team/docs/guides/d1-http-with-drizzle-kit) می‌تونی ببینی چطور متغیرهای env رو از CloudFlare بگیری
+</Callout>
+
+#### مرحله‌ی ۷ - اعمال تغییرات روی دیتابیس [#step-7---applying-changes-to-the-database]
+
+می‌تونی مستقیم با دستور `drizzle-kit push` تغییرات رو روی دیتابیس‌ت اعمال کنی. این یه روش راحته برای تست سریع طراحی‌های جدید اسکیما یا تغییرات توی محیط توسعه‌ی لوکال، و بهت اجازه می‌ده بدون نیاز به مدیریت فایل‌های مایگریشن سریع ایتریت کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+درباره‌ی دستور push بیشتر توی [مستندات](https://orm.drizzle.team/docs/sqlite/drizzle-kit-push) بخون.
+
+<Callout type='info' title='نکته‌ها' emoji='💡'>
+به‌جاش می‌تونی با دستور `drizzle-kit generate` مایگریشن‌ها رو تولید کنی و بعد با دستور `drizzle-kit migrate` اعمالشون کنی:
+
+تولید مایگریشن‌ها:
+```bash copy
+npx drizzle-kit generate
+```
+
+اعمال مایگریشن‌ها:
+```bash copy
+npx drizzle-kit migrate
+```
+
+درباره‌ی روند مایگریشن بیشتر توی [مستندات](https://orm.drizzle.team/docs/sqlite/kit-overview) بخون.
+</Callout>
+
+#### مرحله‌ی ۸ - سید کردن و کوئری زدن روی دیتابیس [#step-8---seed-and-query-the-database]
+
+```typescript copy
+import { drizzle } from 'drizzle-orm/d1';
+
+export interface Env {
+  <BINDING_NAME>: D1Database;
+}
+export default {
+  async fetch(request: Request, env: Env) {
+    const db = drizzle(env.<BINDING_NAME>);
+    const result = await db.select().from(users).all()
+    return Response.json(result);
+  },
+};
+```
+
+#### مرحله‌ی ۹ - اجرای فایل index.ts [#step-9---run-indexts-file]
+
+برای اجرای هر فایل TypeScript چندتا گزینه داری، ولی بیا سراغ یکی بریم: استفاده از `tsx`
+
+`tsx` رو از قبل نصب کردی، پس حالا می‌تونیم کوئری‌هامون رو اجرا کنیم
+
+**اجرای اسکریپت `index.ts`**
+<Npx>
+  tsx src/index.ts
+</Npx>
+
+<Callout title='نکته‌ها'>
+  پیشنهاد می‌کنیم برای اجرای فایل‌های TypeScript از `bun` استفاده کنی. با `bun`، این‌جور اسکریپت‌ها بدون هیچ مشکلی یا تنظیمات اضافه 
+  اجرا می‌شن، فرقی نمی‌کنه پروژه‌ت با CommonJS (CJS)، ECMAScript Modules (ESM) یا هر فرمت ماژول دیگه‌ای کانفیگ شده باشه. 
+  برای اجرای یه اسکریپت با `bun`، از دستور زیر استفاده کن:
+  ```bash copy
+  bun src/index.ts
+  ```
+
+  اگه bun رو نصب نداری، [مستندات نصب Bun](https://bun.sh/docs/installation#installing) رو ببین
+</Callout>

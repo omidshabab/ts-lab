@@ -1,0 +1,296 @@
+---
+title: بین‌المللی‌سازی — Internationalization
+description: پشتیبانی از چند زبان رو با روتینگ بین‌المللی و محتوای لوکالایزشده اضافه کن.
+---
+
+Next.js بهت اجازه می‌ده روتینگ و رندر محتوا رو کانفیگ کنی تا از چند زبان پشتیبانی کنه. تطبیقی‌کردن سایتت با localeهای مختلف شامل محتوای ترجمه‌شده (لوکالایزیشن) و روت‌های بین‌المللی می‌شه.
+
+## اصطلاحات
+
+- **Locale:** شناسه‌ای برای مجموعه‌ای از ترجیحات زبان و فرمت. این معمولاً شامل زبان ترجیحی کاربر و احتمالاً منطقهٔ جغرافیایی‌ش می‌شه.
+  - `en-US`: انگلیسی رایج توی ایالات متحده
+  - `nl-NL`: هلندی رایج توی هلند
+  - `nl`: هلندی، بدون منطقهٔ خاص
+
+## مروری بر روتینگ
+
+توصیه می‌شه از ترجیحات زبانی کاربر توی مرورگر استفاده کنی تا انتخاب کنی کدوم locale استفاده بشه. عوض‌کردن زبان ترجیحی‌ت هدر ورودی `Accept-Language` رو به اپت عوض می‌کنه.
+
+مثلاً با استفاده از کتابخونه‌های زیر، می‌تونی به یه `Request` ورودی نگاه کنی تا تعیین کنی کدوم locale رو انتخاب کنی، بر اساس `Headers`، localeهایی که برنامه داری پشتیبانی کنی و locale پیش‌فرض.
+
+```js
+import { match } from '@formatjs/intl-localematcher'
+import Negotiator from 'negotiator'
+
+let headers = { 'accept-language': 'en-US,en;q=0.5' }
+let languages = new Negotiator({ headers }).languages()
+let locales = ['en-US', 'nl-NL', 'nl']
+let defaultLocale = 'en-US'
+
+match(languages, locales, defaultLocale) // -> 'en-US'
+```
+
+روتینگ می‌تونه با زیرمسیر (`/fr/products`) یا دامنه (`my-site.fr/products`) بین‌المللی بشه. با این اطلاعات، حالا می‌تونی کاربر رو بر اساس locale داخل [Proxy](/nextjs/app/api-reference/file-conventions/proxy) ریدایرکت کنی.
+
+```js
+import { NextResponse } from "next/server";
+
+let locales = ['en-US', 'nl-NL', 'nl']
+
+// Get the preferred locale, similar to the above or using a library
+function getLocale(request) { ... }
+
+export function proxy(request) {
+  // Check if there is any supported locale in the pathname
+  const { pathname } = request.nextUrl
+  const pathnameHasLocale = locales.some(
+    (locale) => pathname.startsWith(`/${locale}/`) || pathname === `/${locale}`
+  )
+
+  if (pathnameHasLocale) return
+
+  // Redirect if there is no locale
+  const locale = getLocale(request)
+  request.nextUrl.pathname = `/${locale}${pathname}`
+  // e.g. incoming request is /products
+  // The new URL is now /en-US/products
+  return NextResponse.redirect(request.nextUrl)
+}
+
+export const config = {
+  matcher: [
+    // Skip all internal paths (_next)
+    '/((?!_next).*)',
+    // Optional: only run on root (/) URL
+    // '/'
+  ],
+}
+```
+
+در آخر، مطمئن شو همهٔ فایل‌های خاص داخل `app/` زیر `app/[lang]` تو در تو‌ان. این روتر Next.js رو فعال می‌کنه تا localeهای مختلف توی روت رو به‌صورت داینامیک هندل کنه و پارامتر `lang` رو به هر لیاوت و پیج فوروارد کنه. مثلاً:
+
+```tsx
+// You now have access to the current locale
+// e.g. /en-US/products -> `lang` is "en-US"
+export default async function Page({ params }: PageProps<'/[lang]'>) {
+  const { lang } = await params
+  return ...
+}
+```
+
+```jsx
+// You now have access to the current locale
+// e.g. /en-US/products -> `lang` is "en-US"
+export default async function Page({ params }) {
+  const { lang } = await params
+  return ...
+}
+```
+
+> **نکته:** `PageProps` و `LayoutProps` هلپر‌های تایپ‌اسکریپت سراسری‌ان که تایپینگ قوی برای پارامتر‌های روت می‌دن. جزئیات بیشتر رو توی [PageProps](/nextjs/app/api-reference/file-conventions/page#page-props-helper) و [LayoutProps](/nextjs/app/api-reference/file-conventions/layout#layout-props-helper) ببین.
+
+root layout رو هم می‌تونی توی پوشهٔ جدید تو در تو کنی (مثلاً `app/[lang]/layout.js`).
+
+## لوکالایزیشن
+
+عوض‌کردن محتوای نمایشی بر اساس locale ترجیحی کاربر، یا لوکالایزیشن، چیزی مختص Next.js نیست. الگو‌های توصیف‌شدهٔ زیر با هر اپ وب همون‌طوری کار می‌کنن.
+
+فرض کنیم می‌خوایم توی اپمون هم محتوای انگلیسی و هم هلندی رو پشتیبانی کنیم. شاید دو «دیکشنری» متفاوت نگه داریم، که آبجکت‌هایی‌ان که از یه کلید به یه رشتهٔ لوکالایز‌شده مپینگ می‌دن. مثلاً:
+
+```json
+{
+  "products": {
+    "cart": "Add to Cart"
+  }
+}
+```
+
+```json
+{
+  "products": {
+    "cart": "Toevoegen aan Winkelwagen"
+  }
+}
+```
+
+بعد می‌تونیم یه تابع `getDictionary` بسازیم تا ترجمه‌ها رو برای locale درخواستی لود کنه:
+
+```ts
+import 'server-only'
+
+const dictionaries = {
+  en: () => import('./dictionaries/en.json').then((module) => module.default),
+  nl: () => import('./dictionaries/nl.json').then((module) => module.default),
+}
+
+export type Locale = keyof typeof dictionaries
+
+export const hasLocale = (locale: string): locale is Locale =>
+  locale in dictionaries
+
+export const getDictionary = async (locale: Locale) => dictionaries[locale]()
+```
+
+```js
+import 'server-only'
+
+const dictionaries = {
+  en: () => import('./dictionaries/en.json').then((module) => module.default),
+  nl: () => import('./dictionaries/nl.json').then((module) => module.default),
+}
+
+export const hasLocale = (locale) => locale in dictionaries
+
+export const getDictionary = async (locale) => dictionaries[locale]()
+```
+
+با زبان انتخاب‌شدهٔ فعلی، می‌تونیم دیکشنری رو داخل یه لیاوت یا پیج بگیریم.
+
+چون `lang` به‌صورت `string` تایپ شده، استفاده از `hasLocale` تایپ رو به localeهای پشتیبانی‌شده‌ت باریک می‌کنه. صداکردن `notFound()` برای یه locale پشتیبانی‌نشده UIی پیدا-نشد رو رندر می‌کنه.
+
+```tsx
+import { notFound } from 'next/navigation'
+import { getDictionary, hasLocale } from './dictionaries'
+
+export default async function Page({ params }: PageProps<'/[lang]'>) {
+  const { lang } = await params
+
+  if (!hasLocale(lang)) notFound()
+
+  const dict = await getDictionary(lang)
+  return <button>{dict.products.cart}</button> // Add to Cart
+}
+```
+
+```jsx
+import { notFound } from 'next/navigation'
+import { getDictionary, hasLocale } from './dictionaries'
+
+export default async function Page({ params }) {
+  const { lang } = await params
+
+  if (!hasLocale(lang)) notFound()
+
+  const dict = await getDictionary(lang)
+  return <button>{dict.products.cart}</button> // Add to Cart
+}
+```
+
+چون همهٔ لیاوت‌ها و پیج‌های دایرکتوری `app/` به‌صورت پیش‌فرض [Server Component](/nextjs/app/getting-started/server-and-client-components)‌ان، لازم نیست نگران این باشیم که سایز فایل‌های ترجمه روی سایز باندل JavaScript سمت کلاینت‌مون اثر بذاره. این کد **فقط روی سرور اجرا می‌شه** و فقط HTML نتیجه برای مرورگر فرستاده می‌شه.
+
+## اشتراک locale توی اپت
+
+locale اغلب فراتر از پیجی که می‌گیرتش لازم می‌شه، مثلاً توی یوتیلیتی‌های واکشی دیتای مشترک یا کامپوننت‌های عمیق تو در تو. به‌جای prop drilling کردن `lang` توی هر لایه، می‌تونیم مستقیم با [`next/root-params`](/nextjs/app/api-reference/functions/next-root-params) بخونیمش.
+
+`next/root-params` برای هر سگمنت داینامیک بالای root layout یه گتر اکسپورت می‌کنه. چون هر روت زیر `app/[lang]` تو در تو شده، `lang` یه پارامتر ریشه‌ست و هر Server Component یا یوتیلیتی سمت سرور می‌تونه گترش رو صدا بزنه. می‌تونیم لوکاپ locale رو ببریم توی `getDictionary`، پس صدازننده‌ها دیگه `lang` رو پاس نمی‌دن:
+
+```ts
+import { lang } from 'next/root-params'
+import { notFound } from 'next/navigation'
+
+const dictionaries = {
+  en: () => import('./dictionaries/en.json').then((module) => module.default),
+  nl: () => import('./dictionaries/nl.json').then((module) => module.default),
+}
+
+export type Locale = keyof typeof dictionaries
+
+export const hasLocale = (locale: string): locale is Locale =>
+  locale in dictionaries
+
+export const getDictionary = async () => {
+  const locale = await lang()
+  if (!hasLocale(locale)) notFound()
+  return dictionaries[locale]()
+}
+```
+
+```js
+import { lang } from 'next/root-params'
+import { notFound } from 'next/navigation'
+
+const dictionaries = {
+  en: () => import('./dictionaries/en.json').then((module) => module.default),
+  nl: () => import('./dictionaries/nl.json').then((module) => module.default),
+}
+
+export const hasLocale = (locale) => locale in dictionaries
+
+export const getDictionary = async () => {
+  const locale = await lang()
+  if (!hasLocale(locale)) notFound()
+  return dictionaries[locale]()
+}
+```
+
+> **نکته:** فایل‌هایی که از `next/root-params` ایمپورت می‌کنن لازم ندارن `import 'server-only'` کنن. ایمپورت از قبل موقع بیلد فیل می‌شه اگه توی یه Client Component استفاده بشه.
+
+پیج‌ها و کامپوننت‌ها بعد `getDictionary()` رو بدون آرگومان صدا می‌زنن، چون locale داخلی resolve می‌شه:
+
+```tsx
+import { getDictionary } from './dictionaries'
+
+export default async function Page() {
+  const dict = await getDictionary()
+  return <button>{dict.products.cart}</button> // Add to Cart
+}
+```
+
+```jsx
+import { getDictionary } from './dictionaries'
+
+export default async function Page() {
+  const dict = await getDictionary()
+  return <button>{dict.products.cart}</button> // Add to Cart
+}
+```
+
+> **نکته:** گتر‌های پارامتر ریشه توی Server Componentها و یوتیلیتی‌های سمت سرور اجرا می‌شن، ولی نه توی Client Componentها، Server Actionها یا Route Handlerها. برای API کامل و رفتارش با کش، [`next/root-params`](/nextjs/app/api-reference/functions/next-root-params) رو ببین.
+
+## رندر استاتیک
+
+برای تولید روت‌های استاتیک برای یه مجموعهٔ داده‌شده از localeها، می‌تونیم از `generateStaticParams` با هر پیج یا لیاوتی استفاده کنیم. این می‌تونه سراسری باشه، مثلاً توی root layout:
+
+```tsx
+export async function generateStaticParams() {
+  return [{ lang: 'en-US' }, { lang: 'de' }]
+}
+
+export default async function RootLayout({
+  children,
+  params,
+}: LayoutProps<'/[lang]'>) {
+  return (
+    <html lang={(await params).lang}>
+      <body>{children}</body>
+    </html>
+  )
+}
+```
+
+```jsx
+export async function generateStaticParams() {
+  return [{ lang: 'en-US' }, { lang: 'de' }]
+}
+
+export default async function RootLayout({ children, params }) {
+  return (
+    <html lang={(await params).lang}>
+      <body>{children}</body>
+    </html>
+  )
+}
+```
+
+## منابع
+
+- [روتینگ مینیمال i18n و ترجمه‌ها](https://github.com/vercel/next.js/tree/canary/examples/i18n-routing)
+- [`next-intl`](https://next-intl.dev)
+- [`next-international`](https://github.com/QuiiBz/next-international)
+- [`next-i18n-router`](https://github.com/i18nexus/next-i18n-router)
+- [`paraglide-next`](https://inlang.com/m/osslbuzt/paraglide-next-i18n)
+- [`lingui`](https://lingui.dev)
+- [`tolgee`](https://tolgee.io/apps-integrations/next)
+- [`next-intlayer`](https://intlayer.org/doc/environment/nextjs)
+- [`gt-next`](https://generaltranslation.com/en/docs/next)
+- [`next-i18next`](https://github.com/i18next/next-i18next)

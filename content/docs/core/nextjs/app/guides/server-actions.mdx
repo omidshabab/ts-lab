@@ -1,0 +1,171 @@
+---
+title: Server Action‌ها و میوتیشن‌ها — Server Actions and Mutations
+description: چطور Server Action‌ها توی Next.js کار می‌کنن، از جمله مدل جواب تک‌رفت‌وبرگشتی، دیسپچ ترتیبی، امنیت و یکپارچه‌سازی کش.
+---
+
+## Server Action‌ها و میوتیشن‌ها
+
+**Server Action** یه [React Server Function](https://react.dev/reference/rsc/server-functions)ـه که از طریق مکانیزم‌های اکشن ری‌اکت اینوک می‌شه، مثل `<form action>`، `<button formAction>` یا یه ترنزیشن کلاینت‌ساید.
+
+با اضافه کردن دایرکتیو [`'use server'`](/nextjs/app/api-reference/directives/use-server) یکیش رو می‌سازی، بعد از یه فرم، یا از یه ایونت هندلر یا `useEffect` پیچیده‌شده توی `startTransition` اینوکش می‌کنی. برای اصول ساختن و اینوک Server Function‌ها، [Mutating data](/nextjs/app/getting-started/mutating-data) و [گاید Forms](/nextjs/app/guides/forms) رو ببین.
+
+این صفحه بخش‌هایی از Server Action‌ها رو پوشش می‌ده که مخصوص Next.js‌ان: معمولاً چطور به میوتیشن مپ می‌شن، جواب چطور هم دیتای برگشتی و هم UI دوباره‌رندرشده رو حمل می‌کنه، کلاینت چطور دیسپچشون می‌کنه، مرز امنیتی که فریم‌ورک اجبار می‌کنه، و کانفیگ موجود.
+
+## دیسپچ ترتیبی روی کلاینت [#sequential-dispatch-on-the-client]
+
+Next.js Server Action‌ها رو به‌ازای هر کلاینت یکی‌یکی دیسپچ می‌کنه. اگه کاربر سه اکشن رو پشت‌سرهم تریگر کنه، دومی منتظر می‌مونه تا اولی تموم بشه، بعد سومی منتظر دومی. این درخت سروری دوباره‌رندرشده رو با نتیجه‌ی اکشنی که تولیدش کرده سازگار نگه می‌داره.
+
+نتیجه‌ش اینه: به `Promise.all` برای موازی کردن Server Action‌ها از کلاینت تکیه نکن. اگه کار موازی لازم داری، توی یه Server Action تکی انجامش بده، از یه [Server Component](/nextjs/app/getting-started/fetching-data#server-components) موازی فچ کن، یا برای ریکوئست‌های غیرمیوتیشن از [Route Handler](/nextjs/app/guides/backend-for-frontend#manipulating-data) استفاده کن.
+
+> **نکته:** این یه ویژگی دیسپچر کلاینته، نه Server Function‌ها به‌طور کلی. سرور Server Action‌ها رو صف نمی‌کنه. هر کدوم توی ریکوئست خودش وقتی می‌رسه اجرا می‌شه و می‌تونه هر کاری یه تابع async می‌تونه انجام بده.
+
+## جواب تکی هم دیتا و هم UI رو حمل می‌کنه
+
+وقتی یه Server Action ری‌ولیدیشن فوری تریگر می‌کنه، Next.js کار رو توی یه ریکوئست HTTP انجام می‌ده: اکشن رو اجرا می‌کنه، بعد روت فعلی رو سمت سرور دوباره رندر می‌کنه. جوابی که برمی‌گرده هر دو تکه رو توی همون استریم Flight داره:
+
+- مقدار برگشتی اکشن، که توسط `useActionState` یا پرامیس await‌شده روی کلاینت مصرف می‌شه.
+- یه [RSC Payload](/nextjs/app/glossary#rsc-payload) تازه‌رندرشده برای روت فعلی، که کلاینت به‌شکل نویگیشن seed‌شده کامیتش می‌کنه.
+
+کد اپلیکیشن‌ت برای دیدن UI آپدیت‌شده‌ی صفحه‌ی فعلی نیاز به فچ بعدی نداره.
+
+یه دوباره‌رندر توی همون جواب هست وقتی اکشن هر کدوم از این کار‌ها رو انجام بده:
+
+- [`updateTag`](/nextjs/app/api-reference/functions/updateTag) یا [`revalidatePath`](/nextjs/app/api-reference/functions/revalidatePath) رو صدا بزنه تا دیتای کش‌شده فوری اینولیدیت بشه.
+- [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag#client-cache-behavior) رو با پروفایلی صدا بزنه که به `expire: 0` ریزالو می‌شه، از جمله `{ expire: 0 }`.
+- [`refresh`](/nextjs/app/api-reference/functions/refresh) رو صدا بزنه تا RSC Payload روت فعلی رو دوباره فچ کنه.
+- کوکی‌ها رو از طریق [`cookies()`](/nextjs/app/api-reference/functions/cookies#understanding-cookie-behavior-in-server-functions) میوتیت کنه. ست یا پاک کردن کوکی خودکار صفحه‌ی فعلی رو دوباره رندر می‌کنه تا UI مقدار جدید رو منعکس کنه.
+- [`redirect`](/nextjs/app/api-reference/functions/redirect) رو صدا بزنه. جواب روتر رو نویگیت می‌کنه و RSC Payload مقصد رو استریم می‌کنه.
+
+```ts
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { auth } from '@/lib/auth'
+import { db } from '@/lib/db'
+
+export async function createPost(formData: FormData) {
+  const session = await auth()
+  if (!session?.user) throw new Error('Unauthorized')
+
+  await db.post.create({
+    data: {
+      title: String(formData.get('title')),
+      authorId: session.user.id,
+    },
+  })
+
+  revalidatePath('/posts')
+}
+```
+
+میوتیشن، اینولیدیشن کش و دوباره‌رندر صفحه همه توی یه رفت‌وبرگشت کامل می‌شن. چون [`redirect`](/nextjs/app/api-reference/functions/redirect#behavior) یه اکسپشن کنترل‌فلو پرت می‌کنه، هر کدی بعد از اون اجرا نمی‌شه. صدا‌های ری‌ولیدیشن رو قبل از `redirect` بذار اگه مقصد به دیتای تازه نیاز داره.
+
+[`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag) با پروفایل stale-while-revalidate استثنائه: تگ رو برای ریفرش پس‌زمینه‌ای مارک می‌کنه و **دوباره‌رندر** توی جواب اکشن شامل نمی‌کنه. صفحه تغییر رو توی خوندن بعدی منعکس می‌کنه. اکشنی که هیچ‌کدوم از بالا رو انجام نده فقط مقدار برگشتی‌ش رو حمل می‌کنه و روت فعلی دوباره رندر نمی‌شه.
+
+## امنیت
+
+یه Server Action به‌شکل ریکوئست POST علیه صفحه‌ای اجرا می‌شه که اینوکش می‌کنه. موقع بیلد، دایرکتیو `'use server'` به کامپایلر می‌گه پیاده‌سازی تابع رو توی باندل‌های کلاینت با یه رفرنس (یه ID اکشن به‌علاوه یه دیسپچر) که به سرور POST برمی‌گردونه عوض کنه. پیاده‌سازی روی سرور می‌مونه، ولی روت برای هر کسی که بتونه همون POST رو بفرسته در دسترسه. با هر اکشن مثل یه نقطه‌ی ورودی غیرقابل‌اعتماد رفتار کن.
+
+Next.js چند محافظت در سطح فریم‌ورک اجبار می‌کنه:
+
+- **چک CSRF.** ‏`Origin` ریکوئست با `Host` (یا `X-Forwarded-Host`) مقایسه می‌شه. عدم‌تطابق‌ها رد می‌شن. [`experimental.serverActions.allowedOrigins`](/nextjs/app/api-reference/config/next-config-js/serverActions#allowedorigins) رو برای دامنه‌های پروکسی یا CDN کانفیگ کن.
+- **لیمیت سایز بادی.** ریکوئست‌های اکشن به‌صورت پیش‌فرض به 1MB محدودن. وقتی پی‌لود‌های بزرگ‌تر می‌پذیری [`experimental.serverActions.bodySizeLimit`](/nextjs/app/api-reference/config/next-config-js/serverActions#bodysizelimit) رو کانفیگ کن.
+- **انکریپت ID‌های اکشن و حذف کد مرده.** رفرنس‌های اکشن موقع بیلد انکریپت می‌شن و Server Function‌های استفاده‌نشده از باندل‌های کلاینت حذف می‌شن تا اندپوینت عمومی نداشته باشن. [فیچر‌های امنیتی داخلی Server Action](/nextjs/app/guides/data-security#built-in-server-actions-security-features) رو ببین.
+- **انکریپشن متغیر‌های کلوزر.** متغیر‌هایی که یه اکشن اینلاین کپچر کرده قبل از فرستادن به کلاینت انکریپت می‌شن. برای دیپلوی‌های مولتی‌ایستنس و سلف‌هاست، `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` رو روی یه کلید پایدار مشترک بین اینستنس‌ها ست کن. [Closures and encryption](/nextjs/app/guides/data-security#closures-and-encryption) رو ببین.
+
+محافظت‌های فریم‌ورک جایگزین چک‌های سطح اپلیکیشن نیستن. توی هر اکشن:
+
+- **احراز هویت و اتورایز کن.** گیتینگ زمان رندر (فقط رندر کردن یه فرم روی صفحه‌ی احراز‌شده) مرز امنیتی نیست، چون ریکوئست‌ها می‌تونن بدون رد شدن از UI فرستاده بشه.
+- **ورودی‌ها رو ولیدیت کن.** با `FormData`، پارامتر‌های کوئری و هدر‌ها مثل غیرقابل‌اعتماد رفتار کن.
+- **مقادیر برگشتی رو محدود کن.** برگشتی‌های اکشن به کلاینت سریالایز می‌شن. به‌شکل چیزی که UI رندر می‌کنه فرم‌دهی‌شون کن، نه رکورد‌های خام دیتابیس.
+
+برای الگو‌های سرتاسری شامل Data Access Layer، تینت کردن مقادیر برگشتی و محدودسازی نرخ، [گاید Data Security](/nextjs/app/guides/data-security#mutating-data) رو ببین.
+
+عملیات‌های مخرب مثل حذف‌ها ممکنه نیاز به هندل قوی‌تری داشته باشن، مثل چک‌های سشن ارتقایافته یا احراز هویت دوباره، و فیل شدن بلند وقتی اون چک‌ها جا می‌مونن.
+
+```ts
+'use server'
+
+import { auth } from '@/lib/auth'
+
+export async function deletePost(postId: string) {
+  const session = await auth()
+  if (!session?.user) throw new Error('Unauthorized')
+  if (!(await canDelete(session.user, postId))) throw new Error('Forbidden')
+
+  await db.post.delete({ where: { id: postId } })
+}
+```
+
+اگه فلگ اکسپریمنتال [`authInterrupts`](/nextjs/app/api-reference/config/next-config-js/authInterrupts) رو فعال کردی، می‌تونی به‌جاش [`unauthorized()`](/nextjs/app/api-reference/functions/unauthorized) و [`forbidden()`](/nextjs/app/api-reference/functions/forbidden) رو از `next/navigation` پرت کنی، تا Next.js سگمنت UI مربوطه‌ی `unauthorized.tsx` و `forbidden.tsx` رو خودکار رندر کنه.
+
+مثلاً، کلاینت به‌شکل قانونی به سرور می‌گه _کدوم_ آیتم روش اکشن بگیره، ولی نباید محتوای ردیف یا مالکیتش رو بده. یه رفرنس (معمولاً یه ID) به‌علاوه‌ی تغییر کاربر بفرست، و بقیه رو از یه سورس مطمئن با استفاده از سشن دوباره بخون. ولیدیشن اسکیما (zod یا مشابه) فقط _شکل_ ورودی رو چک می‌کنه. یه آبجکت `Item` خوش‌ساخت باز هم می‌تونه به ردیفی رفرنس بده که کالر مالکش نیست.
+
+```ts
+'use server'
+
+import { auth } from '@/lib/auth'
+import { db } from '@/lib/db'
+
+// ناامن: بدون auth، بدون چک مالکیت. کل آیتم، از جمله id‌اش، میاد
+// از کلاینت، پس هر کسی که بتونه اینجا POST کنه می‌تونه هر آیتمی رو کامل مارک کنه.
+export async function completeItemUnsafe(item: Item) {
+  await db.item.update({ where: { id: item.id }, data: { completed: true } })
+}
+
+// امن: فقط تغییر رو بگیر، هویت رو از سشن بگیر، بر اساس مالکیت لوکاپ کن.
+export async function completeItem(itemId: string) {
+  const session = await auth()
+  if (!session?.user) return
+
+  const item = await db.item.findFirst({
+    where: { id: itemId, ownerId: session.user.id },
+  })
+  if (!item) return
+
+  await db.item.update({ where: { id: item.id }, data: { completed: true } })
+}
+```
+
+## انتخاب آپدیت کش
+
+بعد از میوتیت دیتا، ری‌ولیدیشن on-demand کش سرور، روتر کلاینت یا هر دو رو آپدیت می‌کنه. بر اساس این‌که چی نیاز داره عوض بشه انتخاب کن:
+
+- [`updateTag`](/nextjs/app/api-reference/functions/updateTag): انقضای فوری یه تگ. خوندن بعدی (از جمله دوباره‌رندر روت که همراه جواب اکشن میاد) منتظر دیتای تازه می‌مونه. وقتی استفاده کن که اکشن نیاز به **read-your-own-writes** داره تا کاربر فوری تغییرش رو ببینه. فقط Server Action‌ها.
+- [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag): ریفرش stale-while-revalidate یه تگ با پروفایل cache-life مثل `'max'`. خوندن‌های بعدی مقدار کهنه رو می‌گیرن در حالی که یه فچ تازه پس‌زمینه‌ای اتفاق می‌فته. این صدا دوباره‌رندر فوری تریگر **نمی‌کنه**. برای پروفایل‌های انقضای فوری، [رفتار کش کلاینت](/nextjs/app/api-reference/functions/updateTag#client-cache-behavior) رو ببین.
+- [`revalidatePath`](/nextjs/app/api-reference/functions/revalidatePath): اینولیدیت بر اساس مسیر URL. وقتی استفاده کن که یه روت تحت تأثیر باشه و تگ‌زنی اغراق‌آمیزه.
+- [`refresh`](/nextjs/app/api-reference/functions/refresh): دوباره فچ کردن RSC Payload روت فعلی بدون اینولیدیت دیتای کش‌شده. وقتی استفاده کن که ویو به حالتی بیرون از کش وابسته باشه که اکشن تازه تغییرش داده.
+
+وقتی `updateTag`، `revalidatePath` یا `refresh` اجرا می‌شه، Next.js روت فعلی رو سمت سرور دوباره رندر می‌کنه و یه [RSC Payload](/nextjs/app/glossary#rsc-payload) تازه‌رندرشده توی جواب اکشن می‌ذاره، پس صفحه تغییر رو توی همون رفت‌وبرگشت منعکس می‌کنه. `revalidateTag` با پروفایل stale-while-revalidate عمداً اون دوباره‌رندر فوری رو رد می‌کنه.
+
+برخلاف [`redirect`](/nextjs/app/api-reference/functions/redirect)، هیچ‌کدوم از این‌ها پرت نمی‌کنن، پس اکشن می‌تونه صداشون بزنه و باز هم مقدار به کالر برگردونه. برای مدل زیرین، [How revalidation works](/nextjs/app/guides/how-revalidation-works) رو ببین.
+
+## کانفیگ
+
+آپشن [`experimental.serverActions`](/nextjs/app/api-reference/config/next-config-js/serverActions) توی `next.config.js` رفتار سطح فریم‌ورک رو کنترل می‌کنه:
+
+```js
+/** @type {import('next').NextConfig} */
+module.exports = {
+  experimental: {
+    serverActions: {
+      allowedOrigins: ['my-proxy.com', '*.my-proxy.com'],
+      bodySizeLimit: '2mb',
+    },
+  },
+}
+```
+
+> **نکته:** Server Action‌ها توی Next.js 14 و جدیدتر استیبل و به‌صورت پیش‌فرض فعالن. API کانفیگ زیر `experimental.serverActions` اکسپریمنتال باقی می‌مونه.
+
+برای کلید انکریپشن کلوزر، `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` رو توی محیط دیپلوی ست کن. برای راهنمای مخصوص دیپلوی، [Self-hosting: Server Functions encryption key](/nextjs/app/guides/self-hosting#server-functions-encryption-key) رو ببین.
+
+## ملاحظات دیپلوی
+
+هر Server Action با [ID اکشن](#security) که بخشی از آرتیفکت‌های بیلدشه مشخص می‌شه. دیپلوی‌های جدید معمولاً ID‌های جدید می‌سازن (Next.js حداکثر هر 14 روز روتیتشون می‌کنه، حتی وقتی سورس عوض نشده)، پس کلاینتی که هنوز بیلد قبلی رو اجرا می‌کنه ممکنه ID اکشنی رو اینوک کنه که دیگه وجود نداره. ارور به‌شکل "[Failed to find Server Action](https://nextjs.org/docs/messages/failed-to-find-server-action)" ظاهر می‌شه.
+
+برای کم کردن اختلال:
+
+- وقتی کاربر‌های فعال احتمال داره وسط میوتیشن باشن، دیپلوی‌های رولینگ رو به کات‌اوور‌های ناگهانی ترجیح بده.
+- `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` رو بین اینستنس‌ها پایدار نگه دار تا رفرنس‌های اکشن همه‌جا قابل دیکریپت بمونن.
+- ارور رو توی UI به‌شکل مسیر ریترای نشون بده به‌جای فیل سخت، تا ریفرش کاربر رو ریکاور کنه.

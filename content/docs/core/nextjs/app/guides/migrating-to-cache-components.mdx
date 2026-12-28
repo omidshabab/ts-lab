@@ -1,0 +1,982 @@
+---
+title: مهاجرت به Cache Components — Migrating to Cache Components
+description: یاد بگیر چطور از کانفیگ‌های سگمنت روت به Cache Components توی Next.js مهاجرت کنی.
+---
+
+وقتی [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents) روشنه، کانفیگ‌های سگمنت روت مثل `dynamic`، `revalidate` و `fetchCache` با [`use cache`](/nextjs/app/api-reference/directives/use-cache) و [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) جایگزین می‌شن.
+
+مهاجرت با **اعتبارسنجی نویگیشن فوری** پیش می‌ره. با روشن‌بودن Cache Components، Next.js توی دولوپمنت اعتبارسنجی می‌کنه که نویگیشن به هر روت فوری رندر می‌شه یا نه، و کدی که بلاکش می‌کنه رو به‌صورت خطا یا insight سطح می‌ده.
+
+## استفاده از اسکیل adoption (پیشنهادی) [#use-the-adoption-skill-recommended]
+
+اسکیل [`next-cache-components-adoption`](/nextjs/app/guides/ai-agents#next-cache-components-adoption) این مهاجرت رو با یه ایجنت کدنویس، یه فیچر در یه زمان، پیش می‌بره و سر هر مرز فیچر چک‌این می‌کنه. دو مود داره:
+
+- **افزایشی.** یه PR مکانیکی تنها باز می‌کنه که همه‌ی روت‌ها رو از اعتبارسنجی opt out می‌کنه، بعد هر فیچر رو به‌صورت PR follow-up شیپ می‌کنه. این فلو‌ی [پذیرش افزایشی](#adopting-incrementally) پایین رو خودکار می‌کنه.
+- **مستقیم.** همه‌ی روت‌ها رو سر جا روی یه برنچ adopt می‌کنه.
+
+اسکیل رو نصب کن:
+
+```bash
+npx skills add vercel/next.js --skill next-cache-components-adoption
+```
+
+بعد این پرامپت رو به ایجنت بده:
+
+```
+Adopt Cache Components in this project using the next-cache-components-adoption skill.
+```
+
+## یا دستی مهاجرت کن
+
+مهاجرت دستی یه اپ موجود چند قدم داره، به ترتیب:
+
+1. [روشن‌کردن Cache Components](#enable-cache-components) توی `next.config.ts`.
+2. روشت رو تصمیم بگیر: همه‌ی روت‌ها رو حالا تبدیل کن، یا [به‌صورت افزایشی adopt کن](#adopting-incrementally) با [opt out کردن روت‌ها از اعتبارسنجی](#opting-out-of-validation) اول و تبدیل یکی‌یکی.
+3. [خطا‌ها و insight‌های اعتبارسنجی](#following-validation) رو دنبال کن که سطح می‌شن، هر کانفیگ سگمنت روت رو با معادل Cache Components‌ـش جایگزین کن و داده‌ی بدون کش رو با [`use cache`](/nextjs/app/api-reference/directives/use-cache) کش کن یا داده‌ی runtime رو توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچ. بخش‌های پایین به‌ازای هر کلید هر کانفیگ و API رو پوشش می‌دن.
+
+کش‌کردن فعلی `fetch` و `unstable_cache`‌ت باز هم کار می‌کنه. مهاجرت `unstable_cache` اختیاریه و می‌تونه بعداً اتفاق بیفته.
+
+بعضی سطح‌ها قدم‌های خودشون رو دارن:
+
+- برای روت‌ها با پارام داینامیک، راهنمای [`generateStaticParams`](#generatestaticparams-and-dynamicparams) رو دنبال کن.
+- برای متادیتا، راهنمای [`generateMetadata` و `generateViewport`](#generatemetadata-and-generateviewport) رو دنبال کن.
+
+بخش‌های پایین هر کانفیگ و API و اینکه زیر Cache Components باهاش چیکار کنی رو پوشش می‌دن.
+
+## روشن‌کردن Cache Components
+
+Cache Components نیازمند Next.js 16ـه. اگه روی Next.js 15 یا قبل‌تری، اول با [راهنمای آپگرید نسخه 16](/nextjs/app/guides/upgrading/version-16) آپگرید کن. از نسخه‌ی قدیمی‌تر میای، [راهنمای‌های آپگرید](/nextjs/app/guides/upgrading) رو جلو برو تا به 16 برسی بعد ادامه بده.
+
+بعد فلگ [`cacheComponents`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) رو توی `next.config.ts` روشن کن:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+> **نکته:** اگه داری از `experimental.dynamicIO` یا `experimental.useCache` استفاده می‌کنی، `cacheComponents` جایگزینشون می‌کنه. [راهنمای آپگرید نسخه 16](/nextjs/app/guides/upgrading/version-16#experimentaldynamicio-and-experimentalusecache) رو ببین.
+
+بعد از روشن‌کردن فلگ، سگمنت‌هایی که هنوز `dynamic`، `revalidate` یا `fetchCache` اکسپورت می‌کنن خطا می‌دن. اول با جایگزین‌کردن اون کانفیگ‌ها شروع کن. بخش‌های پایین توضیح می‌دن برای هرکدوم چیکار کنی.
+
+## opt out کردن از اعتبارسنجی
+
+یه insight یا خطای اعتبارسنجی می‌گه یه روت فوری رندر نمی‌شه. با دنبال‌کردن توصیه‌اش حلش کن: داده رو با [`use cache`](/nextjs/app/api-reference/directives/use-cache) کش کن یا توی [`<Suspense>`](https://react.dev/reference/react/Suspense) بپیچش. اگه هنوز آماده‌ی رسیدگی بهش نیستی، کانفیگ [`instant`](/nextjs/app/api-reference/file-conventions/route-segment-config/instant) رو روی سگمنتی که بالا آورده `false` بذار (یه layout، صفحه یا parallel slot)، بعداً برگرد سراغش.
+
+```tsx
+export const instant = false
+```
+
+> **نکته**: `instant = false` یه سگمنت رو به‌عنوان _مجاز به بلاک‌کردن_ علامت می‌زنه. روت رو داینامیک نمی‌کنه، پس روت واقعاً پری‌رندرپذیر باز هم یه شل استاتیک شیپ می‌کنه. خطا‌های بیلد I/O سنکرون رو هم پاک نمی‌کنه: کال‌هایی مثل `new Date()`، `Math.random()` و `crypto.randomUUID()` باز هم پری‌رندر رو fail می‌کنن. [پذیرش افزایشی](#adopting-incrementally) رو ببین.
+
+## پذیرش افزایشی [#adopting-incrementally]
+
+لازم نیست همه‌ی روت‌ها رو یه‌جا مهاجرت بدی. `instant = false` می‌ذاره اول کل اپ بیلد و اجرا بشه، بعد روت‌ها رو یکی‌یکی تبدیل کنی:
+
+1. **فلگ رو روشن کن و هر کانفیگ سگمنت روت رو مهاجرت بده.** بخش‌های مربوط پایین رو برای [`dynamic = "force-dynamic"`](#dynamic--force-dynamic)، [`dynamic = "force-static"`](#dynamic--force-static)، [`dynamic = "error"`](#dynamic--error)، [`revalidate`](#revalidate) و [`fetchCache`](#fetchcache) دنبال کن. برای روت‌ها با پارم داینامیک، راهنمای [`generateStaticParams`](#generatestaticparams-and-dynamicparams) رو هم دنبال کن. روت‌هایی که هنوز فوری رندر می‌شن نیازی به کار بیشتر ندارن.
+2. **روت‌های آماده‌نبوده رو opt out کن.** جایی که insight یا خطا ظاهر می‌شه، روی سگمنتی که بالا آورده `instant = false` بذار. برای انجام این کار توی یه پاس کل اپ، کد‌مود [`cache-components-instant-false`](/nextjs/app/guides/upgrading/codemods#cache-components-instant-false) رو اجرا کن که opt-out رو به هر `page`، `layout` و `default`‌ای که از قبل `instant` اعلام نکرده اضافه می‌کنه:
+
+   ```bash filename="Terminal"
+   npx @next/codemod@canary cache-components-instant-false ./app
+   ```
+
+   > **نکته**: توی پروژه‌ی `src/`، ‏`./src/app` رو پاس بده. یه مسیر اشتباه به‌جای fail شدن `0 ok` گزارش می‌ده، پس شمارش فایل‌ها رو چک کن.
+
+   اپ باز هم بیلد و سرو می‌کنه، حالا با اعتبارسنجی به‌تعویق‌افتاده برای روت‌های opt-out‌شده.
+
+3. **خطا‌های I/O سنکرون رو درست کن.** ست‌کردن `instant = false` خطا‌های پری‌رندر برای [`Date.now()` یا `new Date()`](/nextjs/messages/blocking-prerender-current-time)، [`Math.random()`](/nextjs/messages/blocking-prerender-random) یا [API‌های کریپتو](/nextjs/messages/blocking-prerender-crypto) رو پاک نمی‌کنه. برای یه مقدار تازه توی Server Component، کامپوننت رو توی `<Suspense>` بپیچ و قبل از خواندن [`io()`](/nextjs/app/api-reference/functions/io) رو await کن. اگه مقدار قابل share کردنه به‌جاش کشش کن. اگه Client Component مقدار رو موقع رندر می‌خونه، [توی Suspense بپیچش](/nextjs/messages/blocking-prerender-current-time-client#wrap-in-or-move-into-suspense).
+
+4. **یه روت رو در یه زمان تبدیل کن.** `instant = false` رو از یه روت بردار، بعد insight‌هاش رو با کش‌کردن داده با [`use cache`](/nextjs/app/api-reference/directives/use-cache) یا پیچیدن داده‌ی runtime توی [`<Suspense>`](https://react.dev/reference/react/Suspense) حل کن. تکرار کن تا هیچ روتی opt out نمونه.
+
+## دنبال‌کردن اعتبارسنجی [#following-validation]
+
+Cache Components روت‌هات رو توی دولوپمنت اعتبارسنجی می‌کنه و خطا‌ها و insight‌ها رو توی dev overlay سطح می‌ده. بعضی‌ها این‌طوری‌ان و اسم کامپوننت آسیب‌دیده رو می‌گن و به یه فیکس اشاره می‌کنن:
+
+- [کش‌کردن کامپوننت یا داده](/nextjs/messages/blocking-prerender-dynamic#cache-the-component-or-data)
+
+```tsx
+async function Posts() {
+  "use cache"
+  return <List items={…} />
+}
+```
+
+- [قرار دادن داخل Suspense یا انتقال به داخلش](/nextjs/messages/blocking-prerender-dynamic#wrap-in-or-move-into-suspense)
+
+```tsx
+<Suspense fallback={…}>
+  <DataChild />
+</Suspense>
+```
+
+هر کارت کلیک‌پذیره و یه صفحه با الگو‌ها، نمونه‌کد‌ها و trade-offها باز می‌کنه. insight‌ها و خطا‌ها رو جلو برو تا برن. برای ورک‌فلوی کامل اعتبارسنجی، DevTools و تست CI، [راهنمای نویگیشن فوری](/nextjs/app/guides/instant-navigation) رو ببین.
+
+Insight‌ها توی پاسخ HTTP ظاهر نمی‌شن. یه روت خطاکار توی dev باز هم `200` با HTML رندرشده برمی‌گردونه. insight فقط توی dev overlay، لاگ dev-server یا [ابزار MCP به اسم `get_errors`](/nextjs/app/guides/mcp) ظاهر می‌شه. برای دیدنشون overlay رو بخون (یا MCP رو کوئری کن).
+
+## `dynamic = "force-dynamic"`
+
+**کانفیگ رو بردار.** بدون Cache Components، `dynamic = 'force-dynamic'` کل روت رو برای هر درخواست رندر می‌کرد و درخواست‌های `fetch`ـش رو بدون کش می‌کرد. با Cache Components، داده‌ی بدون کش و [API‌های زمان درخواست](/nextjs/app/glossary#request-time-apis) از قبل موقع درخواست اجرا می‌شن. Next.js هر UI استاتیک یا کش‌شده دورشون رو پری‌رندر می‌کنه.
+
+بعد از برداشتن کانفیگ، [هر خطا یا insight اعتبارسنجی](#following-validation) که ظاهر می‌شه رو دنبال کن.
+
+```tsx
+// قبل
+export const dynamic = 'force-dynamic'
+
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+```jsx
+// قبل
+export const dynamic = 'force-dynamic'
+
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+```tsx
+// بعد
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+```jsx
+// بعد
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+## `dynamic = "force-static"`
+
+**کانفیگ رو بردار، بعد کش‌کردنش رو صریح کن.** بدون Cache Components، `dynamic = 'force-static'` روت رو مجبور به پری‌رندر می‌کرد، داده‌اش رو کش می‌کرد و می‌ذاشت `cookies()`، `headers()` و `useSearchParams()` مقدار‌های خالی برگردونن.
+
+داده‌ای که باید reuse بشه رو با [`use cache`](/nextjs/app/api-reference/directives/use-cache) و یه [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) مناسب کش کن. بعد از برداشتن کانفیگ، API‌های زمان درخواست مقدار‌های واقعی درخواست رو می‌خونن. اگه روت باید کاملاً پری‌رندرشده بمونه، اون وابستگی‌ها رو بردار.
+
+```tsx
+// قبل
+export const dynamic = 'force-static'
+
+export default async function Page() {
+  const data = await fetch('https://api.example.com/data')
+  return <div>...</div>
+}
+```
+
+```jsx
+// قبل
+export const dynamic = 'force-static'
+
+export default async function Page() {
+  const data = await fetch('https://api.example.com/data')
+  return <div>...</div>
+}
+```
+
+```tsx
+import { cacheLife } from 'next/cache'
+
+// بعد
+export default async function Page() {
+  'use cache'
+  cacheLife('max')
+  const data = await fetch('https://api.example.com/data')
+  return <div>...</div>
+}
+```
+
+```jsx
+import { cacheLife } from 'next/cache'
+
+// بعد
+export default async function Page() {
+  'use cache'
+  cacheLife('max')
+  const data = await fetch('https://api.example.com/data')
+  return <div>...</div>
+}
+```
+
+### اعمال خروجی استاتیک
+
+> **نکته**: `ensureStatic` توی Next.js 16.4 و بعدتر موجوده. این قدم اختیاریه. فقط اگه روت بعد از مهاجرت باز هم نیازمندی خروجی استاتیک داره اضافه‌ش کن.
+
+برای اینکه یه روت کاملاً استاتیک لازم باشه، بعد از مهاجرت کش‌کردنش [`ensureStatic = 'navigation'`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) رو اضافه کن:
+
+```tsx
+export const ensureStatic = 'navigation'
+```
+
+```jsx
+export const ensureStatic = 'navigation'
+```
+
+برخلاف `dynamic = 'force-static'`، `ensureStatic` کاری نمی‌کنه API‌های زمان درخواست مقدار خالی برگردونن. اگه کار سرور خاص-درخواست جلوی پری‌رندر روت رو بگیره خطا گزارش می‌کنه. اگه فقط App Shell یا prefetch به‌ازای لینک باید استاتیک بمونه، یه سطح کمتر سخت‌گیرانه انتخاب کن. [نگه‌داشتن صفحه‌ها به‌صورت استاتیک](/nextjs/app/guides/keeping-pages-static) رو ببین.
+
+## `dynamic = "error"`
+
+**کانفیگ رو بردار.** بدون Cache Components، `dynamic = 'error'` روت رو لازم می‌کرد پری‌رندر بشه و درخواست‌های `fetch` رو پیش‌فرض کش‌شده حساب می‌کرد. فقط وقتی خطا می‌داد که داده‌ی بدون کش یا API زمان درخواست جلوی پری‌رندر رو بگیره.
+
+بعد از برداشتن کانفیگ، `fetch` دیگه اون پیش‌فرض کش‌شده رو به ارث نمی‌بره. برای حفظ رفتار کش فعلی روت، اون درخواست‌ها رو توی [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچ و طول عمرشون رو با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ست کن. اگه روت به پیش‌فرض تکیه نمی‌کرد، جایگزینی لازم نیست.
+
+### اعمال اعتبارسنجی استاتیک
+
+> **نکته**: `ensureStatic` توی Next.js 16.4 و بعدتر موجوده. این قدم اختیاریه. فقط اگه روت بعد از مهاجرت باز هم نیازمندی خروجی استاتیک داره اضافه‌ش کن.
+
+برای اینکه یه روت کاملاً استاتیک لازم باشه، بعد از صریح‌کردن کش روت [`ensureStatic = 'navigation'`](/nextjs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) رو اضافه کن:
+
+```tsx
+export const ensureStatic = 'navigation'
+```
+
+```jsx
+export const ensureStatic = 'navigation'
+```
+
+وقتی فقط App Shell یا prefetch به‌ازای لینک باید استاتیک بمونه، یه سطح کمتر سخت‌گیرانه استفاده کن. برای انتخاب سطح، [نگه‌داشتن صفحه‌ها به‌صورت استاتیک](/nextjs/app/guides/keeping-pages-static) رو ببین.
+
+## `revalidate`
+
+**زمان‌های بازاعتبارسنجی بزرگ‌تر از صفر رو با `cacheLife` جایگزین کن.** بدون Cache Components، `revalidate` زمان بازاعتبارسنجی پیش‌فرض کل یه روت رو ست می‌کرد. با Cache Components، [`use cache`](/nextjs/app/api-reference/directives/use-cache) رو دور داده یا UI‌ای بذار که باید کش بشه، بعد طول عمرش رو با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ست کن.
+
+```tsx
+// قبل
+export const revalidate = 3600 // 1 ساعت
+
+export default async function Page() {
+  return <div>...</div>
+}
+```
+
+```jsx
+// قبل
+export const revalidate = 3600 // 1 ساعت
+
+export default async function Page() {
+  return <div>...</div>
+}
+```
+
+```tsx
+// بعد
+import { cacheLife } from 'next/cache'
+
+export default async function Page() {
+  'use cache'
+  cacheLife('hours')
+  return <div>...</div>
+}
+```
+
+```jsx
+// بعد
+import { cacheLife } from 'next/cache'
+
+export default async function Page() {
+  'use cache'
+  cacheLife('hours')
+  return <div>...</div>
+}
+```
+
+> **نکته**: اگه مقدار `revalidate`ـت با یه پروفایل داخلی [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) (`'seconds'`، `'minutes'`، `'hours'`، `'days'`، `'weeks'`، `'max'`) match نمی‌شه، نزدیک‌ترینش رو انتخاب کن یا یه [پروفایل سفارشی](/nextjs/app/api-reference/functions/cacheLife#custom-cache-profiles) تعریف کن تا با قرارداد‌های خودت match بشه. می‌تونی یه [پروفایل داخلی رو هم دوباره تعریف کنی](/nextjs/app/api-reference/functions/cacheLife#overriding-the-default-cache-profiles)، از جمله `default`، وقتی تایمینگ‌هاش با نیاز‌های کش اپت match نمی‌شن.
+
+برای `revalidate = 0`، کانفیگ رو بردار. داده‌ی بدون کش با Cache Components از قبل موقع درخواست اجرا می‌شه. داده رو بیرون اسکوپ `use cache` نگه دار وقتی باید برای هر درخواست اجرا بشه.
+
+## `fetchCache`
+
+**کانفیگ رو بردار و کش‌کردن رو در منبع داده ست کن.** بدون Cache Components، `fetchCache` آپشن `cache` رو برای هر درخواست `fetch` توی یه روت عوض یا محدود می‌کرد. با Cache Components، فچ‌ها بدون کش‌ان مگر اینکه داخل اسکوپ `use cache` اجرا بشن.
+
+برای `default-cache`، `only-cache` یا `force-cache`، داده‌ای که باید کش‌شده بمونه رو توی [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچ. برای `default-no-store`، `only-no-store` یا `force-no-store`، داده رو بیرون اسکوپ کش بذار. اگه `force-no-store` قبلاً یه آپشن کش صریح رو override می‌کرد، اون آپشن رو هم بردار.
+
+```tsx
+// قبل
+export const fetchCache = 'force-cache'
+```
+
+```jsx
+// قبل
+export const fetchCache = 'force-cache'
+```
+
+```tsx
+// بعد
+export default async function Page() {
+  'use cache'
+  // همه‌ی فچ‌های این‌جا کش می‌شن
+  return <div>...</div>
+}
+```
+
+```jsx
+// بعد
+export default async function Page() {
+  'use cache'
+  // همه‌ی فچ‌های این‌جا کش می‌شن
+  return <div>...</div>
+}
+```
+
+## آپشن‌های کش `fetch`
+
+**آپشن‌های `cache` و `next` رو به `use cache` منتقل کن.**
+
+بدون Cache Components، درخواست رو با `cache: 'force-cache'` کش می‌کنی و با `next: { revalidate, tags }` تنظیمش می‌کنی.
+
+با Cache Components، فچ رو توی یه تابع [`use cache`](/nextjs/app/api-reference/directives/use-cache) بپیچ. فچ‌های داخل اون اسکوپ خودکار کش می‌شن و `revalidate` و `tags` می‌شن [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) و [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag).
+
+```tsx
+// قبل
+export default async function Page() {
+  const res = await fetch('https://api.example.com/data', {
+    cache: 'force-cache',
+    next: { revalidate: 3600, tags: ['data'] },
+  })
+  const data = await res.json()
+  return <div>...</div>
+}
+```
+
+```jsx
+// قبل
+export default async function Page() {
+  const res = await fetch('https://api.example.com/data', {
+    cache: 'force-cache',
+    next: { revalidate: 3600, tags: ['data'] },
+  })
+  const data = await res.json()
+  return <div>...</div>
+}
+```
+
+```tsx
+// بعد
+import { cacheLife, cacheTag } from 'next/cache'
+
+async function getData() {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('data')
+  const res = await fetch('https://api.example.com/data')
+  return res.json()
+}
+
+export default async function Page() {
+  const data = await getData()
+  return <div>...</div>
+}
+```
+
+```jsx
+// بعد
+import { cacheLife, cacheTag } from 'next/cache'
+
+async function getData() {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('data')
+  const res = await fetch('https://api.example.com/data')
+  return res.json()
+}
+
+export default async function Page() {
+  const data = await getData()
+  return <div>...</div>
+}
+```
+
+به فرق ماندگاری دقت کن. Data Cache توی `fetch` پاسخ‌های کش‌شده رو بین دیپلویمنت‌ها و بین instance‌های سرورلس پایدار نگه می‌داره.
+
+`use cache` پیش‌فرض استورج درون‌حافظه‌ایـه، پس entry‌هاش وقتی instance سرورلس نابود می‌شه دور ریخته می‌شن. برای استورجی که از نابودی instance جون سالم به در می‌بره از [`use cache: remote`](/nextjs/app/api-reference/directives/use-cache-remote) یا یه [cache handler](/nextjs/app/api-reference/config/next-config-js/cacheHandlers) استفاده کن. با استورج بادوام، entry‌ها می‌تونن وقتی کد تابع کش‌شده عوض نشده [بین دیپلویمنت‌ها هم پایدار بمونن](/nextjs/app/api-reference/directives/use-cache-remote#persistence-across-deploys).
+
+## `unstable_cache`
+
+**هیچ تغییری لازم نیست.**
+
+`unstable_cache` با Cache Components باز هم کار می‌کنه. می‌تونی سر جاش بذاریش و بعداً مهاجرتش بدی.
+
+اگه انتخاب کنی مهاجرتش بدی، تابع پیچیده‌شده رو به یه تابع با دایرکتیو `'use cache'` تبدیل کن. کلید کش خودکار از آرگومان‌ها برگرفته می‌شه، پس آرایه‌ی key-part دیگه لازم نیست و آبجکت `options` به [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) و [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) map می‌شه.
+
+```tsx
+// قبل
+import { unstable_cache } from 'next/cache'
+import { db } from '@/lib/db'
+
+export const getUser = unstable_cache(
+  async (id: string) => {
+    return db.query.users.findFirst({ where: eq(users.id, id) })
+  },
+  ['user'], // پیشوند کلید کش
+  { tags: ['users'], revalidate: 3600 }
+)
+```
+
+```js
+// قبل
+import { unstable_cache } from 'next/cache'
+import { db } from '@/lib/db'
+
+export const getUser = unstable_cache(
+  async (id) => {
+    return db.query.users.findFirst({ where: eq(users.id, id) })
+  },
+  ['user'], // پیشوند کلید کش
+  { tags: ['users'], revalidate: 3600 }
+)
+```
+
+```tsx
+// بعد
+import { cacheLife, cacheTag } from 'next/cache'
+import { db } from '@/lib/db'
+
+export async function getUser(id: string) {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('users')
+  return db.query.users.findFirst({ where: eq(users.id, id) })
+}
+```
+
+```js
+// بعد
+import { cacheLife, cacheTag } from 'next/cache'
+import { db } from '@/lib/db'
+
+export async function getUser(id) {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('users')
+  return db.query.users.findFirst({ where: eq(users.id, id) })
+}
+```
+
+مثل Data Cache توی `fetch`، ‏`unstable_cache` مقدار‌های کش‌شده رو بین دیپلویمنت‌ها و instance‌های سرورلس پایدار نگه می‌داره. با `use cache`، همون ماندگاری به استورج بادوام نیاز داره. برای جزئیات استورج، بخش [`fetch` cache options](#fetch-cache-options) بالا رو ببین.
+
+## `React.cache`
+
+**معمولاً هیچ تغییری لازم نیست.** `React.cache` باز هم کال‌های match رو داخل یه رندر React deduplicate می‌کنه.
+
+ولی هر Cache Function یه اسکوپ کش React جدا داره. کال‌های Cache Functionهای جدا نتیجه‌ی `React.cache` رو share نمی‌کنن، مثلاً وقتی یه Cache Function داده رو preload می‌کنه و یکی دیگه مصرفش می‌کنه.
+
+وقتی یه هلپر داده‌ی درخواست رو می‌خونه و کال‌های match باید کار رو بین اسکوپ‌های Cache Function share کنن، wrapper React رو با [`'use cache: private'`](/nextjs/app/api-reference/directives/use-cache-private) جایگزین کن. اگه تابع فقط deduplicate در سطح درخواست لازم داره، از `cacheLife({ stale: Infinity })` استفاده کن تا زمان stale روت رو پایین نیاره. نتیجه‌های Private Cache Function توی یه کش سرور بین درخواست‌های پروداکشن ذخیره نمی‌شن.
+
+## بازاعتبارسنجی on-demand (`revalidateTag`، `revalidatePath`، `updateTag`)
+
+باطل‌کردن on-demand باز هم با تگ‌زدن داده‌ی کش‌شده و منقضی‌کردنش بعد از یه ایونت کار می‌کنه. داده رو با [`cacheTag`](/nextjs/app/api-reference/functions/cacheTag) داخل یه تابع `use cache` تگ بزن به‌جای آپشن `next.tags` توی `fetch`، بعد API باطل‌سازی رو بر اساس رفتاری که می‌خوای انتخاب کن:
+
+- [`updateTag`](/nextjs/app/api-reference/functions/updateTag): برای mutationهایی که نتیجه‌شون رو کاربر باید فوری ببینه (read-your-own-writes). وقتی از Server Action صدا زده بشه، تگ رو منقضی می‌کنه تا درخواست بعدی منتظر داده‌ی تازه بمونه به‌جای سرو محتوای کهنه.
+- [`revalidateTag`](/nextjs/app/api-reference/functions/revalidateTag): برای stale-while-revalidate. یه پروفایل کش به‌عنوان آرگومان دوم **لازمه**، مثلاً از `'max'` استفاده کن تا داده‌ی کش‌شده رو درحالی‌که پس‌زمینه رفرش می‌شه سرو کنی. توی Server Action‌ها و Route Handler‌ها کار می‌کنه.
+- [`revalidatePath`](/nextjs/app/api-reference/functions/revalidatePath): از مدل کش قبلی بدون تغییر.
+
+`updateTag` مخصوص Cache Components نیست (با مدل کش قبلی هم کار می‌کنه)، ولی مهاجرت زمان خوبیه برای adopt کردنش. بعد از یه mutation توی Server Action، وقتی کاربر باید تغییر خودش رو همون لحظه ببینه براش دست ببر.
+
+```tsx
+'use server'
+import { updateTag } from 'next/cache'
+
+export async function createPost(formData: FormData) {
+  // پست رو بساز، بعد توی درخواست بعدی فوری نشونش بده
+  updateTag('posts')
+}
+```
+
+```js
+'use server'
+import { updateTag } from 'next/cache'
+
+export async function createPost(formData) {
+  // پست رو بساز، بعد توی درخواست بعدی فوری نشونش بده
+  updateTag('posts')
+}
+```
+
+> **نکته:** `updateTag` رو فقط می‌شه از Server Action صدا زد؛ جا‌های دیگه صداش بزنی throw می‌کنه. توی Route Handler‌ها یا webhookها به‌جاش با یه پروفایل کش از `revalidateTag` استفاده کن.
+
+`'max'` رو به‌عنوان آرگومان دوم به `revalidateTag` پاس بده تا تگ رو با معنی stale-while-revalidate منقضی کنی:
+
+```tsx
+// قبل
+import { revalidateTag } from 'next/cache'
+
+export async function POST() {
+  revalidateTag('posts')
+  return Response.json({ ok: true })
+}
+```
+
+```js
+// قبل
+import { revalidateTag } from 'next/cache'
+
+export async function POST() {
+  revalidateTag('posts')
+  return Response.json({ ok: true })
+}
+```
+
+```tsx
+// بعد؛ یه پروفایل کش پاس بده
+import { revalidateTag } from 'next/cache'
+
+export async function POST() {
+  revalidateTag('posts', 'max')
+  return Response.json({ ok: true })
+}
+```
+
+```js
+// بعد؛ یه پروفایل کش پاس بده
+import { revalidateTag } from 'next/cache'
+
+export async function POST() {
+  revalidateTag('posts', 'max')
+  return Response.json({ ok: true })
+}
+```
+
+## `unstable_noStore`
+
+**لازم نیست.** `unstable_noStore` (`noStore()`) یه کامپوننت رو از کش‌کردن opt out می‌کنه. با Cache Components، هیچی کش نمی‌شه مگر اینکه `use cache` اضافه کنی، پس می‌تونی بردارش. اگه یه کامپوننت باید موقع درخواست اجرا بشه، قبل از کار [`connection()`](/nextjs/app/api-reference/functions/connection) رو صدا بزن و توی `<Suspense>` بپیچش.
+
+```tsx
+// قبل
+import { unstable_noStore as noStore } from 'next/cache'
+
+export default async function Page() {
+  noStore()
+  const data = await db.query('...')
+  return <div>...</div>
+}
+```
+
+```jsx
+// قبل
+import { unstable_noStore as noStore } from 'next/cache'
+
+export default async function Page() {
+  noStore()
+  const data = await db.query('...')
+  return <div>...</div>
+}
+```
+
+```tsx
+// بعد؛ پیش‌فرض بدون کشه، فقط noStore() رو بردار
+export default async function Page() {
+  const data = await db.query('...')
+  return <div>...</div>
+}
+```
+
+```jsx
+// بعد؛ پیش‌فرض بدون کشه، فقط noStore() رو بردار
+export default async function Page() {
+  const data = await db.query('...')
+  return <div>...</div>
+}
+```
+
+## `generateStaticParams` و `dynamicParams`
+
+Cache Components نحوه‌ی هندل پارم‌ها توسط [روت‌های داینامیک](/nextjs/app/api-reference/file-conventions/dynamic-routes) رو عوض می‌کنه.
+
+### `generateStaticParams` باید حداقل یه پارم برگردونه
+
+**برگردوندن آرایه‌ی خالی حالا خطا می‌ده.** بدون Cache Components، برگردوندن `[]` همه‌ی مسیر‌ها رو به اولین بازدید runtime موکول می‌کرد. با Cache Components، [`generateStaticParams`](/nextjs/app/api-reference/functions/generate-static-params) باید حداقل یه پارم برگردونه تا Next.js بتونه روت رو پری‌رندر کنه و اعتبارسنجی کنه که یه [شل استاتیک](/nextjs/app/glossary#static-shell) غیرخالی تولید می‌کنه. آرایه‌ی خالی [`empty-generate-static-params`](/nextjs/messages/empty-generate-static-params) رو بالا میاره.
+
+`generateStaticParams` رو نگه دار و حداقل یه پارم واقعی برگردون. برداشتن اکسپورت روت رو از ISR opt out می‌کنه، پس Next.js اون رو روی هر درخواست رندر می‌کنه، حتی وقتی برای داده از `use cache` استفاده می‌کنه. [ISR با Cache Components](/nextjs/app/guides/incremental-static-regeneration-cache-components) رو بخون تا یاد بگیری `generateStaticParams` چطور روت‌های داینامیک رو پری‌رندر می‌کنه و مسیر‌های لیست‌نشده چطور رفتار می‌کنن.
+
+```tsx
+// قبل؛ همه‌ی مسیرها رو به runtime موکول کن
+export async function generateStaticParams() {
+  return []
+}
+```
+
+```jsx
+// قبل؛ همه‌ی مسیرها رو به runtime موکول کن
+export async function generateStaticParams() {
+  return []
+}
+```
+
+```tsx
+// بعد؛ حداقل یه پارم برای پری‌رندر برگردون
+export async function generateStaticParams() {
+  const posts = await fetch('https://.../posts').then((res) => res.json())
+  return posts.slice(0, 1).map((post) => ({ slug: post.slug }))
+}
+```
+
+```jsx
+// بعد؛ حداقل یه پارم برای پری‌رندر برگردون
+export async function generateStaticParams() {
+  const posts = await fetch('https://.../posts').then((res) => res.json())
+  return posts.slice(0, 1).map((post) => ({ slug: post.slug }))
+}
+```
+
+مسیرهایی که برنمی‌گردونی باز هم موقع درخواست سرو می‌شن.
+
+> **نکته:** وقتی بدون Partial Prefetching از `generateStaticParams` استفاده می‌کنی، `params` رو بیرون `<Suspense>` await کن تا ISR برای مسیر‌های لیست‌نشده حفظ بشه. برای سرو یه fallback وقتی یه مسیر لیست‌نشده داره رندر می‌شه، [Partial Prefetching](/nextjs/app/api-reference/config/next-config-js/partialPrefetching) رو روشن کن و `params` رو داخل `<Suspense>` await کن. [ISR با Cache Components](/nextjs/app/guides/incremental-static-regeneration-cache-components) رو ببین.
+
+### `dynamicParams` پشتیبانی نمی‌شه
+
+وقتی Cache Components رو روشن می‌کنی اکسپورت‌های `dynamicParams` رو بردار. برای نحوه‌ی هندل محتوای گمشده [`dynamicParams` با Cache Components](/nextjs/app/api-reference/file-conventions/route-segment-config/dynamicParams#with-cache-components) رو ببین.
+
+### ‏Await کردن `params` داخل `<Suspense>`
+
+برای روت‌هایی که از `generateStaticParams` استفاده نمی‌کنن، promise به اسم `params` رو به یه boundary به اسم [`<Suspense>`](/nextjs/app/api-reference/file-conventions/loading) پاس بده به‌جای اینکه بالای کامپوننت await کنی. این می‌ذاره Next.js یه شل استاتیک پری‌رندر کنه درحالی‌که پارم‌ها نامعلوم‌ان. برای روت‌هایی که از `generateStaticParams` استفاده می‌کنن، راهنمای ISR بالا رو دنبال کن.
+
+```tsx
+// قبل؛ await کردن params در سطح بالا شل رو بلاک می‌کنه
+export default async function Page({
+  params,
+}: {
+  params: Promise<{ slug: string }>
+}) {
+  const { slug } = await params
+  return <Post slug={slug} />
+}
+```
+
+```jsx
+// قبل؛ await کردن params در سطح بالا شل رو بلاک می‌کنه
+export default async function Page({ params }) {
+  const { slug } = await params
+  return <Post slug={slug} />
+}
+```
+
+```tsx
+import { Suspense } from 'react'
+
+// بعد؛ داخل Suspense await کن تا شل بتونه پری‌رندر بشه
+export default function Page({ params }: PageProps<'/blog/[slug]'>) {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <Post params={params} />
+    </Suspense>
+  )
+}
+
+async function Post({ params }: Pick<PageProps<'/blog/[slug]'>, 'params'>) {
+  const { slug } = await params
+  // ...
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+
+// بعد؛ داخل Suspense await کن تا شل بتونه پری‌رندر بشه
+export default function Page({ params }) {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <Post params={params} />
+    </Suspense>
+  )
+}
+
+async function Post({ params }) {
+  const { slug } = await params
+  // ...
+}
+```
+
+هوک‌های کلاینتی که روت رو می‌خونن همون الگوی Suspense رو دنبال می‌کنن. وقتی pathname روت کاملاً معلومه، موقع پری‌رندر رزالو می‌شن و به boundary نیاز ندارن. وقتی pathname به پارم‌های داینامیک هنوز نامعلوم بستگی داره، هوک‌ها هرجا کامپوننت نشسته suspend می‌کنن. مثلاً یه nav یا breadcrumb توی layout اشتراکی، وقتی Next.js شل استاتیک هر روتی زیرش که پارم داینامیک داره رو می‌سازه suspend می‌کنه. کامپوننتی که هوک رو می‌خونه رو توی `<Suspense>` بپیچ (خواندن رو بیار پایین به کوچک‌ترین برگ تا بقیه پری‌رندرشده بمونه)، وگرنه بیلد fail می‌شه:
+
+- [`usePathname`](/nextjs/app/api-reference/functions/use-pathname)
+- [`useParams`](/nextjs/app/api-reference/functions/use-params)
+- [`useSelectedLayoutSegment`](/nextjs/app/api-reference/functions/use-selected-layout-segment)
+- [`useSelectedLayoutSegments`](/nextjs/app/api-reference/functions/use-selected-layout-segments)
+
+هوک [`useSearchParams`](/nextjs/app/api-reference/functions/use-search-params) همیشه یه boundary به اسم `<Suspense>` لازم داره، چون search paramها فقط موقع درخواست معلوم‌ان. برای فیکس‌ها [Next.js encountered URL data in a Client Component outside of Suspense](/nextjs/messages/blocking-prerender-client-hook) رو ببین.
+
+## `cookies`، `headers` و `searchParams`
+
+**دسترسی به داده‌ی runtime رو توی `<Suspense>` بپیچ.** بدون Cache Components، خوندن [`cookies()`](/nextjs/app/api-reference/functions/cookies)، [`headers()`](/nextjs/app/api-reference/functions/headers) یا [`searchParams`](/nextjs/app/api-reference/file-conventions/page#searchparams-optional) کل روت رو وارد رندر داینامیک می‌کرد. با Cache Components، دسترسی به اون‌ها بیرون یه boundary به اسم [`<Suspense>`](https://react.dev/reference/react/Suspense) اینسایت [**blocking-prerender-runtime**](/nextjs/messages/blocking-prerender-runtime) رو سطح می‌ده. دسترسی رو ببر توی یه کامپوننت پیچیده‌شده توی `<Suspense>` تا بقیه‌ی صفحه به‌صورت شل استاتیک پری‌رندر بشه و بخش داینامیک موقع درخواست استریم بشه.
+
+```tsx
+import { cookies } from 'next/headers'
+
+// قبل؛ خوندن کوکی‌ها در سطح بالا کل روت رو داینامیک می‌کنه
+export default async function Page() {
+  const theme = (await cookies()).get('theme')?.value
+  return <Dashboard theme={theme} />
+}
+```
+
+```jsx
+import { cookies } from 'next/headers'
+
+// قبل؛ خوندن کوکی‌ها در سطح بالا کل روت رو داینامیک می‌کنه
+export default async function Page() {
+  const theme = (await cookies()).get('theme')?.value
+  return <Dashboard theme={theme} />
+}
+```
+
+```tsx
+import { cookies } from 'next/headers'
+import { Suspense } from 'react'
+
+// بعد؛ صفحه پری‌رندر می‌شه؛ فقط Dashboard موقع درخواست استریم می‌شه
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading...</p>}>
+      <Dashboard />
+    </Suspense>
+  )
+}
+
+async function Dashboard() {
+  const theme = (await cookies()).get('theme')?.value
+  // ...
+}
+```
+
+```jsx
+import { cookies } from 'next/headers'
+import { Suspense } from 'react'
+
+// بعد؛ صفحه پری‌رندر می‌شه؛ فقط Dashboard موقع درخواست استریم می‌شه
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading...</p>}>
+      <Dashboard />
+    </Suspense>
+  )
+}
+
+async function Dashboard() {
+  const theme = (await cookies()).get('theme')?.value
+  // ...
+}
+```
+
+صفحه‌ت `params` و `searchParams` رو به‌صورت prop می‌گیره و هر دو promise‌ان. همون الگو رو اعمال کن: promise رو مستقیم به‌عنوان prop به کامپوننت پیچیده‌شده‌ی توی `<Suspense>` پاس بده و اون‌جا `await` کن، نه بالای صفحه. می‌تونی promise رو اینلاین با `.then()` unwrap کنی و یه مقدار معمولی بفرستی پایین؛ برای الگوی مشابه [Streaming](/nextjs/app/guides/streaming#push-dynamic-access-down) رو ببین.
+
+```tsx
+import { Suspense } from 'react'
+
+export default function Page({ searchParams }: PageProps<'/'>) {
+  return (
+    <Suspense fallback={<p>Loading...</p>}>
+      <Results searchParams={searchParams} />
+    </Suspense>
+  )
+}
+
+async function Results({ searchParams }: Pick<PageProps<'/'>, 'searchParams'>) {
+  const { query } = await searchParams
+  // ...
+}
+```
+
+```jsx
+import { Suspense } from 'react'
+
+export default function Page({ searchParams }) {
+  return (
+    <Suspense fallback={<p>Loading...</p>}>
+      <Results searchParams={searchParams} />
+    </Suspense>
+  )
+}
+
+async function Results({ searchParams }) {
+  const { query } = await searchParams
+  // ...
+}
+```
+
+> **نکته**: وقتی یه مقدار کوکی یا هدر یه اتریبیوت روی المنت `<html>` توی root layout رو درایو می‌کنه (`lang`، `dir`، `data-theme` و غیره)، خوندنش سمت سرور کل زیردرخت رو مقید به درخواست می‌کنه، پس فرزندی برای پیچیدن توی `<Suspense>` نیست. یه `<script>` اینلاین توی `<head>` که اتریبیوت رو قبل از paint ست کنه شل رو استاتیک نگه می‌داره؛ برای الگو [جلوگیری از فلش قبل از hydration](/nextjs/app/guides/preventing-flash-before-hydration) رو ببین.
+
+## Route Handler‌ها (`GET`) [#route-handlers-get]
+
+**`dynamic = 'force-static'` و `revalidate` رو با `use cache` و `cacheLife` جایگزین کن.**
+
+با Cache Components، [Route Handler‌های](/nextjs/app/api-reference/file-conventions/route) از نوع `GET` همون مدل صفحه‌ها رو دنبال می‌کنن: وقتی به داده‌ی بدون کش یا runtime دسترسی نداشته باشن پری‌رندر می‌شن. کانفیگ‌های `dynamic` و `revalidate` رو بردار و دسترسی داده‌ای که باید کش بشه رو ببر توی یه تابع جدا که با `use cache` علامت خورده. زمان بازاعتبارسنجیش رو با [`cacheLife`](/nextjs/app/api-reference/functions/cacheLife) ست کن. دایرکتیو رو نمی‌شه روی خود اکسپورت `GET` اعمال کرد، پس هندلر یه هلپر کش‌شده رو صدا می‌زنه.
+
+```ts
+// قبل
+export const dynamic = 'force-static'
+
+export async function GET() {
+  const products = await db.query('SELECT * FROM products')
+  return Response.json(products)
+}
+```
+
+```js
+// قبل
+export const dynamic = 'force-static'
+
+export async function GET() {
+  const products = await db.query('SELECT * FROM products')
+  return Response.json(products)
+}
+```
+
+```ts
+// بعد
+import { cacheLife } from 'next/cache'
+
+export async function GET() {
+  const products = await getProducts()
+  return Response.json(products)
+}
+
+async function getProducts() {
+  'use cache'
+  cacheLife('hours')
+  return db.query('SELECT * FROM products')
+}
+```
+
+```js
+// بعد
+import { cacheLife } from 'next/cache'
+
+export async function GET() {
+  const products = await getProducts()
+  return Response.json(products)
+}
+
+async function getProducts() {
+  'use cache'
+  cacheLife('hours')
+  return db.query('SELECT * FROM products')
+}
+```
+
+> **نکته:** خوندن داده‌ی بدون کش یا runtime توی هندلر `GET` با **throw کردن** از پری‌رندر bail out می‌کنه. یه `try/catch` که از قبل دور عملیات‌های دیگه داری اون bail-out رو می‌گیره. اگه بلاک `catch` خطا رو لاگ کنه، به خروجی بیلد نویز اضافه می‌کنه. `experimental.hideLogsAfterAbort: true` رو ست کن تا لاگ‌های منتشرشده بعد از bail-out پنهان بشن.
+
+### سایت‌مپ‌هایی که زمان فعلی یا مقدار تصادفی می‌خونن
+
+**به یه تابع `sitemap` که `lastModified` رو با `new Date()` ست می‌کنه، `use cache` و `cacheLife` اضافه کن.**
+
+برخلاف اکسپورت `GET`، تابع `sitemap` توی فایل [`sitemap.js`](/nextjs/app/api-reference/file-conventions/metadata/sitemap) دایرکتیو `use cache` رو مستقیم می‌گیره، پس تابع رو `async` کن و دایرکتیو رو بهش اضافه کن. برای نمونه [پری‌رندر سایت‌مپ با Cache Components](/nextjs/app/api-reference/file-conventions/metadata/sitemap#prerendering-with-cache-components) رو ببین.
+
+قبل از Cache Components، سایت‌مپی که زمان فعلی رو می‌خوند موقع بیلد پری‌رندر می‌شد. با Cache Components و بدون دایرکتیو، سایت‌مپ روی هر درخواست ساخته می‌شه و بیلد خطا گزارش نمی‌کنه. همین اتفاق برای [مقدار‌های تصادفی و تایم‌استمپ‌های](/nextjs/app/getting-started/caching#random-values-and-timestamps) دیگه هم می‌فته، مثل `Math.random()` و `crypto.randomUUID()`. برای تأیید نتیجه، جدول روت رو چک کن که `next build` چاپ می‌کنه؛ جایی که سایت‌مپ پری‌رندرشده با `○` (Static) علامت می‌خوره.
+
+## `generateMetadata` و `generateViewport`
+
+**داده‌ی خارجی رو با `use cache` کش کن، یا صفحه‌هایی که عمداً داینامیکن رو علامت بزن.** زیر Cache Components، [`generateMetadata`](/nextjs/app/api-reference/functions/generate-metadata) و [`generateViewport`](/nextjs/app/api-reference/functions/generate-viewport) همون قانون‌های کامپوننت‌ها رو دنبال می‌کنن. اگه داده‌ی runtime بخونن (`cookies()`، `headers()`، `params`، `searchParams`) یا داده‌ی بدون کش فچ کنن درحالی‌که بقیه‌ی صفحه در غیر این صورت پری‌رندرپذیره، Next.js خطا بالا میاره تا انتخاب صریح باشه. اگه متادیتا به داده‌ی خارجی ولی نه runtime وابسته‌ست، `use cache` اضافه کن.
+
+```tsx
+// قبل
+export async function generateMetadata() {
+  const { title, description } = await db.query('site-metadata')
+  return { title, description }
+}
+```
+
+```tsx
+// بعد؛ داده‌ی خارجی رو کش کن
+export async function generateMetadata() {
+  'use cache'
+  const { title, description } = await db.query('site-metadata')
+  return { title, description }
+}
+```
+
+اگه متادیتا واقعاً به داده‌ی runtime نیاز داره، نمی‌تونی `generateMetadata` رو توی `<Suspense>` بپیچی. به‌جاش یه کامپوننت مارکر داینامیک به صفحه اضافه کن تا محتوای استاتیک باز هم پری‌رندر بشه درحالی‌که متادیتا استریم می‌شه.
+
+```tsx
+import { Suspense } from 'react'
+import { connection } from 'next/server'
+
+export async function generateMetadata() {
+  // داده‌ی runtime رو می‌خونه
+  return { title: 'Personalized Title' }
+}
+
+async function DynamicMarker() {
+  return (
+    <Suspense fallback={null}>
+      <Connection />
+    </Suspense>
+  )
+}
+
+async function Connection() {
+  await connection()
+  return null
+}
+
+export default function Page() {
+  return (
+    <>
+      <article>Static content</article>
+      <DynamicMarker />
+    </>
+  )
+}
+```
+
+مارکر هیچ UI‌ای رندر نمی‌کنه، پس از یه [fallback خالی](/nextjs/app/guides/streaming#choosing-a-fallback) استفاده می‌کنه.
+
+برای ست کامل آپشن‌های فیکس و trade-offها [`generateMetadata` با Cache Components](/nextjs/app/api-reference/functions/generate-metadata#with-cache-components) و [`generateViewport` با Cache Components](/nextjs/app/api-reference/functions/generate-viewport#with-cache-components) رو ببین.
+
+## `runtime = 'edge'`
+
+**اکسپورت `runtime` رو بردار.** Cache Components نیازمند runtime Node.jsـه که پیش‌فرضه، و از کانفیگ سگمنت روت به اسم [`runtime`](/nextjs/app/api-reference/file-conventions/route-segment-config/runtime) پشتیبانی نمی‌کنه. اکسپورت رو بردار حتی وقتی روی `runtime = 'nodejs'` ست شده. اگه یه روت از اکسپورت منسوخ‌شده‌ی `runtime = 'edge'` ([deprecated](/nextjs/messages/edge-runtime-deprecated)) استفاده می‌کنه، بردارش و وقتی به رفتار edge نیاز داری از [Proxy](/nextjs/app/api-reference/file-conventions/proxy) استفاده کن.
+
+## `experimental_ppr`
+
+**حذف شده. به‌جاش `cacheComponents` رو روشن کن.** Next.js 16 فلگ آزمایشی Partial Prerendering (`experimental.ppr`) و کانفیگ سگمنت روت به اسم `experimental_ppr` رو حذف می‌کنه. Partial Prerendering حالا بخشی از [Cache Components](/nextjs/app/api-reference/config/next-config-js/cacheComponents)ـه، پس `experimental.ppr` رو از `next.config` و `experimental_ppr` رو از سگمنت‌هات بردار. یه [کد‌مود](/nextjs/app/guides/upgrading/codemods#remove-experimental_ppr-route-segment-config-from-app-router-pages-and-layouts) کانفیگ سگمنت رو برات حذف می‌کنه.
+
+```tsx
+// قبل؛ دیگه لازم نیست
+export const experimental_ppr = true
+
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+```jsx
+// قبل؛ دیگه لازم نیست
+export const experimental_ppr = true
+
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+```tsx
+// بعد؛ حذفش کن؛ cacheComponents پری‌رندر جزئی رو روشن می‌کنه
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+```jsx
+// بعد؛ حذفش کن؛ cacheComponents پری‌رندر جزئی رو روشن می‌کنه
+export default function Page() {
+  return <div>...</div>
+}
+```
+
+## حفظ state UI
+
+**استیت کامپوننت حالا بین نویگیشن‌ها پایدار می‌مونه.** با Cache Components، Next.js روت‌ها رو با کامپوننت React به اسم [`<Activity>`](https://react.dev/reference/react/Activity) توی مود [`"hidden"`](https://react.dev/reference/react/Activity#activity) حفظ می‌کنه به‌جای اینکه unmountشون کنه. افکت‌ها تمیز و دوباره عادی اجرا می‌شن، ولی مقدار‌های `useState`، ورودی‌های فرم و موقعیت اسکرول دیگه وقتی می‌ری و برمی‌گردی ریست نمی‌شن.
+
+اگه کدت به unmount تکیه می‌کرد تا state رو پاک کنه، ممکنه لازم باشه منطق ریست صریح اضافه کنی:
+
+- **دراپ‌دان‌ها و پاپ‌آورها**: وقتی برمی‌گردی باز می‌مونن. توی یه تابع cleanup به اسم `useLayoutEffect` ببندشون.
+- **دیا‌لوگ‌ها با منطق راه‌اندازی**: افکت‌هایی که به state دیالوگ وابسته‌ان (مثل فوکوس روی یه اینپوت) اگه state حفظ شده باشه دوباره فایر نمی‌شن. به‌جاش state دیالوگ رو از URL برگرفته کن.
+- **فرم‌ها بعد از سابمیت**: مقدار‌های ورودی و نتیجه‌های `useActionState` (پیام‌های موفقیت/خطا) وقتی برمی‌گردی پایدار می‌مونن. توی هندلر سابمیت یا اکشن کاربر ریست کن وقتی ممکنه، وگرنه از یه افکت cleanup استفاده کن.
+
+برای نمونه‌های دقیق هر الگو [حفظ state UI بین نویگیشن‌ها](/nextjs/app/guides/preserving-ui-state) رو ببین.

@@ -1,0 +1,237 @@
+---
+title: "شروع کار با Drizzle و SQLite Durable Objects"
+---
+
+<Breadcrumbs/>
+
+
+<Prerequisites>  
+  - **dotenv** - پکیجی برای مدیریت متغیرهای محیطی - [اینجا بخون](https://www.npmjs.com/package/dotenv)
+  - **tsx** - پکیجی برای اجرای فایل‌های TypeScript - [اینجا بخون](https://tsx.hirok.io/)
+  - **Cloudflare SQLite Durable Objects** - دیتابیس SQLite که داخل یک Durable Object جا گرفته - [اینجا بخون](https://developers.cloudflare.com/durable-objects/api/sql-storage/)
+  - **wrangler** - رابط خط فرمان پلتفرم توسعه‌دهندگان Cloudflare - [اینجا بخون](https://developers.cloudflare.com/workers/wrangler)
+</Prerequisites>
+
+#### ساختار پایه‌ی فایل‌ها [#basic-file-structure]
+
+این ساختار پایه‌ی فایل‌های پروژه‌ست. توی دایرکتوری `src/db`، تعریف جدول رو توی `schema.ts` داریم. توی پوشه‌ی `drizzle` هم فایل مایگریشن sql و اسنپ‌شات‌ها هستن.
+
+```plaintext
+📦 <project root>
+ ├ 📂 drizzle
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  └ 📜 schema.ts
+ │   └ 📜 index.ts
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+#### قدم ۱ - نصب پکیج‌های موردنیاز [#step-1---install-required-packages]
+<Npm>
+    drizzle-orm@rc wrangler dotenv
+    -D drizzle-kit@rc tsx
+</Npm>
+
+#### قدم ۲ - راه‌اندازی wrangler.toml [#step-2---setup-wranglertoml]
+
+باید یه فایل `wrangler.toml` برای دیتابیس D1 داشته باشی که یه چیزی شبیه این می‌شه:
+```toml
+#:schema node_modules/wrangler/config-schema.json
+name = "sqlite-durable-objects"
+main = "src/index.ts"
+compatibility_date = "2024-11-12"
+compatibility_flags = [ "nodejs_compat" ]
+
+[[durable_objects.bindings]]
+name = "MY_DURABLE_OBJECT"
+class_name = "MyDurableObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MyDurableObject"]
+
+[[rules]] 
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = true
+```
+
+#### قدم ۳ - اتصال Drizzle ORM به دیتابیس [#step-3---connect-drizzle-orm-to-the-database]
+
+```ts
+import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { DurableObject } from 'cloudflare:workers'
+
+export class MyDurableObject extends DurableObject {
+	storage: DurableObjectStorage;
+	db: DrizzleSqliteDODatabase;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.storage = ctx.storage;
+		this.db = drizzle(this.storage, { logger: false });
+	}
+}
+```
+
+#### قدم ۴ - تولید تایپ‌های wrangler [#step-4---generate-wrangler-types-]
+
+<Npx>
+wrangler types
+</Npx>
+
+<Callout>
+خروجی این دستور یه فایل `worker-configuration.d.ts` می‌شه.
+</Callout>
+
+#### قدم ۵ - ساخت یک جدول [#step-5---create-a-table]
+
+یه فایل `schema.ts` توی دایرکتوری `src/db` بساز و جدولت رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { int, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const usersTable = sqliteTable("users_table", {
+  id: int().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+  age: int().notNull(),
+  email: text().notNull().unique(),
+});
+```
+
+#### قدم ۶ - راه‌اندازی فایل کانفیگ Drizzle [#step-6---setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگ که [Drizzle Kit](/drizzle/kit-overview) ازش استفاده می‌کنه و همه‌ی اطلاعات مربوط به اتصال دیتابیس، پوشه‌ی مایگریشن و فایل‌های schema رو توش داره.
+
+یه فایل `drizzle.config.ts` توی ریشه‌ی پروژه‌ت بساز و محتوای زیر رو بهش اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import 'dotenv/config';
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  out: './drizzle',
+  schema: './src/db/schema.ts',
+  dialect: 'sqlite',
+  driver: 'durable-sqlite',
+});
+```
+
+#### قدم ۷ - اعمال تغییرات روی دیتابیس [#step-7---applying-changes-to-the-database]
+
+مایگریشن‌ها رو تولید کن:
+```bash copy
+npx drizzle-kit generate
+```
+
+مایگریشن‌ها رو فقط از Cloudflare Workers می‌تونی اعمال کنی. 
+برای همین، بیا قابلیت migrate رو توی MyDurableObject تعریف کنیم:
+```ts copy {4-5,17-19}
+import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { DurableObject } from 'cloudflare:workers'
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import migrations from '../drizzle/migrations';
+
+export class MyDurableObject extends DurableObject {
+	storage: DurableObjectStorage;
+	db: DrizzleSqliteDODatabase;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.storage = ctx.storage;
+		this.db = drizzle(this.storage, { logger: false });
+	}
+
+	async migrate() {
+		migrate(this.db, migrations);
+	}
+}
+```
+
+#### قدم ۸ - مایگریشن و کوئری گرفتن از دیتابیس [#step-8---migrate-and-query-the-database]
+
+```typescript copy
+import { drizzle, DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { DurableObject } from 'cloudflare:workers'
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import migrations from '../drizzle/migrations';
+import { usersTable } from './db/schema';
+
+export class MyDurableObject extends DurableObject {
+	storage: DurableObjectStorage;
+	db: DrizzleSqliteDODatabase<any>;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.storage = ctx.storage;
+		this.db = drizzle(this.storage, { logger: false });
+
+		// Make sure all migrations complete before accepting queries.
+		// Otherwise you will need to run `this.migrate()` in any function
+		// that accesses the Drizzle database `this.db`.
+		ctx.blockConcurrencyWhile(async () => {
+			await this._migrate();
+		});
+	}
+
+	async insertAndList(user: typeof usersTable.$inferInsert) {
+		await this.insert(user);
+		return this.select();
+	}
+
+	async insert(user: typeof usersTable.$inferInsert) {
+		await this.db.insert(usersTable).values(user);
+	}
+
+	async select() {
+		return this.db.select().from(usersTable);
+	}
+
+	async _migrate() {
+		migrate(this.db, migrations);
+	}
+}
+
+export default {
+	/**
+	 * This is the standard fetch handler for a Cloudflare Worker
+	 *
+	 * @param request - The request submitted to the Worker from the client
+	 * @param env - The interface to reference bindings declared in wrangler.toml
+	 * @param ctx - The execution context of the Worker
+	 * @returns The response to be sent back to the client
+	 */
+	async fetch(request: Request, env: Env): Promise<Response> {
+		const id: DurableObjectId = env.MY_DURABLE_OBJECT.idFromName('durable-object');
+		const stub = env.MY_DURABLE_OBJECT.get(id);
+
+		// Option A - Maximum performance.
+		// Prefer to bundle all the database interaction within a single Durable Object call
+		// for maximum performance, since database access is fast within a DO.
+		const usersAll = await stub.insertAndList({
+			name: 'John',
+			age: 30,
+			email: 'john@example.com',
+		});
+		console.log('New user created. Getting all users from the database: ', users);
+
+		// Option B - Slow but maybe useful sometimes for debugging.
+		// You can also directly call individual Drizzle queries if they are exposed
+		// but keep in mind every query is a round-trip to the Durable Object instance.
+		await stub.insert({
+			name: 'John',
+			age: 30,
+			email: 'john@example.com',
+		});
+		console.log('New user created!');
+	
+		const users = await stub.select();
+		console.log('Getting all users from the database: ', users);
+
+		return Response.json(users);
+	}
+}
+```

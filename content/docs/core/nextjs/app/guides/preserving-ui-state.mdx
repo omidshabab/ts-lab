@@ -1,0 +1,624 @@
+---
+title: Next.js چطور با Activity state رابط کاربری رو نگه می‌داره — How Next.js preserves UI state with Activity
+description: یاد بگیر کامپوننت Activity توی React چطور state رابط کاربری رو بین ناوبری‌ها توی Next.js نگه می‌داره.
+---
+
+## حفظ state رابط کاربری با Activity
+
+> **نکته:** این راهنما فرض می‌کنه [Cache Components](/nextjs/app/getting-started/caching) فعاله. با ست کردن [`cacheComponents: true`](/nextjs/app/api-reference/config/next-config-js/cacheComponents) توی فایل کانفیگ Next.jsت فعالش کن.
+
+قبل از Cache Components، حفظ کردن state سطح صفحه بین ناوبری‌ها نیاز به workaround‌هایی داشت مثل بالا بردن state به یه [layout مشترک](/nextjs/app/getting-started/layouts-and-pages#nesting-layouts) یا استفاده از یه استور خارجی. با Cache Components، Next.js state و DOM رو به‌صورت پیش‌فرض نگه می‌داره.
+
+به‌جای unmount کردن صفحه‌ها موقع ناوبری، Next.js اون‌ها رو با کامپوننت [`<Activity>`](https://react.dev/reference/react/Activity) توی React مخفی می‌کنه. Activity، DOM رو توی داکیومنت نگه می‌داره (با `display: none` مخفی‌شده)، پس هم state ریکت و هم state DOM حفظ می‌شن: درفت‌های فرم، پوزیشن‌های اسکرول، المنت‌های `<details>` بازشده، پیشرفت پخش ویدیو و بیشتر.
+
+Next.js تا 3 route رو نگه می‌داره. فراتر از اون، قدیمی‌ترین route بیرون انداخته می‌شه و تازه رندر می‌شه.
+
+> **نکته:** از [`useRouter().bfcacheId`](/nextjs/app/api-reference/functions/use-router#bfcacheid) به‌عنوان یه [React `key`](https://react.dev/learn/preserving-and-resetting-state#option-2-resetting-state-with-a-key) استفاده کن: یه `<Fragment key={bfcacheId}>` تکی کل یه subtree رو توی ناوبری‌های push یا replace ریست می‌کنه (از جمله کلیک‌های `<Link>` و `router.push` / `router.replace`) درحالی‌که موقع back/forward مرورگر باز هم state رو برمی‌گردونه. ‏`bfcacheId` عمدتاً یه ابزار مهاجرته. برای کد جدید، ریست‌های per-pattern پایین رو ترجیح بده.
+
+## انتخاب اینکه چی رو حفظ کنی
+
+Activity به‌صورت پیش‌فرض همه‌ی state کامپوننت و state DOM رو حفظ می‌کنه. اینکه یه تیکه از state رو حفظ کنی یا ریست کنی بستگی داره به اینکه آدم‌ها چطور از UI استفاده می‌کنن. مثال‌های پایین پترن‌هایی رو نشون می‌دن که می‌تونی به کامپوننت‌های دیگه با همون نیاز‌های state یا cleanup اعمال کنی.
+
+### UI قابل گسترش (dropdown‌، آکاردئون، پنل‌ها)
+
+وقتی کاربر دور می‌شه و برمی‌گرده، Activity حالت باز/بسته‌ی المنت‌های قابل گسترش رو نگه می‌داره.
+
+**کی نگهش داری:** یه سایدبار با سکشن‌های بازشده، یه آکاردئون FAQ یا یه پنل فیلتر. کاربر ویوش رو عمداً ستاپ کرده و برگردوندنش از تکرار اون کار جلوگیری می‌کنه.
+
+**کی ریستش کنی:** یه منوی dropdown یا popover که با کلیک دکمه تریگر می‌شه. این‌ها تعامل‌های گذرا هستن، نه state ویوی پایدار. برگشتن به صفحه‌ای با dropdown از قبل باز کاربر-دوستانه نیست.
+
+وقتی state ریکت باید موقع مخفی شدن ریست بشه، توی cleanup توی `useLayoutEffect` آپدیتش کن. مثلاً این dropdown وقتی Activity کامپوننت رو مخفی می‌کنه بسته می‌شه:
+
+```tsx
+'use client'
+
+import { useLayoutEffect, useState } from 'react'
+
+function SettingsDropdown() {
+  const [isOpen, setIsOpen] = useState(false)
+
+  useLayoutEffect(() => {
+    return () => setIsOpen(false)
+  }, [])
+
+  return (
+    <div>
+      <button onClick={() => setIsOpen((open) => !open)}>Options</button>
+      {isOpen && (
+        <ul>
+          <li>
+            <button>Edit Profile</button>
+          </li>
+          <li>
+            <button>Change Password</button>
+          </li>
+        </ul>
+      )}
+    </div>
+  )
+}
+```
+
+cleanup قبل از اینکه Activity کامپوننت رو مخفی کنه `isOpen` رو ریست می‌کنه، پس dropdown وقتی کاربر برمی‌گرده بسته‌ست.
+
+می‌تونی از کال‌بک [`onNavigate`](/nextjs/app/api-reference/components/link#onnavigate) توی `Link` هم استفاده کنی تا dropdown‌ها رو فوری ببندی وقتی لینک ناوبری کلیک می‌شه.
+
+#### Popover‌های نیتیو
+
+Popover‌های نیتیو حالت بازشون رو توی DOM نگه می‌دارن. توی این نمونه، یه cleanup توی `useLayoutEffect` ‏[`hidePopover()`](https://developer.mozilla.org/docs/Web/API/HTMLElement/hidePopover) رو صدا می‌زنه تا popover رو ببنده وقتی Activity کامپوننت رو مخفی می‌کنه.
+
+```tsx
+'use client'
+
+import { useId, useLayoutEffect, useRef } from 'react'
+
+function SettingsPopover() {
+  const popoverId = useId()
+  const popoverRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const popover = popoverRef.current
+    return () => popover?.hidePopover()
+  }, [])
+
+  return (
+    <>
+      <button popoverTarget={popoverId}>Options</button>
+      <div id={popoverId} ref={popoverRef} popover="auto">
+        <button>Edit Profile</button>
+        <button>Change Password</button>
+      </div>
+    </>
+  )
+}
+```
+
+چون صفحه‌های مخفی توی DOM می‌مونن، reuse کردن یه ID هاردکدشده بین صفحه‌ها می‌تونه یه دکمه رو با popover اشتباه مرتبط کنه. ‏[`useId`](https://react.dev/reference/react/useId) به هر اینستنس کامپوننت یه ID یکتا می‌ده و دکمه رو مرتبط با popover خودش نگه می‌داره. همین برای ID‌های استفاده‌شده توسط label‌ها، ‏`aria-describedby` و اتریبیوت `form` هم صدق می‌کنه. برای گروه‌های رادیویی بدون فرم جدا، به هر اینستنس اسم گروه خودش رو بده.
+
+### منطق dialog و اینیشیالایزیشن
+
+Activity حالت باز/بسته‌ی یه dialog رو نگه می‌داره. وقتی Activity کامپوننت رو دوباره نشون می‌ده، React افکت‌هاش رو دوباره اجرا می‌کنه، از جمله منطق اینیشیالایزیشن مثل فوکس کردن یه اینپوت.
+
+**کی نگهش داری:** یه ویزارد چندمرحله‌ای یا یه پنل تنظیمات که کاربر داشت فعالانه توش کار می‌کرد. حفظ کردن مرحله و state اینپوت از دست رفتن پیشرفت جلوگیری می‌کنه.
+
+**کی ریستش کنی:** یه dialog ویرایش موقتی که باید وقتی کاربر برمی‌گرده بسته بشه.
+
+برای ریست کردن حالت باز/بسته موقع مخفی شدن، از cleanup توی `useLayoutEffect` استفاده کن، مثل [نمونه‌ی dropdown](#expandable-ui-dropdowns-accordions-panels).
+
+برای dialog‌های کنترلی که از طریق portal رندر می‌شن، حالت باز رو توی کامپوننتی ریست کن که مالکش هست، مثل نمونه‌ی dropdown.
+
+برای dialog‌های نیتیو بازشده با `showModal()`، از یه ref به المنت `<dialog>` استفاده کن و موقع cleanup ‏[`close()`](https://developer.mozilla.org/docs/Web/API/HTMLDialogElement/close) رو صدا بزن. این کار dialog رو می‌بنده وقتی Activity کامپوننت رو مخفی می‌کنه.
+
+```tsx
+useLayoutEffect(() => {
+  const dialog = dialogRef.current
+  return () => dialog?.close()
+}, [])
+```
+
+#### کنترل dialog با URL
+
+اگه dialog باید وقتی از یه URL مشخص بازدید می‌شه باز بشه، stateش رو از یه پارامتر سرچ بگیر. مثلاً این dialog وقتی URL شامل `?edit=true` باشه باز می‌شه:
+
+```tsx
+'use client'
+
+import { useSearchParams, useRouter } from 'next/navigation'
+import { Suspense, useEffect, useRef } from 'react'
+
+function ProductTab() {
+  const router = useRouter()
+
+  return (
+    <>
+      <button onClick={() => router.push('?edit=true')}>Edit Product</button>
+      <Suspense fallback={null}>
+        <ProductDialog />
+      </Suspense>
+    </>
+  )
+}
+
+function ProductDialog() {
+  const searchParams = useSearchParams()
+  const router = useRouter()
+  const isDialogOpen = searchParams.get('edit') === 'true'
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (isDialogOpen) {
+      inputRef.current?.focus()
+    }
+  }, [isDialogOpen])
+
+  if (!isDialogOpen) return null
+
+  return (
+    <dialog open>
+      <input ref={inputRef} placeholder="Product name" />
+      <button onClick={() => router.replace('?', { scroll: false })}>
+        Close
+      </button>
+    </dialog>
+  )
+}
+```
+
+نگه داشتن دکمه بیرون [مرز Suspense](/nextjs/app/api-reference/functions/use-search-params#prerendering) اجازه می‌ده prerender بشه درحالی‌که dialog پارامتر‌های سرچ رو می‌خونه. [fallback خالی](/nextjs/app/guides/streaming#choosing-a-fallback) از نشون دادن UI لودینگ ادیتور روی URL‌هایی که dialog رو باز نمی‌کنن جلوگیری می‌کنه. اگه والدت از قبل یه مرز مناسب می‌ده، مرز رو توی این نمونه حذف کن.
+
+برگشتن از طریق لینکی بدون `?edit=true` dialog رو می‌بنده. ناوبری back و forward مرورگر URL رو برای اون ورودی هیستوری برمی‌گردونه، پس برگشتن به URL با `?edit=true` دوباره بازش می‌کنه.
+
+### فرم‌ها، اینپوت‌ها و state
+
+Activity مقادیر اینپوت فرم (فیلد‌های متن، آپشن‌های انتخاب‌شده، حالت‌های چک‌باکس)، نتایج سابمیت و پیام‌های وضعیت رو بین ناوبری‌ها نگه می‌داره.
+
+**کی نگهش داری:** یه صفحه‌ی سرچ با فیلتر‌ها، یه درفت که کاربر داشت می‌نوشتش، یا یه فرم تنظیمات با تغییر‌های سیو‌نشده. حفظ کردن state اینپوت یکی از بزرگ‌ترین برد‌های UX ئه چون کاربر کارش رو از دست نمی‌ده.
+
+**کی ریستش کنی:** یه فلو‌ی «تراکنش جدید» که هر بازدید باید تازه شروع بشه، یا فرمی که پیام‌های موفقیت/ارور stale توش توی یه کانتکست جدید گیج‌کننده می‌شن.
+
+#### ریست کردن state فرم موقع سابمیت
+
+یه صفحه رو در نظر بگیر که کاربر یه آیتم جدید می‌سازه. بعد از سابمیت، `router.push` به رکورد جدید ناوبری می‌کنه. از اونجایی که Activity صفحه رو نگه می‌داره، برگشتن اسم قبلی رو هنوز توی فرم نشون می‌ده. state رو توی ایونت هندلر ریست کن تا فرم تازه بمونه:
+
+```tsx
+'use client'
+
+import { useState } from 'react'
+import { useRouter } from 'next/navigation'
+
+export default function NewItemPage() {
+  const [name, setName] = useState('')
+  const router = useRouter()
+
+  async function handleSubmit(e: React.SubmitEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const item = await createItem({ name })
+    setName('')
+    router.push(`/items/${item.id}`)
+  }
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <input value={name} onChange={(e) => setName(e.target.value)} />
+      <button type="submit">Create</button>
+    </form>
+  )
+}
+```
+
+#### ریست کردن پیام‌های وضعیت stale
+
+اگه بعد از سابمیت یه وضعیت رو توی state ست کنی تا یه پیام فیدبک رندر کنی، اغلب یه ایونت قابل اتکای کاربر-آغازشده برای پاک کردنش نیست.
+
+کاربر ممکنه از طریق المنت‌های `next/link` خارج از کنترلت ناوبری کنه، یا از طریق کنترل‌های مرورگر.
+
+ناوبری برگشتن به فرم یه پیام stale نشون می‌ده. توی این حالت، ممکنه از cleanup توی `useLayoutEffect` استفاده کنی تا فرم و state رو ریست کنی:
+
+```tsx
+'use client'
+
+import { useState, useRef, useLayoutEffect } from 'react'
+
+function ContactForm() {
+  const [name, setName] = useState('')
+  const [status, setStatus] = useState<'idle' | 'success'>('idle')
+  const shouldReset = useRef(false)
+
+  async function handleSubmit(e: React.SubmitEvent<HTMLFormElement>) {
+    e.preventDefault()
+    await sendMessage({ name })
+    setStatus('success')
+    shouldReset.current = true
+  }
+
+  // پیام موفقیت stale رو وقتی Activity این کامپوننت رو مخفی می‌کنه ریست کن
+  useLayoutEffect(() => {
+    return () => {
+      if (shouldReset.current) {
+        shouldReset.current = false
+        setStatus('idle')
+        setName('')
+      }
+    }
+  }, [])
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <input value={name} onChange={(e) => setName(e.target.value)} />
+      <button type="submit">Send</button>
+      {status === 'success' && <p>Message sent!</p>}
+    </form>
+  )
+}
+```
+
+رف `shouldReset` مطمئن می‌شه cleanup فقط بعد از یه سابمیت موفق اجرا بشه. اگه کاربر وسط درفت بدون سابمیت دور بشه، اینپوتش حفظ می‌شه.
+
+اگه داری از [`useActionState`](https://react.dev/reference/react/useActionState) استفاده می‌کنی، همین روش اعمال می‌شه. برای اینکه چطور یه اکشن `RESET` به reducerت اضافه کنی، [Reset state](https://react.dev/reference/react/useActionState#reset-state) رو توی داکیومنت React ببین. برای بیشتر درباره‌ی ساختن تعامل‌های ریسپانسیو با این هوک‌ها، راهنمای [Building interactive apps](/nextjs/app/guides/interactive-apps) رو ببین.
+
+#### ریست کردن فیلد‌های فرم کنترل‌نشده با یه کال‌بک ref
+
+برای اینپوت‌های کنترل‌نشده، یه کال‌بک ref می‌تونه [`form.reset()`](https://developer.mozilla.org/docs/Web/API/HTMLFormElement/reset) رو صدا بزنه وقتی Activity کامپوننت رو مخفی می‌کنه. این کار اینپوت‌ها رو به مقادیر پیش‌فرضشون برمی‌گردونه:
+
+```tsx
+'use client'
+
+function resetOnHide(form: HTMLFormElement | null) {
+  return () => form?.reset()
+}
+
+function ContactForm() {
+  return (
+    <form ref={resetOnHide}>
+      <input name="email" />
+      <input name="message" />
+      <button type="submit">Send</button>
+    </form>
+  )
+}
+```
+
+React موقع تغییر کال‌بک، [cleanup کال‌بک ref قبلی](https://react.dev/reference/react-dom/components/common#ref-callback) رو اجرا می‌کنه. تعریف کردن `resetOnHide` بیرون کامپوننت اون رو پایدار نگه می‌داره، پس یه re-render فرم رو غیرمنتظره ریست نمی‌کنه.
+
+‏`form.reset()` state ریکت رو ریست نمی‌کنه. برای اینپوت‌های کنترلی، state پاس‌داده‌شده به `value` یا `checked` رو ریست کن، مثل نمونه‌های بالا.
+
+### state آپدیت‌شده موقع مخفی بودن
+
+State می‌تونه عوض بشه وقتی Activity یه صفحه رو مخفی نگه می‌داره. توی دولوپمنت، Strict Mode می‌تونه cleanup افکت رو دوباره اجرا کنه وقتی یه صفحه‌ی مخفی visible می‌شه. یه ریست بدون شرط توی اون cleanup می‌تونه آپدیت‌های دریافت‌شده موقع مخفی بودن رو دور بندازه. برای بیشتر درباره‌ی لایف‌سایکل افکت، [Tracking whether an Effect has run before](#tracking-whether-an-effect-has-run-before) رو ببین.
+
+مثلاً یه اینباکس از cleanup افکت استفاده می‌کنه تا نوتیفیکیشنش رو پاک کنه وقتی کاربر می‌ره. یه نوتیفیکیشن جدید میاد وقتی اینباکس مخفیه. اگه cleanup موقع برگشتن دوباره اجرا بشه، نوتیفیکیشن جدید رو پاک می‌کنه قبل از اینکه کاربر ببینتش.
+
+نوتیفیکیشن قبلی رو به‌جاش از هندلر ناوبری پاک کن:
+
+```tsx
+'use client'
+
+import Link from 'next/link'
+
+export function InboxNavigation({
+  clearNotification,
+}: {
+  clearNotification: () => void
+}) {
+  return (
+    <Link href="/settings" onNavigate={clearNotification}>
+      Settings
+    </Link>
+  )
+}
+```
+
+این کار وقتی از طریق این لینک ناوبری می‌کنی نوتیفیکیشن رو پاک می‌کنه. برای کاور کردن کنترل‌های مرورگر و لینک‌های دیگه، [تغییر‌های route رو از یه layout مشترک observe کن](/nextjs/app/api-reference/functions/use-pathname#do-something-in-response-to-a-route-change) و نوتیفیکیشن صفحه‌ای رو که داری ترکش می‌کنی پاک کن.
+
+## state و احراز هویت
+
+Activity state لوکال کامپوننت (`useState`، مقادیر اینپوت DOM) رو بین ناوبری‌ها نگه می‌داره، از جمله تغییر‌های احراز هویت. این رفتار استاندارد ریکت ئه: عوض شدن پراپ‌ها (مثل دریافت یه کاربر جدید) یه re-render تریگر می‌کنه ولی state موجود رو ریست نمی‌کنه. یه درفت نوشته‌شده توسط یه کاربر نباید برای کاربر دیگه visible باشه.
+
+برای فلو‌های لاگ‌اوت، استفاده از `window.location.href` به‌جای `router.push` یه ریلود کامل صفحه تریگر می‌کنه و همه‌ی state سمت کلاینت رو پاک می‌کنه.
+
+برای ریست کردن یه فرم وقتی کاربر بدون ریلود کامل عوض می‌شه، با آیدی کاربر کلیدش بزن. React برای هر هویت یه فرم جدید می‌سازه، از جمله موقع ساین این یا ساین آوت.
+
+```tsx
+'use client'
+
+import { useState } from 'react'
+
+function UserScopedForm({ userId }: { userId: string | null }) {
+  return <DraftForm key={userId} />
+}
+
+function DraftForm() {
+  const [draft, setDraft] = useState('')
+
+  return <textarea value={draft} onChange={(e) => setDraft(e.target.value)} />
+}
+```
+
+## استایل‌های سراسری
+
+استایل‌های سطح صفحه (CSS variable‌ها، z-index، کلاس‌های سراسری) می‌تونن روی صفحه‌های visible اثر بذارن وقتی کامپوننت مبدأ توسط Activity مخفی شده. احتمالاً می‌خوای وقتی مخفیه غیرفعالشون کنی: رنگ اکسنت یا override‌های z-index یه صفحه‌ی مخفی نباید به صفحه‌ی visible نشت کنه.
+
+از یه کال‌بک ref استفاده کن تا اتریبیوت `media` استایل‌شیت رو تاگل کنی:
+
+```tsx
+<style
+  ref={(style) => {
+    if (style) style.media = '' // وقتی visible ئه فعال کن
+    return () => {
+      if (style) style.media = 'not all' // وقتی hidden ئه غیرفعال کن
+    }
+  }}
+>
+  {`:root { --page-accent: blue; }`}
+</style>
+```
+
+یا وقتی داری چند المنت استایل یا cleanup پیچیده‌تر رو مدیریت می‌کنی از `useLayoutEffect` استفاده کن:
+
+```tsx
+'use client'
+
+import { useLayoutEffect, useRef } from 'react'
+
+function PageWithStyles() {
+  const styleRef = useRef<HTMLStyleElement>(null)
+
+  useLayoutEffect(() => {
+    if (styleRef.current) styleRef.current.media = ''
+    return () => {
+      if (styleRef.current) styleRef.current.media = 'not all'
+    }
+  }, [])
+
+  return <style ref={styleRef}>{`:root { --page-accent: blue; }`}</style>
+}
+```
+
+وقتی Activity کامپوننت رو مخفی می‌کنه، cleanup ‏`media="not all"` رو ست می‌کنه که استایل‌شیت رو غیرفعال می‌کنه. وقتی دوباره visible شد، افکت دوباره اجرا می‌شه و `media` رو ریست می‌کنه تا فعالش کنه.
+
+### سلکتور `:has`
+
+یه رول [`:root:has(...)`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Selectors/:has) بر اساس سلکتورش استایل اعمال می‌کنه. نه المنت انتخاب‌شده و نه المنت مچ‌شده از رابطه خبر ندارن. CSS معتبره، ولی فلو‌ی دیتای ریکت رو bypass می‌کنه و کامپوننت‌های نامرتبط رو به هم گره می‌زنه.
+
+برای state سراسری، یه اتریبیوت `data-*` رو ترجیح بده که مال ریکت ئه:
+
+```tsx
+<html data-modal-open={modalOpen ? "true" : undefined}>
+```
+
+```css
+html[data-modal-open='true'] {
+  overflow: hidden;
+}
+```
+
+‏`:has()` رو برای استایل‌دهی لوکال والد/فرزند داخل یه کامپوننت نگه دار:
+
+```css
+.card:has(img) {
+  padding-top: 0;
+}
+```
+
+این فقط یه دغدغه‌ی فلو‌ی دیتای ریکت یا Next.js نیست. سلکتور‌های `:has()` گسترده یه گلوگاه پرفورمنس واقعی هستن. [ملاحظات پرفورمنس](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Selectors/:has#performance_considerations) روی MDN رو ببین.
+
+> **نکته:** اگه خود کامپوننت مخفی رول سراسری `:has` رو تعریف کنه، تاگل از بخش بالا اون رو به‌همراه بقیه‌ی استایل‌های کامپوننت غیرفعال می‌کنه.
+
+## تست کردن [#testing]
+
+محتوای مخفی‌شده‌ی Activity ‏`display: none` داره ولی توی داکیومنت می‌مونه. این هم برای route‌های حفظ‌شده توسط Cache Components و هم برای محتوایی که مستقیم با `<Activity>` مخفی می‌کنی صدق می‌کنه. این روی تست end-to-end با ابزار‌هایی مثل Playwright، Cypress یا Puppeteer اثر می‌ذاره:
+
+- **کوئری‌های DOM می‌تونن المنت‌های مخفی رو پیدا کنن.** سلکتور‌ها ممکنه بدون توجه به visibility مچ بشن.
+- **تعامل با المنت‌های مخفی فیل می‌شه یا تایم‌اوت می‌کنه.** بیشتر ابزار‌ها منتظر می‌مونن یه المنت visible بشه قبل از تعامل، ولی صبر کردن کوئری‌ای رو که هم المنت visible و هم مخفی رو مچ می‌کنه باریک نمی‌کنه. Playwright این رو به‌عنوان نقض strict mode ریپورت می‌کنه.
+- **assertion‌ها ممکنه با محتوای مخفی مچ بشن.** موقع assert کردن حضور المنت، صریح باش درباره‌ی visibility.
+
+### استفاده از سلکتور‌های visibility-aware
+
+لوکیتور‌هایی رو ترجیح بده که درخت دسترس‌پذیری رو کوئری می‌کنن، که المنت‌های مخفی رو جا می‌ذاره، یا مچ‌ها رو بر اساس visibility قبل از اکشن روشون فیلتر کن. توی Playwright، ‏`getByRole` به‌صورت پیش‌فرض المنت‌های مخفی رو کنار می‌ذاره:
+
+```ts
+// خوب - getByRole به‌صورت پیش‌فرض المنت‌های مخفی رو کنار می‌ذاره
+await page.getByRole('button', { name: 'Submit' }).click()
+await page.getByRole('textbox', { name: 'Email' }).fill('test@example.com')
+```
+
+لوکیتور‌های دیگه، از جمله `getByLabel`، ‏`getByPlaceholder` و `.locator()`، می‌تونن با المنت‌های مخفی مچ بشن. صریحاً بر اساس visibility فیلترشون کن:
+
+```ts
+// صریحاً بر اساس visibility فیلتر کن
+await page
+  .getByLabel('Email')
+  .filter({ visible: true })
+  .fill('test@example.com')
+await page.getByPlaceholder('Search...').filter({ visible: true }).fill('query')
+await page.locator('.product-card').filter({ visible: true }).first().click()
+await page
+  .locator('[data-testid="timer"]')
+  .filter({ visible: true })
+  .textContent()
+
+// اجتناب کن - ممکنه با المنت‌های مخفی توی مرز‌های Activity مچ بشه
+await page.getByLabel('Email').fill('test@example.com')
+await page.locator('.product-card').first().click()
+```
+
+‏`getByRole` نسبت به Activity، ناوبری تب‌دار، آکاردئون‌ها و هر پترن دیگه‌ای که محتوای مخفی رو توی DOM نگه می‌داره مقاومه. درخت دسترس‌پذیری رو کوئری می‌کنه که المنت‌های مخفی رو کنار می‌ذاره. اینکه کدوم لوکیتور‌ها با المنت‌های مخفی مچ می‌شن بین ابزار‌های تستینگ و نسخه‌هاشون فرق داره، پس داکیومنت ابزارت رو برای لوکیتور‌ها و هلپر‌های تستش چک کن تا تایید کنی.
+
+## استفاده از Activity توی کامپوننت‌هات
+
+Cache Components به‌صورت خودکار از Activity توی سطح route استفاده می‌کنه، ولی می‌تونی `<Activity>` رو مستقیم هم توی کامپوننت‌های خودت استفاده کنی. این برای تب‌ها، پنل‌های قابل گسترش یا هر UI‌ای مفیده که می‌خوای محتوا رو بدون unmount کردن مخفی کنی.
+
+### Prerender کردن محتوای مخفی
+
+Activity می‌تونه محتوایی رو prerender کنه که کاربر هنوز ندیدتش. مرز‌های مخفی با اولویت پایین‌تر رندر می‌شن. ترکیب‌شده با Suspense، این اجازه می‌ده دیتا رو برای محتوایی prefetch کنی که احتمالاً کاربر بعداً می‌بینتش.
+
+یه Server Component می‌تونه فوری شروع به fetch کردن دیتا کنه و Promise رو به یه کامپوننت کلاینت پاس بده. کامپوننت کلاینت از Activity استفاده می‌کنه تا محتوا رو مخفی نگه داره تا وقتی کاربر درخواستش می‌کنه، و از `use()` برای resolve کردن Promise موقع رندر:
+
+```tsx
+import { Suspense } from 'react'
+import { ExpandableComments } from './expandable-comments'
+
+async function getCommentsData() {
+  return db.comments.findMany()
+}
+
+export default function Page() {
+  const commentsPromise = getCommentsData()
+
+  return (
+    <article>
+      <h1>Post Title</h1>
+      <p>Main content visible immediately...</p>
+
+      <ExpandableComments commentsPromise={commentsPromise} />
+    </article>
+  )
+}
+```
+
+```tsx
+'use client'
+
+import { Activity, Suspense, useState, use } from 'react'
+
+type Comment = { id: string; text: string; author: string }
+
+export function ExpandableComments({
+  commentsPromise,
+}: {
+  commentsPromise: Promise<Comment[]>
+}) {
+  const [expanded, setExpanded] = useState(false)
+
+  return (
+    <>
+      <button onClick={() => setExpanded((e) => !e)}>
+        {expanded ? 'Hide Comments' : 'Show Comments'}
+      </button>
+
+      <Activity mode={expanded ? 'visible' : 'hidden'}>
+        <Suspense fallback={<CommentsSkeleton />}>
+          <Comments commentsPromise={commentsPromise} />
+        </Suspense>
+      </Activity>
+    </>
+  )
+}
+
+function Comments({
+  commentsPromise,
+}: {
+  commentsPromise: Promise<Comment[]>
+}) {
+  const comments = use(commentsPromise)
+  return (
+    <ul>
+      {comments.map((c) => (
+        <li key={c.id}>{c.text}</li>
+      ))}
+    </ul>
+  )
+}
+
+function CommentsSkeleton() {
+  return <div>Loading comments...</div>
+}
+```
+
+Server Component فوری شروع می‌کنه به fetch کردن کامنت‌ها و Promise رو به `ExpandableComments` پاس می‌ده. Activity محتوای مخفی رو با اولویت پایین‌تر رندر می‌کنه. وقتی کاربر روی «Show Comments» کلیک می‌کنه، کامنت‌ها فوری ظاهر می‌شن اگه دیتا آماده باشه. در غیر این صورت، Suspense ‏`CommentsSkeleton` رو نشون می‌ده تا ریکوئست کامل بشه.
+
+### cleanup افکت و مدیا
+
+وقتی Activity محتوا رو مخفی می‌کنه، React تابع‌های cleanup افکت رو اجرا می‌کنه همون‌طوری که موقع unmount انجام می‌ده. یعنی تایمر‌ها، سابسکریپشن‌ها و پخش مدیا خودکار pause می‌شه اگه cleanup درست داشته باشی:
+
+```tsx
+'use client'
+
+import { useEffect, useState } from 'react'
+
+function LiveTimer() {
+  const [count, setCount] = useState(0)
+
+  useEffect(() => {
+    const id = setInterval(() => setCount((c) => c + 1), 1000)
+    return () => clearInterval(id) // وقتی hidden ئه pause می‌شه
+  }, [])
+
+  return <p>Count: {count}</p>
+}
+```
+
+برای المنت‌های مدیا مثل `<video>` و `<audio>`، ‏`display: none` پخش رو متوقف نمی‌کنه. cleanup صریح با `useLayoutEffect` اضافه کن:
+
+```tsx
+'use client'
+
+import { useLayoutEffect, useRef } from 'react'
+
+function VideoPlayer({ src }: { src: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+
+  useLayoutEffect(() => {
+    const video = videoRef.current
+    return () => {
+      video?.pause() // وقتی hidden ئه pause می‌شه، پوزیشن پخش حفظ می‌شه
+    }
+  }, [])
+
+  return <video ref={videoRef} src={src} controls />
+}
+```
+
+وقتی کامپوننت دوباره visible می‌شه، افکت‌ها دوباره اجرا می‌شن و پوزیشن پخش حفظ می‌شه چون نود DOM هیچ‌وقت حذف نشده بود.
+
+اگه cleanup یه پراپرتی DOM رو حذف یا عوض کنه، توی ستاپ افکت برگردونش. مثلاً افکت زیر منبع مدیای ویدیو رو موقع مخفی بودن ر‌ها می‌کنه و وقتی نشون داده می‌شه سورسش رو برمی‌گردونه. این جای افکت توی `VideoPlayer` بالا رو می‌گیره.
+
+```tsx
+useLayoutEffect(() => {
+  const video = videoRef.current
+  if (!video) return
+  video.src = src
+  return () => {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+  }
+}, [src])
+```
+
+ر‌ها کردن سورس، پوزیشن پخش رو هم ریست می‌کنه. اگه فقط لازم داری پخش رو متوقف کنی، از نمونه‌ی قبلی `pause()` استفاده کن تا حفظش کنی.
+
+### ترک اینکه آیا یه افکت قبلاً اجرا شده
+
+افکت‌ها توی هر گذار hide-to-visible اجرا می‌شن، نه فقط mount اولیه. یه ref می‌تونه ثبت کنه آیا افکت قبلاً اجرا شده یا نه:
+
+```tsx
+'use client'
+
+import { useEffect, useRef } from 'react'
+
+function TrackedComponent() {
+  const hasRunRef = useRef(false)
+
+  useEffect(() => {
+    if (!hasRunRef.current) {
+      hasRunRef.current = true
+      console.log('Effect ran for the first time')
+    } else {
+      console.log('Effect ran again')
+    }
+  }, [])
+
+  return <div>...</div>
+}
+```
+
+رف بین سیکل‌های hide/show پایدار می‌مونه. توی دولوپمنت، [Strict Mode یه سیکل ستاپ و cleanup اضافی اجرا می‌کنه](https://react.dev/reference/react/StrictMode#fixing-bugs-found-by-re-running-effects-in-development)، پس شاخه‌ی `else` می‌تونه موقع mount اولیه هم اجرا بشه. این ثبت می‌کنه آیا افکت قبلاً اجرا شده، نه اینکه ناوبری رخ داده باشه. ستاپ و cleanup رو امن کن برای تکرار.
+
+## مثال‌ها
+
+[Activity Patterns Demo](https://react-activity-patterns.labs.vercel.dev) ([source](https://github.com/nextjs/react-activity-patterns)) یه اپ Next.js ئه با Cache Components فعال و سه route. بینشون ناوبری کن تا حفظ شدن state رو توی عمل ببینی:
+
+- **Data** — جدول قابل مرتب‌سازی و لیست قابل انتخاب که stateشون رو بین ناوبری‌ها نگه می‌دارن، به‌علاوه‌ی یه سکشن ریویو که توی پس‌زمینه prerender می‌شه
+- **Forms** — پنل فیلتر با state ‏DOM (`<details>`، چک‌باکس‌ها، اینپوت‌های متن) که پایدار می‌مونه و یه فرم خبرنامه که بعد از سابمیت با cleanup توی `useLayoutEffect` ریست می‌شه
+- **Side Effects** — یه تایمر لایو که وقتی دور می‌شی pause می‌شه و وقتی برمی‌گردی resume می‌شه، و یه ویدیو پلیر که خودکار pause می‌شه با حفظ پوزیشن پخش

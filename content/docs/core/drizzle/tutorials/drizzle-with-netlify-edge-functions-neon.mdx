@@ -1,0 +1,228 @@
+---
+title: 'Drizzle with Netlify Edge Functions and Neon Postgres '
+---
+
+این آموزش نشون میده چطور از Drizzle ORM با [Netlify Edge Functions](https://docs.netlify.com/edge-functions/overview/) و دیتابیس [Neon Postgres](https://neon.tech/) استفاده کنی.
+
+<Prerequisites>
+- باید آخرین نسخهی [Netlify CLI](https://docs.netlify.com/cli/get-started/#installation) رو نصب کرده باشی.
+- باید Drizzle ORM و [Drizzle kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کرده باشی. میتونی این کار رو با اجرای دستور زیر انجام بدی:
+<Npm>
+  drizzle-orm@rc
+  -D drizzle-kit@rc
+</Npm>
+
+- باید پکیج `dotenv` رو برای مدیریت متغیرهای محیطی نصب کرده باشی. اگه از Node.js `v20.6.0` یا بالاتر استفاده میکنی، نیازی به نصبش نیست چون Node.js به صورت بومی از فایلهای `.env` پشتیبانی میکنه. دربارهی این موضوع بیشتر بخون [اینجا](https://nodejs.org/en/blog/release/v20.6.0#built-in-env-file-support).
+<Npm>
+  dotenv
+</Npm>
+
+- به صورت اختیاری، میتونی پکیج `@netlify/edge-functions` رو نصب کنی تا تایپهای آبجکت `Context` رو ایمپورت کنی که بعداً ازش استفاده میشه.
+<Npm>
+  @netlify/edge-functions
+</Npm>
+</Prerequisites>
+
+<Callout type="warning">
+این پکیجهای نصبشده فقط برای ساختن جدول توی دیتابیس توی مرحلههای [ساخت جدول](#create-a-table)، [راهاندازی فایل کانفیگ Drizzle](#setup-drizzle-config-file) و [اعمال تغییرات روی دیتابیس](#apply-changes-to-the-database) استفاده میشن. این پکیجها روی کدی که داخل Netlify Edge Functions اجرا میشه تأثیری ندارن. ما از `import_map.json` استفاده میکنیم تا پکیجهای لازم برای Edge Functions رو ایمپورت کنیم.
+</Callout>
+
+<Steps>
+#### راهاندازی Neon Postgres [#setup-neon-postgres]
+
+برو توی [Neon Console](https://console.neon.tech/app/projects) لاگین کن و به بخش Projects برو. یه پروژه انتخاب کن یا روی دکمهی `New Project` کلیک کن تا یکی جدید بسازی.
+
+پروژههای Neonات با یه دیتابیس Postgres آماده به اسم `neondb` میان. توی این آموزش ازش استفاده میکنیم.
+
+#### راهاندازی متغیر کانکشن استرینگ [#setup-connection-string-variable]
+
+توی بخش **Project Dashboard** روی دکمهی `Connect` کلیک کن و کانکشن استرینگ دیتابیست رو کپی کن. باید چیزی شبیه به این باشه:
+
+```bash
+postgres://username:password@ep-cool-darkness-123456.us-east-2.aws.neon.tech/neondb?sslmode=require
+```
+
+متغیر محیطی `DATABASE_URL` رو به فایل `.env` اضافه کن، که باهاش به دیتابیس Neon وصل میشی.
+
+```text copy
+DATABASE_URL=NEON_DATABASE_CONNECTION_STRING
+```
+
+#### راهاندازی Netlify Edge Functions [#setup-netlify-edge-functions]
+
+یه دایرکتوری `netlify/edge-functions` توی روت پروژهات بساز. اینجا جاییه که Edge Functionsهات رو نگه میداری.
+
+یه فانکشن `user.ts` توی دایرکتوری `netlify/edge-functions` بساز.
+
+```typescript copy filename="netlify/edge-functions/user.ts"
+import type { Context } from "@netlify/edge-functions";
+
+export default async (request: Request, context: Context) => {
+  return new Response("User data");
+};
+```
+
+<Callout type="warning">
+تایپهای آبجکتهای `Request` و `Response` توی اسکوپ گلوبال هستن.
+</Callout>
+
+#### راهاندازی ایمپورتها [#setup-imports]
+
+یه فایل `import_map.json` توی روت پروژهات بساز و محتوای زیر رو بهش اضافه کن:
+
+```json copy filename="import_map.json"
+{
+  "imports": {
+    "drizzle-orm/": "https://esm.sh/drizzle-orm/",
+    "@neondatabase/serverless": "https://esm.sh/@neondatabase/serverless"
+  }
+}
+```
+
+دربارهی `import_map.json` توی Netlify Edge Functions بیشتر بخون [اینجا](https://docs.netlify.com/edge-functions/api/#import-maps).
+
+#### ساخت فایل کانفیگ Netlify [#create-a-netlify-configuration-file]
+
+یه فایل `netlify.toml` توی روت پروژهات بساز و محتوای زیر رو بهش اضافه کن:
+
+```toml copy filename="netlify.toml"
+[functions]
+  deno_import_map = "./import_map.json"
+
+[[edge_functions]]
+  path = "/user"
+  function = "user"
+```
+
+این کانفیگ به Netlify میگه از فایل `import_map.json` برای ایمپورتهای Deno استفاده کنه و درخواستهای مسیر `/user` رو به فانکشن `user.ts` روت کنه.
+دربارهی `netlify.toml` بیشتر بخون [اینجا](https://docs.netlify.com/configure-builds/file-based-configuration/).
+
+#### ساخت جدول [#create-a-table]
+
+یه فایل `schema.ts` توی دایرکتوری `netlify/edge-functions/common` بساز و اسکیمای جدول رو تعریف کن:
+
+```typescript copy filename="netlify/edge-functions/common/schema.ts"
+import { pgTable, serial, text, integer } from "drizzle-orm/pg-core";
+
+export const usersTable = pgTable('users_table', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  age: integer('age').notNull(),
+  email: text('email').notNull().unique(),
+})
+```
+
+#### راهاندازی فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگه که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده میکنه و همهی اطلاعات مربوط به اتصال دیتابیس، پوشهی مایگریشن و فایلهای اسکیما رو توش داره.
+
+یه فایل `drizzle.config.ts` توی روت پروژهات بساز و محتوای زیر رو بهش اضافه کن:
+
+```typescript copy filename="drizzle.config.ts"
+import 'dotenv/config'; // remove this line if you use Node.js v20.6.0 or later
+import type { Config } from "drizzle-kit";
+
+export default {
+  schema: './netlify/edge-functions/common/schema.ts',
+  out: './drizzle',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+} satisfies Config;
+```
+
+توی این آموزش از Drizzle kit استفاده میکنیم تا تغییرات رو به دیتابیس Neon پوش کنیم.
+
+#### اعمال تغییرات روی دیتابیس [#apply-changes-to-the-database]
+
+```bash copy
+npx drizzle-kit push
+```
+<Callout type="warning">دستور Push برای موقعیتهایی خوبه که میخوای طرحهای جدید اسکیما یا تغییرات رو توی محیط توسعهی لوکال سریع تست کنی، و اینطوری بدون درگیر شدن با مدیریت فایلهای مایگریشن، سریع تکرار کنی.</Callout>
+
+یا میتونی از ورکفلوی مایگریشنها استفاده کنی. اینجا دربارهاش بخون: [مایگریشنها](https://orm.drizzle.team/docs/migrations).
+
+#### اتصال Drizzle ORM به دیتابیست [#connect-drizzle-orm-to-your-database]
+
+فایل `netlify/edge-functions/user.ts` رو آپدیت کن و کانفیگ دیتابیست رو تنظیم کن:
+
+```typescript copy filename="netlify/edge-functions/user.ts"
+import type { Context } from "@netlify/edge-functions";
+import { usersTable } from "./common/schema.ts";
+import { neon } from '@neondatabase/serverless';
+import { drizzle } from 'drizzle-orm/neon-http';
+
+export default async (request: Request, context: Context) => {
+  const sql = neon(Netlify.env.get("DATABASE_URL")!);
+  const db = drizzle({ client: sql });
+
+  const users = await db.select().from(usersTable);
+
+  return new Response(JSON.stringify(users));
+};
+```
+
+<Callout type="warning">
+اگه از VS Code استفاده میکنی ممکنه زیر ایمپورتها خط قرمز ببینی. Edge Function باز هم اجرا میشه. برای اینکه خط قرمز از بین بره، توی مرحلهی بعد میتونی VS Code رو طوری کانفیگ کنی که از Edge Functions استفاده کنه.
+</Callout>
+
+#### تست کدت به صورت لوکال [#test-your-code-locally]
+
+دستور زیر رو اجرا کن تا سرور dev نتلیفای راه بیفته:
+
+```bash copy
+netlify dev
+```
+
+اولین بار که دستور رو اجرا میکنی، پیشنهاد میده VS Code رو برای استفاده از Edge Functions کانفیگ کنی. روی `Yes` کلیک کن تا کانفیگ بشه. فایل `settings.json` توی دایرکتوری `.vscode` ساخته میشه.
+اگه هنوز خطهای قرمز زیر میبینی، میتونی Deno Language Server رو ریاستارت کنی.
+
+مرورگرت رو باز کن و برو به مسیر `/user`. باید دادههای کاربر رو ببینی که از دیتابیس Neon برگشته:
+
+```plaintext
+[]
+```
+
+ممکنه یه آرایهی خالی باشه اگه هیچ دادهای به جدول `users_table` اضافه نکرده باشی.
+
+#### initialize کردن یه پروژهی جدید Netlify [#initialize-a-new-netlify-project]
+
+دستور زیر رو اجرا کن تا یه پروژهی جدید Netlify رو initialize کنی:
+
+```bash copy
+netlify init
+```
+
+به سؤال‌های CLI جواب بده تا یه پروژه‌ی جدید Netlify ساخته بشه. توی این آموزش، ما `Yes, create and deploy site manually` -> `<YOUR_TEAM>` -> `<SITE_NAME>` رو انتخاب می‌کنیم.
+
+#### راه‌اندازی متغیرهای محیطی Netlify [#setup-netlify-environment-variables]
+
+برای وارد کردن متغیرهای محیطیت به Netlify، دستور زیر رو اجرا کن:
+
+```bash copy
+netlify env:import .env
+```
+
+درباره‌ی متغیرهای محیطی Netlify بیشتر بخون [اینجا](https://docs.netlify.com/environment-variables/get-started/).
+
+#### پروژه‌ت رو دیپلوی کن [#deploy-your-project]
+
+برای دیپلوی کردن پروژه‌ت، دستور زیر رو اجرا کن:
+
+```bash copy
+netlify deploy
+```
+
+دستورالعمل‌های توی CLI رو دنبال کن تا پروژه‌ت رو روی Netlify دیپلوی کنی. توی این آموزش دایرکتوری publish مون `'.'` هست.
+
+این به‌صورت پیش‌فرض یه [دیپلوی پیش‌نویس](https://docs.netlify.com/cli/get-started/#draft-deploys) هست.
+برای انجام یه دیپلوی production، دستور زیر رو اجرا کن:
+
+```bash copy
+netlify deploy --prod
+```
+
+</Steps>
+
+در نهایت، می‌تونی از URL وب‌سایت دیپلوی‌شده استفاده کنی و به مسیری که ساختی `(e.g. /user)` بری تا به edge function‌ت دسترسی پیدا کنی.

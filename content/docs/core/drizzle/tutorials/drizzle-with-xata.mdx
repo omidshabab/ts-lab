@@ -1,0 +1,340 @@
+---
+title: 'Drizzle with Xata'
+---
+
+این آموزش نشون می‌ده چطور از Drizzle ORM با [Xata](https://xata.io) استفاده کنی. Xata یه پلتفرم دیتابیس PostgreSQL هست که طراحی شده تا به توسعه‌دهنده‌ها کمک کنه دیتابیس‌ها رو با بهره‌وری و کارایی بیشتر اداره و مقیاس‌پذیر کنن، با قابلیت‌هایی مثل برنچ‌های لحظه‌ای copy-on-write دیتابیس، تغییرات اسکیما بدون داون‌تایم، ناشناس‌سازی داده‌ها و مانیتورینگ عملکرد مبتنی بر AI.
+
+<Prerequisites>
+- باید Drizzle ORM و [Drizzle kit](https://orm.drizzle.team/docs/kit-overview) رو نصب کرده باشی. می‌تونی این کار رو با اجرای دستور زیر انجام بدی:
+<Npm>
+  drizzle-orm@rc
+  -D drizzle-kit@rc
+</Npm>
+- باید پکیج `dotenv` رو برای مدیریت متغیرهای محیطی نصب کرده باشی. دربارهٔ این پکیج بیشتر [اینجا](https://www.npmjs.com/package/dotenv) بخون
+<Npm>
+  dotenv
+</Npm>
+
+- باید پکیج `postgres` رو برای اتصال به دیتابیس Postgres نصب کرده باشی. دربارهٔ این پکیج بیشتر [اینجا](https://www.npmjs.com/package/postgres) بخون
+<Npm>
+  postgres
+</Npm>
+
+- باید یه اکانت Xata و دیتابیس راه‌اندازی شده داشته باشی. برای ساختن اکانت و دیتابیست [مستندات Xata](https://xata.io/documentation/getting-started) رو دنبال کن
+</Prerequisites>
+
+برای یادگیری بیشتر دربارهٔ استفاده از Drizzle ORM با Xata، [مستندات Xata](https://xata.io/documentation/quickstarts/drizzle) رو ببین.
+
+## راه‌اندازی Xata و Drizzle ORM [#setup-xata-and-drizzle-orm]
+
+<Steps>
+#### ساختن یه دیتابیس جدید Xata [#create-a-new-xata-database]
+
+می‌تونی با دنبال کردن این مراحل یه دیتابیس جدید Xata بسازی:
+
+1. توی [اکانت Xata](https://xata.io/) ثبت‌نام کن یا وارد شو
+2. از داشبورد یه دیتابیس جدید بساز
+3. منطقه و اسم دیتابیست رو انتخاب کن
+4. دیتابیست با یه endpoint از PostgreSQL ساخته می‌شه
+
+#### راه‌اندازی متغیر connection string [#setup-connection-string-variable]
+
+برو به داشبورد Xata و connection string مربوط به PostgreSQL رو کپی کن. این رو توی صفحهٔ نمای کلی برنچ پیدا می‌کنی.
+
+متغیر `DATABASE_URL` رو به فایل `.env` یا `.env.local` اضافه کن:
+
+```plaintext copy
+DATABASE_URL=<YOUR_XATA_DATABASE_URL>
+```
+
+فرمت connection string این‌طوری می‌شه:
+```plaintext
+postgresql://postgres:<password>@<branch-id>.<region>.xata.tech/<database>?sslmode=require
+```
+
+مثال:
+```plaintext
+postgresql://postgres:password@t56hgfp7hd2sjfeiqcn66qpo8s.us-east-1.xata.tech/app?sslmode=require
+```
+
+<Callout type="info">
+Xata توسعهٔ مبتنی بر برنچ رو فراهم می‌کنه و بهت اجازه می‌ده برای محیط‌های development، staging و production برنچ‌های جداگانهٔ دیتابیس بسازی.
+</Callout>
+
+#### اتصال Drizzle ORM به دیتابیست [#connect-drizzle-orm-to-your-database]
+
+یه فایل `index.ts` توی دایرکتوری `src/db` بساز و کانفیگ دیتابیست رو تنظیم کن:
+
+```typescript copy filename="src/db/index.ts"
+import { config } from 'dotenv';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+
+config({ path: '.env' }); // or .env.local
+
+const client = postgres(process.env.DATABASE_URL!);
+export const db = drizzle({ client });
+```
+
+#### ساختن جدول‌ها [#create-tables]
+
+یه فایل `schema.ts` توی دایرکتوری `src/db` بساز و جدول‌هات رو تعریف کن:
+
+```typescript copy filename="src/db/schema.ts"
+import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const usersTable = pgTable('users_table', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  age: integer('age').notNull(),
+  email: text('email').notNull().unique(),
+});
+
+export const postsTable = pgTable('posts_table', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  content: text('content').notNull(),
+  userId: integer('user_id')
+    .notNull()
+    .references(() => usersTable.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at')
+    .notNull()
+    .$onUpdate(() => new Date()),
+});
+
+export type InsertUser = typeof usersTable.$inferInsert;
+export type SelectUser = typeof usersTable.$inferSelect;
+
+export type InsertPost = typeof postsTable.$inferInsert;
+export type SelectPost = typeof postsTable.$inferSelect;
+```
+
+#### راه‌اندازی فایل کانفیگ Drizzle [#setup-drizzle-config-file]
+
+**Drizzle config** - یه فایل کانفیگ هست که [Drizzle Kit](https://orm.drizzle.team/docs/kit-overview) ازش استفاده می‌کنه و همهٔ اطلاعات مربوط به اتصال دیتابیس، پوشهٔ migration و فایل‌های اسکیما رو در خودش داره.
+
+یه فایل `drizzle.config.ts` توی ریشهٔ پروژه‌ات بساز و محتوای زیر رو توش بذار:
+
+```typescript copy filename="drizzle.config.ts"
+import { config } from 'dotenv';
+import { defineConfig } from 'drizzle-kit';
+
+config({ path: '.env' });
+
+export default defineConfig({
+  schema: './src/db/schema.ts',
+  out: './migrations',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL!,
+  },
+});
+```
+
+#### اعمال تغییرات روی دیتابیس [#applying-changes-to-the-database]
+
+می‌تونی با دستور `drizzle-kit generate` migrationها رو بسازی و بعد با دستور `drizzle-kit migrate` اجراشون کنی.
+
+تولید migrationها:
+
+```bash copy
+npx drizzle-kit generate
+```
+
+این migrationها توی دایرکتوری `migrations` ذخیره می‌شن، همون‌طور که توی `drizzle.config.ts` مشخص کردی. هر migration پوشهٔ timestamped خودش رو داره که شامل یه فایل `migration.sql` و یه فایل `snapshot.json` هست.
+
+مثال از یه migration تولیدشده:
+
+```sql
+CREATE TABLE "posts_table" (
+	"id" serial PRIMARY KEY,
+	"title" text NOT NULL,
+	"content" text NOT NULL,
+	"user_id" integer NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "users_table" (
+	"id" serial PRIMARY KEY,
+	"name" text NOT NULL,
+	"age" integer NOT NULL,
+	"email" text NOT NULL UNIQUE
+);
+--> statement-breakpoint
+ALTER TABLE "posts_table" ADD CONSTRAINT "posts_table_user_id_users_table_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users_table"("id") ON DELETE CASCADE;
+```
+
+اجرای migrationها:
+
+```bash copy
+npx drizzle-kit migrate
+```
+
+دربارهٔ [فرایند migration](https://orm.drizzle.team/docs/migrations) بیشتر یاد بگیر.
+
+به‌طور جایگزین، می‌تونی تغییرات رو مستقیم با [دستور push در Drizzle kit](https://orm.drizzle.team/docs/drizzle-kit-push) به دیتابیس push کنی:
+
+```bash copy
+npx drizzle-kit push
+```
+
+<Callout type="warning">دستور Push برای موقعیت‌هایی خوبه که لازمه طراحی‌های جدید اسکیما یا تغییرات رو سریع توی محیط development لوکال تست کنی، و اجازه می‌ده بدون سربار مدیریت فایل‌های migration سریع تکرار کنی.</Callout>
+
+<Callout type="info">
+**توسعهٔ مبتنی بر برنچ Xata**: Xata بهت اجازه می‌ده برای محیط‌های مختلف برنچ‌های دیتابیس بسازی. می‌تونی برای برنچ‌های development، staging و production از connection stringهای مختلف استفاده کنی، که تست تغییرات اسکیما رو قبل از deploy به production راحت می‌کنه.
+</Callout>
+</Steps>
+
+## ساختار پایهٔ فایل‌ها [#basic-file-structure]
+
+این ساختار پایهٔ فایل‌های پروژه‌ست. توی دایرکتوری `src/db` فایل‌های مرتبط با دیتابیس رو داریم، از جمله اتصال توی `index.ts` و تعریف‌های اسکیما توی `schema.ts`.
+
+```plaintext
+📦 <project root>
+ ├ 📂 src
+ │   ├ 📂 db
+ │   │  ├ 📜 index.ts
+ │   │  └ 📜 schema.ts
+ ├ 📂 migrations
+ │   └ 📂 20261116104358_clumsy_randall_flagg
+ │      ├ 📜 migration.sql
+ │      └ 📜 snapshot.json
+ ├ 📜 .env
+ ├ 📜 drizzle.config.ts
+ ├ 📜 package.json
+ └ 📜 tsconfig.json
+```
+
+## مثال‌های کوئری [#query-examples]
+
+برای مثال، یه پوشهٔ `src/db/queries` و برای هر عملیات فایل‌های جداگانه می‌سازیم: insert، select، update، delete.
+
+#### اضافه کردن داده [#insert-data]
+
+دربارهٔ کوئری insert توی [مستندات](https://orm.drizzle.team/docs/insert) بیشتر بخون.
+
+```typescript copy filename="src/db/queries/insert.ts" {4, 8}
+import { db } from '../index';
+import { InsertPost, InsertUser, postsTable, usersTable } from '../schema';
+
+export async function createUser(data: InsertUser) {
+  await db.insert(usersTable).values(data);
+}
+
+export async function createPost(data: InsertPost) {
+  await db.insert(postsTable).values(data);
+}
+```
+
+#### انتخاب داده [#select-data]
+
+دربارهٔ کوئری select توی [مستندات](https://orm.drizzle.team/docs/select) بیشتر بخون.
+
+<Callout type='warning'>
+`getColumns` از نسخهٔ `drizzle-orm@1.0.0-beta.2` به بعد در دسترسه (بیشتر [اینجا](/drizzle/upgrade-v1) بخون)
+
+اگه روی نسخهٔ pre-1 هستی (مثل `0.45.1`)، از `getTableColumns` استفاده کن
+</Callout>
+
+```typescript copy filename="src/db/queries/select.ts" {5, 16, 41}
+import { asc, between, count, eq, getColumns, sql } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectUser, postsTable, usersTable } from '../schema';
+
+export async function getUserById(id: SelectUser['id']): Promise<
+  Array<{
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }>
+> {
+  return db.select().from(usersTable).where(eq(usersTable.id, id));
+}
+
+export async function getUsersWithPostsCount(
+  page = 1,
+  pageSize = 5,
+): Promise<
+  Array<{
+    postsCount: number;
+    id: number;
+    name: string;
+    age: number;
+    email: string;
+  }>
+> {
+  return db
+    .select({
+      ...getColumns(usersTable),
+      postsCount: count(postsTable.id),
+    })
+    .from(usersTable)
+    .leftJoin(postsTable, eq(usersTable.id, postsTable.userId))
+    .groupBy(usersTable.id)
+    .orderBy(asc(usersTable.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+}
+
+export async function getPostsForLast24Hours(
+  page = 1,
+  pageSize = 5,
+): Promise<
+  Array<{
+    id: number;
+    title: string;
+  }>
+> {
+  return db
+    .select({
+      id: postsTable.id,
+      title: postsTable.title,
+    })
+    .from(postsTable)
+    .where(between(postsTable.createdAt, sql`now() - interval '1 day'`, sql`now()`))
+    .orderBy(asc(postsTable.title), asc(postsTable.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+}
+```
+
+به‌طور جایگزین، می‌تونی از [سینتکس relational query](https://orm.drizzle.team/docs/rqb) استفاده کنی.
+
+#### به‌روزرسانی داده [#update-data]
+
+دربارهٔ کوئری update توی [مستندات](https://orm.drizzle.team/docs/update) بیشتر بخون.
+
+```typescript copy filename="src/db/queries/update.ts" {5}
+import { eq } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectPost, postsTable } from '../schema';
+
+export async function updatePost(id: SelectPost['id'], data: Partial<Omit<SelectPost, 'id'>>) {
+  await db.update(postsTable).set(data).where(eq(postsTable.id, id));
+}
+```
+
+#### حذف داده [#delete-data]
+
+دربارهٔ کوئری delete توی [مستندات](https://orm.drizzle.team/docs/delete) بیشتر بخون.
+
+```typescript copy filename="src/db/queries/delete.ts" {5}
+import { eq } from 'drizzle-orm';
+import { db } from '../index';
+import { SelectUser, usersTable } from '../schema';
+
+export async function deleteUser(id: SelectUser['id']) {
+  await db.delete(usersTable).where(eq(usersTable.id, id));
+}
+```
+
+## قدم‌های بعدی [#next-steps]
+
+حالا که Drizzle ORM رو با Xata با موفقیت راه‌اندازی کردی، می‌تونی قابلیت‌های پیشرفته‌تر رو کاوش کنی:
+
+- دربارهٔ [روابط Drizzle](https://orm.drizzle.team/docs/rqb) برای کوئری‌های پیچیده یاد بگیر
+- [مستندات Xata](https://xata.io/documentation/) رو کاوش کن
+- برای استقرارهای production، [مهاجرت‌های دیتابیس](https://orm.drizzle.team/docs/migrations) رو پیاده‌سازی کن

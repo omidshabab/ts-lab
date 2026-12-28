@@ -1,0 +1,142 @@
+---
+title: 'PostGIS geometry point'
+---
+
+<Prerequisites>
+- شروع کن با [PostgreSQL](https://orm.drizzle.team/docs/get-started-postgresql)
+- [افزونه‌ی Postgis](https://orm.drizzle.team/docs/extensions#postgis)
+- [ایندکس‌ها](https://orm.drizzle.team/docs/indexes-constraints#indexes)
+- [فیلتر کردن توی دستور select](https://orm.drizzle.team/docs/select#filters)
+- [عملگر sql](https://orm.drizzle.team/docs/sql)
+</Prerequisites>
+
+`PostGIS` قابلیت‌های دیتابیس رابطه‌ای PostgreSQL رو با اضافه کردن پشتیبانی از ذخیره، ایندکس کردن و کوئری گرفتن از داده‌های جغرافیایی گسترش می‌ده. 
+
+فعلاً Drizzle افزونه رو خودکار نمی‌سازه، پس باید خودت دستی بسازیش. یه فایل migration خالی بساز و این کوئری SQL رو اضافه کن:
+
+<Section>
+```bash
+npx drizzle-kit generate --custom
+```
+
+```sql
+CREATE EXTENSION postgis;
+```
+</Section>
+
+اینجوری می‌تونی تو Drizzle جدول با دیتاتیپ `geometry` و ایندکس مکانی بسازی:
+
+<CodeTabs items={["schema.ts", "migration.sql"]}>
+  <CodeTab>
+  ```ts copy {8, 11}
+  import { geometry, index, pgTable, serial, text } from 'drizzle-orm/pg-core';
+
+  export const stores = pgTable(
+    'stores',
+    {
+      id: serial('id').primaryKey(),
+      name: text('name').notNull(),
+      location: geometry('location', { type: 'point', mode: 'xy', srid: 4326 }).notNull(),
+    },
+    (t) => [
+      index('spatial_index').using('gist', t.location),
+    ]
+  );
+  ```
+  </CodeTab>
+  ```sql
+  CREATE TABLE IF NOT EXISTS "stores" (
+	  "id" serial PRIMARY KEY NOT NULL,
+	  "name" text NOT NULL,
+	  "location" geometry(point) NOT NULL
+  );
+  --> statement-breakpoint
+  CREATE INDEX IF NOT EXISTS "spatial_index" ON "stores" USING gist ("location");
+  ```
+</CodeTabs>
+ 
+اینجوری می‌تونی تو Drizzle داده‌ی `geometry` رو توی جدول درج کنی. `ST_MakePoint()` تو PostGIS یه آبجکت هندسی از نوع `point` با مختصات مشخص‌شده می‌سازه.
+`ST_SetSRID()` مقدار `SRID` (شناسه‌ی یکتا وابسته به یه سیستم مختصات، تلورانس و رزولوشن مشخص) رو روی یه هندسه به یه مقدار عدد صحیح خاص تنظیم می‌کنه:
+
+```ts {4, 10, 16}
+// mode: 'xy'
+await db.insert(stores).values({
+  name: 'Test',
+  location: { x: -90.9, y: 18.7 },
+});
+
+// mode: 'tuple'
+await db.insert(stores).values({
+  name: 'Test',
+  location: [-90.9, 18.7],
+});
+
+// sql raw
+await db.insert(stores).values({
+  name: 'Test',
+  location: sql`ST_SetSRID(ST_MakePoint(-90.9, 18.7), 4326)`,
+});
+```
+
+برای محاسبه‌ی فاصله بین آبجکت‌ها می‌تونی از عملگر `<->` و تابع `ST_Distance()` استفاده کنی که برای `geometry types` کمترین فاصله‌ی مسطح بین دو هندسه رو برمی‌گردونه. اینجوری می‌تونی تو Drizzle با PostGIS نزدیک‌ترین مکان رو بر اساس مختصات کوئری بزنی:
+
+<Callout type='warning'>
+`getColumns` از `drizzle-orm@1.0.0-beta.2` به بعد در دسترسه (بیشتر بخون [اینجا](/drizzle/upgrade-v1))
+
+اگه روی نسخه‌ی قبل از ۱ هستی (مثل `0.45.1`) از `getTableColumns` استفاده کن
+</Callout>
+
+<Section>
+```ts copy {9, 14, 17}
+import { getColumns, sql } from 'drizzle-orm';
+import { stores } from './schema';
+
+const point = {
+  x: -73.935_242,
+  y: 40.730_61,
+};
+
+const sqlPoint = sql`ST_SetSRID(ST_MakePoint(${point.x}, ${point.y}), 4326)`;
+
+await db
+  .select({
+    ...getColumns(stores),
+    distance: sql`ST_Distance(${stores.location}, ${sqlPoint})`,
+  })
+  .from(stores)
+  .orderBy(sql`${stores.location} <-> ${sqlPoint}`)
+  .limit(1);
+```
+
+```sql
+select *, ST_Distance(location, ST_SetSRID(ST_MakePoint(-73.935_242, 40.730_61), 4326))
+from stores order by location <-> ST_SetSRID(ST_MakePoint(-73.935_242, 40.730_61), 4326)
+limit 1;
+```
+</Section>
+
+برای فیلتر کردن فروشگاه‌هایی که توی یه ناحیه‌ی مستطیلی مشخص قرار دارن، می‌تونی از توابع `ST_MakeEnvelope()` و `ST_Within()` استفاده کنی. `ST_MakeEnvelope()` از کمترین و بیشترین مقدار X و Y یه Polygon مستطیلی می‌سازه. `ST_Within()` اگه هندسه‌ی A داخل هندسه‌ی B باشه TRUE برمی‌گردونه.
+
+<Section>
+```ts copy {13}
+const point = {
+  x1: -88,
+  x2: -73,
+  y1: 40,
+  y2: 43,
+};
+
+await db
+  .select()
+  .from(stores)
+  .where(
+    sql`ST_Within(
+      ${stores.location}, ST_MakeEnvelope(${point.x1}, ${point.y1}, ${point.x2}, ${point.y2}, 4326)
+    )`,
+  );
+```
+
+```sql
+select * from stores where ST_Within(location, ST_MakeEnvelope(-88, 40, -73, 43, 4326));
+```
+</Section>

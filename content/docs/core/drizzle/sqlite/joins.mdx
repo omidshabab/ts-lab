@@ -1,0 +1,354 @@
+---
+title: 'Joinها [SQL]'
+---
+
+در SQL از عبارت Join برای ترکیب ۲ یا چند جدول بر اساس ستون‌های مرتبط بینشون استفاده می‌شود.
+سینتکس join در Drizzle ORM یه تعادل بین شبیه‌بودن به SQL و type safety هست.
+
+## انواع Join
+Drizzle ORM برای `INNER JOIN`، `LEFT JOIN`، `RIGHT JOIN`، `FULL JOIN` و `CROSS JOIN` API داره.
+بیایید یه نگاه سریع به مثال‌ها بر اساس اسکیمای جدول‌های زیر بندازیم:
+```typescript copy
+export const users = sqliteTable('users', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+});
+
+export const pets = sqliteTable('pets', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+  ownerId: integer('owner_id').notNull().references(() => users.id),
+})
+```
+
+### Left Join
+<Section>
+```typescript copy
+const result = await db.select().from(users).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from "users" left join "pets" on "users"."id" = "pets"."owner_id"
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    } | null;
+}[];
+```
+</Section>
+
+
+### Right Join
+<Section>
+```typescript copy
+const result = await db.select().from(users).rightJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from "users" right join "pets" on "users"."id" = "pets"."owner_id"
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    } | null;
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+### Inner Join
+<Section>
+```typescript copy
+const result = await db.select().from(users).innerJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from "users" inner join "pets" on "users"."id" = "pets"."owner_id"
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+
+### Full Join
+<Section>
+```typescript copy
+const result = await db.select().from(users).fullJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from "users" full join "pets" on "users"."id" = "pets"."owner_id"
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    } | null;
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    } | null;
+}[];
+```
+</Section>
+
+### Cross Join
+<Section>
+```typescript copy
+const result = await db.select().from(users).crossJoin(pets)
+```
+```sql
+select ... from "users" cross join "pets"
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+    };
+    pets: {
+        id: number;
+        name: string;
+        ownerId: number;
+    };
+}[];
+```
+</Section>
+
+
+## انتخاب جزئی (Partial select)
+اگه لازمه یه زیرمجموعه خاص از فیلدها رو انتخاب کنی یا یه نوع پاسخ تخت (flat) داشته باشی، Drizzle ORM
+از join با partial select پشتیبانی می‌کنه و نوع خروجی رو به‌صورت خودکار بر اساس ساختار `.select({ ... })` استنتاج می‌کنه.
+<Section>
+```typescript copy
+await db.select({
+  userId: users.id,
+  petId: pets.id,
+}).from(user).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select "users"."id", "pets"."id" from "users" left join "pets" on "users"."id" = "pets"."owner_id"
+```
+```typescript
+// result type
+const result: {
+  userId: number;
+  petId: number | null;
+}[];
+```
+</Section>
+ممکنه متوجه شده باشی که `petId` الان می‌تونه null باشه؛ چون ما داریم left join می‌زنیم و ممکنه کاربرهایی بدون حیوون خانگی وجود داشته باشن.
+
+خیلی مهمه که موقع استفاده از عملگر `sql` برای انتخاب جزئی فیلدها و تجمیع‌ها (aggregation) در صورت نیاز یادت باشه،
+برای استنتاج درست نوع نتیجه باید از `sql<type | null>` استفاده کنی، این یکی دیگه با خودته!
+<Section>
+```typescript copy
+const result = await db.select({
+  userId: users.id,
+  petId: pets.id,
+  petName1: sql`upper(${pets.name})`,
+  petName2: sql<string | null>`upper(${pets.name})`,
+  //˄we should explicitly tell 'string | null' in type, since we're left joining that field
+}).from(user).leftJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select "users"."id", "pets"."id", upper("pets"."name")... from "users" left join "pets" on "users"."id" = "pets"."owner_id"
+```
+```typescript
+// result type
+const result: {
+  userId: number;
+  petId: number | null;
+  petName1: unknown;
+  petName2: string | null;
+}[];
+```
+</Section>
+برای اینکه از انبوه فیلدهای nullable موقع join کردن جدول‌هایی با کلی ستون جلوگیری کنیم، می‌تونیم از **سینتکس آبجکت select تو در تو (nested select object syntax)** استفاده کنیم،
+type inference هوشمند ما کل آبجکت رو nullable می‌کنه به‌جای اینکه همه فیلدهای جدول رو nullable کنه!
+<Section>
+```typescript copy
+await db.select({
+  userId: users.id,
+  userName: users.name,
+  pet: {
+    id: pets.id,
+    name: pets.name,
+    upperName: sql<string>`upper(${pets.name})`
+  }
+}).from(user).fullJoin(pets, eq(users.id, pets.ownerId))
+```
+```sql
+select ... from "users" full join "pets" on "users"."id" = "pets"."owner_id"
+```
+```typescript
+// result type
+const result: {
+    userId: number | null;
+    userName: string | null;
+    pet: {
+        id: number;
+        name: string;
+        upperName: string;
+    } | null;
+}[];
+```
+</Section>
+
+## Aliasها و Selfjoinها
+Drizzle ORM از alias جدول پشتیبانی می‌کنه که موقع نیاز به selfjoin خیلی به کارت میاد.
+
+فرض کن لازمه کاربرهایی رو همراه با والدینشون بیاری:
+<CodeTabs items={["index.ts", "schema.ts"]}>
+<CodeTab>
+```typescript copy
+import { user } from "./schema";
+
+const parent = alias(user, "parent");
+const result = db
+  .select()
+  .from(user)
+  .leftJoin(parent, eq(parent.id, user.parentId));
+```
+```sql
+select ... from "user" left join "user" "parent" on "parent"."id" = "user"."parent_id"
+```
+```typescript
+// result type
+const result: {
+    user: {
+        id: number;
+        name: string;
+        parentId: number;
+    };
+    parent: {
+        id: number;
+        name: string;
+        parentId: number;
+    } | null;
+}[];
+```
+</CodeTab>
+
+```typescript
+export const user = sqliteTable("user", {
+  id: integer().primaryKey({ autoIncrement: true }),
+  name: text().notNull(),
+  parentId: integer("parent_id").notNull().references((): AnyColumn => user.id)
+});
+```
+
+</CodeTabs>
+
+## تجمیع نتایج
+Drizzle ORM نتایج name-mapped رو از درایور تحویل می‌ده بدون اینکه ساختارش رو تغییر بده.
+
+می‌تونی هر جور که دوست داری با نتایج کار کنی؛ این یه مثال از mapping داده‌های رابطه‌ای many-one هست:
+```typescript
+type User = typeof users.$inferSelect;
+type Pet = typeof pets.$inferSelect;
+
+const rows = db.select({
+    user: users,
+    pet: pets,
+  }).from(users).leftJoin(pets, eq(users.id, pets.ownerId)).all();
+
+const result = rows.reduce<Record<number, { user: User; pets: Pet[] }>>(
+  (acc, row) => {
+    const user = row.user;
+    const pet = row.pet;
+
+    if (!acc[user.id]) {
+      acc[user.id] = { user, pets: [] };
+    }
+
+    if (pet) {
+      acc[user.id]!.pets.push(pet);
+    }
+
+    return acc;
+  },
+  {}
+);
+
+// result type
+const result: Record<number, {
+    user: User;
+    pets: Pet[];
+}>;
+```
+
+## مثال many-to-one
+```typescript
+import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+
+const cities = sqliteTable('cities', {
+  id: integer().primaryKey(),
+  name: text(),
+});
+
+const users = sqliteTable('users', {
+  id: integer().primaryKey(),
+  name: text(),
+  cityId: integer('city_id').references(() => cities.id)
+});
+
+const db = drizzle();
+
+const result = db.select().from(cities).leftJoin(users, eq(cities.id, users.cityId)).all();
+```
+## مثال many-to-many
+```typescript
+const users = sqliteTable('users', {
+  id: integer().primaryKey(),
+  name: text(),
+});
+
+const chatGroups = sqliteTable('chat_groups', {
+  id: integer().primaryKey(),
+  name: text(),
+});
+
+const usersToChatGroups = sqliteTable('usersToChatGroups', {
+  userId: integer('user_id').notNull().references(() => users.id),
+  groupId: integer('group_id').notNull().references(() => chatGroups.id),
+});
+
+
+// querying user group with id 1 and all the participants(users)
+db.select()
+  .from(usersToChatGroups)
+  .leftJoin(users, eq(usersToChatGroups.userId, users.id))
+  .leftJoin(chatGroups, eq(usersToChatGroups.groupId, chatGroups.id))
+  .where(eq(chatGroups.id, 1))
+  .all();
+```

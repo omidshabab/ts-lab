@@ -1,0 +1,70 @@
+---
+title: 'رپلیکاهای خواندن [#read-replicas]'
+---
+
+اگه پروژه‌ات نمونه‌های read replica داره، از تابع `withReplicas()` استفاده کن. این تابع نمونه‌ی اصلی و نمونه‌های رپلیکا رو توی یه نمونه‌ی `db` یکی می‌کنه.
+
+```ts copy
+import { eq } from 'drizzle-orm';
+import { sqliteTable, int, text, withReplicas } from 'drizzle-orm/sqlite-core';
+import { createClient } from '@libsql/client';
+import { drizzle } from 'drizzle-orm/libsql';
+
+const usersTable = sqliteTable('users', {
+	id: int().primaryKey(),
+	name: text().notNull(),
+});
+
+const primaryDb = drizzle({ client: createClient({ url: 'DATABASE_URL', authToken: 'DATABASE_AUTH_TOKEN' }) });
+const read1 = drizzle({ client: createClient({ url: 'DATABASE_URL', authToken: 'DATABASE_AUTH_TOKEN' }) });
+const read2 = drizzle({ client: createClient({ url: 'DATABASE_URL', authToken: 'DATABASE_AUTH_TOKEN' }) });
+
+const db = withReplicas(primaryDb, [read1, read2]);
+```
+
+نمونه‌ی `db` هر کوئری‌ای رو، حتی خواندن‌ها رو هم، به نمونه‌ی اصلی می‌فرسته.
+برای اینکه یه خواندن رو به رپلیکا بفرستی، از `db.$replica` استفاده کن. Drizzle هر بار که به `db.$replica` دسترسی پیدا می‌کنی یه رپلیکا انتخاب می‌کنه.
+
+```ts
+// Read from the primary instance
+await db.select().from(usersTable)
+
+// Read from either the read1 connection or the read2 connection
+await db.$replica.select().from(usersTable)
+
+// Use the primary instance for the delete operation
+await db.delete(usersTable).where(eq(usersTable.id, 1))
+```
+
+یه رپلیکا ممکنه از نمونه‌ی اصلی عقب بمونه. اگه یه خواندن باید نوشتنی رو ببینه که همین الان انجام دادی، اون خواندن رو به `db` بفرست.
+
+`db.$replicas` لیست همه‌ی نمونه‌های رپلیکا رو نگه می‌داره.
+
+<Callout type="warning">
+`db.$primary` منسوخ شده. این تابع نمونه‌ی اصلی رو برمی‌گردونه، و `db` از قبل هر کوئری‌ای رو به نمونه‌ی اصلی می‌فرسته.
+</Callout>
+
+با Drizzle می‌تونی منطق سفارشی هم برای انتخاب رپلیکاهای خواندن تعریف کنی. 
+می‌تونی یه تصمیم وزن‌دار یا هر روش انتخاب سفارشی دیگه‌ای برای انتخاب تصادفی رپلیکای خواندن درست کنی. 
+Drizzle هر بار که به `db.$replica` دسترسی پیدا می‌کنی این تابع رو صدا می‌زنه.
+این یه نمونه‌ی پیاده‌سازی از منطق سفارشی برای انتخاب رپلیکاهای خواندن هست، 
+که توش رپلیکای اول ۷۰٪ شانس انتخاب شدن داره، و رپلیکای دوم ۳۰٪ 
+شانس انتخاب شدن داره.
+
+یادت باشه که می‌تونی هر نوع روش انتخاب تصادفی برای رپلیکاهای خواندن رو پیاده‌سازی کنی
+
+```ts
+const db = withReplicas(primaryDb, [read1, read2], (replicas) => {
+    const weight = [0.7, 0.3];
+    let cumulativeProbability = 0;
+    const rand = Math.random();
+
+    for (const [i, replica] of replicas.entries()) {
+      cumulativeProbability += weight[i]!;
+      if (rand < cumulativeProbability) return replica;
+    }
+    return replicas[0]!
+});
+
+await db.$replica.select().from(usersTable)
+```

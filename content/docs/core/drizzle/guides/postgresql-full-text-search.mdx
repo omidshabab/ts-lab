@@ -1,0 +1,410 @@
+---
+title: 'PostgreSQL full-text search'
+---
+
+<Prerequisites>
+- شروع کن با [PostgreSQL](https://orm.drizzle.team/docs/get-started-postgresql)
+- [دستور Select](https://orm.drizzle.team/docs/select)
+- [ایندکس‌ها](https://orm.drizzle.team/docs/indexes-constraints#indexes)
+- [عملگر sql](https://orm.drizzle.team/docs/sql)
+- باید `drizzle-orm@0.31.0` و `drizzle-kit@0.22.0` یا بالاتر داشته باشی.  
+</Prerequisites>
+
+این راهنما نشون می‌ده چطور می‌تونی جست‌وجوی متنی کامل (full-text search) رو در PostgreSQL همراه با Drizzle ORM پیاده‌سازی کنی. جست‌وجوی متنی کامل یه تکنیکه برای گشتن دنبال متن داخل یه سند یا مجموعه‌ای از سندها. توی یه سیستم جست‌وجوی متنی کامل، سند همون واحده جست‌وجوئه. PostgreSQL یه سری تابع برای کار با جست‌وجوی متنی کامل فراهم می‌کنه، مثل `to_tsvector` و `to_tsquery`:
+
+تابع `to_tsvector` یه سند متنی رو به توکن‌ها تجزیه می‌کنه، توکن‌ها رو به لکسم‌ها (lexemes) کاهش می‌ده و یه `tsvector` برمی‌گردونه که لکسم‌ها رو همراه با موقعیتشون توی سند لیست می‌کنه:
+
+<Section>
+```ts copy {6}
+import { sql } from 'drizzle-orm';
+
+const db = drizzle(...);
+
+await db.execute(
+  sql`select to_tsvector('english', 'Guide to PostgreSQL full-text search with Drizzle ORM')`,
+);
+```
+
+```json
+[
+  {
+    to_tsvector: "'drizzl':9 'full':5 'full-text':4
+    'guid':1 'orm':10 'postgresql':3 'search':7 'text':6"
+  }
+]
+```
+</Section>
+
+تابع `to_tsquery` یه کلمه کلیدی رو به توکن‌های نرمال‌شده تبدیل می‌کنه و یه `tsquery` برمی‌گردونه که با لکسم‌های یه `tsvector` تطبیق داده می‌شه. از عملگر `@@` برای تطبیق مستقیم استفاده می‌شه:
+
+<Section>
+```ts copy {2, 3}
+await db.execute(
+  sql`select to_tsvector('english', 'Guide to PostgreSQL full-text search with Drizzle ORM')
+    @@ to_tsquery('english', 'Drizzle') as match`,
+);
+```
+
+```json
+[ { match: true } ]
+```
+</Section>
+
+فعلاً Drizzle از نوع `tsvector` به‌صورت بومی پشتیبانی نمی‌کنه، پس باید داده‌هات رو توی ستون `text` به‌صورت لحظه‌ای تبدیل کنی. برای بهتر شدن عملکرد، می‌تونی یه ایندکس `GIN` روی ستونت بسازی، این‌طوری:
+
+<CodeTabs items={["schema.ts", "migration.sql", "db_data"]}>
+  <CodeTab>
+  ```ts copy {10, 11}
+  import { index, pgTable, serial, text } from 'drizzle-orm/pg-core';
+
+  export const posts = pgTable(
+    'posts',
+    {
+      id: serial('id').primaryKey(),
+      title: text('title').notNull(),
+    },
+    (table) => [
+      index('title_search_index').using('gin', sql`to_tsvector('english', ${table.title})`),
+    ]
+  );
+  ```
+  </CodeTab>
+  <CodeTab>
+  ```sql
+  CREATE TABLE IF NOT EXISTS "posts" (
+          "id" serial PRIMARY KEY NOT NULL,
+          "title" text NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS "title_search_index" ON "posts"
+    USING gin (to_tsvector('english', "title"));
+  ```
+  </CodeTab>
+  ```json
+  [
+    { id: 1, title: 'Planning Your First Trip to Europe' },
+    { id: 2, title: "Cultural Insights: Exploring Asia's Heritage" },
+    { id: 3, title: 'Top 5 Destinations for a Family Trip' },
+    { id: 4, title: 'Essential Hiking Gear for Mountain Enthusiasts' },
+    { id: 5, title: 'Trip Planning: Choosing Your Next Destination' },
+    { id: 6, title: 'Discovering Hidden Culinary Gems in Italy' },
+    { id: 7, title: 'The Ultimate Road Trip Guide for Explorers' },
+  ];
+  ```
+</CodeTabs>
+
+برای پیاده‌سازی جست‌وجوی متنی کامل در PostgreSQL با Drizzle ORM، می‌تونی از تابع‌های `to_tsvector` و `to_tsquery` همراه با عملگر `sql` استفاده کنی:
+
+<Section>
+```ts copy {9}
+import { sql } from 'drizzle-orm';
+import { posts } from './schema';
+
+const title = 'trip';
+
+await db
+  .select()
+  .from(posts)
+  .where(sql`to_tsvector('english', ${posts.title}) @@ to_tsquery('english', ${title})`);
+```
+
+```json
+[
+  { id: 1, title: 'Planning Your First Trip to Europe' },
+  { id: 3, title: 'Top 5 Destinations for a Family Trip' },
+  { id: 5, title: 'Trip Planning: Choosing Your Next Destination' },
+  { id: 7, title: 'The Ultimate Road Trip Guide for Explorers' }
+]
+```
+</Section>
+
+برای تطبیق با هر کدوم از کلمات کلیدی، می‌تونی از عملگر `|` استفاده کنی:
+
+<Section>
+```ts copy {6}
+const title = 'Europe | Asia';
+
+await db
+  .select()
+  .from(posts)
+  .where(sql`to_tsvector('english', ${posts.title}) @@ to_tsquery('english', ${title})`);
+```
+
+```json
+[
+  { id: 1, title: 'Planning Your First Trip to Europe' },
+  { id: 2, title: "Cultural Insights: Exploring Asia's Heritage" }
+]
+```
+</Section>
+
+برای تطبیق با چند کلمه کلیدی، می‌تونی از تابع `plainto_tsquery` استفاده کنی:
+
+<Section>
+```ts copy {7}
+// 'discover & Italy'
+const title = 'discover Italy';
+
+await db
+  .select()
+  .from(posts)
+  .where(sql`to_tsvector('english', ${posts.title}) @@ plainto_tsquery('english', ${title})`);
+```
+
+```sql
+select * from posts
+  where to_tsvector('english', title) @@ plainto_tsquery('english', 'discover Italy');
+```
+
+```json
+[ { id: 6, title: 'Discovering Hidden Culinary Gems in Italy' } ]
+```
+</Section>
+
+برای تطبیق با یه عبارت، می‌تونی از تابع `phraseto_tsquery` استفاده کنی:
+
+<Section>
+```ts copy {8}
+// if you query by "trip family", it will not return any result
+// 'family <-> trip'
+const title = 'family trip';
+
+await db
+  .select()
+  .from(posts)
+  .where(sql`to_tsvector('english', ${posts.title}) @@ phraseto_tsquery('english', ${title})`);
+```
+
+```sql
+select * from posts
+  where to_tsvector('english', title) @@ phraseto_tsquery('english', 'family trip');
+```
+
+```json
+[ { id: 3, title: 'Top 5 Destinations for a Family Trip' } ]
+```
+</Section>
+
+همچنین می‌تونی از تابع `websearch_to_tsquery` استفاده کنی که یه نسخه ساده‌شده از `to_tsquery` با یه سینتکس جایگزینه، شبیه چیزی که موتورهای جست‌وجوی وب استفاده می‌کنن:
+
+<Section>
+```ts copy {7}
+// 'family | first & trip & europ | asia'
+const title = 'family or first trip Europe or Asia';
+
+await db
+  .select()
+  .from(posts)
+  .where(sql`to_tsvector('english', ${posts.title}) @@ websearch_to_tsquery('english', ${title})`);
+```
+
+```sql
+select * from posts
+  where to_tsvector('english', title)
+  @@ websearch_to_tsquery('english', 'family or first trip Europe or Asia');
+```
+
+```json
+[
+  { id: 1, title: 'Planning Your First Trip to Europe' },
+  { id: 2, title: "Cultural Insights: Exploring Asia's Heritage" },
+  { id: 3, title: 'Top 5 Destinations for a Family Trip' }
+]
+```
+</Section>
+
+برای پیاده‌سازی جست‌وجوی متنی کامل روی چند ستون، می‌تونی روی چند ستون ایندکس بسازی و ستون‌ها رو با تابع `to_tsvector` به هم بچسبونی:
+
+<CodeTabs items={["schema.ts", "migration.sql", "db_data"]}>
+  <CodeTab>
+  ```ts copy {12-17}
+  import { sql } from 'drizzle-orm';
+  import { index, pgTable, serial, text } from 'drizzle-orm/pg-core';
+
+  export const posts = pgTable(
+    'posts',
+    {
+      id: serial('id').primaryKey(),
+      title: text('title').notNull(),
+      description: text('description').notNull(),
+    },
+    (table) => [
+      index('search_index').using(
+        'gin',
+        sql`(
+            setweight(to_tsvector('english', ${table.title}), 'A') ||
+            setweight(to_tsvector('english', ${table.description}), 'B')
+        )`,
+      ),
+    ],
+  );
+  ```
+  </CodeTab>
+  <CodeTab>
+  ```sql
+  CREATE TABLE IF NOT EXISTS "posts" (
+        "id" serial PRIMARY KEY NOT NULL,
+        "title" text NOT NULL,
+        "description" text NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS "search_index" ON "posts"
+    USING gin ((setweight(to_tsvector('english', "title"), 'A') ||
+    setweight(to_tsvector('english', "description"), 'B')));
+  ```
+  </CodeTab>
+  ```json
+  [
+    {
+      id: 1,
+      title: 'Planning Your First Trip to Europe',
+      description:
+        'Get essential tips on budgeting, sightseeing, and cultural etiquette for your inaugural European adventure.',
+    },
+    {
+      id: 2,
+      title: "Cultural Insights: Exploring Asia's Heritage",
+      description:
+        'Dive deep into the rich history and traditions of Asia through immersive experiences and local interactions.',
+    },
+    {
+      id: 3,
+      title: 'Top 5 Destinations for a Family Trip',
+      description:
+        'Discover family-friendly destinations that offer fun, education, and relaxation for all ages.',
+    },
+    {
+      id: 4,
+      title: 'Essential Hiking Gear for Mountain Enthusiasts',
+      description:
+        'Equip yourself with the latest and most reliable gear for your next mountain hiking expedition.',
+    },
+    {
+      id: 5,
+      title: 'Trip Planning: Choosing Your Next Destination',
+      description:
+        'Learn how to select destinations that align with your travel goals, whether for leisure, adventure, or cultural exploration.',
+    },
+    {
+      id: 6,
+      title: 'Discovering Hidden Culinary Gems in Italy',
+      description:
+        "Unearth Italy's lesser-known eateries and food markets that offer authentic and traditional flavors.",
+    },
+    {
+      id: 7,
+      title: 'The Ultimate Road Trip Guide for Explorers',
+      description:
+        'Plan your next great road trip with tips on route planning, packing, and discovering off-the-beaten-path attractions.',
+    },
+  ];
+  ```
+</CodeTabs>
+
+تابع `setweight` برای برچسب‌زدن ورودی‌های یه tsvector با یه وزن مشخص استفاده می‌شه، که وزن یکی از حروف A، B، C یا D هست. معمولاً ازش برای مشخص کردن ورودی‌هایی که از بخش‌های مختلف یه سند میان استفاده می‌شه، مثلاً عنوان در مقابل بدنه.
+
+این‌طوری می‌تونی روی چند ستون کوئری بزنی:
+
+<Section>
+```ts copy {5-7}
+const title = 'plan';
+
+await db.select().from(posts)
+  .where(sql`(
+      setweight(to_tsvector('english', ${posts.title}), 'A') ||
+      setweight(to_tsvector('english', ${posts.description}), 'B'))
+      @@ to_tsquery('english', ${title}
+    )`
+  );
+```
+
+```json
+[
+  {
+    id: 1,
+    title: 'Planning Your First Trip to Europe',
+    description: 'Get essential tips on budgeting, sightseeing, and cultural etiquette for your inaugural European adventure.'
+  },
+  {
+    id: 5,
+    title: 'Trip Planning: Choosing Your Next Destination',
+    description: 'Learn how to select destinations that align with your travel goals, whether for leisure, adventure, or cultural exploration.'
+  },
+  {
+    id: 7,
+    title: 'The Ultimate Road Trip Guide for Explorers',
+    description: 'Plan your next great road trip with tips on route planning, packing, and discovering off-the-beaten-path attractions.'
+  }
+]
+```
+</Section>
+
+برای رتبه‌بندی نتایج جست‌وجو، می‌تونی از تابع‌های `ts_rank` یا `ts_rank_cd` و متد `orderBy` استفاده کنی:
+
+<Callout type='warning'>
+`getColumns` از `drizzle-orm@1.0.0-beta.2` به بعد در دسترسه (بیشتر [اینجا](/drizzle/upgrade-v1) بخون)
+
+اگه روی نسخه‌ی قبل از ۱ هستی (مثل `0.45.1`)، از `getTableColumns` استفاده کن
+</Callout>
+
+<Section>
+```ts copy {6,7,12,13,18-20}
+import { desc, getColumns, sql } from 'drizzle-orm';
+
+const search = 'culture | Europe | Italy | adventure';
+
+const matchQuery = sql`(
+  setweight(to_tsvector('english', ${posts.title}), 'A') ||
+  setweight(to_tsvector('english', ${posts.description}), 'B')), to_tsquery('english', ${search})`;
+
+await db
+  .select({
+    ...getColumns(posts),
+    rank: sql`ts_rank(${matchQuery})`,
+    rankCd: sql`ts_rank_cd(${matchQuery})`,
+  })
+  .from(posts)
+  .where(
+    sql`(
+      setweight(to_tsvector('english', ${posts.title}), 'A') ||
+      setweight(to_tsvector('english', ${posts.description}), 'B')
+      ) @@ to_tsquery('english', ${search})`,
+  )
+  .orderBy((t) => desc(t.rank));
+```
+
+```json
+[
+  {
+    id: 1,
+    title: 'Planning Your First Trip to Europe',
+    description: 'Get essential tips on budgeting, sightseeing, and cultural etiquette for your inaugural European adventure.',
+    rank: 0.2735672,
+    rankCd: 1.8
+  },
+  {
+    id: 6,
+    title: 'Discovering Hidden Culinary Gems in Italy',
+    description: "Unearth Italy's lesser-known eateries and food markets that offer authentic and traditional flavors.",
+    rank: 0.16717994,
+    rankCd: 1.4
+  },
+  {
+    id: 2,
+    title: "Cultural Insights: Exploring Asia's Heritage",
+    description: 'Dive deep into the rich history and traditions of Asia through immersive experiences and local interactions.',
+    rank: 0.15198177,
+    rankCd: 1
+  },
+  {
+    id: 5,
+    title: 'Trip Planning: Choosing Your Next Destination',
+    description: 'Learn how to select destinations that align with your travel goals, whether for leisure, adventure, or cultural exploration.',
+    rank: 0.12158542,
+    rankCd: 0.8
+  }
+]
+```
+</Section>
+
+تابع `ts_rank` روی فرکانس کلمات کوئری در کل سند تمرکز می‌کنه. تابع `ts_rank_cd` روی نزدیکی کلمات کوئری داخل سند تمرکز می‌کنه.

@@ -1,0 +1,331 @@
+---
+title: 'تغییرات در v1'
+---
+
+این صفحه همه‌ی چیزهایی رو نشون می‌ده که از `drizzle-orm@0.x`، `drizzle-kit@0.x`، `drizzle-seed@0.x` تا آخرین `drizzle-orm@1.0`، `drizzle-kit@1.0`، `drizzle-seed@1.0` تغییر کرده
+
+<Callout type="info">
+درباره‌ی اینکه چطور آپدیت کنی بیشتر بخون [اینجا](/drizzle/sqlite/upgrade-v1)
+</Callout>
+
+## تغییرات ناسازگار [#breaking-changes]
+
+#### مدیریت کلید خارجی در نسخه‌های قبل از v1.0 [#foreign-key-handling-in-pre-v10]
+`drizzle-kit` قدیمی اسم‌های FK رو از اسکیمای TS به SQL تولیدشده منتقل نمی‌کرد:
+```ts {6}
+export const table = sqliteTable("table", {
+  column1: integer(),
+  column2: integer(),
+}, (t) => [
+  foreignKey({
+    name: "name",
+    columns: [t.column1],
+    foreignColumns: [t.column2],
+  }),
+]);
+```
+```sql {5}
+-- Before: no name in generated SQL
+CREATE TABLE `table` (
+	`column1` integer,
+	`column2` integer,
+	FOREIGN KEY (`column1`) REFERENCES `table`(`column2`) ON UPDATE no action ON DELETE no action
+);
+```
+
+روی `introspect`، drizzle-kit دستور DDL رو پارس می‌کنه تا اسم constraint رو پیدا کنه؛ اگه هیچی پیدا نشه، از اسم پیش‌فرض استفاده می‌شه.
+
+بعد از آپدیت به v1، اولین `push` یه diff تولید می‌کنه که جدول رو از نو می‌سازه (DB اسم نداره، TS داره). **برای اینکه این اتفاق نیفته، اسم FK رو از اسکیمای TS بردار** - هیچ diff‌ای تولید نمی‌شه.
+
+`drizzle-kit generate` همون‌طور که انتظار می‌ره کار می‌کنه؛ نیازی به تغییر نیست.
+
+#### فیلترهای رابطه‌ای `undefined` صریح رو رد می‌کنن [#relational-filters-reject-explicit-undefined]
+
+در Relational Queries v2، فیلد فیلتر اختیاری رو حذف کن یا از `EmptyFilter` از `drizzle-orm/relations` استفاده کن. اگه `undefined` رو صریح پاس بدی، ارور می‌ده. فیلتر رابطه‌ی خالی مثل `where: { posts: {} }` رد می‌شه. از `posts: true` استفاده کن تا ردیف‌های مرتبط الزامی باشن و از `posts: false` تا نبودنشون الزامی باشه.
+
+این [مثال‌های مهاجرت فیلتر](https://orm.drizzle.team/docs/sqlite/relations-v1-v2#handle-optional-filters-explicitly) رو ببین، مخصوصاً اگه از یه release candidate قدیمی‌تر v1 آپدیت می‌کنی.
+
+#### Read replicaها نیاز به روتینگ صریح دارن [#read-replicas-require-explicit-routing]
+
+با `withReplicas(primary, replicas)`، کوئری‌ها به‌صورت پیش‌فرض از دیتابیس primary استفاده می‌کنن. در 0.x، خوندن‌هایی مثل `select()` و `db.query` خودکار به replica فرستاده می‌شدن. برای خوندن‌هایی که می‌خوای به replica بفرستی از `db.$replica` استفاده کن:
+
+```ts
+// After: drizzle-orm@rc, with db created by withReplicas()
+await db.select().from(users); // primary
+await db.$replica.select().from(users); // replica
+```
+
+#### ارورهای کوئری به‌صورت پیش‌فرض پارامترها رو حذف می‌کنن [#query-errors-omit-parameters-by-default]
+
+`DrizzleQueryError` دیگه به‌صورت پیش‌فرض پارامترهای کوئری رو شامل نمی‌شه. اگه برای دیباگ بهشون نیاز داری، `paramsInErrors: true` رو در کانفیگ `drizzle()` تنظیم کن. این کار مقادیر پارامترها رو هم در پیام ارور می‌ذاره، پس حواست به چیزی که لاگ‌های ارورت نگه می‌دارن باشه.
+
+#### Relational Queries v1 حذف شد [#relational-queries-v1-removed]
+
+RQBv1 حذف شده. به‌جاش از [Relational Queries v2](https://orm.drizzle.team/docs/sqlite/relations) با API جدید `defineRelations()` و قابلیت‌های جدید استفاده کن. جزئیات بیشتر درباره‌ی مهاجرت از rqb v1 به v2 رو [اینجا](https://orm.drizzle.team/docs/sqlite/relations-v1-v2) پیدا می‌کنی
+
+یه سیستم relations جدید که حول `defineRelations()` ساخته شده:
+
+```ts
+import { defineRelations } from 'drizzle-orm';
+import * as schema from './schema';
+
+const relations = defineRelations(schema, (r) => ({
+  users: {
+    posts: r.many.posts(),
+  },
+  posts: {
+    author: r.one.users({
+      from: r.posts.authorId,
+      to: r.users.id,
+    }),
+  },
+}));
+```
+
+#### پروکسی SQLite از یه آبجکت executor استفاده می‌کنه [#sqlite-proxy-uses-an-executor-object]
+
+ستاپ `drizzle(callback, config)` یا `drizzle(callback, batchCallback, config)` رو با `drizzle(executors, config)` عوض کن. آبجکت executor به `run`، `all` و `get` نیاز داره و به‌صورت اختیاری `batch` رو قبول می‌کنه.
+
+- نتایج رو مستقیم برگردون به‌جای اینکه توی `{ rows: ... }` بپیچیشون.
+- `all` یه آرایه از ردیف‌ها برمی‌گردونه. `get` یه ردیف یا `undefined` برمی‌گردونه.
+- آرگومان `rowMode` (`'array'` یا `'object'`) رو در `all` و `get` رعایت کن.
+- متد قدیمی `values` رو در حالت array با `all` عوض کن.
+- نتیجه‌ی batch باید با متد و حالت row هر آیتم هم‌خوانی داشته باشه.
+
+نوع خروجی executor `run` تو، نوع run-result دیتابیس رو تعیین می‌کنه.
+
+#### `get()` در SQLite می‌تونه `undefined` برگردونه [#sqlite-get-can-return-undefined]
+
+وقتی از `db.get(sql)` استفاده می‌کنی، ردیف ناموجود رو هم هندل کن. نتیجه‌ی `get` پروکسی SQLite هم یه ردیف تکی یا `undefined` هست، نه آرایه‌ای از ردیف‌ها.
+
+#### API جدید Casing [#new-casing-api]
+
+`drizzle({ casing: 'camelCase' })` قدیمی با یه API در سطح جدول/view/اسکیما جایگزین شده:
+
+```ts
+import { snakeCase, camelCase, integer, text } from 'drizzle-orm/sqlite-core';
+
+export const users = snakeCase.table('users', {
+  id: integer().primaryKey(),
+  fullName: text(),        // → full_name in DB
+  createdAt: integer({ mode: 'timestamp' }), // → created_at in DB
+});
+
+// Available on all entity types:
+snakeCase.table / snakeCase.view
+camelCase.table / camelCase.view
+```
+
+#### پکیج‌های ولیدیتور در `drizzle-orm` ادغام شدن [#validator-packages-consolidated-into-drizzle-orm]
+
+<Callout type="warning">
+هنوزم می‌تونی از پکیج‌های ولیدیشن drizzle-zod/valibot/typebox/arktype استفاده کنی، ولی همه‌ی آپدیت‌های جدید مستقیم به Drizzle ORM اضافه می‌شن
+</Callout>
+
+- drizzle-zod -> drizzle-orm/zod
+- drizzle-valibot -> drizzle-orm/valibot
+- drizzle-typebox -> drizzle-orm/typebox-legacy (با استفاده از @sinclair/typebox)
+- drizzle-typebox -> drizzle-orm/typebox (با استفاده از typebox)
+- drizzle-arktype -> drizzle-orm/arktype
+- پکیج جدید `drizzle-orm/effect-schema` هم اضافه شد
+
+#### `.generatedAlwaysAs()` فقط SQL قبول می‌کنه [#generatedalwaysas-only-accepts-sql]
+
+```ts
+// ❌ Before — accepted raw values
+.generatedAlwaysAs('some expression')
+
+// ✅ After — only sql`` or () => sql``
+.generatedAlwaysAs(sql`some expression`)
+.generatedAlwaysAs(() => sql`some expression`)
+```
+
+#### منسوخ شدن `getTableColumns` [#gettablecolumns-deprecation]
+
+به‌جاش از `getColumns` استفاده کن
+
+```ts
+// ❌ Before
+import { getTableColumns } from 'drizzle-orm';
+
+const columns = getTableColumns(users);
+
+// ✅ After
+import { getColumns } from 'drizzle-orm';
+
+const columns = getColumns(users);
+```
+
+#### ساختار جدید پوشه‌ی مهاجرت (v3) [#new-migration-folder-structure-v3]
+
+**بحث مرتبط**: [#2832](https://github.com/drizzle-team/drizzle-orm/discussions/2832)
+
+<br />
+
+- دیگه `journal.json` نداریم
+- فایل‌های SQL و اسنپ‌شات‌ها توی پوشه‌های مهاجرت جدا گروه‌بندی می‌شن
+- دستور `drizzle-kit drop` حذف شد
+
+این تغییرات کانفلیکت‌های احتمالی Git با فایل journal رو حذف می‌کنن و پروسه‌ی drop کردن یا درست کردن مهاجرت‌های کانفلیکت‌دار رو ساده‌تر می‌کنن
+
+<Callout type="info">
+درباره‌ی اینکه چطور آپدیت کنی بیشتر بخون [اینجا](/drizzle/sqlite/upgrade-v1)
+</Callout>
+
+#### منسوخ شدن `drizzle-kit push --strict` [#drizzle-kit-push---strict-deprecation]
+
+فلگ `--strict` حذف شده — رفتارش حالا پیش‌فرضه. `drizzle-kit push` همیشه برای دستورهای data-loss تأیید می‌گیره، مگه اینکه فلگ `--force` پاس داده بشه. از [drizzle-kit push --explain](https://orm.drizzle.team/docs/sqlite/drizzle-kit-push) استفاده کن تا SQLی که قراره اجرا بشه رو قبل از اجرا ببینی.
+
+#### Drizzle seed: ژنراتور UUID به v4 آپدیت شد [#drizzle-seed-uuid-generator-upgraded-to-v4]
+
+ژنراتور UUID حالا UUIDهای سازگار با RFC 4122 v4 تولید می‌کنه، که با ولیدیشن Zod v4 سازگاره. از `{ version: '1' }` استفاده کن تا رفتار قدیمی بمونه، یا `{ version: '2' | '3' }` برای ژنراتورهای جدید.
+
+## قابلیت‌های دیگه [#other-features]
+
+#### Drizzle Kit برای اسکریپت‌ها و ایجنت‌ها [#drizzle-kit-for-scripts-and-agents]
+
+اگه برای آپدیت از یه کدینگ ایجنت استفاده می‌کنی، Drizzle Kit دو راه داره که کمکش کنه با پروژه‌ت کار کنه:
+
+- [Drizzle skill](/drizzle/drizzle-kit-skills) می‌داره_TO مهاجرت فروانش‌ها، تغییر نام و تفسیر دستورات.
+- [MCP server](/drizzle/drizzle-kit-mcp)_agent می‌دونه_TO_CALL_project Drizzle Kit_TO_CHECK تاریخ مهاجرت، Jad مهاجرت‌ها و خواندن باند داده'e.
+
+می‌تونه لهم Collectively یا از طریق skill با CLI استفاده کنه. بعد از ست‌اپ، امکانت رو امتحان کنه:
+
+```text
+Use the Drizzle skill to check this project's migration history.
+Use the Drizzle MCP server if connected. Explain any conflicts or warnings
+before changing files or applying anything to the database.
+```
+
+Use `--output json` با `generate`, `push`, `pull`, `up`, `export`, یا `check` برای دریافت پاسخ ساختاریzed. حالت JSON غیرمتحرک است. وقتی دستور نیاز به rename یا تصمیم-data-loss داشته باشد، آن را از طریق `--hints` یا `--hints-file`提供 کنه و دوباره دستور رو اجرا کنه.
+
+The [programmatic SDK](https://github.com/drizzle-team/drizzle-orm/blob/beta/drizzle-kit/SDK.md) exposes these operations from `drizzle-kit`, with `exportSql()` for `export`.
+
+#### ترتیب‌بندی و کشینگ کوئری‌های رلاتیو [#relational-query-ordering-and-caching]
+
+Relational Queries v2 می‌تواند توسطRows مرتبط، شامل aggregate‌های مانند `orderBy: { posts: 'desc(count)' }` به ترتیب قرار بگیرید. هر دو forma object و callback از `orderBy` پشتیبانی می‌شود. ببین [ترتیب‌بندی از طریق روابط](https://orm.drizzle.team/docs/sqlite/relations-v1-v2#order-by-related-rows).
+
+وقتی کش با روش `all` تنظیم می‌شه، کوئری‌های جدولی به صورت خودکار کش می‌شن. `withCache: false` رو روی کوئری بذاری تا لغش کنی، یا `withCache: true` رو بذاری تا کش فعال بشه با استراتژی کش مشخص.
+
+#### JIT Mappers (opt-in) [#jit-mappers-opt-in]
+
+Mappers جIT compiled زمان‌و sloRow that make mapping as fast as the raw driver.
+B می‌تونید بیرون [here](/drizzle/jit-mappers) بیشتر بدونید.
+
+```ts {1}
+const db = drizzle({ ..., jit: true });
+```
+
+#### New MSSQL dialect [#new-mssql-dialect]
+
+New MSSQL dialect support added. B می‌تونید بیرون [here](/drizzle/mssql/get-started-mssql) بیشتر بدونید.
+
+#### New CockroachDB dialect [#new-cockroachdb-dialect]
+
+New CockroachDB dialect support added. B می‌تونید بیرون [here](/drizzle/cockroach/get-started-cockroach) بیشتر بدونید.
+
+#### Column aliases via `.as()` [#column-aliases-via-as]
+
+می‌تونید info aliasing بیشتر [here](https://orm.drizzle.team/docs/sqlite/aliases) بدونید.
+```ts
+const query = db
+  .select({ age: users.age.as('ageOfUser'), id: users.id.as('userId') })
+  .from(users)
+  .orderBy(asc(users.id.as('userId')));
+```
+
+#### `drizzle-kit pull --init` [#drizzle-kit-pull---init]
+
+ایجاد табли migration Drizzle و marke the first pulled migration as applied. B می‌تونید farther [here](https://orm.drizzle.team/docs/sqlite/drizzle-kit-pull) بدونید.
+
+#### `drizzle-kit push --explain` [#drizzle-kit-push---explain]
+
+نمایش SQL که gonna اجرا می‌شد بدون اینکه فعلا اجرای انجام‌دهنده. B می‌تونید farther [here](https://orm.drizzle.team/docs/sqlite/drizzle-kit-push) بدونید.
+
+#### `drizzle-kit check` — چک commutativity [#drizzle-kit-check--commutativity-check]
+
+Detects non-commutative migrations across branches — e.g., two branches altering the same column, or one renaming a table that another is altering.
+
+How it works:
+- Builds a DAG from snapshot `prevIds` to understand branch structure
+- Finds fork points where branches diverged
+- Computes the DDL diff from parent snapshot to each branch leaf
+- Checks conflicts using a footprint map of which DDL statement types can interfere
+
+اگر تعارض پیدا کنه، raporte ke informe mikonad to chizi bere bala chuneh migere inke migrah-haye chand branch koodan ghablat nadare va kotah-haye an mishavad
+
+#### `drizzle-kit --ignore-conflicts` znak [#drizzle-kit---ignore-conflicts-flag]
+
+وقتی که بدونی تعارض هست، check kommutativity tasviye nashode shode
+
+#### `drizzle-kit generate`: gasht moshakhasate moshkel-e migrah [#drizzle-kit-generate-migration-conflict-detection]
+
+`drizzle-kit generate` art mikone taghyeer-ha-ye kolla ra chand branch migrah an mishavad. [taghyeer-ha-ye kolla](/drizzle/sqlite/v0-v1-changes#drizzle-kit-check--commutativity-check) baz kardan. baze `--ignore-conflicts` berxaste
+
+#### baznakardi-ha ye migrah table [#updates-to-the-migration-table]
+
+migrah table ejtemai `drizzle-kit up` rune shode baz nakarde shode
+
+- **`name`** — nam-e komplete-ye migrah folder (bale-ye `20250220153045_brave_wolverine`)
+- **`applied_at`** — tajm-e migrah anjame shode (rows-e ejtemai ra ba `NULL` informe mi-dahad)
+
+| ستون |نوع| v0 | v1 |
+| --- | --- | --- |:---:|
+| `id` | integer | بله | بله |
+| `hash` | text | بله | بله |
+| `created_at` | numeric | بله | بله (legacy) |
+| `name` | text | — | نو |
+| `applied_at` | text | — | نو |
+
+migrah-haye hammune nam-e komplete folder be tajm chun mixare. bale diger migrah-haye ke dar yek so second anjam mishode, nam-e an unique mishavad
+
+در طول upgrade, rows-e ejtemai ba estefaye entehaye multi-step strategy informe mishode:
+1. **Millis match** — millis-e tavorie ra be seconds tort kon va ba tajm-haye local folder mosavegh kon.
+2. **Hash tiebreaker** — agar digar migrah-haye digar be yek so second share konand, bashate bashan via hash-e SQL.
+3. **Hash-only fallback** — agar mosavegh-e millis pooya shode, bale mashalone hash mosavegh kon.
+
+<br />
+Informe ke upgrade mohit-ha-ye sahih koodarid: anjam-ha-ye anjame-ye kheyli-sarmaye, team-haye ke tajm-haye migrah koodan pas-mishande, va angoje-ha ke data-e ejtema'i koodan bala chuneh migere inke ba nam-e nami-ye folder jadid mosavegh shode bashand
+
+#### migrator informe migrah-ha-ye kolla-ye nashode ra informe mide [#migrator-applies-all-missing-migrations]
+
+Ghablan, migrator chera local migrah-haye ke tajm-e ejtemai ke later az last applied one ast kootahi mikone. Hamechin digar migrah-ha-ye kolla ra informe mide, jam-e tajm koodan infor in nashavad. digar migrah-haye ra ba nam-e komplete folder (14-digit UTC timestamp + name suffix) mosavegh kon
+
+#### `await` in file-haye config-ye drizzle entehaye bala [#top-level-await-in-drizzle-config-files]
+
+`await` entehaye bala now supported in `drizzle.config.ts` and schema files on Node.js
+
+#### Drizzle-kit: Mobarakeh-ha-ye sys-e bazkarde [#drizzle-kit-build-system-improvements]
+
+- Migrated from `esbuild-register` to `tsx` loader — seamless ESM and CJS support
+- Native Bun and Deno launch support
+
+#### TS tanmiyeh-e file-haye schema [#ts-schema-file-processing]
+
+Faile ke extension-ha-ye anjam mishavad informe mishode: `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`. digar file-haye digar ignore mikhande
+
+#### Drizzle Seed: columns-e kolla ra be refinements-t baz kon [#drizzle-seed-ignore-columns-in-refinements]
+
+Columns-e khas ra digar migrah anjame shode bashad — database default be jay-e informe mide inqaale nashode
+
+```ts
+await seed(db, schema).refine((f) => ({
+  users: {
+    count: 5,
+    columns: {
+      name: f.fullName(),
+      photo: false, // skip — DB default will be used
+    },
+  },
+}));
+```
+
+#### `min` / `max` param-haye [#min--max-parameters]
+
+Time-based generatorsjadevaz-hā halāmarz-hāramid-pizān:
+
+```ts
+funcs.time({ min: '13:12:13', max: '15:12:13' })
+funcs.timestamp({ min: '2024-01-01T00:00:00Z', max: '2025-01-01T00:00:00Z' })
+funcs.datetime({ min: '2024-01-01', max: '2025-01-01' })
+```
