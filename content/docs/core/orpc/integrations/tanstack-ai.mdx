@@ -1,0 +1,109 @@
+---
+title: "اینتگریشن TanStack AI — TanStack AI Integration"
+description: "یاد بگیر چطور از oRPC به‌عنوان ترنسپورت استریم‌های چت TanStack AI استفاده کنی، از طریق کلاینت oRPC یا به‌عنوان یه اندپوینت سادهٔ Server-Sent Events."
+---
+
+<Callout type="warn">
+
+این مستندات بر اساس TanStack AI نسخهٔ v0.x‌ه که هنوز در حال تکامله. برای یادآوری، [مستندات TanStack AI](https://tanstack.com/ai/latest) رو ببین.
+
+</Callout>
+
+## ترنسپورت
+
+`chat` در TanStack AI یه [AsyncIteratorObject](/orpc/async-iterator-object) از چانک‌های استریم برمی‌گردونه، پس یه پروسیجر می‌تونه مستقیم برگردونش و oRPC هر چانک رو به کلاینت استریم می‌کنه.
+
+### سرور
+
+```ts
+import type { UIMessage } from '@tanstack/ai'
+import { os, type } from '@orpc/server'
+import { chat } from '@tanstack/ai'
+import { openaiText } from '@tanstack/ai-openai'
+
+export const streamChat = os
+  .input(type<{ messages: UIMessage[] }>())
+  .handler(({ input, signal }) => {
+    const abortController = new AbortController()
+    signal?.addEventListener('abort', () => abortController.abort(), { once: true })
+
+    return chat({
+      adapter: openaiText('gpt-5.5'),
+      systemPrompts: ['You are a helpful assistant.'],
+      messages: input.messages,
+      abortController,
+    })
+  })
+```
+
+### کلاینت
+
+یه فراخوانی کلاینت oRPC رو به‌عنوان `fetcher` توی `useChat` پاس بده. آپشن `fetcher` یه پرامیس از یه `AsyncIterable` از چانک‌های استریم قبول می‌کنه، که دقیقاً همون چیزیه که یه فراخوانی کلاینت oRPC برمی‌گردونه.
+
+```tsx
+import { useState } from 'react'
+import { useChat } from '@tanstack/ai-react'
+import { client } from './client'
+
+export function Example() {
+  const { messages, sendMessage, isLoading } = useChat({
+    fetcher: ({ messages }, { signal }) =>
+      client.streamChat({ messages }, { signal }),
+  })
+  const [input, setInput] = useState('')
+
+  return (
+    <>
+      {messages.map(message => (
+        <div key={message.id}>
+          {message.role === 'user' ? 'User: ' : 'AI: '}
+          {message.parts.map((part, index) =>
+            part.type === 'text' ? <span key={index}>{part.content}</span> : null,
+          )}
+        </div>
+      ))}
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (input.trim() && !isLoading) {
+            sendMessage(input)
+            setInput('')
+          }
+        }}
+      >
+        <input
+          value={input}
+          onChange={e => setInput(e.target.value)}
+          disabled={isLoading}
+          placeholder="Say something..."
+        />
+        <button type="submit" disabled={isLoading}>
+          Submit
+        </button>
+      </form>
+    </>
+  )
+}
+```
+
+<Callout type="idea">
+
+با [OpenAPIHandler](/orpc/openapi/handler)، اتصال داخلی `fetchServerSentEvents` TanStack AI می‌تونه مستقیم با یه پروسیجر [روت‌شده](/orpc/openapi/routing) حرف بزنه، بدون نیاز به fetcher سفارشی: oRPC [ایتریتورهای رخداد](/orpc/async-iterator-object) رو به‌صورت [Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events) استاندارد استریم می‌کنه.
+
+```ts
+export const streamChat = os
+  .meta(openapi({ method: 'POST', path: '/chat' }))
+  .input(type<{ messages: UIMessage[] }>())
+  .handler(({ input }) => chat({
+    adapter: openaiText('gpt-5.5'),
+    messages: input.messages,
+  }))
+
+const { messages, sendMessage, isLoading } = useChat({
+  connection: fetchServerSentEvents('/api/chat'), // handler prefix + route path
+})
+```
+
+
+</Callout>

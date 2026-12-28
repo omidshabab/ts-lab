@@ -1,0 +1,331 @@
+---
+title: "هلپرهای ریت‌لیمیت — Rate Limit Helpers"
+description: "با اینترفیس یکپارچهٔ RateLimiter، آداپتورهای ذخیره‌سازی، میدل‌ور پروسیجر و یه پلاگین هندلر برای هدرهای HTTP، ریت‌لیمیت رو به oRPC اضافه کن."
+---
+
+## نصب
+
+```bash
+npm install @orpc/ratelimit@beta
+```
+
+## استفادهٔ پایه
+
+مفهوم اصلی اینترفیس `RateLimiter`‌ه، که یه روش استاندارد برای چک و اعمال ریت‌لیمیت تعریف می‌کنه. می‌تونی لیمیتر سفارشی خودت رو بسازی یا از یکی از [آداپتورها](#adapters)ی آماده استفاده کنی:
+
+| اسم                                    | حالت بلاکینگ | آداپتور برای                                                                                              |
+| -------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
+| [`MemoryRateLimiter`](#memory)         | ✅            | حافظهٔ درون‌پروسسی                                                                                        |
+| [`RedisRateLimiter`](#redis)           | ✅            | [Redis](https://github.com/redis/redis)                                                                   |
+| [`UpstashRateLimiter`](#upstash)       | ✅            | [Upstash Redis](https://github.com/upstash/redis-js)                                                      |
+| [`BunRedisRateLimiter`](#bun-redis)    | ✅            | [Bun's Redis](https://bun.com/docs/runtime/redis)                                                         |
+| [`CloudflareRateLimiter`](#cloudflare) | ❌            | [Cloudflare's Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) |
+
+متد `limit` یه کلید و یه مقدار `weight` اختیاری می‌گیره که پیش‌فرضش `1`‌ه، پس یه درخواست می‌تونه چند امتیاز مصرف کنه.
+
+```ts
+import { MemoryRateLimiter } from '@orpc/ratelimit/memory'
+import { ORPCError } from '@orpc/server'
+
+const limiter = new MemoryRateLimiter({
+  maxRequests: 5,
+  window: 60000,
+})
+
+const result = await limiter.limit('user:123', { weight: 2 })
+
+if (!result.success) {
+  throw new ORPCError('TOO_MANY_REQUESTS', {
+    data: {
+      limit: result.limit,
+      remaining: result.remaining,
+      reset: result.reset,
+    },
+  })
+}
+```
+
+### حالت بلاکینگ
+
+بعضی آداپتورها حالت بلاکینگ رو پشتیبانی می‌کنن، که به‌جای رد کردن فوری درخواست‌ها منتظر آزاد شدن ظرفیت می‌مونه. `timeout` رو برابر مدت انتظار مجاز درخواست بذار، به میلی‌ثانیه. درخواستی که پنجره‌اش قبل از تموم شدن timeout ریست نمی‌شه هم فوری رد می‌شه.
+
+```ts
+const limiter = new MemoryRateLimiter({
+  maxRequests: 10,
+  window: 60000,
+  timeout: 5000, // Wait up to 5 seconds, 0 (no waiting) by default
+})
+```
+
+## میدل‌ور ریت‌لیمیت [#ratelimit-middleware]
+
+هلپر `ratelimit` میدل‌وری می‌سازه که ریت‌لیمیت رو برای [پروسیجرها](/orpc/procedure) اعمال می‌کنه.
+
+```ts
+import { ratelimit, RateLimiter } from '@orpc/ratelimit'
+
+const procedure = os
+  .$context<{ ratelimiter: RateLimiter }>()
+  .input(z.object({ email: z.email() }))
+  .use(
+    ratelimit({
+      limiter: ({ context }) => context.ratelimiter,
+      key: ({ context }, input) => `login:${input.email}`,
+      weight: 1, // Optional weight for each request, default is 1
+    }),
+  )
+  .handler(({ input }) => {
+    return { success: true }
+  })
+
+const ratelimiter = new MemoryRateLimiter({
+  maxRequests: 10,
+  window: 60000,
+})
+
+const result = await call(
+  procedure,
+  { email: 'user@example.com' },
+  { context: { ratelimiter } }
+)
+```
+
+<Callout type="info" title="حذف خودکار تکرار">
+
+وقتی ترکیب `limiter` و `key` یکسان چند بار توی یه زنجیرهٔ درخواست استفاده می‌شه، میدل‌ور `ratelimit` چک ریت‌لیمیت رو فقط یه بار انجام می‌ده. این رفتار از دستور [میدل‌ور Dedupe](/orpc/recipes/dedupe-middleware) پیروی می‌کنه. برای خاموش کردن حذف تکرار، `dedupe: false` بذار.
+
+</Callout>
+
+<Callout type="idea" title="لیمیتر شرطی">
+
+می‌تونی بر اساس کانتکست درخواست لیمیترهای مختلف رو پویا انتخاب کنی:
+
+```ts
+const premiumLimiter = new MemoryRateLimiter({
+  maxRequests: 100,
+  window: 60000,
+})
+
+const standardLimiter = new MemoryRateLimiter({
+  maxRequests: 10,
+  window: 60000,
+})
+
+const result = await call(
+  procedure,
+  { email: 'user@example.com' },
+  {
+    context: {
+      ratelimiter: isPremiumUser ? premiumLimiter : standardLimiter,
+    },
+  },
+)
+```
+
+
+</Callout>
+
+## پلاگین هندلر
+
+وقتی `RateLimitHandlerPlugin` همراه [میدل‌ور ریت‌لیمیت](#ratelimit-middleware) استفاده بشه، خودکار هدرهای ریت‌لیمیت HTTP (`RateLimit-*` و `Retry-After`) رو به پاسخ‌ها اضافه می‌کنه. این‌طوری کلاینت‌ها می‌تونن وضعیت فعلی لیمیت رو ببینن و بدونن بعد از خوردن لیمیت کِی می‌تونن دوباره تلاش کنن.
+
+```ts
+import { RateLimitHandlerPlugin } from '@orpc/ratelimit'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new RateLimitHandlerPlugin(),
+  ],
+})
+```
+
+<Callout type="info">
+
+می‌تونی این پلاگین رو با [پلاگین Retry After](/orpc/plugins/retry-after) ترکیب کنی تا retry خودکار سمت کلاینت بر اساس هدرهای ریت‌لیمیت سرور فعال بشه.
+
+</Callout>
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی.
+
+</Callout>
+
+## آداپتورها [#adapters]
+
+### حافظه [#memory]
+
+شمارنده‌ها رو توی حافظهٔ پروسهٔ فعلی نگه می‌داره، پس لیمیت‌ها بین نمونه‌ها به اشتراک گذاشته نمی‌شن. مناسب توسعه، تست و سرورهای تک‌پروسه‌ای.
+
+```ts
+import { MemoryRateLimiter } from '@orpc/ratelimit/memory'
+
+const limiter = new MemoryRateLimiter({
+  /**
+   * Maximum number of requests allowed within the window.
+   */
+  maxRequests: 10,
+
+  /**
+   * The duration of the fixed window in milliseconds.
+   */
+  window: 60000,
+
+  /**
+   * How long to wait for capacity to become available, in milliseconds.
+   * Gives up right away when the window will not reset before the timeout elapses.
+   *
+   * @default 0
+   */
+  timeout: 0,
+})
+```
+
+### Redis [#redis]
+
+شمارنده‌ها رو توی Redis نگه می‌داره، پس هر نمونه‌ای که از همون سرور استفاده می‌کنه همون لیمیت‌ها رو اعمال می‌کنه.
+
+```ts
+import { RedisRateLimiter } from '@orpc/ratelimit/redis'
+import { createClient } from 'redis'
+
+const client = createClient({ url: 'redis://localhost:6379' })
+
+// RedisRateLimiter lazily connects to Redis when needed.
+// You can still call `client.connect()` manually, but it is optional.
+await client.connect()
+
+const limiter = new RedisRateLimiter(client, {
+  /**
+   * The prefix to use for Redis keys.
+   *
+   * @default ''
+   */
+  prefix: '',
+
+  /**
+   * Maximum number of requests allowed within the window.
+   */
+  maxRequests: 10,
+
+  /**
+   * The duration of the fixed window in milliseconds.
+   */
+  window: 60000,
+
+  /**
+   * How long to wait for capacity to become available, in milliseconds.
+   * Gives up right away when the window will not reset before the timeout elapses.
+   *
+   * @default 0
+   */
+  timeout: 0,
+})
+
+// Creates a limiter with an extra prefix that shares this client, e.g. per tenant
+const tenantLimiter = limiter.prefix('tenant:123:')
+```
+
+### Upstash [#upstash]
+
+شمارنده‌ها رو توی Upstash Redis نگه می‌داره، پس شمارنده‌ها رو با `RedisRateLimiter` به اشتراک می‌ذاره. مناسب رانتایم‌های سرورلس و لبه.
+
+```ts
+import { UpstashRateLimiter } from '@orpc/ratelimit/upstash'
+import { Redis } from '@upstash/redis'
+
+const redis = Redis.fromEnv()
+
+const limiter = new UpstashRateLimiter(redis, {
+  /**
+   * The prefix to use for Redis keys.
+   *
+   * @default ''
+   */
+  prefix: '',
+
+  /**
+   * Maximum number of requests allowed within the window.
+   */
+  maxRequests: 10,
+
+  /**
+   * The duration of the fixed window in milliseconds.
+   */
+  window: 60000,
+
+  /**
+   * How long to wait for capacity to become available, in milliseconds.
+   * Gives up right away when the window will not reset before the timeout elapses.
+   *
+   * @default 0
+   */
+  timeout: 0,
+})
+
+// Creates a limiter with an extra prefix that shares this client, e.g. per tenant
+const tenantLimiter = limiter.prefix('tenant:123:')
+```
+
+### Bun Redis [#bun-redis]
+
+آداپتور Redis برای کلاینت Redis داخلی Bun، بدون وابستگی اضافه. شمارنده‌ها رو با `RedisRateLimiter` به اشتراک می‌ذاره.
+
+```ts
+import { BunRedisRateLimiter } from '@orpc/bun'
+import { redis } from 'bun'
+
+const limiter = new BunRedisRateLimiter(redis, {
+  /**
+   * The prefix to use for Redis keys.
+   *
+   * @default ''
+   */
+  prefix: '',
+
+  /**
+   * Maximum number of requests allowed within the window.
+   */
+  maxRequests: 10,
+
+  /**
+   * The duration of the fixed window in milliseconds.
+   */
+  window: 60000,
+
+  /**
+   * How long to wait for capacity to become available, in milliseconds.
+   * Gives up right away when the window will not reset before the timeout elapses.
+   *
+   * @default 0
+   */
+  timeout: 0,
+})
+
+// Creates a limiter with an extra prefix that shares this client, e.g. per tenant
+const tenantLimiter = limiter.prefix('tenant:123:')
+```
+
+### Cloudflare [#cloudflare]
+
+از بایندینگ Workers Rate Limiting استفاده می‌کنه، پس لیمیت‌ها توی تنظیمات Workerت کانفیگ می‌شن نه توی آداپتور.
+
+```ts
+import { CloudflareRateLimiter } from '@orpc/cloudflare'
+
+export default {
+  async fetch(request, env) {
+    const limiter = new CloudflareRateLimiter(env.MY_RATE_LIMITER, {
+      /**
+       * The prefix to use for cloudflare ratelimit.
+       *
+       * @default ''
+       */
+      prefix: ''
+    })
+
+    // Creates a limiter with an extra prefix that shares this binding, e.g. per tenant
+    const tenantLimiter = limiter.prefix('tenant:123:')
+  }
+}
+```

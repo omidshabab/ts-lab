@@ -1,0 +1,62 @@
+---
+title: "پلاگین محافظت CSRF متد GET — GET Method CSRF Protection Plugin"
+description: "با GetMethodCsrfProtectionHandlerPlugin کاری کن GET به‌امنیت POST بشه، با رد کردن ناوبری‌های cross-site که ممکنه کوکی‌های SameSite=Lax رو حمل کنن."
+---
+
+## چطور کار می‌کنه
+
+بین سایت‌ها، مرورگرها کوکی‌های صریحاً علامت‌خوردهٔ [`SameSite=Lax`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie#samesitesamesite-value) رو از متدهای ناامن مثل `POST` دریغ می‌کنن، ولی طبق [RFC 6265bis](https://datatracker.ietf.org/doc/draft-ietf-httpbis-rfc6265bis/) هنوز به [متدهای امن](https://developer.mozilla.org/en-US/docs/Glossary/Safe/HTTP) مثل `GET` در ناوبری سطح بالا می‌چسبونن. پلاگین این شکاف رو با رد کردن دقیقاً همون ناوبری‌ها با `403` می‌بنده:
+
+| درخواست از سایت دیگه | کوکی‌های `SameSite=Lax` می‌فرسته | |
+| --- | --- | --- |
+| کلیک روی لینک، ریدایرکت، `window.open`، فرم GET | بله | رد می‌شه |
+| نوار آدرس، بوکمارک، لینک از ایمیل یا اپ نیتیو | بله | رد می‌شه |
+| `fetch`، `XMLHttpRequest` | نه | مجاز، پاسخ تابع CORS‌ه |
+| `<img>`، `<script>`، مدیا، prefetch | نه | مجاز |
+| `<iframe>`، `<embed>`، `<object>`، که سطح بالا نیستن | نه | مجاز |
+| هر متدی غیر از `GET` | نه | نادیده گرفته می‌شه |
+
+حکم از [Fetch Metadata](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers#fetch_metadata_request_headers) میاد: درخواست `GET` رد می‌شه وقتی [`Sec-Fetch-Site`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site) توی یه ناوبری سطح بالا `cross-site` یا `none` گزارش کنه (`Sec-Fetch-Mode: navigate` با هدف `Sec-Fetch-Dest: document`). درخواست گاردشده‌ای که یکی از این هدرها ازش حذف شده هم رد می‌شه. فقط `GET` باید گارد بشه، چون [ناوبری‌ها متدی جز](https://html.spec.whatwg.org/multipage/browsing-the-web.html) `GET` و `POST` ناامن استفاده نمی‌کنن. نتیجه شبیه ارتقای کوکی‌هات به `SameSite=Strict` برای متدهای امنه، و لینک‌هایی رو هم پوشش می‌ده که از بیرون مرورگر باز می‌شن، جایی که مرورگرها حتی کوکی‌های `Strict` رو هم می‌چسبونن.
+
+درخواست‌های cross-site بدون کوکی عبور می‌کنن، که پلاگین رو محافظ طبیعی [فعال کردن متد `GET`](/orpc/rpc/handler#enabling-the-get-method) می‌کنه. درخواست‌های سایت خودت همیشه عبور می‌کنن، شامل زیردامنه‌های هم‌رده، چون مدل کوکی `SameSite` سایت رو مرز اعتماد می‌دونه. محتوای غیرقابل‌اعتماد رو روی یه سایت جدا میزبانی کن، نه یه زیردامنه.
+
+فقط درخواست‌هایی که با یه پروسیجر جور درمیان قضاوت می‌شن. بقیه غیرمنطبق می‌مونن، پس هندلری که به یه سایت استاتیک یا SPA رد می‌شه باز هم بازدیدکننده‌هایی که از لینک‌های سایت‌های دیگه می‌رسن رو سرو می‌کنه.
+
+## ستاپ
+
+```ts
+import { RPCHandler } from '@orpc/server/fetch'
+import { router } from './shared/planet'
+import { GetMethodCsrfProtectionHandlerPlugin } from '@orpc/server/plugins'
+import { RPC_DEFAULT_ALLOW_METHODS } from '@orpc/server/standard'
+
+const handler = new RPCHandler(router, {
+  allowMethods: ['GET', ...RPC_DEFAULT_ALLOW_METHODS],
+  plugins: [
+    new GetMethodCsrfProtectionHandlerPlugin(),
+  ],
+})
+```
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی.
+
+</Callout>
+
+## پیش‌نیازهای کوکی
+
+کوکی‌های احراز هویت رو صریح `SameSite=Lax` یا `SameSite=Strict` علامت بزن. به پیش‌فرض‌های مرورگر تکیه نکن: فقط Chrome کوکی‌های بی‌علامت رو `Lax` حساب می‌کنه، در حالی که Firefox و Safari مثل `SameSite=None` می‌بیننشون، و Chrome هنوز کوکی‌های بی‌علامت تازه رو [دو دقیقه](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie#lax) روی `POST` cross-site می‌فرسته.
+
+با کوکی‌های `SameSite=None` یا بی‌علامت، درخواست‌های cross-site‌ای که پلاگین مجاز می‌دونه، مثل `fetch` و `<img>`، هنوز می‌تونن حملشون کنن. توی این حالت، اتریبیوت کوکی رو درست کن یا یه [توکن همگام‌ساز](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#synchronizer-token-pattern) اضافه کن.
+
+## محدودیت‌ها
+
+- Fetch Metadata [به‌صورت گسترده در دسترس](https://developer.mozilla.org/en-US/docs/Glossary/Baseline/Compatibility)ه و از Safari 16.4 در مارس ۲۰۲۳ توسط همهٔ مرورگرهای اصلی پشتیبانی می‌شه. مرورگرهای قدیمی‌تر و پراکسی‌هایی که هدر رو حذف می‌کنن بدون چک رد می‌شن.
+- مرورگرها [Fetch Metadata رو فقط به URLهای قابل‌اعتماد می‌فرستن](https://w3c.github.io/webappsec-fetch-metadata/): HTTPS و `localhost`. روی HTTP ساده هدرها غایبن در حالی که کوکی‌ها نیستن، پس هر درخواست رد می‌شه، و واجد شرایط بودن `localhost` این رو توی توسعه پنهان می‌کنه.
+- کاربران نمی‌تونن پروسیجرهای گاردشده رو با تایپ URL، دنبال کردن بوکمارک یا کلیک روی لینک باز کنن، چون این ناوبری‌ها دقیقاً شبیه یه درخواست جعلی به نظر می‌رسن. به‌جاش با `curl` یا یه صفحهٔ هم‌origin تست کن.
+- برای درخواست‌های باارزش بالا `SameSite=Strict` یا یه [توکن همگام‌ساز](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#synchronizer-token-pattern) رو ترجیح بده.
+
+## یادگیری بیشتر
+
+دربارهٔ حمله‌ای که این پلاگین جلوش رو می‌گیره توی [MDN](https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF) و [چیت‌شیت پیشگیری از CSRF سایت OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) بیشتر بخون. برای جزئیات پیاده‌سازی، [سورس کد](https://github.com/middleapi/orpc/blob/main/packages/server/src/plugins/get-method-csrf-protection.ts) رو ببین.

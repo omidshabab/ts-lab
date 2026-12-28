@@ -1,0 +1,366 @@
+---
+title: "لینک OpenAPI — OpenAPI Link"
+description: "از OpenAPILink استفاده کن تا اندپوینت‌های HTTP سروشده توسط OpenAPI Handler یا هر سرور سازگار با OpenAPI رو از طریق یه کلاینت تایپ‌سیف oRPC صدا بزنی."
+---
+
+## مرور کلی
+
+```ts
+const link = new OpenAPILink(contract, {
+  origin: 'https://api.example.com',
+  url: '/api',
+  headers: ({ context }) => ({
+    authorization: context?.token ? `Bearer ${context.token}` : undefined,
+  }),
+  interceptors: [
+    async ({ next, path }) => {
+      console.time(path.join('.'))
+
+      try {
+        return await next()
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    },
+  ],
+  plugins: [
+    new RetryAfterLinkPlugin(),
+  ],
+  fetch: (url, init) => { // <- only available in fetch adapter
+    return globalThis.fetch(url, {
+      ...init,
+      credentials: 'include', // Include cookies on cross-origin requests
+    })
+  },
+})
+```
+
+<Callout type="warn">
+
+برای پشتیبانی بهتر از `Blob`، `File` و `ReadableStream<Uint8Array>` در سطح ریشه توی سناریوهای cross-origin،
+[لیست مجاز CORS](https://developer.mozilla.org/en-US/docs/Glossary/CORS-safelisted_response_header)ت رو گسترش بده تا کلاینت‌ها بتونن هدرهای پاسخ `Content-Disposition` و `Standard-Server` رو بخونن. توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون. اگه از [پلاگین CORS](/orpc/plugins/cors) استفاده می‌کنی، این‌ها رو توی `exposeHeaders` بذار:
+
+```ts
+const cors = new CORSHandlerPlugin({
+  exposeHeaders: ['Content-Disposition', 'Standard-Server'],
+})
+```
+
+
+</Callout>
+
+## کلاینت‌های تایپ‌سیف [#typesafe-clients]
+
+بعد از ساختن یه `OpenAPILink`، پاسش بده به `createORPCClient` تا یه کلاینت تایپ‌سیف برای [قرارداد](/orpc/contract/router) یا [روتر](/orpc/router) بسازی:
+
+```ts
+import { createORPCClient } from '@orpc/client'
+import { RouterContractClient } from '@orpc/contract'
+import { JsonifiedClient } from '@orpc/openapi'
+import { RouterClient } from '@orpc/server'
+
+// if you are following contract-first approach
+const contractClient: JsonifiedClient<RouterContractClient<typeof contract>> = createORPCClient(link)
+
+// if you are following normal approach
+const routerClient: JsonifiedClient<RouterClient<typeof router>> = createORPCClient(link)
+```
+
+<Callout type="info">
+
+`JsonifiedClient` لازمه چون [محدودیت‌های سریالایزر OpenAPI](/orpc/openapi/serializer#limitations) وجود داره. اگه می‌خوای از `JsonifiedClient` دوری کنی، [گسترش پشتیبانی تایپ برای لینک OpenAPI](/orpc/openapi/expanding-type-support-for-link) رو ببین.
+
+</Callout>
+
+## کانتکست کلاینت
+
+کانتکست کلاینت بهت اجازه می‌ده مقدارهای هر فراخوانی مثل توکن احراز هویت یا hintهای کش رو پاس بدی. این کانتکست توی آپشن‌های لینک، اینترسپتورها، پلاگین‌ها و بقیهٔ نقاط گسترش در دسترسه.
+
+```ts
+type ClientContext = {
+  token?: string
+}
+
+const link = new OpenAPILink<ClientContext>(contract, {
+  headers: ({ context }) => ({
+    authorization: context?.token ? `Bearer ${context.token}` : undefined,
+  }),
+})
+```
+
+<Callout type="info">
+
+`ClientContext` رو موقع ساختن کلاینت پاس بده، بعد هر وقت لازم شد موقع هر فراخوانی کانتکست فراهم کن:
+
+```ts
+// if you are using the contract-first approach
+const client: RouterContractClient<typeof contract, ClientContext> = createORPCClient(link)
+
+// if you are using the standard approach
+const client: RouterClient<typeof router, ClientContext> = createORPCClient(link)
+
+const output = await client.someProcedure(input, {
+  context: {
+    token: 'abc123',
+  },
+})
+```
+
+
+</Callout>
+
+## آپشن‌های URL و هدر
+
+از `origin`، `url` و `headers` استفاده کن تا مقصد و هدرهای درخواست رو کنترل کنی.
+
+- `origin`: پروتکل و دامنهٔ سرور. توی مرورگر بذارش کنار تا از origin فعلی استفاده بشه.
+- `url`: معمولاً یه پیشوند مسیر مثل `/api`. می‌تونه کوئری پارام داشته باشه که به هر درخواست اضافه می‌شه.
+- `headers`: هدرهایی که با هر درخواست فرستاده می‌شن، مثل احراز هویت یا trace ID. کلیدها باید حروف کوچیک باشن.
+
+```ts
+const link = new OpenAPILink(contract, {
+  origin: 'https://api.example.com',
+  url: '/api?v=2',
+  headers: {
+    authorization: `Bearer ${getAuthToken()}`,
+  },
+})
+```
+
+<Callout type="info">
+
+هر آپشن می‌تونه یه تابع هم باشه تا مقدارها رو برای هر درخواست به‌صورت پویا سفارشی کنی. مثلاً روت کردن به یه `origin` دیگه بر اساس مسیر پروسیجر، یا تزریق هدرها از کانتکست کلاینت:
+
+```ts
+const link = new OpenAPILink<ClientContext>(contract, {
+  origin: ({ path, context }) => {
+    if (path[0] === 'internal') {
+      return 'https://internal.example.com'
+    }
+
+    return 'https://api.example.com'
+  },
+  headers: ({ context }) => ({
+    authorization: context?.token ? `Bearer ${context.token}` : undefined,
+  }),
+})
+```
+
+
+</Callout>
+
+## اینترسپتورها
+
+اینترسپتورها بهت اجازه می‌دن مراحل مختلف یه فراخوانی OpenAPI رو ببینی یا سفارشی کنی. موارد رایج شامل لاگ کردن، تلاش مجدد، احراز هویت، بچ کردن و سفارشی کردن ترنسپورته.
+
+### اینترسپتورها
+
+اینترسپتورها دور کل فراخوانی اجرا می‌شن، شامل انکود ورودی، ترنسپورت و دیکود پاسخ. وقتی به مسیر، ورودی، خروجی یا خطا نیاز داری استفاده‌شون کن.
+
+```ts
+const link = new OpenAPILink(contract, {
+  interceptors: [
+    async ({ next, path, input }) => {
+      console.time(path.join('.'))
+
+      try {
+        const output = await next()
+        return output
+      }
+      catch (err) {
+        console.error(`${path.join('.')}:`, err)
+        throw err
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    },
+  ],
+})
+```
+
+### اینترسپتورهای ترنسپورت
+
+اینترسپتورها بعد از انکود ورودی و قبل از دیکود پاسخ اجرا می‌شن. برای بازرسی یا بازنویسی درخواست استفاده‌شون کن.
+
+```ts
+const link = new OpenAPILink(contract, {
+  transportInterceptors: [
+    async (options) => {
+      const response = await options.next({
+        ...options,
+        request: {
+          ...options.request,
+          headers: {
+            ...options.request.headers,
+            'x-request-id': crypto.randomUUID(),
+          },
+        },
+      })
+
+      return response
+    },
+  ],
+})
+```
+
+## پلاگین‌ها
+
+پلاگین‌ها اینترسپتورهای قابل‌استفادهٔ مجدد رو بسته‌بندی می‌کنن. مثلاً [پلاگین Retry After](/orpc/plugins/retry-after) رفتار تلاش مجدد رو بر اساس هدر پاسخ `retry-after` اضافه می‌کنه.
+
+```ts
+const link = new OpenAPILink(contract, {
+  plugins: [
+    new RetryAfterLinkPlugin(),
+  ],
+})
+```
+
+## سریالایزر سفارشی
+
+وقتی لازمه رفتار سریالایز پیش‌فرض رو گسترش بدی یا بازنویسی کنی، یه سریالایزر سفارشی فراهم کن. برای جزئیات بیشتر [سریالایزر OpenAPI](/orpc/openapi/serializer) رو ببین.
+
+```ts
+const link = new OpenAPILink(contract, {
+  serializer: new OpenAPISerializer({
+    handlers: {
+      // ...custom handlers
+    },
+  }),
+})
+```
+
+## دیکود خطای سفارشی [#custom-error-decoding]
+
+اگه سرورت پاسخ‌های خطایی برمی‌گردونه که با فرمت مورد انتظار oRPC جور درنمیان، از `errorResponseBodyDecoder` استفاده کن تا منطق دیکود رو سفارشی کنی. این با [پاسخ خطای سفارشی](/orpc/openapi/handler#custom-error-response) روی سرور با هم کار می‌کنه.
+
+```ts
+const link = new OpenAPILink(contract, {
+  errorResponseBodyDecoder: (body, response) => {
+    if (response.status === 422 && typeof body === 'object' && body && 'detail' in body) {
+      return new ORPCError('BAD_REQUEST', {
+        message: String(body.detail),
+      })
+    }
+
+    // fallback to default error decoding logic by returning null or undefined
+    return null
+  },
+})
+```
+
+اگه هندلر [`errorResponseContentType`](/orpc/openapi/handler#custom-error-response) رو ست می‌کنه، همون مقدار رو روی لینک ست کن تا اون پاسخ‌های خطا به‌عنوان JSON پارس بشن:
+
+```ts
+const link = new OpenAPILink(contract, {
+  errorResponseContentType: 'application/problem+json',
+})
+```
+
+## پاسخ‌های خطا
+
+وقتی سرور با خطا جواب می‌ده، `OpenAPILink` یه `ORPCError` پرتاب می‌کنه که `cause`ش یه `ResponseError` حامل پاسخ حل‌شده‌ست، پس جزئیاتی که خودشون بخشی از خطا نیستن، مثل وضعیت یا هدرهاش، در دسترس می‌مونن (خطاهایی که [`errorResponseBodyDecoder`](#custom-error-decoding) برمی‌گردونه همون‌طور که هستن پرتاب می‌شن):
+
+```ts
+import { onError, ORPCError, ResponseError } from '@orpc/client'
+
+const link = new OpenAPILink(contract, {
+  interceptors: [
+    onError((error) => {
+      if (error instanceof ORPCError && error.cause instanceof ResponseError) {
+        console.error('Request failed:', error.cause.response.status, error.cause.response.headers['x-request-id'])
+      }
+    }),
+  ],
+})
+```
+
+## پاسخ‌های بدشکل
+
+وقتی `OpenAPILink` نمی‌تونه یه پاسخ رو دیکود کنه، مثلاً وقتی یه پروکسی یا گیت‌وی به‌جای هندلرت جواب می‌ده، به‌جای `ORPCError` یه `MalformedResponseError` پرتاب می‌کنه. از `ResponseError` ارث می‌بره، پس پاسخ حل‌شده رو حمل می‌کنه، و پیامش از بدنه یا وضعیت استنتاج می‌شه:
+
+```ts
+import { MalformedResponseError, onError } from '@orpc/client'
+
+const link = new OpenAPILink(contract, {
+  interceptors: [
+    onError((error) => {
+      if (error instanceof MalformedResponseError) {
+        console.error('Malformed response:', error.response.status, error.response.body)
+      }
+    }),
+  ],
+})
+```
+
+## آپشن‌های استریم رخداد
+
+کانفیگ کن [AsyncIteratorObject](/orpc/async-iterator-object) چطور به سرور استریم بشه. آپشن‌های موجود به آداپتور بستگی دارن. مثلاً آداپتور fetch این‌ها رو پشتیبانی می‌کنه:
+
+```ts
+const link = new OpenAPILink(contract, {
+  toFetchRequest: {
+    eventStream: {
+      initialComment: {
+        /**
+         * If true, an initial comment is sent immediately upon stream start to flush headers.
+         * This allows the receiving side to establish the connection without waiting for the first event.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * The content of the initial comment sent upon stream start. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+      keepAlive: {
+        /**
+         * If true, a ping comment is sent periodically to keep the connection alive.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * Interval (in milliseconds) between ping comments sent after the last event.
+         *
+         * @default 15000
+         */
+        interval: 15000,
+        /**
+         * The content of the ping comment. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+    },
+  },
+})
+```
+
+## چرخهٔ عمر
+
+نمودار پایین نشون می‌ده یه فراخوانی چطور از `OpenAPILink` رد می‌شه و هر نوع اینترسپتور کجا اجرا می‌شه:
+
+```mermaid
+sequenceDiagram
+  actor Caller
+  participant L as OpenAPILink
+  participant Transport as Transport (Fetch, ...)
+  participant Server
+
+  Caller ->> L: path, input, signal, lastEventId, ...
+  Note over L: interceptors
+  L ->> L: encode request
+  Note over L: transportInterceptors
+  L ->> Transport: standard request
+  Transport ->> Server: request
+  Server ->> Transport: response
+  Transport ->> L: standard response
+  L ->> L: decode response
+  L ->> Caller: output or error
+```

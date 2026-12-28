@@ -1,0 +1,383 @@
+---
+title: "لینک RPC — RPC Link"
+description: "با RPCLink سرورهای RPC Handler یا هر سروری که پروتکل RPC رو پیاده می‌کنه صدا بزن، با هدرها، اینترسپتورها، پلاگین‌ها و سریالایزرهای سفارشی."
+---
+
+## مرور کلی
+
+`RPCLink` می‌تونه هر سروری رو که [پروتکل RPC](/orpc/rpc/protocol) رو پیاده می‌کنه صدا بزنه:
+
+```ts
+const link = new RPCLink({
+  origin: 'https://example.com',
+  url: '/rpc',
+  headers: ({ context }) => ({
+    authorization: `Bearer ${token}`,
+  }),
+  interceptors: [
+    async ({ next, path }) => {
+      console.time(path.join('.'))
+
+      try {
+        return await next()
+      }
+      catch (err) {
+        console.error(`${path.join('.')}:`, err)
+        throw err
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    },
+  ],
+  plugins: [
+    new RetryAfterLinkPlugin(),
+  ],
+  fetch: (url, init) => { // <- only available in fetch adapter
+    return globalThis.fetch(url, {
+      ...init,
+      credentials: 'include', // Include cookies on cross-origin requests
+    })
+  },
+})
+
+export const client = createORPCClient(link)
+```
+
+<Callout type="warn">
+
+برای پشتیبانی بهتر از `Blob`، `File` و `ReadableStream<Uint8Array>` در سطح ریشه توی سناریوهای cross-origin،
+[لیست مجاز CORS](https://developer.mozilla.org/en-US/docs/Glossary/CORS-safelisted_response_header)ت رو گسترش بده تا کلاینت‌ها بتونن هدرهای پاسخ `Content-Disposition` و `Standard-Server` رو بخونن. توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون. اگه از [پلاگین CORS](/orpc/plugins/cors) استفاده می‌کنی، این‌ها رو توی `exposeHeaders` بذار:
+
+```ts
+const cors = new CORSHandlerPlugin({
+  exposeHeaders: ['Content-Disposition', 'Standard-Server'],
+})
+```
+
+
+</Callout>
+
+## کلاینت‌های تایپ‌سیف [#typesafe-clients]
+
+بعد از ساختن `RPCLink`، به `createORPCClient` بدش تا یه کلاینت تایپ‌سیف برای [قرارداد](/orpc/contract/router) یا [روتر](/orpc/router) بسازی:
+
+```ts
+import { createORPCClient } from '@orpc/client'
+import { RouterContractClient } from '@orpc/contract'
+import { RouterClient } from '@orpc/server'
+
+// if you are following contract-first approach
+const contractClient: RouterContractClient<typeof contract> = createORPCClient(link)
+
+// if you are following normal approach
+const normalClient: RouterClient<typeof router> = createORPCClient(link)
+```
+
+## کانتکست کلاینت [#client-context]
+
+کانتکست کلاینت اجازه می‌ده با هر فراخوانی مقدار پاس بدی، مثل توکن احراز هویت یا اشارهٔ کش. این کانتکست توی آپشن‌های لینک، اینترسپتورها، پلاگین‌ها و بقیهٔ نقاط توسعه در دسترسه.
+
+```ts
+interface ClientContext {
+  token?: string
+}
+
+const link = new RPCLink<ClientContext>({
+  headers: ({ context }) => ({
+    authorization: context?.token ? `Bearer ${context.token}` : undefined,
+  }),
+  interceptors: [
+    async ({ next, context }) => {
+      console.log('Client context:', context)
+      return await next()
+    },
+  ],
+})
+```
+
+<Callout type="info">
+
+`ClientContext` رو موقع ساخت کلاینت پاس بده، بعد موقع هر فراخوانی هر کانتکستی که لازمه بده:
+
+```ts
+// if you are using the contract-first approach
+const client: RouterContractClient<typeof contract, ClientContext> = createORPCClient(link)
+
+// if you are using the standard approach
+const client: RouterClient<typeof router, ClientContext> = createORPCClient(link)
+
+const output = await client.someProcedure(input, {
+  context: {
+    token: 'abc123',
+  },
+})
+```
+
+
+</Callout>
+
+## آپشن‌های URL و هدر [#url-and-header-options]
+
+با `origin`، `url` و `headers` مقصد و هدرهای درخواست رو کنترل کن.
+
+- `origin`: پروتکل و دامنهٔ سرور. توی مرورگر ردش کن تا از origin فعلی استفاده بشه.
+- `url`: معمولاً یه پیشوند مسیر مثل `/api`. می‌تونه پارامترهای کوئری داشته باشه که به هر درخواست اضافه می‌شن.
+- `headers`: هدرهایی که با هر درخواست فرستاده می‌شن، مثل توکن احراز هویت یا شناسهٔ ترِیس. کلیدها باید حروف کوچیک باشن.
+
+```ts
+const link = new RPCLink({
+  origin: 'https://api.example.com',
+  url: '/rpc?v=2',
+  headers: {
+    authorization: `Bearer ${getAuthToken()}`,
+  },
+})
+```
+
+<Callout type="info">
+
+هر آپشن می‌تونه یه تابع هم باشه تا مقدارها رو برای هر درخواست پویا سفارشی کنی. مثلاً بر اساس مسیر پروسیجر به `origin` دیگه‌ای روت کنی، یا از کانتکست کلاینت هدر تزریق کنی:
+
+```ts
+const link = new RPCLink<ClientContext>({
+  origin: ({ path, context }) => {
+    if (path[0] === 'internal') {
+      return 'https://internal.example.com'
+    }
+
+    return 'https://api.example.com'
+  },
+  headers: ({ context }) => ({
+    authorization: context?.token ? `Bearer ${context.token}` : undefined,
+  }),
+})
+```
+
+
+</Callout>
+
+## اینترسپتورها
+
+اینترسپتورها اجازه می‌دن مراحل مختلف یه درخواست RPC رو ببینی یا تغییر بدی. موارد پرکاربردش لاگ، retry، احراز هویت، بچ کردن و سفارشی‌سازی ترنسپورته.
+
+### اینترسپتورها
+
+اینترسپتورها دور کل فراخوانی اجرا می‌شن، شامل انکود ورودی، ترنسپورت و دیکود پاسخ. وقتی به مسیر، ورودی، خروجی یا خطا دسترسی لازم داری ازشون استفاده کن.
+
+```ts
+const link = new RPCLink({
+  interceptors: [
+    async ({ next, path, input }) => {
+      console.time(path.join('.'))
+
+      try {
+        const output = await next()
+        return output
+      }
+      catch (err) {
+        console.error(`${path.join('.')}:`, err)
+        throw err
+      }
+      finally {
+        console.timeEnd(path.join('.'))
+      }
+    },
+  ],
+})
+```
+
+### اینترسپتورهای ترنسپورت
+
+اینترسپتورها بعد از انکود ورودی و قبل از دیکود پاسخ اجرا می‌شن. برای بازرسی یا بازنویسی درخواست ازشون استفاده کن.
+
+```ts
+const link = new RPCLink({
+  transportInterceptors: [
+    async (options) => {
+      const response = await options.next({
+        ...options,
+        request: {
+          ...options.request,
+          headers: {
+            ...options.request.headers,
+            'x-request-id': crypto.randomUUID(),
+          },
+        },
+      })
+
+      return response
+    },
+  ],
+})
+```
+
+## پلاگین‌ها
+
+پلاگین‌ها اینترسپتورهای قابل‌استفادهٔ مجدد رو بسته‌بندی می‌کنن. مثلاً [پلاگین Retry After](/orpc/plugins/retry-after) رفتار retry رو بر اساس هدر پاسخ `retry-after` اضافه می‌کنه.
+
+```ts
+const link = new RPCLink({
+  plugins: [
+    new RetryAfterLinkPlugin(),
+  ],
+})
+```
+
+## سریالایزر سفارشی
+
+`RPCLink` از یه سریالایزر داخلی استفاده می‌کنه که تایپ‌های بومی زیادی رو پشتیبانی می‌کنه. وقتی لازمه رفتار پیش‌فرض رو گسترش بدی یا بازنویسی کنی، سریالایزر سفارشی بده. برای جزئیات بیشتر [سریالایزر RPC](/orpc/rpc/serializer) رو ببین.
+
+```ts
+const link = new RPCLink({
+  serializer: new RPCSerializer({
+    handlers: {
+      // ...custom handlers
+    },
+  }),
+})
+```
+
+## متد درخواست [#request-method]
+
+`RPCLink` به‌صورت پیش‌فرض درخواست‌ها رو با `POST` می‌فرسته. با `method` متد هر فراخوانی رو انتخاب کن.
+
+<Callout type="warn">
+
+به‌صورت پیش‌فرض [هندلرهای RPC](/orpc/rpc/handler#supported-http-methods) فقط درخواست‌های `POST`، `PUT`، `PATCH` و `DELETE` رو قبول می‌کنن. قبل از فرستادن درخواست‌های `GET` یا `QUERY`، اول توی هندلر مجازشون کن و [خطرهای فعال کردن `GET`](/orpc/rpc/handler#enabling-the-get-method) رو بفهم.
+
+</Callout>
+
+```ts
+type ClientContext = {
+  cache?: RequestCache
+}
+
+const link = new RPCLink<ClientContext>({
+  url: '/rpc',
+  method: ({ context }, path) => {
+    if (context.cache) {
+      return 'GET'
+    }
+
+    if (path.at(-1)?.match(/^(?:get|find|list|search)(?:[A-Z].*)?$/)) {
+      return 'GET'
+    }
+
+    return 'POST'
+  },
+  fetch: (url, init, { context }) => {
+    return fetch(url, {
+      ...init,
+      cache: context.cache,
+    })
+  },
+})
+```
+
+## پاسخ‌های خطا
+
+وقتی سرور با خطا جواب می‌ده، `RPCLink` یه `ORPCError` پرتاب می‌کنه که `cause`ش یه `ResponseError` حاوی پاسخ حل‌شده‌ست، تا جزئیاتی که بخشی از خود خطا نیستن، مثل وضعیت یا هدرهاش، در دسترس بمونن:
+
+```ts
+import { onError, ORPCError, ResponseError } from '@orpc/client'
+
+const link = new RPCLink({
+  interceptors: [
+    onError((error) => {
+      if (error instanceof ORPCError && error.cause instanceof ResponseError) {
+        console.error('Request failed:', error.cause.response.status, error.cause.response.headers['x-request-id'])
+      }
+    }),
+  ],
+})
+```
+
+## پاسخ‌های بدشکل
+
+وقتی `RPCLink` نمی‌تونه پاسخی رو دیکود کنه، مثلاً وقتی یه پراکسی یا گیت‌وی به‌جای هندلرت جواب می‌ده، به‌جای `ORPCError` یه `MalformedResponseError` پرتاب می‌کنه. از `ResponseError` ارث می‌بره، پس پاسخ حل‌شده رو حمل می‌کنه، و پیامش از بدنه یا وضعیت استنتاج می‌شه:
+
+```ts
+import { MalformedResponseError, onError } from '@orpc/client'
+
+const link = new RPCLink({
+  interceptors: [
+    onError((error) => {
+      if (error instanceof MalformedResponseError) {
+        console.error('Malformed response:', error.response.status, error.response.body)
+      }
+    }),
+  ],
+})
+```
+
+## آپشن‌های استریم رخداد
+
+کانفیگ کن [AsyncIteratorObject](/orpc/async-iterator-object) چطور به سرور استریم بشه. آپشن‌های موجود به آداپتور بستگی دارن. مثلاً آداپتور fetch این‌ها رو پشتیبانی می‌کنه:
+
+```ts
+const link = new RPCLink({
+  toFetchRequest: {
+    eventStream: {
+      initialComment: {
+        /**
+         * If true, an initial comment is sent immediately upon stream start to flush headers.
+         * This allows the receiving side to establish the connection without waiting for the first event.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * The content of the initial comment sent upon stream start. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+      keepAlive: {
+        /**
+         * If true, a ping comment is sent periodically to keep the connection alive.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * Interval (in milliseconds) between ping comments sent after the last event.
+         *
+         * @default 15000
+         */
+        interval: 15000,
+        /**
+         * The content of the ping comment. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+    },
+  },
+})
+```
+
+## چرخهٔ عمر
+
+دیاگرام زیر نشون می‌ده یه فراخوانی چطور از `RPCLink` رد می‌شه و هر نوع اینترسپتور کجا اجرا می‌شه:
+
+```mermaid
+sequenceDiagram
+  actor Caller
+  participant L as RPCLink
+  participant Transport as Transport (Fetch, ...)
+  participant Server
+
+  Caller ->> L: path, input, signal, lastEventId, ...
+  Note over L: interceptors
+  L ->> L: encode request
+  Note over L: transportInterceptors
+  L ->> Transport: standard request
+  Transport ->> Server: request
+  Server ->> Transport: response
+  Transport ->> L: standard response
+  L ->> L: decode response
+  L ->> Caller: output or error
+```

@@ -1,0 +1,162 @@
+---
+title: "پلاگین Dedupe — Dedupe Plugin"
+description: "با حذف تکرار درخواست‌های مشابه در جریان، جلوی درخواست‌های زائد رو بگیر و تعداد درخواست‌های فرستاده‌شده به سرور رو کم کن."
+---
+
+## مرور کلی
+
+```ts
+import { DedupeLinkPlugin } from '@orpc/client/plugins'
+
+const link = new RPCLink({
+  plugins: [
+    new DedupeLinkPlugin({
+      groups: [
+        {
+          condition: () => true,
+          context: {}, // Context used for the rest of the request lifecycle
+        },
+      ],
+    }),
+  ],
+})
+```
+
+<Callout type="info">
+
+`link` می‌تونه هر لینک پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCLink](/orpc/rpc/link)، [OpenAPILink](/orpc/openapi/link) یا یه لینک سفارشی.
+
+</Callout>
+
+## فیلتر
+
+به‌صورت پیش‌فرض پلاگین درخواست‌های `GET` و `QUERY` رو از تکرار درمی‌آره. با دادن یه تابع `filter` می‌تونی این رفتار رو سفارشی کنی.
+
+```ts
+const link = new RPCLink({
+  plugins: [
+    new DedupeLinkPlugin({
+      filter: ({ request }) => request.method === 'GET',
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+<Callout type="warn">
+
+اگه از [لینک RPC](/orpc/rpc/link) استفاده می‌کنی، ممکنه لازم باشه [متد درخواست رو سفارشی کنی](/orpc/rpc/link#request-method)، چون پیش‌فرضش `POST`‌ه.
+
+</Callout>
+
+<Callout type="idea">
+
+اگه اپت لازم نداره چند درخواست mutation رو موازی توی یه [call stack](https://developer.mozilla.org/en-US/docs/Glossary/Call_stack) اجرا کنه، می‌تونی فیلتر رو گسترش بدی تا **همهٔ** نوع‌های درخواست از تکرار دربیان.
+این می‌تونه جلوی درخواست‌های mutation تکراری رو هم بگیره وقتی کاربر خیلی سریع روی دکمه‌ها کلیک می‌کنه.
+
+</Callout>
+
+## گروه‌ها
+
+فقط درخواست‌های هم‌گروه از تکرار درمیان. هر گروه یه `context` هم تعریف می‌کنه، همون‌طور که توی [کانتکست کلاینت](/orpc/client/client-side#client-context) توضیح داده شده.
+
+مثال زیر درخواست‌ها رو بر اساس سیاست کش از تکرار درمی‌آره:
+
+```ts
+interface ClientContext {
+  cache?: RequestCache
+}
+
+const link = new RPCLink<ClientContext>({
+  method: ({ context }) => {
+    if (context?.cache) {
+      return 'GET'
+    }
+
+    return 'POST'
+  },
+  plugins: [
+    new DedupeLinkPlugin({
+      groups: [
+        {
+          condition: ({ context }) => context?.cache === 'force-cache',
+          context: { // used for the rest of the request lifecycle
+            cache: 'force-cache',
+          },
+        },
+        { // Fallback for all other requests. Keep this last.
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+  fetch: (url, init, { context }) => globalThis.fetch(url, {
+    ...init,
+    cache: context?.cache,
+  }),
+})
+```
+
+حالا فراخوانی‌هایی که با `cache = 'force-cache'` انجام می‌شن، چه از تکرار دربیان چه جدا فرستاده بشن، از همون تنظیم کش استفاده می‌کنن.
+
+## زمان انتظار
+
+به‌صورت پیش‌فرض فقط درخواست‌های یکسان توی یه تیک [event loop](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Execution_model#job_queue_and_event_loop) از تکرار درمیان. `wait` رو ست کن تا چند میلی‌ثانیه درخواست‌ها نگه داشته بشن، تا درخواست‌های یکسانی که کمی بعدتر انجام می‌شن یه پاسخ رو شریک بشن.
+
+```ts
+const link = new RPCLink({
+  plugins: [
+    new DedupeLinkPlugin({
+      wait: 10, // ms
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+انتظار وقتی اولین درخواست صف می‌شه شروع می‌شه، پس هیچ درخواستی بیشتر از `wait` منتظر نمی‌مونه، حتی وقتی درخواست‌های بیشتری می‌رسن.
+
+## اسکوپ
+
+روی سرور، درخواست‌های کاربرهای مختلف می‌تونن با هم از تکرار دربیان. اگه ترنسپورتت دادهٔ هر درخواست رو می‌خونه (توی `fetch`، `origin` و غیره)، `scope` رو یه مقدار یکتا برای درخواست ورودی بذار.
+
+```ts
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+const requestStorage = new AsyncLocalStorage<Request>() // set per incoming request
+
+const link = new RPCLink({
+  plugins: [
+    new DedupeLinkPlugin({
+      scope: () => requestStorage.getStore(),
+      groups: [
+        {
+          condition: () => true,
+          context: {},
+        },
+      ],
+    }),
+  ],
+})
+```
+
+<Callout type="idea">
+
+دادهٔ هر درخواست که از [آپشن `headers`](/orpc/rpc/link#url-and-header-options) لینک رد می‌شه بخشی از کلید حذف تکراره، پس بدون `scope` هم امنه.
+
+</Callout>
+
+## یادگیری بیشتر
+
+برای جزئیات پیاده‌سازی، [سورس کد](https://github.com/middleapi/orpc/blob/main/packages/client/src/plugins/dedupe.ts) رو ببین.

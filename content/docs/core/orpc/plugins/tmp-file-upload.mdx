@@ -1,0 +1,160 @@
+---
+title: "پلاگین آپلود فایل موقت — Tmp File Upload Plugin"
+description: "آپلودهای فایل بزرگ رو به‌جای حافظه به فایل‌های موقت استریم کن، تا درخواست‌هایی خیلی بزرگ‌تر از حافظهٔ موجود هم امن پارس بشن."
+---
+
+## نصب
+
+```bash
+npm install @orpc/node@beta
+```
+
+## ستاپ
+
+از `TmpFileUploadHandlerPlugin` استفاده کن تا آپلودهای فایل توی فایل‌های موقت پارس بشن. بدنه‌هایی که پارسر استاندارد توی یه [File](https://developer.mozilla.org/en-US/docs/Web/API/File) درون‌حافظه‌ای بافر می‌کرد، و بخش‌های فایل [`multipart/form-data`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/MIME_types#multipartform-data)، به‌محض اینکه از [آستانهٔ spool](#keeping-small-uploads-in-memory) بزرگ‌تر بشن به‌جاش روی دیسک استریم می‌شن. هر بدنهٔ دیگه‌ای به پارسر استاندارد سپرده می‌شه.
+
+```ts
+import { TmpFileUploadHandlerPlugin } from '@orpc/node'
+import { RPCHandler } from '@orpc/server/node'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new TmpFileUploadHandlerPlugin({
+      /**
+       * The directory temporary files are created under. Each request that
+       * spools an upload gets its own subdirectory inside it, removed when
+       * the request finishes.
+       *
+       * @default os.tmpdir()
+       */
+      tmpDir: './uploads',
+    }),
+  ],
+})
+```
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی.
+
+</Callout>
+
+## کار با فایل‌های آپلودشده
+
+پروسیجرها نمونه‌های عادی `File` می‌گیرن. آپلودی که روی دیسک spool شده یه `TmpFile`‌ه، با حافظهٔ ثابت و به‌صورت تنبل خونده می‌شه و `path` فایل پشتوانه‌اش رو در معرض دید می‌ذاره، پس می‌شه با یه [rename](https://nodejs.org/api/fs.html#fspromisesrenameoldpath-newpath) ارزون به‌جای کپی نگهش داشت. آپلود کوچیک‌تر به‌صورت یه `File` سادهٔ بدون `path` توی حافظه می‌مونه، پس چک کن کدوم رو گرفتی:
+
+```ts
+import { TmpFile } from '@orpc/node'
+import { rename, writeFile } from 'node:fs/promises'
+
+const uploadVideo = os
+  .input(z.object({ video: z.file() }))
+  .handler(async ({ input }) => {
+    const destination = `./videos/${crypto.randomUUID()}`
+
+    if (input.video instanceof TmpFile) {
+      await rename(input.video.path, destination)
+    }
+    else {
+      await writeFile(destination, input.video.stream())
+    }
+  })
+```
+
+<Callout type="warn">
+
+فایل‌های موقت وقتی درخواست تموم می‌شه حذف می‌شن. یه بدنهٔ پاسخ استریمی، یه ایتریتور رخداد یا یه استریم خام، تا کامل شدنشون زنده نگهشون می‌داره. هر پاسخ دیگه‌ای بعد از حذف فرستاده می‌شه، پس پاسخی که خود آپلود رو جاسازی می‌کنه، به‌صورت `File` یا داخل `FormData`، باید اول محتوا رو کپی کنه یا فایل رو جابه‌جا کنه. فایل جابه‌جا‌شده یا حذف‌شده دیگه از طریق نمونهٔ `File`ش قابل خوندن نیست.
+
+</Callout>
+
+<Callout type="warn">
+
+[`fs.openAsBlob`](https://nodejs.org/api/fs.html#fsopenasblobpath-options) نود، که پشت `TmpFile`‌ه، [باگ‌های شناخته‌شده](https://github.com/nodejs/node/issues/52585) با فایل‌های بالای ۲ گیبی‌بایت داره: `size` بالای ۴ گیبی‌بایت بریده می‌شه و `slice()` بالای ۲ گیبی‌بایت غیرقابل‌اتکاست، در حالی که خوندن کل فایل مثل `stream()` درست می‌مونه. هندلری که به اندازهٔ چنین آپلودی یا دسترسی تصادفی بهش نیاز داره باید مستقیم [`stat`](https://nodejs.org/api/fs.html#fspromisesstatpath-options) کنه یا `path`ش رو بخونه.
+
+</Callout>
+
+## محدود کردن اندازهٔ بدنه
+
+از `maxBodySize` استفاده کن تا هر نوع بدنهٔ درخواست رو بر اساس هزینهٔ واقعیش محدود کنی. هر سه نوع باید با هم بیاد، تا هیچی به‌طور تصادفی بی‌حد نمونه؛ یه نوع رو `Number.POSITIVE_INFINITY` بذار تا عمداً بی‌حد بمونه. بدنه‌ای که از حدش رد بشه با `PAYLOAD_TOO_LARGE` رد می‌شه.
+
+```ts
+const handler = new RPCHandler(router, {
+  plugins: [
+    new TmpFileUploadHandlerPlugin({
+      maxBodySize: {
+        /**
+         * Content buffered into memory: JSON, URL-encoded forms,
+         * multipart fields, part headers and in-memory files, and each
+         * event of an event stream. Usually the lowest limit.
+         */
+        memory: 1024 * 1024, // 1MB
+
+        /**
+         * Uploaded files: file bodies and the file parts of a multipart
+         * body combined, whether held in memory or spooled to disk.
+         */
+        file: 500 * 1024 * 1024, // 500MB
+
+        /**
+         * Content consumed as a stream: event streams and raw binary
+         * streams, enforced while the stream is consumed. Usually the
+         * highest limit, but keep it finite so no client can stream
+         * indefinitely.
+         */
+        stream: 500 * 1024 * 1024, // 500MB
+      },
+    }),
+  ],
+})
+```
+
+یه بدنهٔ multipart بین دو حد اول تقسیم می‌شه، فیلدها و هدرهای بخش در برابر `memory` و بخش‌های فایل در برابر `file`، اون‌هایی که توی حافظه می‌مونن هم در برابر `memory`، و به‌عنوان یه کل، با فریم‌بندی، با مجموع هر دو محدود می‌شه. یه استریم رخداد در کل جزو `stream` حساب می‌شه و هر کدوم از رخدادهاش جزو `memory`، چون دیکودر یه رخداد رو تا رسیدن خط خالیش بافر می‌کنه. یه استریم باینری خام تیک‌تیک به پروسیجر می‌رسه، پس فقط `stream` اعمال می‌شه. یه [Content-Length](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Length) اعلام‌شده که از حد قابل‌اعمال بیشتره بلافاصله رد می‌شه، و اعمال محدودیت تا وقتی بدنه استریم می‌شه ادامه داره، پس یه طول دروغ نمی‌تونه دورش بزنه.
+
+با کانفیگ شدن هر سه حد، این پلاگین [پلاگین محدودیت درخواست](/orpc/plugins/request-limit) رو در بر می‌گیره. وقتی [پلاگین فشرده‌سازی درخواست](/orpc/plugins/request-compression) حاضره، حدها روی پیلود از حالت فشرده دراومده اعمال می‌شن نه اندازهٔ فشرده روی شبکه.
+
+## نگه داشتن آپلودهای کوچیک توی حافظه [#keeping-small-uploads-in-memory]
+
+آپلودهای تا `spoolThreshold` به‌صورت `File`های ساده توی حافظه می‌مونن، پس فایل‌های کوچیک و خالی هیچ‌وقت هزینهٔ فایل موقت نمی‌دن.
+
+```ts
+const handler = new RPCHandler(router, {
+  plugins: [
+    new TmpFileUploadHandlerPlugin({
+      /**
+       * The size in bytes an uploaded file must exceed before it is
+       * spooled to a temporary file. Set to `0` to spool every
+       * non-empty upload.
+       *
+       * @default 64 * 1024
+       */
+      spoolThreshold: 256 * 1024, // 256KB
+    }),
+  ],
+})
+```
+
+آپلودهای درون‌حافظه جزو `maxBodySize.memory` حساب می‌شن، مشترک با فیلدهای بدنه، و به‌محض اینکه دیگه جا نشن روی دیسک spool می‌شن، پس `memory` رو برای هر دو سایز کن.
+
+## حدهای هر درخواست
+
+`maxBodySize` یه تابع هم قبول می‌کنه، sync یا async، که `context`، `request` و `prefix` هندلر رو می‌گیره، تا حدها بتونن از کی داره آپلود می‌کنه پیروی کنن:
+
+```ts
+const handler = new RPCHandler(router, {
+  plugins: [
+    new TmpFileUploadHandlerPlugin({
+      maxBodySize: async ({ context }) => ({
+        memory: 1024 * 1024, // 1MB
+        file: context.user === undefined
+          ? 5 * 1024 * 1024 // 5MB for guests
+          : 500 * 1024 * 1024, // 500MB for authenticated users
+        stream: 500 * 1024 * 1024, // 500MB
+      }),
+    }),
+  ],
+})
+```
+
+## یادگیری بیشتر
+
+برای جزئیات پیاده‌سازی، [سورس کد](https://github.com/middleapi/orpc/blob/main/packages/node/src/tmp-file-upload-handler-plugin.ts) رو ببین.

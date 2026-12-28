@@ -1,0 +1,87 @@
+---
+title: "آداپتور Electron — Electron Adapter"
+description: "oRPC رو برای ارتباط تایپ‌سیف بین پروسه‌های main، preload و renderer در Electron با پاس دادن یه MessagePort از طریق آداپتور Message Port استفاده کن."
+---
+
+با [آداپتور Message Port](/orpc/adapters/message-port) ارتباط تایپ‌سیف بین پروسه‌های [Electron](https://www.electronjs.org/) برقرار کن. قبل از شروع، پیشنهاد می‌کنیم راهنمای [MessagePortها توی Electron](https://www.electronjs.org/docs/latest/tutorial/message-ports) رو بخونی.
+
+## پروسهٔ main
+
+منتظر پورتی بمون که از renderer فرستاده می‌شه، بعد ارتقاش بده:
+
+```ts
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/message-port'
+import { app, ipcMain } from 'electron'
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+app.whenReady().then(() => {
+  ipcMain.on('start-orpc-server', async (event) => {
+    const [serverPort] = event.ports
+
+    handler.upgrade(serverPort, {
+      /**
+       * Provide initial context if needed. The context can be an async function
+       * that receives the per-call request as its first argument, and is **not**
+       * related to the initial upgrade request.
+       */
+      context: request => ({}),
+    })
+
+    serverPort.start()
+  })
+})
+```
+
+<Callout type="info">
+
+کانال `start-orpc-server` دلخواهه. می‌تونی هر اسمی که به کارت میاد استفاده کنی.
+
+</Callout>
+
+## پروسهٔ preload
+
+پورت رو از renderer بگیر و به پروسهٔ main بفرستش:
+
+```ts
+import { ipcRenderer } from 'electron'
+
+window.addEventListener('message', (event) => {
+  if (event.data === 'start-orpc-client') {
+    const [serverPort] = event.ports
+
+    ipcRenderer.postMessage('start-orpc-server', null, [serverPort])
+  }
+})
+```
+
+## پروسهٔ renderer
+
+یه `MessageChannel` بساز، یه پورت رو به اسکریپت preload بفرست و از اون یکی برای مقداردهی اولیهٔ لینک کلاینت استفاده کن:
+
+```ts
+import { RPCLink } from '@orpc/client/message-port'
+
+const { port1: clientPort, port2: serverPort } = new MessageChannel()
+
+window.postMessage('start-orpc-client', '*', [serverPort])
+
+const link = new RPCLink({
+  port: clientPort,
+})
+
+clientPort.start()
+```
+
+<Callout type="info">
+
+مثال‌های بالا فقط نشون می‌دن چطور لینک رو کانفیگ کنی. برای نمونهٔ ساختن کلاینت تایپ‌سیف، [لینک RPC](/orpc/rpc/link#typesafe-clients) رو ببین.
+
+</Callout>

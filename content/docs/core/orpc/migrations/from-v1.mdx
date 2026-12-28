@@ -1,0 +1,1320 @@
+---
+title: "مهاجرت از oRPC v1"
+description: "اپ oRPC v1 رو به v2 ارتقا بده، با مقایسهٔ کنار به کنار v1 و v2 برای هر تغییری که باید حواست بهش باشه."
+---
+
+بیشتر کدت کار می‌کنه: خیلی از اسم‌های v1 هنوز از طریق aliasهای منسوخ کامپایل می‌شن، پس ادیتورت به‌جای خطا یه خط‌خورده نشون می‌ده.
+
+<Callout type="warn" title="اول این‌ها رو بخون">
+
+
+- قالب سریالایزر RPC و قالب پاسخ خطا عوض شده، پس کلاینت‌های [لینک RPC](/orpc/rpc/link) و [لینک OpenAPI](/orpc/openapi/link) نسخهٔ v1 نمی‌تونن با سرور v2 حرف بزنن (لینک OpenAPI 1.16.0 به بالا می‌تونه). سرور و کلاینت ارتقایافته رو با هم دیپلوی کن. [تغییرات قالب انتقال](#wire-format-changes) رو ببین.
+- حذف خودکار میدل‌ور برداشته شد. میدل‌وری که هم توی سطح روتر هم توی سطح پروسیجر اعمال شده حالا دو بار اجرا می‌شه. [میدل‌ور](#middleware) رو ببین.
+- پلاگین بچ `exclude` رو با `filter` عوض کرده که معنی برعکس داره. توی بیشتر موارد می‌تونی فقط `exclude` رو حذف کنی. [پلاگین بچ](#batch-plugin) رو ببین.
+- پیشوند حالا روی هر پروسیجر اعمال می‌شه، نه فقط اون‌هایی که `path` تعریف می‌کنن، پس پروسیجرهایی که به مسیر مشتق‌شده از روتر تکیه می‌کنن زیر پیشوند می‌رن. [انتقال روتینگ به متادیتای OpenAPI](#routing-moved-to-openapi-metadata) رو ببین.
+
+
+</Callout>
+
+## به‌روزرسانی پکیج‌ها
+
+نسخه‌های v2 پکیج‌هایی که استفاده می‌کنی رو نصب کن:
+
+```sh v2
+npm install @orpc/server@beta @orpc/client@beta
+```
+
+بعضی پکیج‌ها تغییر نام دادن، ادغام شدن یا از حالت آزمایشی بیرون اومدن:
+
+| پکیج v1                                                                              | پکیج v2                      |
+| ------------------------------------------------------------------------------------ | --------------------------- |
+| `@orpc/openapi-client`                                                               | ادغام‌شده در `@orpc/openapi` |
+| `@orpc/react`                                                                        | `@orpc/next`                |
+| `@orpc/react-query` / `@orpc/vue-query` / `@orpc/solid-query` / `@orpc/svelte-query` | `@orpc/tanstack-query`      |
+| `@orpc/vue-colada`                                                                   | `@orpc/pinia-colada`        |
+| `@orpc/experimental-react-swr`                                                       | `@orpc/swr`                 |
+| `@orpc/experimental-publisher`                                                       | `@orpc/publisher`           |
+| `@orpc/experimental-publisher-durable-object`                                        | `@orpc/cloudflare`          |
+| `@orpc/experimental-ratelimit`                                                       | `@orpc/ratelimit`           |
+| `@orpc/experimental-pino`                                                            | `@orpc/pino`                |
+| `@orpc/experimental-effect`                                                          | `@orpc/effect`              |
+| `@orpc/otel`                                                                         | `@orpc/opentelemetry`       |
+| `@orpc/server/hibernation` (زیرمسیر)                                                 | `@orpc/hibernation`         |
+
+<Callout type="warn">
+
+اینتگریشن‌های Hey API و Durable Iterator توی v2 دیگه وجود ندارن. به‌جای Durable Iterator از [Hibernation](/orpc/integrations/hibernation) یا [DurablePublisher](/orpc/helpers/publisher#adapters) استفاده کن.
+
+</Callout>
+
+## تغییرات قالب انتقال [#wire-format-changes]
+
+دو قالب روی شبکه عوض شدن:
+
+- قالب [سریالایزر RPC](/orpc/rpc/serializer)، که توی [پروتکل RPC](/orpc/rpc/protocol) توضیح داده شده.
+- بدنهٔ پاسخ خطا، که دیگه فیلد `status` نداره، چون [`status` از خطاها حذف شد](#status-removed-from-errors).
+
+به‌خاطر این تغییرها، [لینک RPC](/orpc/rpc/link) یا [لینک OpenAPI](/orpc/openapi/link) نسخهٔ v1 نمی‌تونه با سرور v2 حرف بزنه (و برعکس). سرور و کلاینت‌های ارتقایافته رو با هم دیپلوی کن. استثنا لینک OpenAPI 1.16.0 به بالاست که می‌تونه سرور v2 رو صدا بزنه، پس می‌تونی اول سرور رو ارتقا بدی. فقط مقدار برگشتی ورودی ایتریتور رخداد از دست می‌ره.
+
+اگه اندپوینت‌های [هندلر OpenAPI](/orpc/openapi/handler)ت مصرف‌کنندهٔ بیرونی دارن که قالب خطای v1 رو انتظار دارن، فیلد `status` رو با [پاسخ خطای سفارشی](/orpc/openapi/handler#custom-error-response) برگردون:
+
+```ts
+import { COMMON_ERROR_STATUS_MAP } from '@orpc/openapi'
+
+const handler = new OpenAPIHandler(router, {
+  errorResponseBodyEncoder: error => ({
+    ...error.toJSON(),
+    status: COMMON_ERROR_STATUS_MAP[error.code] ?? 400,
+  }),
+})
+```
+
+## انتقال روتینگ به متادیتای OpenAPI [#routing-moved-to-openapi-metadata]
+
+بزرگ‌ترین تغییر: `.route`، `.prefix`، `.tag` و `.$route` دیگه روی بیلدر وجود ندارن. روتینگ OpenAPI حالا توی [متادیتا](/orpc/metadata)ست، که با هلپر `openapi` از `@orpc/openapi` ست می‌شه. [روتینگ OpenAPI](/orpc/openapi/routing) رو ببین.
+
+
+```ts tab="v2"
+import { openapi } from '@orpc/openapi'
+
+const listPlanet = os
+  .meta(openapi({ method: 'GET', path: '/planets' }))
+  .handler(async () => [])
+
+const router = os
+  .meta(openapi({ prefix: '/planets', tags: ['planets'] }))
+  .router({ list: listPlanet })
+```
+
+```ts tab="v1"
+const listPlanet = os
+  .route({ method: 'GET', path: '/planets' })
+  .handler(async () => [])
+
+const router = os
+  .prefix('/planets')
+  .tag('planets')
+  .router({ list: listPlanet })
+```
+
+
+<Callout type="idea">
+
+اگه سبک قدیمی رو ترجیح می‌دی، [افزونهٔ `.route`](/orpc/openapi/routing#route-extension) `.route` رو برمی‌گردونه (ولی `.prefix`، `.tag` و `.$route` رو نه):
+
+```ts
+import '@orpc/openapi/extensions/route' // once at init time
+
+const listPlanet = os
+  .route({ method: 'GET', path: '/planets' }) // works again
+  .handler(async () => [])
+```
+
+
+</Callout>
+
+<Callout type="warn" title="پیشوندها حالا روی هر پروسیجر اعمال می‌شن">
+
+توی v1، `.prefix` فقط روی پروسیجرهایی اعمال می‌شد که `path` تعریف می‌کردن و بقیه رو دست‌نخورده می‌گذاشت. توی v2، `prefix` روی هر پروسیجر اعمال می‌شه، از جمله اون‌هایی که به [مسیر مشتق‌شده از روتر](/orpc/openapi/routing#basic-routing) تکیه می‌کنن، پس اون اندپوینت‌ها زیر پیشوند می‌رن:
+
+
+```ts tab="v2"
+const router = os.meta(openapi({ prefix: '/api/v2' })).router({
+  planet: {
+    // POST /api/v2/planet/create
+    create: os.handler(async () => ({})),
+  },
+})
+```
+
+```ts tab="v1"
+const router = os.prefix('/api/v2').router({
+  planet: {
+    // POST /planet/create
+    create: os.handler(async () => ({})),
+  },
+})
+```
+
+
+</Callout>
+
+همین برای روترهای تنبل با پیشوند هم صادقه:
+
+
+```ts tab="v2"
+const router = {
+  planet: os.meta(openapi({ prefix: '/planets' })).lazy(() => import('./planet')),
+}
+```
+
+```ts tab="v1"
+const router = {
+  planet: os.prefix('/planets').lazy(() => import('./planet')),
+}
+```
+
+
+## بیلدر پروسیجر
+
+### `.callable` دیگه داخلی نیست
+
+توی v2، برای صدا زدن پروسیجرها روی سرور [`call` یا `createRouterClient`](/orpc/client/server-side) رو ترجیح بده:
+
+
+```ts tab="v2"
+import { call } from '@orpc/server'
+
+const getting = os.handler(async () => 'pong')
+
+const result = await call(getting, undefined, { context: {} })
+```
+
+```ts tab="v1"
+const getting = os
+  .handler(async () => 'pong')
+  .callable({ context: {} })
+
+const result = await getting()
+```
+
+
+<Callout type="idea">
+
+اگه سبک v1 رو ترجیح می‌دی، [افزونهٔ `.callable`](/orpc/client/server-side#callable-extension) `.callable` رو برمی‌گردونه:
+
+```ts
+import '@orpc/server/extensions/callable' // once at init time
+
+const getting = os
+  .handler(async () => 'pong')
+  .callable({ context: {} })
+```
+
+
+</Callout>
+
+### `.actionable` به `@orpc/next` منتقل شد
+
+اکشن‌های سرور حالا [تابع سرور](/orpc/integrations/next#server-functions) نامیده می‌شن و توی [اینتگریشن Next.js](/orpc/integrations/next) زندگی می‌کنن. توی v2، `createServerFunctionable` (یا `createServerFunction`) رو ترجیح بده: دقیقاً مثل `.actionable` کار می‌کنه و مقداری برمی‌گردونه که هم تابع سروره هم پروسیجر عادی.
+
+
+```ts tab="v2"
+'use server'
+
+import { createServerFunctionable } from '@orpc/next'
+import { os } from '@orpc/server'
+
+const functionable = createServerFunctionable({ context: {} })
+
+export const getting = functionable(
+  os.handler(async () => 'pong'),
+)
+```
+
+```ts tab="v1"
+'use server'
+
+import { os } from '@orpc/server'
+
+export const getting = os
+  .handler(async () => 'pong')
+  .actionable({ context: {} })
+```
+
+
+<Callout type="idea">
+
+اگه سبک v1 رو ترجیح می‌دی، [افزونهٔ `.actionable`](/orpc/integrations/next#actionable-extension) `.actionable` رو برمی‌گردونه:
+
+```ts
+import '@orpc/next/extensions/actionable' // once at init time
+```
+
+
+</Callout>
+
+هوک‌ها هم تغییر نام دادن: `useServerAction` حالا `useServerFunction`‌ه و `useOptimisticServerAction` حالا `useOptimisticServerFunction`، هر دو از `@orpc/next/hooks` ایمپورت می‌شن (اسم‌های قدیمی به‌عنوان alias منسوخ هنوز کار می‌کنن). `createFormAction` حالا [`createServerFormFunction`](/orpc/integrations/next#server-form-functions)‌ه.
+
+### `.input` و `.output` حالا روی هم جمع می‌شن
+
+توی v1، پروسیجر حداکثر یه اسکیمای ورودی و یکی خروجی داشت. توی v2، هر فراخوانی `.input` یا `.output` یه اسکیمای دیگه روی قبلی‌ها اضافه می‌کنه. [اسکیماهای چندگانه](/orpc/procedure#multiple-schemas) رو ببین.
+
+```ts
+const example = os
+  .input(z.object({ name: z.string() }))
+  .input(z.object({ id: z.number() })) // adds a second schema
+  .handler(async ({ input }) => {}) // input: { name: string } & { id: number }
+```
+
+<Callout type="info">
+
+اسکیماهای ورودی آبجکتی روی‌هم‌چیده به یه مقدار مسطح یکتا ترکیب می‌شن، پس هیچ اسکیمایی کلیدهای لازم اسکیمای دیگه رو حذف نمی‌کنه. اسکیماهای خروجی پایپ می‌شن، پس موقع روی‌هم‌چیدنشون از اسکیماهای آبجکتی شل استفاده کن (مثل `z.looseObject`). `.$input` هم همراه این تغییر حذف شد.
+
+</Callout>
+
+### آپشن‌های `.$config` عوض شدن
+
+آپشن‌های ولیدیشن مبتنی بر ایندکس با دو فلگ ساده جایگزین شدن. v2 ترتیب میدل‌ور و ولیدیشن رو خودکار دنبال می‌کنه، پس `dedupeLeadingMiddlewares` و آپشن‌های ایندکس حذف شدن. [سفارشی‌سازی ولیدیشن](/orpc/recipes/validation-customization) رو ببین.
+
+
+```ts tab="v2"
+const base = os.$config({
+  disableInputValidation: true,
+  disableOutputValidation: true,
+})
+```
+
+```ts tab="v1"
+const base = os.$config({
+  initialInputValidationIndex: Number.NEGATIVE_INFINITY,
+  initialOutputValidationIndex: Number.NaN,
+})
+```
+
+
+### `.$meta` با پلاگین‌های متا جایگزین شد
+
+`.meta` حالا پلاگین‌های متای ساخته‌شده با `defineMeta` رو قبول می‌کنه و `.$meta<T>()` حذف شد. [متادیتا](/orpc/metadata) رو ببین.
+
+
+```ts tab="v2"
+import { defineMeta, os } from '@orpc/server'
+
+const [cacheMeta, getCacheMeta] = defineMeta(
+  'cache',
+  (incoming: boolean) => incoming,
+)
+
+const base = os.use(async ({ procedure, next }) => {
+  if (getCacheMeta(procedure) !== true) {
+    return next()
+  }
+  // ...
+  return next()
+})
+
+const example = base
+  .meta(cacheMeta(true))
+  .handler(async () => {})
+```
+
+```ts tab="v1"
+import { os } from '@orpc/server'
+
+interface ORPCMetadata {
+  cache?: boolean
+}
+
+const base = os
+  .$meta<ORPCMetadata>({})
+  .use(async ({ procedure, next }) => {
+    if (!procedure['~orpc'].meta.cache) {
+      return next()
+    }
+    // ...
+    return next()
+  })
+
+const example = base
+  .meta({ cache: true })
+  .handler(async () => {})
+```
+
+
+## میدل‌ور [#middleware]
+
+### متدهای تغییرنام‌یافته
+
+`.concat` حالا `.use`‌ه و `.mapInput` حالا `.adaptInput`. فرم دو آرگومانی `.use(middleware, mapInput)` حذف شد. [میدل‌ور](/orpc/middleware) رو ببین.
+
+
+```ts tab="v2"
+const merged = aMiddleware.use(anotherMiddleware)
+
+const example = os
+  .input(z.object({ id: z.number() }))
+  .use(canUpdate.adaptInput(input => input.id))
+  .handler(async () => {})
+```
+
+```ts tab="v1"
+const merged = aMiddleware.concat(anotherMiddleware)
+
+const example = os
+  .input(z.object({ id: z.number() }))
+  .use(canUpdate, input => input.id)
+  .handler(async () => {})
+```
+
+
+### آرگومان `output` با `done` جایگزین شد
+
+آرگومان سوم میدل‌ور برای قطع زودهنگام با خروجی شکلش عوض شد. [میدل‌ور](/orpc/middleware) رو ببین.
+
+
+```ts tab="v2"
+const cacheMiddleware = os.middleware(async ({ next }, input, done) => {
+  if (cache.has(key)) {
+    return done({ output: cache.get(key) })
+  }
+
+  return next()
+})
+```
+
+```ts tab="v1"
+const cacheMiddleware = os.middleware(async ({ next }, input, output) => {
+  if (cache.has(key)) {
+    return output(cache.get(key))
+  }
+
+  return next()
+})
+```
+
+
+### حذف خودکار تکرار برداشته شد
+
+v1 خودکار میدل‌ور سطح روتر رو که از قبل روی پروسیجر اعمال شده بود رد می‌کرد. v2 دیگه این کار رو نمی‌کنه.
+
+<Callout type="warn">
+
+میدل‌وری که هم توی سطح روتر هم توی سطح پروسیجر اعمال شده حالا دو بار اجرا می‌شه. هیچی هشدار نمی‌ده: یه میدل‌ور احراز هویت یا لاگ ساده، هر درخواست دو بار اجرا می‌شه.
+
+</Callout>
+
+خودت با الگوی فلگ کانتکست از [میدل‌ور Dedupe](/orpc/recipes/dedupe-middleware) میدل‌ور مشترک رو محافظت کن:
+
+```ts
+const authMiddleware = os
+  .$context<{ user?: User, authLoaded?: boolean }>()
+  .middleware(async ({ context, next }) => {
+    if (context.authLoaded) {
+      return next()
+    }
+
+    return next({
+      context: { user: await loadUser(), authLoaded: true },
+    })
+  })
+```
+
+آپشن کانفیگ `dedupeLeadingMiddlewares` هم همراه این رفتار حذف شد.
+
+## هندلینگ خطا
+
+### حذف `status` از خطاها [#status-removed-from-errors]
+
+`ORPCError` و تعریف‌های `.errors` دیگه `status` قبول نمی‌کنن. کدهای وضعیت HTTP حالا دغدغهٔ هندلرن و با `errorStatusMap` کانفیگ می‌شن. بدنهٔ پاسخ خطا هم دیگه این فیلد رو نداره، [تغییرات قالب انتقال](#wire-format-changes) رو ببین. [هندلینگ خطا](/orpc/error-handling) و [هندلر RPC](/orpc/rpc/handler) رو ببین.
+
+کدهایی که توی `errorStatusMap` نیستن حالا به `400` برمی‌گردن نه `500`. اگه یه کد سفارشی شکست سمت سرور رو گزارش می‌ده، با وضعیت `5xx` به مپ اضافه‌اش کن.
+
+
+```ts tab="v2"
+import { COMMON_ERROR_STATUS_MAP } from '@orpc/server'
+
+const example = os
+  .errors({
+    RATE_LIMITED: { data: z.object({ retryAfter: z.number() }) },
+  })
+  .handler(async ({ errors }) => {
+    throw errors.RATE_LIMITED({ data: { retryAfter: 60 } })
+  })
+
+const handler = new RPCHandler(router, {
+  errorStatusMap: { ...COMMON_ERROR_STATUS_MAP, RATE_LIMITED: 429 },
+})
+```
+
+```ts tab="v1"
+const example = os
+  .errors({
+    RATE_LIMITED: { status: 429, data: z.object({ retryAfter: z.number() }) },
+  })
+  .handler(async ({ errors }) => {
+    throw errors.RATE_LIMITED({ data: { retryAfter: 60 } })
+  })
+
+const handler = new RPCHandler(router)
+```
+
+
+### نتیجهٔ `safe` عوض شد
+
+عنصر سوم نتیجهٔ `safe` حالا خود خطای تایپ‌شده‌ست (یا `null`) نه یه boolean، و یه عنصر چهارم `isSuccess` اضافه شده. [هندلینگ خطای کلاینت](/orpc/client/error-handling) رو ببین.
+
+
+```ts tab="v2"
+import { isDefinedError, safe } from '@orpc/client'
+
+const [error, data, definedError, isSuccess] = await safe(client.example({ id: 1 }))
+
+if (definedError) {
+  console.log(definedError.data.retryAfter)
+}
+```
+
+```ts tab="v1"
+import { isDefinedError, safe } from '@orpc/client'
+
+const [error, data, isDefined] = await safe(client.example({ id: 1 }))
+
+if (error && isDefined) {
+  console.log(error.data.retryAfter)
+}
+```
+
+
+<Callout type="idea">
+
+v2 کارخانه‌های `error` رو هم معرفی می‌کنه تا خطاهای تایپ‌شدهٔ قابل‌استفادهٔ مجدد بیرون از `.errors` تعریف کنی. [هندلینگ خطا](/orpc/error-handling) رو ببین.
+
+</Callout>
+
+## AsyncIteratorObject (ایتریتور رخداد)
+
+مفهوم «Event Iterator» به [AsyncIteratorObject](/orpc/async-iterator-object) تغییر نام داد (همچنین [AsyncIteratorObject توی کلاینت](/orpc/client/async-iterator-object) رو ببین). همهٔ اسم‌های قدیمی به‌عنوان alias منسوخ هنوز کار می‌کنن:
+
+| v1                                   | v2                                   |
+| ------------------------------------ | ------------------------------------ |
+| `eventIterator`                      | `asyncIteratorObject`                |
+| `consumeEventIterator`               | `consumeAsyncIterator`               |
+| `eventIteratorToStream`              | `asyncIteratorToStream`              |
+| `eventIteratorToUnproxiedDataStream` | `asyncIteratorToUnproxiedDataStream` |
+| `streamToEventIterator`              | `streamToAsyncIteratorObject`        |
+
+
+```ts tab="v2"
+import { asyncIteratorObject } from '@orpc/server'
+
+const streaming = os
+  .output(asyncIteratorObject(z.object({ message: z.string() })))
+  .handler(async function* () {
+    yield { message: 'Hello' }
+  })
+```
+
+```ts tab="v1"
+import { eventIterator } from '@orpc/server'
+
+const streaming = os
+  .output(eventIterator(z.object({ message: z.string() })))
+  .handler(async function* () {
+    yield { message: 'Hello' }
+  })
+```
+
+
+### `EventPublisher` با `MemoryPublisher` جایگزین شد
+
+`EventPublisher` از `@orpc/server` حذف شد. به‌جاش از [هلپرهای پابلیشر](/orpc/helpers/publisher) استفاده کن. حواست باشه `publish` حالا async‌ه.
+
+
+```ts tab="v2"
+import { MemoryPublisher } from '@orpc/publisher/memory'
+
+const publisher = new MemoryPublisher<{ 'something-updated': { id: string } }>()
+
+await publisher.publish('something-updated', { id: '1' })
+```
+
+```ts tab="v1"
+import { EventPublisher } from '@orpc/server'
+
+const publisher = new EventPublisher<{ 'something-updated': { id: string } }>()
+
+publisher.publish('something-updated', { id: '1' })
+```
+
+
+## هندلر RPC
+
+### درخواست‌های GET به‌صورت پیش‌فرض رد می‌شن
+
+v1 پلاگین `StrictGetMethodPlugin` رو به‌صورت پیش‌فرض فعال داشت. v2 اون پلاگین (و آپشن `strictGetMethodPluginEnabled`) رو به نفع آپشن `allowMethods` حذف کرد که پیش‌فرضش `['POST', 'PUT', 'PATCH', 'DELETE']`‌ه. اگه کلاینتت درخواست GET می‌فرسته، صریح مجازش کن و محافظت CSRF اضافه کن. [هندلر RPC](/orpc/rpc/handler) رو ببین.
+
+
+```ts tab="v2"
+import { GetMethodCsrfProtectionHandlerPlugin } from '@orpc/server/plugins'
+import { RPC_DEFAULT_ALLOW_METHODS } from '@orpc/server/standard'
+
+const handler = new RPCHandler(router, {
+  allowMethods: ['GET', ...RPC_DEFAULT_ALLOW_METHODS],
+  plugins: [new GetMethodCsrfProtectionHandlerPlugin()],
+})
+```
+
+```ts tab="v1"
+// GET was accepted when the procedure declared .route({ method: 'GET' }),
+// enforced by the default StrictGetMethodPlugin
+const handler = new RPCHandler(router)
+```
+
+
+<Callout type="idea">
+
+ساده‌ترین مهاجرت اینه که به‌جای مجاز کردن GET، فرستادنش رو متوقف کنی: آپشن `method` رو از [لینک RPC](/orpc/rpc/link)ت حذف کن تا هر فراخوانی از POST (پیش‌فرض) استفاده کنه، و `allowMethods` پیش‌فرض هندلر رو نگه دار. GET رو فقط وقتی واقعاً لازم داری مجاز کن، مثلاً برای کش HTTP.
+
+</Callout>
+
+[پلاگین محافظت CSRF متد GET](/orpc/plugins/get-method-csrf-protection) در v2 جای جفت پلاگین CSRF نسخهٔ v1 رو می‌گیره. هدرهای `Sec-Fetch-*` مرورگر رو چک می‌کنه، پس نه پلاگین لینک متناظری لازم داره نه کانفیگ. `SimpleCsrfProtectionPlugin` رو از هندلرت و `SimpleCsrfProtectionLinkPlugin` رو از کلاینتت حذف کن؛ دیگه وجود ندارن.
+
+### آپشن‌های اینترسپتور تغییر نام دادن
+
+`rootInterceptors` حالا `routingInterceptors`‌ه. `adapterInterceptors` حذف شد، چون اینترسپتورهای عادی حالا می‌تونن رفتار پارس بدنه رو سفارشی کنن. [هندلر RPC](/orpc/rpc/handler) رو ببین.
+
+
+```ts tab="v2"
+const handler = new RPCHandler(router, {
+  routingInterceptors: [/* ... */],
+})
+```
+
+```ts tab="v1"
+const handler = new RPCHandler(router, {
+  rootInterceptors: [/* ... */],
+})
+```
+
+
+### `filter` آرگومان‌های موقعیتی می‌گیره
+
+آپشن `filter` روی هندلرها (و جنریتور OpenAPI) حالا آرگومان‌های موقعیتی می‌گیره. فرم destructure‌شدهٔ v1 هنوز از نظر تایپ چک می‌شه، ولی مقدارهای اشتباه می‌خونه، پس با احتیاط به‌روزش کن. [هندلر RPC](/orpc/rpc/handler) و [مشخصات OpenAPI](/orpc/openapi/specification) رو ببین.
+
+
+```ts tab="v2"
+const handler = new RPCHandler(router, {
+  filter: (contract, path) => !path.includes('internal'),
+})
+```
+
+```ts tab="v1"
+const handler = new RPCHandler(router, {
+  filter: ({ contract, path }) => !path.includes('internal'),
+})
+```
+
+
+### سریالایزرهای سفارشی از نمونهٔ `serializer` استفاده می‌کنن
+
+آپشن `customJsonSerializers` با تایپ‌های عددی با یه نمونهٔ `serializer` با هندلرهای کلید رشته‌ای جایگزین شد، که بین [هندلر RPC](/orpc/rpc/handler) و [لینک RPC](/orpc/rpc/link) مشترکه. برای بازنویسی یه تایپ داخلی، کلیدش رو دوباره استفاده کن (مثلاً `date`) نه اینکه با یه عدد جادویی جور دربیای. [سریالایزر RPC](/orpc/rpc/serializer) رو ببین.
+
+
+```ts tab="v2"
+import { RPCSerializer } from '@orpc/client'
+
+const serializer = new RPCSerializer({
+  handlers: {
+    user: {
+      condition: data => data instanceof User,
+      serialize: data => data.toJSON(),
+      deserialize: (data: any) => new User(data.id, data.name),
+    },
+  },
+})
+
+const handler = new RPCHandler(router, { serializer })
+const link = new RPCLink({ serializer })
+```
+
+```ts tab="v1"
+import type { StandardRPCCustomJsonSerializer } from '@orpc/client/standard'
+
+const userSerializer: StandardRPCCustomJsonSerializer = {
+  type: 21, // unique number > 20
+  condition: data => data instanceof User,
+  serialize: data => data.toJSON(),
+  deserialize: data => new User(data.id, data.name),
+}
+
+const handler = new RPCHandler(router, { customJsonSerializers: [userSerializer] })
+const link = new RPCLink({ url: '...', customJsonSerializers: [userSerializer] })
+```
+
+
+### `RegExp` دیگه تایپ داخلی نیست
+
+[سریالایزر RPC](/orpc/rpc/serializer) و [سریالایزر OpenAPI](/orpc/openapi/serializer) دیگه مقدارهای `RegExp` رو سریال نمی‌کنن و [پلاگین Smart Coercion](/orpc/plugins/smart-coercion) دیگه `x-native-type: 'regexp'` رو نمی‌شناسه. `RegExp` حالا مثل هر نمونهٔ کلاس دیگه‌ای به‌صورت آبجکت خالی سریال می‌شه. اگه عبارت باقاعده روی شبکه می‌فرستی، یه هندلر ثبت کن تا رفتار قبلی برگرده:
+
+```ts
+import { RPCSerializer } from '@orpc/client'
+
+const REGEXP_PATTERN = /^\/([\s\S]*)\/([a-z]*)$/
+
+const serializer = new RPCSerializer({
+  handlers: {
+    regexp: {
+      condition: data => data instanceof RegExp,
+      serialize: (data: RegExp) => data.toString(),
+      deserialize: (data: string) => {
+        const [, pattern, flags] = data.match(REGEXP_PATTERN)!
+        return new RegExp(pattern!, flags)
+      },
+      isTerminal: true,
+    },
+  },
+})
+```
+
+### آپشن‌های استریم رخداد زیر مپینگ پاسخ تودرتو شدن
+
+آپشن‌های تخت `eventIterator*` هندلر زیر آپشن پاسخ آداپتور منتقل شدن و پیش‌فرض keep-alive از ۵ به ۱۵ ثانیه عوض شد. [هندلر RPC](/orpc/rpc/handler) رو ببین.
+
+
+```ts tab="v2"
+const handler = new RPCHandler(router, {
+  toFetchResponse: { // fetch adapter; node uses sendStandardResponse
+    eventStream: {
+      keepAlive: { enabled: true, interval: 15000, comment: '' },
+    },
+  },
+})
+```
+
+```ts tab="v1"
+const handler = new RPCHandler(router, {
+  eventIteratorKeepAliveEnabled: true,
+  eventIteratorKeepAliveInterval: 5000,
+  eventIteratorKeepAliveComment: '',
+})
+```
+
+
+### آداپتورهای WebSocket یکپارچه شدن
+
+`@orpc/server/ws` و `@orpc/server/bun-ws` حذف شدن. یه آداپتور واحد `@orpc/server/websocket` حالا `ws`، Bun، Deno، Cloudflare و بقیه رو پوشش می‌ده. [آداپتورهای WebSocket](/orpc/adapters/websocket) رو ببین.
+
+
+```ts tab="v2"
+import { RPCHandler } from '@orpc/server/websocket'
+
+wss.on('connection', (ws) => {
+  handler.upgrade(ws, { context: {} })
+})
+```
+
+```ts tab="v1"
+import { RPCHandler } from '@orpc/server/ws'
+
+wss.on('connection', (ws) => {
+  handler.upgrade(ws, { context: {} })
+})
+```
+
+
+## پلاگین‌های سرور
+
+پلاگین‌های هندلر با پسوند `HandlerPlugin` تغییر نام دادن. aliasهای منسوخ وجود دارن مگر اینکه خلافش ذکر بشه:
+
+| v1                                        | v2                                                                                                                                                |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CORSPlugin`                              | [`CORSHandlerPlugin`](/orpc/plugins/cors)                                                                                                         |
+| `RequestHeadersPlugin`                    | [`RequestHeadersHandlerPlugin`](/orpc/plugins/request-headers)                                                                                    |
+| `ResponseHeadersPlugin`                   | [`ResponseHeadersHandlerPlugin`](/orpc/plugins/response-headers)                                                                                  |
+| `BodyLimitPlugin` (from adapter subpaths) | [`RequestLimitHandlerPlugin`](/orpc/plugins/request-limit) (from `@orpc/server/plugins`)                                                          |
+| `CompressionPlugin` (no alias)            | [`RequestCompressionHandlerPlugin`](/orpc/plugins/request-compression) + [`ResponseCompressionHandlerPlugin`](/orpc/plugins/response-compression) |
+| `experimental_RethrowHandlerPlugin`       | [`RethrowHandlerPlugin`](/orpc/plugins/rethrow)                                                                                                   |
+| `StrictGetMethodPlugin` (no alias)        | removed, use `allowMethods`                                                                                                                       |
+
+
+```ts tab="v2"
+import {
+  RequestLimitHandlerPlugin,
+  ResponseCompressionHandlerPlugin,
+} from '@orpc/server/plugins'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new RequestLimitHandlerPlugin({ maxBodySize: 1024 * 1024 }),
+    new ResponseCompressionHandlerPlugin(),
+  ],
+})
+```
+
+```ts tab="v1"
+import { BodyLimitPlugin, CompressionPlugin } from '@orpc/server/fetch'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new BodyLimitPlugin({ maxBodySize: 1024 * 1024 }),
+    new CompressionPlugin(),
+  ],
+})
+```
+
+
+<Callout type="info">
+
+وقتی دادهٔ باینری رو cross-origin سرو می‌کنی، هر دو هدر `Content-Disposition` و `Standard-Server` جدید رو توی کانفیگ CORSت مجاز و افشا کن. [دادهٔ باینری](/orpc/binary-data) رو ببین.
+
+
+</Callout>
+
+### CORS به‌صورت پیش‌فرض هر origin رو مجاز می‌کنه
+
+توی v1، `CORSPlugin` به‌صورت پیش‌فرض origin درخواست رو بازتاب می‌داد. توی v2، `CORSHandlerPlugin` `origin` رو پیش‌فرض `*` می‌ذاره، که مرورگرها برای [درخواست‌های دارای اعتبارنامه](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS#requests_with_credentials) ردش می‌کنن. اگه به `credentials` تکیه می‌کنی، originهایی که اجازهٔ فرستادن اعتبارنامه دارن رو لیست کن. تابع‌های `origin` و `timingOrigin` حالا می‌تونن async هم باشن. [CORS](/orpc/plugins/cors) رو ببین.
+
+
+```ts tab="v2"
+const handler = new RPCHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin({
+      origin: ['https://app.example.com'],
+      credentials: true,
+    }),
+  ],
+})
+```
+
+```ts tab="v1"
+const handler = new RPCHandler(router, {
+  plugins: [
+    new CORSPlugin({
+      credentials: true,
+    }),
+  ],
+})
+```
+
+
+## کلاینت
+
+### `RPCLink` فیلد `url` رو به `origin` و `url` تقسیم می‌کنه
+
+`url` حالا یه پیشوند مسیره که با `/` شروع می‌شه و origin به آپشن جداگانهٔ `origin` منتقل شده (توی مرورگر ردش کن تا از origin فعلی استفاده بشه). [لینک RPC](/orpc/rpc/link) رو ببین.
+
+
+```ts tab="v2"
+import { RPCLink } from '@orpc/client/fetch'
+
+const link = new RPCLink({
+  origin: 'http://localhost:3000',
+  url: '/rpc',
+})
+```
+
+```ts tab="v1"
+import { RPCLink } from '@orpc/client/fetch'
+
+const link = new RPCLink({
+  url: 'http://localhost:3000/rpc',
+})
+```
+
+
+### `fetch` سفارشی یه رشتهٔ URL می‌گیره
+
+آرگومان اول `fetch` سفارشی حالا رشتهٔ URL‌ه نه آبجکت `Request`. [لینک RPC](/orpc/rpc/link) رو ببین.
+
+
+```ts tab="v2"
+const link = new RPCLink({
+  url: '/rpc',
+  fetch: (url, init, { context }) => globalThis.fetch(url, {
+    ...init,
+    credentials: 'include',
+  }),
+})
+```
+
+```ts tab="v1"
+const link = new RPCLink({
+  url: 'http://localhost:3000/rpc',
+  fetch: (request, init, { context }) => globalThis.fetch(request, {
+    ...init,
+    credentials: 'include',
+  }),
+})
+```
+
+
+### اینترسپتورهای لینک تغییر نام دادن
+
+`clientInterceptors` حالا `transportInterceptors`‌ه. `adapterInterceptors` حذف شد، هم‌راستا با تغییر سمت هندلر. آپشن‌های استریم رخداد زیر `toFetchRequest.eventStream` منتقل شدن. [لینک RPC](/orpc/rpc/link) رو ببین.
+
+### کلاینت‌های تایپ‌شده برای قراردادها
+
+`ContractRouterClient` به `RouterContractClient` تغییر نام داد (اسم قدیمی به‌عنوان alias منسوخ هنوز کار می‌کنه). `RouterClient` از `@orpc/server` تغییری نکرده. [کلاینت‌های سمت کلاینت](/orpc/client/client-side) رو ببین.
+
+
+```ts tab="v2"
+import type { RouterContractClient } from '@orpc/contract'
+
+const client: RouterContractClient<typeof contract> = createORPCClient(link)
+```
+
+```ts tab="v1"
+import type { ContractRouterClient } from '@orpc/contract'
+
+const client: ContractRouterClient<typeof contract> = createORPCClient(link)
+```
+
+
+### لینک WebSocket از کارخانهٔ `connect` استفاده می‌کنه
+
+به‌جای نمونهٔ WebSocket یه کارخانه بده. اتصال مجدد حالا داخلی‌ه، پس دیگه به `partysocket` نیاز نداری. [آداپتورهای WebSocket](/orpc/adapters/websocket) رو ببین.
+
+
+```ts tab="v2"
+import { RPCLink } from '@orpc/client/websocket'
+
+const link = new RPCLink({
+  connect: () => new WebSocket('ws://localhost:3000'),
+  reconnect: { enabled: true },
+})
+```
+
+```ts tab="v1"
+import { RPCLink } from '@orpc/client/websocket'
+
+const websocket = new WebSocket('ws://localhost:3000')
+
+const link = new RPCLink({ websocket })
+```
+
+
+## پلاگین‌های کلاینت
+
+پلاگین‌های لینک با پسوند `LinkPlugin` تغییر نام دادن. برای همه‌شون alias منسوخ وجود داره:
+
+| v1                     | v2                                                  |
+| ---------------------- | --------------------------------------------------- |
+| `ClientRetryPlugin`    | [`RetryLinkPlugin`](/orpc/plugins/retry)            |
+| `DedupeRequestsPlugin` | [`DedupeLinkPlugin`](/orpc/plugins/dedupe)          |
+| `RetryAfterPlugin`     | [`RetryAfterLinkPlugin`](/orpc/plugins/retry-after) |
+
+v2 پلاگین‌های جدید هم اضافه می‌کنه: [تایم‌اوت](/orpc/plugins/timeout)، [همگام‌سازی سیگنال](/orpc/plugins/signal-sync)، [فشرده‌سازی درخواست](/orpc/plugins/request-compression) و [فشرده‌سازی پاسخ](/orpc/plugins/response-compression).
+
+### پلاگین بچ [#batch-plugin]
+
+[پلاگین بچ](/orpc/plugins/batch) در v2 هر نوع پاسخی رو پشتیبانی می‌کنه، از جمله [AsyncIteratorObject](/orpc/async-iterator-object) و [File/Blob](/orpc/binary-data). توی v1، `exclude` عمدتاً برای رد کردن همین پاسخ‌های پشتیبانی‌نشده بود، پس توی بیشتر موارد می‌تونی فقط حذفش کنی:
+
+
+```ts tab="v2"
+import { BatchLinkPlugin } from '@orpc/client/plugins'
+
+const batchPlugin = new BatchLinkPlugin({
+  groups: [{ condition: () => true, context: {} }],
+})
+```
+
+```ts tab="v1"
+import { BatchLinkPlugin } from '@orpc/client/plugins'
+
+const batchPlugin = new BatchLinkPlugin({
+  groups: [{ condition: () => true, context: {} }],
+  exclude: ({ path }) => {
+    return ['planets/getImage', 'planets/subscribe'].includes(path.join('/'))
+  },
+})
+```
+
+
+آپشن `mode` حذف شد. سرور حالا وقتی همهٔ پروسیجرها جواب دادن پاسخ بچ رو شروع می‌کنه، تا بتونه [هدرهاشون](/orpc/plugins/batch#response-headers) و [استریم‌ها](/orpc/plugins/batch#streaming-responses) رو فقط وقتی پروسیجر یه استریم برمی‌گردونه حمل کنه.
+
+<Callout type="warn">
+
+بعضی موارد هنوز باید بچ رو رد کنن، مثلاً پروسیجرهایی که به [Hibernation](/orpc/integrations/hibernation) تکیه می‌کنن، که از طریق پاسخ‌های بچ کار نمی‌کنه. برای اون‌ها از `filter` استفاده کن. معنیش نسبت به `exclude` برعکسه: `exclude` برای رد کردن بچ `true` برمی‌گردوند، در حالی که `filter` برای رد کردن بچ `false` برمی‌گردونه. موقع مهاجرت پریدیکتت رو نقیض کن.
+
+```ts
+const batchPlugin = new BatchLinkPlugin({
+  groups: [{ condition: () => true, context: {} }],
+  filter: ({ path }) => path.join('/') !== 'chat/subscribe', // false = not batched
+})
+```
+
+
+</Callout>
+
+### پلاگین Retry
+
+[`RetryLinkPlugin`](/orpc/plugins/retry) دیگه [پاسخ‌های خطای کلاینت](/orpc/plugins/retry#client-error-responses) (4xx) به‌جز `408` و `429` رو به‌صورت پیش‌فرض retry نمی‌کنه. برای حفظ رفتار v1، `shouldRetry` رو `true` بذار:
+
+```ts
+const retryPlugin = new RetryLinkPlugin({
+  default: { shouldRetry: true },
+})
+```
+
+## قرارداد‌محور
+
+تایپ‌ها و ابزارهای قرارداد ترتیب کلمه‌شون از `ContractRouter*` به `RouterContract*` عوض شد. برای همه‌شون alias منسوخ وجود داره. [قرارداد پروسیجر](/orpc/contract/procedure) و [قرارداد روتر](/orpc/contract/router) رو ببین.
+
+| v1                                               | v2                                                     |
+| ------------------------------------------------ | ------------------------------------------------------ |
+| `ContractRouterClient`                           | `RouterContractClient`                                 |
+| `AnyContractRouter`                              | `RouterContract`                                       |
+| `AnyContractProcedure`                           | `AnyProcedureContract`                                 |
+| `InferContractRouterInputs`                      | `InferRouterContractInputs`                            |
+| `InferContractRouterOutputs`                     | `InferRouterContractOutputs`                           |
+| `minifyContractRouter`                           | `minifyRouterContract`                                 |
+| `populateContractRouterPaths` (`@orpc/contract`) | `populateRouterContractOpenAPIPaths` (`@orpc/openapi`) |
+| `RequestValidationPlugin`                        | `RequestValidationLinkPlugin`                          |
+| `ResponseValidationPlugin`                       | `ResponseValidationLinkPlugin`                         |
+
+پیاده‌ساز مثل v1 کار می‌کنه: `implement(contract)` هنوز از `.$context`، `.use` و `.middleware` پشتیبانی می‌کنه. جدید در v2، [کانفیگ پروسیجر](/orpc/recipes/validation-customization) هم قبول می‌کنه، چه به‌عنوان آرگومان دوم چه از طریق `.$config`. [پیاده‌سازی قرارداد](/orpc/contract/implementation) رو ببین.
+
+```ts
+import { implement } from '@orpc/server'
+
+const os = implement(contract, { disableOutputValidation: true })
+```
+
+روتینگ قرارداد حالا از متادیتای `openapi()` استفاده می‌کنه، همون‌طور که توی [انتقال روتینگ به متادیتای OpenAPI](#routing-moved-to-openapi-metadata) توضیح داده شد.
+
+## OpenAPI
+
+### `OpenAPILink` به `@orpc/openapi` منتقل شد
+
+پکیج `@orpc/openapi-client` توی `@orpc/openapi` ادغام شد. آپشن‌هاش از همون تغییرهای `RPCLink` پیروی می‌کنن (`origin` + `url`، `transportInterceptors` و غیره). [لینک OpenAPI](/orpc/openapi/link) رو ببین.
+
+
+```ts tab="v2"
+import { OpenAPILink } from '@orpc/openapi/fetch'
+
+const link = new OpenAPILink(contract, {
+  origin: 'http://localhost:3000',
+  url: '/api',
+})
+```
+
+```ts tab="v1"
+import { OpenAPILink } from '@orpc/openapi-client/fetch'
+
+const link = new OpenAPILink(contract, {
+  url: 'http://localhost:3000/api',
+})
+```
+
+
+هلپرهای Form Data هم همراهش منتقل شدن، از `@orpc/openapi-client/helpers` به `@orpc/openapi/helpers`.
+
+### آپشن‌های `OpenAPIGenerator` بازچینی شدن
+
+`schemaConverters` حالا `converters`‌ه و فیلدهای سند زیر `base` منتقل شدن. `commonSchemas` حذف شد: به‌جاش اسکیماهای قابل‌استفادهٔ مجدد رو بومی توی کتابخانهٔ اسکیمات تعریف کن (مثلاً `.meta({ id: 'Planet' })` توی Zod) و خودکار به `components.schemas` منتقل می‌شن. [مشخصات OpenAPI](/orpc/openapi/specification) رو ببین.
+
+
+```ts tab="v2"
+import { OpenAPIGenerator } from '@orpc/openapi'
+import { ZodToJsonSchemaConverter } from '@orpc/zod'
+
+const generator = new OpenAPIGenerator({
+  converters: [new ZodToJsonSchemaConverter()],
+})
+
+const spec = await generator.generate(router, {
+  version: '3.1.1',
+  base: {
+    info: { title: 'My App', version: '0.0.0' },
+  },
+})
+```
+
+```ts tab="v1"
+import { OpenAPIGenerator } from '@orpc/openapi'
+import { ZodToJsonSchemaConverter } from '@orpc/zod'
+
+const generator = new OpenAPIGenerator({
+  schemaConverters: [new ZodToJsonSchemaConverter()],
+})
+
+const spec = await generator.generate(router, {
+  info: { title: 'My App', version: '0.0.0' },
+})
+```
+
+
+سه تغییر کوچیک‌تر توی همون ناحیه:
+
+- هلپر `oo` (`oo.spec`) حذف شد. برای سفارشی کردن آبجکت عملیات، [متادیتای `openapi({ spec })`](/orpc/openapi/specification#customizing-the-operation-object) رو مستقیم روی پروسیجر یا روتر بچسبون.
+- آپشن `shouldHoistDef` با [`componentName`](/orpc/openapi/specification#hoisting-defs) جایگزین شد. `$defs` ریشه حالا همیشه به `components.schemas` منتقل می‌شن؛ این آپشن فقط اسمشون رو عوض می‌کنه.
+- سندها حالا به‌صورت پیش‌فرض با OpenAPI 3.2.0 تولید می‌شن. مثال بالا [`version: '3.1.1'`](/orpc/openapi/specification#openapi-version) رو پاس می‌ده تا رفتار v1 حفظ بشه.
+
+### آپشن‌های پاسخ خطا تغییر نام دادن
+
+آپشن‌های پاسخ خطا پیشوند `custom`شون رو از دست دادن:
+
+- `customErrorResponseBodySchema` حالا [`errorResponseBodySchema`](/orpc/openapi/specification#custom-error-response-schemas)‌ه توی آپشن‌های `generator.generate`.
+- `customErrorResponseBodyEncoder` حالا [`errorResponseBodyEncoder`](/orpc/openapi/handler#custom-error-response)‌ه روی `OpenAPIHandler`.
+- `customErrorResponseBodyDecoder` حالا [`errorResponseBodyDecoder`](/orpc/openapi/link#custom-error-decoding)‌ه روی `OpenAPILink`.
+
+### `OpenAPIReferencePlugin` تغییر نام داد و شکلش عوض شد
+
+پلاگین حالا `OpenAPIReferenceHandlerPlugin`‌ه، و خودت مشخصات رو می‌دی به‌جای پاس دادن converter و آپشن‌های generate. [پلاگین مرجع OpenAPI](/orpc/plugins/openapi-reference) رو ببین.
+
+
+```ts tab="v2"
+import { OpenAPIGenerator } from '@orpc/openapi'
+import { OpenAPIReferenceHandlerPlugin } from '@orpc/openapi/plugins'
+
+const generator = new OpenAPIGenerator({
+  converters: [new ZodToJsonSchemaConverter()],
+})
+
+const handler = new OpenAPIHandler(router, {
+  plugins: [
+    new OpenAPIReferenceHandlerPlugin({
+      provider: 'scalar',
+      spec: () => generator.generate(router, {
+        base: { info: { title: 'My App', version: '0.0.0' } },
+      }),
+    }),
+  ],
+})
+```
+
+```ts tab="v1"
+import { OpenAPIReferencePlugin } from '@orpc/openapi/plugins'
+
+const handler = new OpenAPIHandler(router, {
+  plugins: [
+    new OpenAPIReferencePlugin({
+      docsProvider: 'scalar',
+      schemaConverters: [new ZodToJsonSchemaConverter()],
+      specGenerateOptions: { info: { title: 'My App', version: '0.0.0' } },
+    }),
+  ],
+})
+```
+
+
+### اینتگریشن Zod به Zod v4 نیاز داره
+
+`@orpc/zod` حالا فقط Zod v4 رو پشتیبانی می‌کنه. زیرمسیر `@orpc/zod/zod4` و هلپر `oz` (`oz.file()`، `oz.openapi()`، ...) حذف شدن. [اینتگریشن Zod](/orpc/integrations/zod) رو ببین.
+
+`ZodSmartCoercionPlugin` هم حذف شد. به‌جاش از [پلاگین Smart Coercion](/orpc/plugins/smart-coercion) مستقل از اسکیما استفاده کن که آپشنش حالا `converters` نام داره:
+
+
+```ts tab="v2"
+import { SmartCoercionHandlerPlugin } from '@orpc/json-schema'
+import { ZodToJsonSchemaConverter } from '@orpc/zod'
+
+const handler = new OpenAPIHandler(router, {
+  plugins: [
+    new SmartCoercionHandlerPlugin({
+      converters: [new ZodToJsonSchemaConverter()],
+    }),
+  ],
+})
+```
+
+```ts tab="v1"
+import { ZodSmartCoercionPlugin } from '@orpc/zod'
+
+const handler = new OpenAPIHandler(router, {
+  plugins: [new ZodSmartCoercionPlugin()],
+})
+```
+
+
+مبدل‌های Valibot و ArkType پیشوند `experimental_`شون رو از دست دادن: `ValibotToJsonSchemaConverter` و `ArkTypeToJsonSchemaConverter`. وقتی هیچ مبدلی جور درنیاد، v2 به‌جای تولید اسکیمای ناشناخته به تبدیل JSON [اسکیمای استاندارد](/orpc/integrations/standard-schema) برمی‌گرده.
+
+## اینتگریشن‌ها
+
+### TanStack Query
+
+پکیج‌های مخصوص هر فریم‌ورک به نفع `@orpc/tanstack-query` حذف شدن و چند آپشن عوض شد. [اینتگریشن TanStack Query](/orpc/integrations/tanstack-query) رو ببین.
+
+
+```ts tab="v2"
+import { createTanstackQueryUtils } from '@orpc/tanstack-query'
+
+const orpc = createTanstackQueryUtils(client, { prefix: 'user' })
+
+orpc.streamed.streamedOptions({ input: {} })
+orpc.live.liveOptions({ input: {} })
+```
+
+```ts tab="v1"
+import { createTanstackQueryUtils } from '@orpc/tanstack-query'
+
+const orpc = createTanstackQueryUtils(client, { path: ['user'] })
+
+orpc.streamed.experimental_streamedOptions({ input: {} })
+orpc.live.experimental_liveOptions({ input: {} })
+```
+
+
+`experimental_defaults` به `scoped` تبدیل شد و سریالایزر هیدریشن از `StandardRPCJsonSerializer` به `RPCJsonSerializer` عوض شد ([سریالایزر JSON مربوط به RPC](/orpc/rpc/serializer#rpc-json-serializer) رو ببین).
+
+### SWR و Pinia Colada
+
+`@orpc/experimental-react-swr` حالا `@orpc/swr`‌ه ([اینتگریشن SWR](/orpc/integrations/swr) رو ببین)، و `@orpc/vue-colada` حالا `@orpc/pinia-colada`‌ه با `createORPCVueColadaUtils` که به `createPiniaColadaUtils` تغییر نام داده ([اینتگریشن Pinia Colada](/orpc/integrations/pinia-colada) رو ببین). هر دو از `path` به `prefix` عوض شدن، مثل TanStack Query.
+
+### NestJS
+
+`implement`، `ORPCError` و `onError` رو از `@orpc/server` ایمپورت کن نه `@orpc/nest`، و `DefaultInitialContext` رو augment کن نه `ORPCGlobalContext`. [اینتگریشن NestJS](/orpc/integrations/nest) رو ببین.
+
+
+```ts tab="v2"
+import { Implement } from '@orpc/nest'
+import { implement, ORPCError } from '@orpc/server'
+
+declare module '@orpc/server' {
+  interface DefaultInitialContext {
+    request: Request
+  }
+}
+```
+
+```ts tab="v1"
+import { Implement, implement, ORPCError } from '@orpc/nest'
+
+declare module '@orpc/nest' {
+  interface ORPCGlobalContext {
+    request: Request
+  }
+}
+```
+
+
+### AI SDK
+
+`@orpc/ai-sdk` حالا AI SDK v7 به بالا رو هدف می‌گیره. `implementTool` و `createTool` کارخانه شدن و متادیتای ابزار از پلاگین متای `aiSdkTool()` استفاده می‌کنه. [اینتگریشن AI SDK](/orpc/integrations/ai-sdk) رو ببین.
+
+
+```ts tab="v2"
+import { createToolFactory } from '@orpc/ai-sdk'
+
+const createTool = createToolFactory({ context: {} })
+const tool = createTool(someProcedure)
+```
+
+```ts tab="v1"
+import { createTool } from '@orpc/ai-sdk'
+
+const tool = createTool(someProcedure, { context: {} })
+```
+
+
+### Hibernation
+
+زیرمسیر `@orpc/server/hibernation` پکیج `@orpc/hibernation` شد. `HibernationPlugin` حالا `HibernationHandlerPlugin`‌ه، `HibernationEventIterator` حالا `HibernationAsyncIteratorClass` (aliasها حفظ شدن)، `encodeHibernationRPCEvent` حالا async‌ه و رخداد `'done'` به `'close'` تغییر نام داد. [اینتگریشن Hibernation](/orpc/integrations/hibernation) رو ببین.
+
+### لاگ و ترِیسینگ
+
+`@orpc/experimental-pino` حالا `@orpc/pino`‌ه، با `LoggingHandlerPlugin` که به `PinoHandlerPlugin` تغییر نام داده ([اینتگریشن Pino](/orpc/integrations/pino) رو ببین). `@orpc/otel` حالا `@orpc/opentelemetry`‌ه و انتشار کانتکست آماده کار می‌کنه ([اینتگریشن OpenTelemetry](/orpc/integrations/opentelemetry) رو ببین).
+
+## هلپرها
+
+هلپرهای Base64Url، Cookie، Encryption و Signing توی `@orpc/server/helpers` تغییری نکردن.
+
+### پابلیشر
+
+پکیج حالا `@orpc/publisher`‌ه. `resumeRetentionSeconds` به `resume.ttl` تبدیل شد، به میلی‌ثانیه، `customJsonSerializers` به نمونهٔ `serializer` تبدیل شد ([سریالایزر JSON مربوط به RPC](/orpc/rpc/serializer#rpc-json-serializer) رو ببین)، و آداپتور Redis از `ioredis` به `node-redis` عوض شد. [هلپرهای پابلیشر](/orpc/helpers/publisher) رو ببین.
+
+
+```ts tab="v2"
+import { RedisPublisher } from '@orpc/publisher/redis'
+
+const publisher = new RedisPublisher(client, {
+  subscriber,
+  resume: { enabled: true, ttl: 300_000 },
+})
+```
+
+```ts tab="v1"
+import { IORedisPublisher } from '@orpc/experimental-publisher/ioredis'
+
+const publisher = new IORedisPublisher({
+  commander,
+  listener,
+  resumeRetentionSeconds: 300,
+})
+```
+
+
+آداپتور Durable Object به `@orpc/cloudflare` منتقل شد، با `PublisherDurableObject` که به `DurablePublisherObject` تغییر نام داد. آپشن‌های `resume`ش هم به میلی‌ثانیه‌ان: `retentionSeconds` به `ttl` تبدیل شد و `cleanupIntervalSeconds` به `cleanupInterval`.
+
+### ریت‌لیمیت
+
+پکیج حالا `@orpc/ratelimit`‌ه. حواست به تغییر حروف بزرگ و کوچیک از `Ratelimiter` به `RateLimiter` توی همهٔ اسم کلاس‌ها باش، و تغییر نام هلپر میدل‌ور. [هلپرهای ریت‌لیمیت](/orpc/helpers/ratelimit) رو ببین.
+
+
+```ts tab="v2"
+import { ratelimit } from '@orpc/ratelimit'
+import { MemoryRateLimiter } from '@orpc/ratelimit/memory'
+
+const limiter = new MemoryRateLimiter({ maxRequests: 10, window: 60_000 })
+
+const example = os
+  .use(ratelimit({
+    limiter: () => limiter,
+    key: ({ context }) => `user:${context.user.id}`,
+  }))
+  .handler(async () => {})
+```
+
+```ts tab="v1"
+import { createRatelimitMiddleware } from '@orpc/experimental-ratelimit'
+import { MemoryRatelimiter } from '@orpc/experimental-ratelimit/memory'
+
+const limiter = new MemoryRatelimiter({ maxRequests: 10, window: 60_000 })
+
+const example = os
+  .use(createRatelimitMiddleware({
+    limiter: () => limiter,
+    key: ({ context }) => `user:${context.user.id}`,
+  }))
+  .handler(async () => {})
+```
+
+
+حالت بلاکینگ حالا یه آپشن تخت `timeout`‌ه: `blockingUntilReady: { enabled: true, timeout }` رو با `timeout` عوض کن.
+
+`UpstashRateLimiter` حالا مثل بقیهٔ آداپتورهای Upstash یه کلاینت `Redis` از Upstash می‌گیره، نه نمونهٔ `@upstash/ratelimit`. پنجرهٔ ثابت رو با `maxRequests` و `window` اعمال می‌کنه، شمارنده‌ها رو با `RedisRateLimiter` به اشتراک می‌ذاره و دیگه `waitUntil` نمی‌گیره.
+
+
+```ts tab="v2"
+import { UpstashRateLimiter } from '@orpc/ratelimit/upstash'
+import { Redis } from '@upstash/redis'
+
+const limiter = new UpstashRateLimiter(Redis.fromEnv(), {
+  maxRequests: 10,
+  window: 60_000,
+  timeout: 5_000,
+})
+```
+
+```ts tab="v1"
+import { UpstashRatelimiter } from '@orpc/experimental-ratelimit/upstash-ratelimit'
+import { Ratelimit } from '@upstash/ratelimit'
+import { Redis } from '@upstash/redis'
+
+const limiter = new UpstashRatelimiter(new Ratelimit({
+  redis: Redis.fromEnv(),
+  limiter: Ratelimit.fixedWindow(10, '60 s'),
+}), {
+  blockingUntilReady: { enabled: true, timeout: 5_000 },
+})
+```
+
+
+ریت‌لیمیتر Cloudflare به `@orpc/cloudflare` منتقل شد.
+
+## چیت‌شیت aliasهای منسوخ
+
+این تغییر نام‌ها هنوز از طریق aliasهای منسوخ کامپایل می‌شن، پس می‌تونی تدریجی مهاجرت کنی:
+
+| اسم v1                       | اسم v2                        | پکیج                             |
+| ---------------------------- | ----------------------------- | -------------------------------- |
+| `InferClientErrorUnion`      | `InferClientError`            | `@orpc/client`                   |
+| `ClientPromiseResult`        | `PromiseWithError`            | `@orpc/client`                   |
+| `eventIterator`              | `asyncIteratorObject`         | `@orpc/server`, `@orpc/contract` |
+| `consumeEventIterator`       | `consumeAsyncIterator`        | `@orpc/client`                   |
+| `InferRouterCurrentContexts` | `InferRouterFinalContexts`    | `@orpc/server`                   |
+| `CORSPlugin`                 | `CORSHandlerPlugin`           | `@orpc/server/plugins`           |
+| `BodyLimitPlugin`            | `RequestLimitHandlerPlugin`   | `@orpc/server/plugins`           |
+| `ClientRetryPlugin`          | `RetryLinkPlugin`             | `@orpc/client/plugins`           |
+| `DedupeRequestsPlugin`       | `DedupeLinkPlugin`            | `@orpc/client/plugins`           |
+| `RetryAfterPlugin`           | `RetryAfterLinkPlugin`        | `@orpc/client/plugins`           |
+| `AnyContractRouter`          | `RouterContract`              | `@orpc/contract`                 |
+| `ContractRouterClient`       | `RouterContractClient`        | `@orpc/contract`                 |
+| `minifyContractRouter`       | `minifyRouterContract`        | `@orpc/contract`                 |
+| `useServerAction`            | `useServerFunction`           | `@orpc/next/hooks`               |
+| `useOptimisticServerAction`  | `useOptimisticServerFunction` | `@orpc/next/hooks`               |
+| `createFormAction`           | `createServerFormFunction`    | `@orpc/next`                     |
+| `createORPCVueColadaUtils`   | `createPiniaColadaUtils`      | `@orpc/pinia-colada`             |
+
+اگه چیزی توی این راهنما جا افتاده، صفحهٔ مربوطه رو توی مستندات v2 چک کن یا روی [GitHub](https://github.com/middleapi/orpc/issues) یه issue باز کن.

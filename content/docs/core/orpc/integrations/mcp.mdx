@@ -1,0 +1,211 @@
+---
+title: "اینتگریشن MCP — MCP Integration"
+description: "پروسیجرهای oRPC رو به‌عنوان ابزارهای Model Context Protocol در معرض دید بذار، با استفادهٔ مجدد از متادیتای OpenAPI، اسکیماها، میدل‌ور و هندلینگ خطاشون."
+---
+
+<Callout type="warn">
+
+این راهنما آشنایی با [Model Context Protocol](https://modelcontextprotocol.io/) رو فرض می‌کنه و به [MCP TypeScript SDK](https://ts.sdk.modelcontextprotocol.io/v2/) نسخهٔ ۲ نیاز داره.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/mcp@beta @modelcontextprotocol/server
+```
+
+## ساختن یه ثبت‌کننده
+
+`McpRegistrar` هر پروسیجر توی یه [روتر](/orpc/router) رو به‌عنوان یه [ابزار MCP](https://modelcontextprotocol.io/specification/latest/server/tools) ثبت می‌کنه. فراخوانی ابزارها از همون هندلر استانداردی رد می‌شن که [هندلر RPC](/orpc/rpc/handler) و [هندلر OpenAPI](/orpc/openapi/handler) استفاده می‌کنن.
+
+```ts
+import { McpServer } from '@modelcontextprotocol/server'
+import { McpRegistrar } from '@orpc/mcp'
+
+const registrar = new McpRegistrar(router)
+
+const server = new McpServer({ name: 'planets', version: '1.0.0' })
+await registrar.register(server, {
+  context: {}, // provide initial context if needed
+})
+```
+
+<Callout type="info">
+
+روتر، شامل [روترهای تنبل](/orpc/router#lazy-router)، توی اولین فراخوانی `register` لود می‌شه و بعدش دوباره استفاده می‌شه. روترهای [قرارداد‌محور](/orpc/contract-first) از متادیتای قراردادشون استفاده می‌کنن.
+
+</Callout>
+
+هر سرور رو مطابق چیزی که توی [MCP TypeScript SDK](https://ts.sdk.modelcontextprotocol.io/v2/) گفته شده به یه ترنسپورت وصل کن. `register` رو می‌شه روی هر تعداد سرور صدا زد، مثل یکی برای هر درخواست.
+
+## تعریف‌های ابزار
+
+تعریف‌های ابزار از [متادیتای OpenAPI](/orpc/openapi/specification#metadata) مشتق می‌شن:
+
+| فیلد ابزار    | مشتق‌شده از                                                                       |
+| ------------- | ---------------------------------------------------------------------------------- |
+| `name`        | `operationId`، وگرنه مسیر روتر که با `_` به هم چسبیده، مثل `planet_list`      |
+| `title`       | `summary`                                                                          |
+| `description` | `description`، وگرنه `summary`                                                 |
+| `annotations` | `method`: `GET`، `HEAD` و `QUERY` بر `readOnlyHint` دلالت دارن، `PUT` و `DELETE` بر `idempotentHint` |
+
+```ts
+import { openapi } from '@orpc/openapi'
+
+const listPlanets = os
+  .meta(openapi({
+    method: 'GET',
+    operationId: 'listPlanets',
+    summary: 'List planets',
+    description: 'List planets, newest first, optionally limited to a number of results.',
+  }))
+  .input(z.object({ limit: z.number().int().min(1).max(100).optional() }))
+  .output(z.array(PlanetSchema))
+  .handler(async ({ input }) => {
+    // ...
+  })
+```
+
+<Callout type="idea">
+
+مدل‌ها ابزارها رو از روی توضیحشون انتخاب می‌کنن و آرگومان‌ها رو از JSON Schema ورودی پر می‌کنن، پس پروسیجرها و فیلدهای ورودی رو توصیف کن، مثلاً با `.describe(...)` توی Zod.
+
+</Callout>
+
+### متای ابزار
+
+از [متادیتای](/orpc/metadata) `mcp.tool` استفاده کن تا فیلدهای مشتق‌شده رو بازنویسی کنی یا فیلدهای مخصوص MCP رو ست کنی:
+
+```ts
+import { mcp } from '@orpc/mcp'
+
+const deletePlanet = os
+  .meta(mcp.tool({
+    name: 'delete_planet',
+    title: 'Delete a planet',
+    description: 'Permanently delete a planet. Ask the user to confirm first.',
+    annotations: { destructiveHint: true, openWorldHint: false },
+    icons: [{ src: 'https://example.com/planet.png', mimeType: 'image/png' }],
+  }))
+  .input(z.object({ id: z.number() }))
+  .handler(async ({ input }) => {
+    // ...
+  })
+```
+
+<Callout type="info">
+
+فراخوانی‌های مکرر `mcp.tool` فیلدها رو بازنویسی می‌کنن، جز `annotations`، که برای هر hint روی اون‌هایی که از `method` استنتاج شده ادغام می‌شه.
+
+</Callout>
+
+### فیلتر کردن پروسیجرها
+
+از `filter` استفاده کن تا پروسیجرها رو رد کنی:
+
+```ts
+import { getOpenAPIMeta } from '@orpc/openapi'
+
+const registrar = new McpRegistrar(router, {
+  filter: (procedure, path) => !path.includes('internal') && !getOpenAPIMeta(procedure)?.deprecated,
+})
+```
+
+## ورودی و خروجی
+
+### مبدل‌های JSON Schema
+
+ابزارها JSON Schemaهایی رو اعلام می‌کنن که از اسکیماهای ورودی و خروجیت تبدیل شده‌ن. اسکیماهای [Standard JSON Schema](https://standardschema.dev/json-schema)، مثل Zod v4.2+، هیچ مبدلی لازم ندارن؛ برای تایپ‌های بیشتر، از [Zod](/orpc/integrations/zod)، [Valibot](/orpc/integrations/valibot) یا [ArkType](/orpc/integrations/arktype) یه مبدل اضافه کن، مثل [جنریتور OpenAPI](/orpc/openapi/specification#json-schema-converters):
+
+```ts
+import { ZodToJsonSchemaConverter } from '@orpc/zod'
+
+const registrar = new McpRegistrar(router, {
+  converters: [new ZodToJsonSchemaConverter()],
+})
+```
+
+### ورودی
+
+JSON نمی‌تونه تایپ‌هایی مثل `Date` یا `BigInt` رو حمل کنه، پس [پلاگین Smart Coercion](/orpc/plugins/smart-coercion) رو با همون مبدل‌ها اضافه کن تا آرگومان‌ها قبل از ولیدیشن تبدیل بشن:
+
+```ts
+import { SmartCoercionHandlerPlugin } from '@orpc/json-schema'
+import { ZodToJsonSchemaConverter } from '@orpc/zod'
+
+const converters = [new ZodToJsonSchemaConverter()]
+
+const registrar = new McpRegistrar(router, {
+  converters,
+  plugins: [new SmartCoercionHandlerPlugin({ converters })],
+})
+```
+
+آرگومان‌های ابزار همیشه یه آبجکتن، پس یه ورودی غیرآبجکت، مثل `z.string()`، زیر یه آرگومان `input` قرار می‌گیره.
+
+### خروجی [#output]
+
+خروجی‌ها مثل [پاسخ‌های OpenAPI](/orpc/openapi/serializer) سریال می‌شن. سریالایزر هندلر OpenAPIت رو به‌عنوان `serializer` پاس بده تا [تایپ‌های سفارشی](/orpc/openapi/serializer#custom-serializers) شریک بشن.
+
+| خروجی                                              | نتیجهٔ ابزار                                                                   |
+| --------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `undefined`                                         | محتوای خالی                                                                 |
+| String                                              | محتوای متنی با رشته، و محتوای ساخت‌یافته                          |
+| مقدارهای دیگه                                        | محتوای متنی با JSON، و [محتوای ساخت‌یافته](https://modelcontextprotocol.io/specification/latest/server/tools#structured-content) |
+| `Blob` یا `File`                                    | محتوای عکس یا صدا بر اساس MIME type، وگرنه محتوای منبع جاسازی‌شده      |
+| مقدارهای دیگه‌ای که `Blob` یا `File` دارن          | مثل مقدارهای دیگه، با هر فایل که به‌عنوان محتوای منبع جاسازی‌شده با مسیرش نام‌گذاری می‌شه، مثل `file:///report/q3.pdf` |
+| `ReadableStream`                                    | مثل یه `Blob`، با تایپ هدر پاسخ `content-type`، مثل یکی که با [پلاگین هدرهای پاسخ](/orpc/plugins/response-headers) ست شده |
+| [AsyncIteratorObject](/orpc/async-iterator-object)  | رخداد آخر، مثل بالا مپ‌شده، با هر رخداد که به‌عنوان [پیشرفت](https://modelcontextprotocol.io/specification/latest/basic/utilities/progress) گزارش می‌شه وقتی درخواست بشه |
+| خطا                                               | [خطای اجرای ابزار](#error-handling)                                       |
+
+یه ابزار فقط وقتی اسکیمای خروجی اعلام می‌کنه که هر نتیجه محتوای ساخت‌یافتهٔ منطبق باهاش داشته باشه، پس برای خروجی‌های اختیاری یا خروجی‌هایی که `Blob` یا `File` دارن اعلام نمی‌کنه. برای یه AsyncIteratorObject، اسکیمای yieldش اعلام می‌شه، پس باید حداقل یه بار yield کنه.
+
+## هندلینگ خطا [#error-handling]
+
+خطاها به‌عنوان [خطاهای اجرای ابزار](https://modelcontextprotocol.io/specification/latest/server/tools#error-handling) برگردونده می‌شن که مدل می‌تونه بخونتشون، با JSON مربوط به [ORPCError](/orpc/error-handling#orpcerror-class) به‌صورت متن:
+
+```json
+{
+  "defined": true,
+  "code": "NOT_FOUND",
+  "message": "Planet not found",
+  "data": { "id": 42 }
+}
+```
+
+خطاهای دیگه بدون پیغامشون `INTERNAL_SERVER_ERROR` می‌شن. با [اینترسپتورها](#plugins-and-interceptors) لاگشون کن.
+
+## کانتکست
+
+`register` [کانتکست اولیه](/orpc/context#initial-context) فراخوانی‌های ابزار روی اون سرور رو می‌گیره، به‌صورت یه مقدار یا یه تابع از کانتکست درخواست MCP، که هر فراخوانی ابزار صدا زده می‌شه:
+
+```ts
+await registrar.register(server, {
+  context: async ctx => ({ user: await findUser(ctx) }),
+})
+```
+
+## پلاگین‌ها و اینترسپتورها [#plugins-and-interceptors]
+
+`McpRegistrar` همون [اینترسپتورها](/orpc/openapi/handler#interceptors) و [پلاگین‌ها](/orpc/openapi/handler#plugins)ی هندلرهای RPC و OpenAPI رو قبول می‌کنه:
+
+```ts
+import { SmartCoercionHandlerPlugin } from '@orpc/json-schema'
+import { onError } from '@orpc/server'
+import { ZodToJsonSchemaConverter } from '@orpc/zod'
+
+const converters = [new ZodToJsonSchemaConverter()]
+
+const registrar = new McpRegistrar(router, {
+  converters,
+  plugins: [new SmartCoercionHandlerPlugin({ converters })],
+  clientInterceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+```
+
+اینترسپتورها هر فراخوانی ابزار رو به‌عنوان یه `POST` به مسیر پروسیجر می‌بینن، با آرگومان‌ها به‌عنوان بدنه و فقط [کانتکست ترِیس](https://www.w3.org/TR/trace-context/) و [baggage](https://www.w3.org/TR/baggage/) به‌عنوان هدر. پلاگین‌هایی که روی فراخوانی پروسیجر کار می‌کنن، مثل [Smart Coercion](/orpc/plugins/smart-coercion)، [Timeout](/orpc/plugins/timeout) و لاگ کردن، اعمال می‌شن؛ پلاگین‌های HTTP، مثل [CORS](/orpc/plugins/cors) یا فشرده‌سازی، هیچ کاری نمی‌کنن، و [Rethrow](/orpc/plugins/rethrow) پشتیبانی نمی‌شه.

@@ -1,0 +1,94 @@
+---
+title: "آداپتور Astro — Astro Adapter"
+description: "oRPC رو توی یه پروژهٔ Astro با سوار کردن یه هندلر توی یه روت API درخواستی از طریق آداپتور Fetch API استفاده کن و موقع SSR پروسیجرها رو مستقیم صدا بزن."
+---
+
+[Astro](https://astro.build/) یه فریم‌ورک وب JavaScript‌ه که برای ساختن سایت‌های سریع و محتوامحور بهینه شده. اندپوینت‌هاش از [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) پیروی می‌کنن، پس oRPC از طریق [آداپتور Fetch API](/orpc/adapters/fetch-api) یکپارچه می‌شه.
+
+## پایه
+
+```ts title="src/pages/rpc/[...rest].ts"
+import type { APIRoute } from 'astro'
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/fetch'
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export const prerender = false
+
+export const ALL: APIRoute = async ({ request }) => {
+  const { response } = await handler.handle(request, {
+    prefix: '/rpc',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  return response ?? new Response('Not found', { status: 404 })
+}
+```
+
+<Callout type="info">
+
+`prerender = false` این رو به یه روت درخواستی تبدیل می‌کنه، پس ساختن سایتت به یه [آداپتور](https://docs.astro.build/en/guides/on-demand-rendering/) مثل `@astrojs/node` نیاز داره.
+
+</Callout>
+
+<Callout type="warn">
+
+[محافظت CSRF](https://docs.astro.build/en/reference/configuration-reference/#securitycheckorigin) Astro می‌تونه درخواست‌های oRPC از کلاینت‌های غیرمرورگری یا cross-origin، مثل آپلود فایل، رو با پاسخ `403` قبل از اجرای روت رد کنه.
+
+</Callout>
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی دیگه.
+
+</Callout>
+
+## بهینه‌سازی SSR
+
+برای کم کردن درخواست‌های HTTP و بهتر کردن تأخیر موقع SSR، می‌تونی موقع SSR از [کلاینت سمت سرور](/orpc/client/server-side) استفاده کنی. پایین یه ستاپ سریعه، برای جزئیات بیشتر [بهینه‌سازی SSR](/orpc/recipes/optimizing-ssr) رو ببین.
+
+
+```ts tab="title=&quot;src/lib/orpc.ts&quot;"
+import type { RouterClient } from '@orpc/server'
+import { createORPCClient } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+
+if (import.meta.env.SSR) {
+  await import('./orpc.server')
+}
+
+declare global {
+  var $client: RouterClient<typeof router> | undefined
+}
+
+const link = new RPCLink({
+  url: '/rpc',
+  origin: () => {
+    if (typeof window === 'undefined') {
+      throw new Error('This link is not allowed on the server side.')
+    }
+
+    return window.location.origin
+  },
+})
+
+/**
+ * Fall back to a browser client when no SSR client is registered.
+ */
+export const client: RouterClient<typeof router> = globalThis.$client ?? createORPCClient(link)
+```
+
+```ts tab="title=&quot;src/lib/orpc.server.ts&quot;"
+import { createRouterClient } from '@orpc/server'
+
+globalThis.$client = createRouterClient(router, {
+  context: {} // Provide initial context if needed, can be an async function
+})
+```

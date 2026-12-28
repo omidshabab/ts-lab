@@ -1,0 +1,120 @@
+---
+title: "پلاگین Retry — Retry Plugin"
+description: "درخواست‌های ناموفق oRPC رو خودکار retry کن، با استراتژی‌های قابل‌سفارشی که از آپشن‌های کانتکست کلاینت کنترل می‌شن."
+---
+
+<Callout type="warn">
+
+قبل از استفاده از این پلاگین مطمئن شو [کانتکست کلاینت](/orpc/client/client-side#client-context) رو می‌فهمی، چون رفتار retry از طریق کانتکست مدیریت می‌شه.
+
+</Callout>
+
+## ستاپ
+
+```ts
+import { RetryLinkPlugin, RetryLinkPluginContext } from '@orpc/client/plugins'
+
+interface ClientContext extends RetryLinkPluginContext {}
+
+const link = new RPCLink<ClientContext>({
+  plugins: [
+    new RetryLinkPlugin(),
+  ],
+})
+```
+
+<Callout type="info">
+
+`link` می‌تونه هر لینک پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCLink](/orpc/rpc/link)، [OpenAPILink](/orpc/openapi/link) یا یه لینک سفارشی.
+
+</Callout>
+
+## استفاده
+
+به‌صورت پیش‌فرض retry خاموشه. برای روشن کردنش، تعداد `retry` رو توی کانتکست درخواست ست کن:
+
+```ts
+import { router } from './shared/planet'
+import { RetryLinkPluginContext } from '@orpc/client/plugins'
+import { RouterClient } from '@orpc/server'
+
+const planets = await client.planet.list({ limit: 10 }, {
+  context: {
+    retry: 3, // Maximum retry attempts
+    retryDelay: 2000, // Delay between retries in ms
+    shouldRetry: options => true, // Determines whether to retry based on the error
+    onRetry: (options) => {
+      // Hook executed on each retry
+
+      return (isSuccess) => {
+        // Execute after the retry is complete
+      }
+    },
+  }
+})
+```
+
+<Callout type="info">
+
+این آپشن‌های کانتکست رفتار retry رو کنترل می‌کنن:
+
+- **retry:** حداکثر تعداد تلاش‌های retry قبل از پرتاب خطا _(پیش‌فرض: `0`)_.
+- **retryDelay:** تأخیر بین تلاش‌های retry _(پیش‌فرض: `(o) => o.lastEventRetry ?? 2000`)_.
+- **shouldRetry:** تابعی که تعیین می‌کنه retry باید تلاش بشه یا نه _(پیش‌فرض: `(o) => isRetryableError(o.error)`، [پاسخ‌های خطای کلاینت](#client-error-responses) رو ببین)_.
+
+می‌تونی رفتار پیش‌فرض retry رو سراسری با پاس دادن آپشن‌های `default` موقع مقداردهی اولیهٔ پلاگین بازنویسی کنی:
+
+```ts
+import { isRetryableError } from '@orpc/client/plugins'
+
+const link = new RPCLink<ClientContext>({
+  plugins: [
+    new RetryLinkPlugin({
+      default: {
+        retry: 0,
+        retryDelay: o => o.lastEventRetry ?? 2000,
+        shouldRetry: o => isRetryableError(o.error),
+      }
+    }),
+  ],
+})
+```
+
+
+</Callout>
+
+## پاسخ‌های خطای کلاینت [#client-error-responses]
+
+به‌صورت پیش‌فرض خطاهای یه پاسخ 4xx به‌جز `408` و `429` retry نمی‌شن، چون retry کردن به احتمال زیاد همون‌طور شکست می‌خوره. برای retry کردن هر خطا، `shouldRetry` رو `true` بذار، یا پیش‌فرض رو با `isRetryableError` گسترش بده:
+
+```ts
+import { ORPCError } from '@orpc/client'
+import { isRetryableError } from '@orpc/client/plugins'
+
+const planets = await client.planet.list({ limit: 10 }, {
+  context: {
+    retry: 3,
+    shouldRetry: ({ error }) => isRetryableError(error) || (error instanceof ORPCError && error.code === 'CONFLICT'),
+  }
+})
+```
+
+## شبیه‌سازی EventSource [#event-source-simulation]
+
+برای تکرار رفتار [EventSource](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) برای یه [AsyncIteratorObject](/orpc/async-iterator-object)، از کانفیگ زیر استفاده کن:
+
+```ts
+const streaming = await client.streaming('the input', {
+  context: {
+    retry: Number.POSITIVE_INFINITY,
+  }
+})
+
+for await (const message of streaming) {
+  console.log(message)
+}
+```
+
+## یادگیری بیشتر
+
+برای جزئیات پیاده‌سازی، [سورس کد](https://github.com/middleapi/orpc/blob/main/packages/client/src/plugins/retry.ts) رو ببین.

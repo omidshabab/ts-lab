@@ -1,0 +1,211 @@
+---
+title: "رسیدگی به خطا — Error Handling"
+description: "خطاها رو توی oRPC با کلاس ORPCError، تعریف‌های خطای تایپ‌سیف، کارخانه‌های خطای قابل‌استفادهٔ مجدد و تبدیل خطای سفارشی هندل کن."
+---
+
+## کلاس `ORPCError` [#orpcerror-class]
+
+`ORPCError` تایپ خطای استاندارد توی oRPC‌ه. یه `code` داره، به‌علاوهٔ فیلدهای اختیاری `message` و `data`.
+
+<Callout type="error">
+
+`message` و `data` به کلاینت فرستاده می‌شن. هیچ اطلاعات حساسی توی هیچ‌کدوم نذار.
+
+</Callout>
+
+```ts
+import { ORPCError, os } from '@orpc/server'
+
+const rateLimitMiddleware = os.middleware(async ({ next }) => {
+  throw new ORPCError('RATE_LIMITED', {
+    message: 'You are being rate limited',
+    data: { retryAfter: 60 }
+  })
+
+  return next()
+})
+
+const example = os
+  .use(rateLimitMiddleware)
+  .handler(async ({ input }) => {
+    if (notFound) {
+      throw new ORPCError('NOT_FOUND')
+    }
+  })
+```
+
+## خطاهای تایپ‌سیف [#typesafe-errors]
+
+برای تایپ‌سیف بودن سرتاسری، خطاهات رو با `.errors` تعریف کن. این‌طوری کلاینت شکل هر خطا رو استنتاج می‌کنه و امن هندلش می‌کنه. برای ولیدیشن دادهٔ خطا می‌تونی از هر کتابخانهٔ [Standard Schema](https://standardschema.dev/schema#what-schema-libraries-implement-the-spec) استفاده کنی.
+
+<Callout type="error">
+
+`message` و `data` به کلاینت فرستاده می‌شن. هیچ اطلاعات حساسی توی هیچ‌کدوم نذار.
+
+</Callout>
+
+```ts
+import { os } from '@orpc/server'
+import * as z from 'zod'
+
+const rateLimitMiddleware = os
+  .errors({
+    RATE_LIMITED: {
+      data: z.object({
+        retryAfter: z.number(),
+      }),
+    },
+  })
+  .middleware(async ({ next, errors }) => {
+    throw errors.RATE_LIMITED({
+      message: 'You are being rate limited',
+      data: { retryAfter: 60 }
+    })
+
+    return next()
+  })
+
+const exampleProcedure = os
+  .use(rateLimitMiddleware)
+  .errors({
+    NOT_FOUND: {
+      message: 'The resource was not found', // <- default message
+    },
+  })
+  .handler(async ({ input, errors }) => {
+    if (notFound) {
+      throw errors.NOT_FOUND()
+    }
+  })
+```
+
+<Callout type="warn">
+
+برای سازگاری، از این کدهای خطا استفاده نکن: `then`، `bind`، `call`، `apply`، `valueOf`، `toString`، `toJSON`.
+
+</Callout>
+
+<Callout type="idea">
+
+می‌تونی خطاهای تایپ‌سیف رو توی کل پروژه استفاده کنی، ولی پیشنهاد می‌کنیم برای موارد خاص اپ نگهشون داری. برای خطاهای رایج مثل `UNAUTHORIZED` یا `RATE_LIMITED`، کلاینت معمولاً معنی رو می‌فهمه. رد کردن اسکیماهای صریح برای این خطاها پیچیدگی تایپ رو هم کم می‌کنه و کارایی TypeScript رو بهتر.
+
+</Callout>
+
+### سازگاری ORPCError [#orpcerror-compatibility]
+
+اگه به آبجکت `errors` دسترسی نداری، مثلاً توی یه تابع کمکی یا ماژول دیگه، باز هم می‌تونی `ORPCError` پرتاب کنی. oRPC تلاش می‌کنه وقتی `code` و `data`ش با یه خطای تعریف‌شده جور درمیاد، به همون خطای تایپ‌سیف تبدیلش کنه. اگه چیزی پیدا نشه، به‌عنوان خطای ناشناخته رفتار می‌شه.
+
+```ts
+const exampleProcedure = os
+  .errors({
+    NOT_FOUND: {
+      message: 'The resource was not found',
+    },
+  })
+  .handler(async ({ errors }) => {
+    throw errors.NOT_FOUND()
+
+    // Treated as errors.NOT_FOUND because the code and data match
+    throw new ORPCError('NOT_FOUND')
+
+    // Treated as an unknown error because it does not match any defined error
+    throw new ORPCError('BAD_REQUEST')
+  })
+```
+
+## کارخانهٔ خطا [#error-factory]
+
+کارخانهٔ خطا بهت اجازه می‌ده یه خطا رو یه بار تعریف کنی و هر جا خواستی استفاده کنی، تا هندلینگ خطا توی کل پروژه یکدست بمونه.
+
+```ts
+import { error } from '@orpc/server'
+
+const RateLimitedError = error('RATE_LIMITED', {
+  /**
+   * Optional default message, can be overridden when constructing an error.
+   */
+  message: 'You are being rate limited',
+  /**
+   * Optional schema used to type and validate the error data.
+   * Must be a synchronous schema.
+   */
+  data: z.object({
+    retryAfter: z.number(),
+  }),
+})
+
+const procedure = os
+  .handler(async () => {
+    throw new RateLimitedError({ data: { retryAfter: 60 } })
+  })
+```
+
+<Callout type="idea">
+
+می‌تونی کارخانه‌های خطا رو توی `.errors` هم ثبت کنی. این‌طوری بخشی از جریان [خطاهای تایپ‌سیف](#typesafe-errors) می‌شن و توی مشخصات تولیدشده هم دیده می‌شن.
+
+```ts
+const procedure = os
+  .errors({
+    [RateLimitedError.code]: RateLimitedError,
+  })
+```
+
+
+</Callout>
+
+### پشتیبانی از `instanceof`
+
+کلاس کارخانهٔ خطا از چک `instanceof` با نوع‌بندی کامل پشتیبانی می‌کنه. با هر `ORPCError`ی که همون `code` رو داره و `data`ش از اسکیما رد می‌شه جور درمیاد.
+
+```ts
+if (err instanceof RateLimitedError) {
+  console.log(err.data.retryAfter)
+}
+```
+
+## کدهای خطای ORPC
+
+به‌صورت پیش‌فرض oRPC هر رشته‌ای رو به‌عنوان کد خطا قبول می‌کنه و کدهای HTTP رایج مثل `NOT_FOUND` و `UNAUTHORIZED` رو پیشنهاد می‌ده. می‌تونی این رو با مجموعهٔ خودت از کدهای مجاز بازنویسی کنی تا تایپ‌سیف و یکدست‌تر بشه.
+
+```ts
+declare module '@orpc/server' { // or '@orpc/client'
+  interface Registry {
+    ORPCErrorCode: 'NOT_FOUND' | 'UNAUTHORIZED' | 'RATE_LIMITED' | 'MY_CUSTOM_ERROR' | (string & {})
+  }
+}
+```
+
+با این کانفیگ، فقط `NOT_FOUND`، `UNAUTHORIZED`، `RATE_LIMITED` و `MY_CUSTOM_ERROR` به‌عنوان کد خطا پیشنهاد می‌شن. فال‌بک `(string & {})` مطمئن می‌شه هر وقت لازم شد باز هم می‌تونی هر رشته‌ای استفاده کنی.
+
+## استفاده از کلاس‌های خطای سفارشی
+
+لازم نیست مستقیم توی منطق کسب‌وکارت از `ORPCError` استفاده کنی. می‌تونی کلاس‌های خطای خودت رو پرتاب کنی و توی میدل‌ور یا اینترسپتورها به `ORPCError` تبدیلشون کنی.
+
+<Callout type="info">
+
+به‌صورت پیش‌فرض oRPC می‌تونه خطاهای غیر `ORPCError` رو به `ORPCError` با کد `INTERNAL_SERVER_ERROR` تبدیل کنه، یا بسته به کلاینتی که استفاده می‌کنی دست‌نخورده بذاره.
+
+</Callout>
+
+```ts
+class MyCustomError extends Error {
+}
+
+const customErrorConverterMiddleware = os.middleware(async ({ next }) => {
+  try {
+    return await next()
+  }
+  catch (err) {
+    if (err instanceof MyCustomError) {
+      throw new ORPCError('MY_CUSTOM_ERROR', { message: err.message, cause: err })
+    }
+
+    throw err
+  }
+})
+```
+
+## هندلینگ خطا در کلاینت
+
+برای یاد گرفتن هندلینگ خطا سمت کلاینت، [مستندات هندلینگ خطای کلاینت](/orpc/client/error-handling) رو ببین.

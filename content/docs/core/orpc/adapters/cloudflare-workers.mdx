@@ -1,0 +1,91 @@
+---
+title: "آداپتور Cloudflare Workers — Cloudflare Workers Adapter"
+description: "oRPC رو روی Cloudflare Workers از طریق آداپتور Fetch API استفاده کن، با فلگ‌های سازگاری‌ای که باعث می‌شن لغو درخواست و رد شدن‌های هندل‌نشده درست رفتار کنن."
+---
+
+[Cloudflare Workers](https://developers.cloudflare.com/workers/) از [Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) پیروی می‌کنه، پس oRPC از طریق [آداپتور Fetch API](/orpc/adapters/fetch-api) یکپارچه می‌شه.
+
+## پایه
+
+
+```ts tab="RPC"
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/fetch'
+import { CORSHandlerPlugin } from '@orpc/server/plugins'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export default {
+  async fetch(request, env, ctx) {
+    const { matched, response } = await handler.handle(request, {
+      prefix: '/rpc',
+      context: { env, ctx } // Provide initial context if needed, can be an async function
+    })
+
+    if (matched) {
+      return response
+    }
+
+    return new Response('Not found', { status: 404 })
+  },
+} satisfies ExportedHandler<Env>
+```
+
+```ts tab="OpenAPI"
+import { OpenAPIHandler } from '@orpc/openapi/fetch'
+import { onError } from '@orpc/server'
+import { CORSHandlerPlugin } from '@orpc/server/plugins'
+
+const handler = new OpenAPIHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export default {
+  async fetch(request, env, ctx) {
+    const { matched, response } = await handler.handle(request, {
+      prefix: '/api',
+      context: { env, ctx } // Provide initial context if needed, can be an async function
+    })
+
+    if (matched) {
+      return response
+    }
+
+    return new Response('Not found', { status: 404 })
+  },
+} satisfies ExportedHandler<Env>
+```
+
+
+## فلگ‌های سازگاری
+
+oRPC `request.signal` رو به هر فراخوانی پروسیجر منتقل می‌کنه تا هندلرها وقتی کلاینت قطع می‌شه کار رو متوقف کنن. Workers اون سیگنال رو فقط وقتی لغو می‌کنه که فلگ [`enable_request_signal`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests) ست شده باشه، پس به کانفیگ Wranglerت اضافه‌اش کن:
+
+```jsonc title="wrangler.jsonc"
+{
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": ["enable_request_signal"]
+}
+```
+
+اگه `compatibility_date`ت قبل از `2026-03-03`‌ه، [`unhandled_rejection_after_microtask_checkpoint`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#defer-unhandled-rejection-processing-to-after-microtask-checkpoint) رو هم اضافه کن. بدون اون، Workers ممکنه برای پرامیس‌هایی که یه میکروتسک بعدتر هندل می‌شن خطای `unhandledrejection` الکی گزارش کنه.
+
+## ترِیس‌ها
+
+برای ثبت spanهای oRPC توی Workers Traces از [اینتگریشن Cloudflare Workers Traces](/orpc/integrations/cloudflare-traces) استفاده کن.

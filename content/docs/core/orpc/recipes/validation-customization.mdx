@@ -1,0 +1,152 @@
+---
+title: "سفارشی‌سازی ولیدیشن"
+description: "یاد بگیر چطور ولیدیشن رو توی oRPC سفارشی کنی، از جمله خاموش کردن ولیدیشن زمان اجرا و شکل دادن خطاهای ولیدیشن سفارشی."
+---
+
+## خاموش کردن ولیدیشن
+
+می‌تونی ولیدیشن زمان اجرا رو با `.$config` خاموش کنی.
+
+```ts
+const base = os.$config({
+  /**
+   * When enabled, input schemas are not validated at runtime.
+   * Schemas are still used for type inference and OpenAPI generation.
+   *
+   * @warning Do not disable validation for schemas that transform values.
+   *
+   * @default false
+   */
+  disableInputValidation: true,
+
+  /**
+   * When enabled, output schemas are not validated at runtime.
+   * Schemas are still used for type inference and OpenAPI generation.
+   *
+   * Useful when output schemas exist only for specification generation.
+   *
+   * @warning Do not disable validation for schemas that transform values.
+   *
+   * @default false
+   */
+  disableOutputValidation: true
+})
+```
+
+<Callout type="warn">
+
+ولیدیشن رو برای اسکیماهایی که مقدارها رو ترنسفورم می‌کنن خاموش نکن.
+مثلاً اسکیمای زیر یه `number` قبول می‌کنه ولی یه `string` برمی‌گردونه:
+
+```ts
+z.object({
+  value: z.number().transform(value => String(value)),
+})
+```
+
+اگه ولیدیشن زمان اجرا خاموش باشه، ترنسفورم رد می‌شه. نتیجه این‌که سرور یه `number` برمی‌گردونه در حالی که کلاینت انتظار `string` داره و رفتار غیرمنتظره پیش میاد.
+
+</Callout>
+
+## خطاهای ولیدیشن سفارشی [#custom-validation-errors]
+
+می‌تونی خطاهای ولیدیشن رو با [اینترسپتورها](/orpc/rpc/handler#interceptors)، [اینترسپتورهای کلاینت](/orpc/rpc/handler#client-interceptors) یا [میدل‌ور](/orpc/middleware)ای که قبل از `.input` یا `.output` اعمال شده بگیری و بعد یه خطای سفارشی پرتاب کنی. اگه می‌خوای پیام یا شکل خطا رو عوض کنی به کار میاد.
+
+```ts
+import { RPCHandler } from '@orpc/server/fetch'
+import { router } from './shared/planet'
+import * as z from 'zod'
+import { ORPCError, ValidationError } from '@orpc/server'
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    async ({ next }) => {
+      try {
+        return await next()
+      }
+      catch (error) {
+        if (
+          error instanceof ORPCError
+          && error.code === 'BAD_REQUEST'
+          && error.cause instanceof ValidationError
+        ) {
+          // If you only use Zod you can safely cast to ZodIssue[]
+          const zodError = new z.ZodError(error.cause.issues as z.core.$ZodIssue[])
+
+          throw new ORPCError('INPUT_VALIDATION_FAILED', {
+            message: z.prettifyError(zodError),
+            data: z.flattenError(zodError),
+            cause: error,
+          })
+        }
+
+        if (
+          error instanceof ORPCError
+          && error.code === 'INTERNAL_SERVER_ERROR'
+          && error.cause instanceof ValidationError
+        ) {
+          // do not expose validation details for output validation errors
+          throw new ORPCError('OUTPUT_VALIDATION_FAILED', {
+            cause: error,
+          })
+        }
+
+        throw error
+      }
+    },
+  ],
+})
+```
+
+### خطاهای ولیدیشن تایپ‌سیف
+
+همون‌طور که توی [راهنمای هندلینگ خطا](/orpc/error-handling#orpcerror-compatibility) توضیح داده شد، اگه `ORPCError`ای پرتاب کنی که `code` و `data`ش با خطای تعریف‌شده با `.errors` جور دربیاد، oRPC باهاش مثل `errors.[code]` رفتار می‌کنه.
+
+این توی [اینترسپتورها](/orpc/rpc/handler#interceptors) کار نمی‌کنه. به‌جاش از [اینترسپتورهای کلاینت](/orpc/rpc/handler#client-interceptors) یا [میدل‌ور](/orpc/middleware)ای که قبل از `.input` یا `.output` اعمال شده استفاده کن.
+
+```ts
+import { RPCHandler } from '@orpc/server/fetch'
+import { ORPCError, os, ValidationError } from '@orpc/server'
+import * as z from 'zod'
+
+const base = os.errors({
+  INPUT_VALIDATION_FAILED: {
+    data: z.object({
+      formErrors: z.array(z.string()),
+      fieldErrors: z.record(z.string(), z.array(z.string()).optional()),
+    }),
+  },
+})
+
+const example = base
+  .input(z.object({ id: z.uuid() }))
+  .handler(() => { /** do something */ })
+
+const handler = new RPCHandler({ example }, {
+  clientInterceptors: [
+    async ({ next }) => {
+      try {
+        return await next()
+      }
+      catch (error) {
+        if (
+          error instanceof ORPCError
+          && error.code === 'BAD_REQUEST'
+          && error.cause instanceof ValidationError
+        ) {
+          // If you only use Zod you can safely cast to ZodIssue[]
+          const zodError = new z.ZodError(error.cause.issues as z.core.$ZodIssue[])
+
+          throw new ORPCError('INPUT_VALIDATION_FAILED', {
+            message: z.prettifyError(zodError),
+            data: z.flattenError(zodError),
+            cause: error,
+          })
+        }
+
+        throw error
+      }
+    },
+  ],
+})
+```

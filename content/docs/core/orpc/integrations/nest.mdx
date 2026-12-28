@@ -1,0 +1,355 @@
+---
+title: "پیاده‌سازی قرارداد oRPC با NestJS"
+description: "یاد بگیر چطور قراردادهای oRPC رو توی NestJS با پکیج @orpc/nest پیاده‌سازی کنی و در عین حال تایپ‌سیف بودن و سازگاری OpenAPI رو حفظ کنی."
+---
+
+## نصب
+
+```bash
+npm install @orpc/nest@beta
+```
+
+## پیش‌نیازها
+
+oRPC یه کتابخانهٔ صرفاً ESM‌ه، ولی NestJS پایین‌تر از v12 به‌صورت بومی ESM رو پشتیبانی نمی‌کنه. ممکنه لازم باشه پروژه‌ات رو برای ESM کانفیگ کنی و از نسخه‌ای از Node.js استفاده کنی که از `require()` برای ماژول‌های ESM پشتیبانی می‌کنه (Node.js ۲۲ به بالا پیشنهاد می‌شه). کانفیگ زیر پیشنهاد می‌شه:
+
+```json tsconfig.json
+{
+  "compilerOptions": {
+    "module": "NodeNext", // <- recommended
+    "strict": true // <- recommended
+    // ... other options
+  }
+}
+```
+
+## قراردادت رو تعریف کن
+
+قبل از پیاده‌سازی، [قراردادت](/orpc/contract/procedure) رو مثل همیشه تعریف کن، شامل [روتینگ](/orpc/openapi/routing). هیچ نیاز خاصی نیست، جز اینکه هر قرارداد باید یه متای `openapi.path` تعریف کنه.
+
+```ts
+import { oc } from '@orpc/contract'
+import { openapi, populateRouterContractOpenAPIPaths } from '@orpc/openapi'
+
+const example = oc.meta(openapi({
+  path: '/example' // [!code highlight]
+}))
+
+// or using the `populateRouterContractOpenAPIPaths` helper to
+// automatically populate OpenAPI paths for all contracts
+const contract = populateRouterContractOpenAPIPaths({
+  example
+})
+```
+
+## قراردادت رو پیاده‌سازی کن
+
+برای پیاده‌سازی قراردادت توی NestJS، از دکوراتور `@Implement` و تابع `implement` استفاده کن. `@Implement` خیلی شبیه دکوراتورهای متد HTTP داخلی NestJS‌ه (مثل `@Get`، `@Post`) و می‌شه باهاش یه قرارداد پروسیجر تکی یا یه [قرارداد روتر](/orpc/contract/router) پیاده‌سازی کرد یا با دکوراتورهای دیگهٔ NestJS ترکیبش کرد.
+
+<Callout type="info">
+
+قراردادهایی که از متد HTTP [`QUERY`](/orpc/openapi/routing) استفاده می‌کنن وقتی پشتیبانی می‌شن که NestJS `@QueryMethod` رو فراهم کنه (NestJS v11.2+). روی نسخه‌های قدیمی‌تر NestJS، `@Implement` برای قراردادهای `QUERY` یه `TypeError` پرتاب می‌کنه — به‌جاش از `GET` استفاده کن.
+
+</Callout>
+
+```ts
+import { Implement } from '@orpc/nest'
+import { implement, ORPCError } from '@orpc/server'
+
+@Controller()
+export class PlanetController {
+  /**
+   * Implement a procedure contract
+   */
+  @Implement(contract.planet.list)
+  list() {
+    return implement(contract.planet.list).handler(({ input }) => {
+      // Implement logic here
+    })
+  }
+
+  /**
+   * Implement a router contract
+   */
+  @Implement(contract.planet)
+  planet() {
+    return {
+      list: implement(contract.planet.list).handler(({ input }) => {
+        // Implement logic here
+      }),
+      find: implement(contract.planet.find).handler(({ input }) => {
+        // Implement logic here
+      }),
+      create: implement(contract.planet.create).handler(({ input }) => {
+        // Implement logic here
+      }),
+    }
+  }
+
+  // other handlers...
+}
+```
+
+<Callout type="info">
+
+وقتی دکوراتور `@Implement` رو با یه قرارداد روتر استفاده می‌کنی، زیر کاپوت برای هر قرارداد پروسیجر یه متد NestJS متناظر می‌سازه. همهٔ دکوراتورهای اعمال‌شده روی متد اصلی روی این متدها هم بازتاب می‌شن.
+
+</Callout>
+
+## هندلینگ خطا
+
+به‌صورت پیش‌فرض خطاهای پرتاب‌شده توی پروسیجرهای پیاده‌سازی‌شده توسط oRPC گرفته و هندل می‌شن، که بعد یه `HttpException` عمومی به NestJS پرتاب می‌کنه. اگه می‌خوای NestJS به‌جای `HttpException` خطای اصلی رو بگیره، از [پلاگین Rethrow](/orpc/plugins/rethrow) استفاده کن تا هندلینگ خطای oRPC دور زده بشه و NestJS مستقیم خطا رو هندل کنه.
+
+<Callout type="idea">
+
+یاد بگیر چطور خطاهای ولیدیشن ورودی و خروجی رو سفارشی کنی، توی [خطاهای ولیدیشن](/orpc/recipes/validation-customization#custom-validation-errors) و بخش [ORPCModule](#configuration).
+
+</Callout>
+
+## پارسر بدنه
+
+oRPC بدنه‌هایی رو که NestJS پارس کرده استفاده می‌کنه وقتی موجود باشن، و وگرنه به پارسر خودش برمی‌گرده. توی بعضی موارد ممکنه بخوای پارسر بدنهٔ NestJS رو خاموش کنی تا oRPC مستقیم پارس رو هندل کنه:
+
+- پارس `urlencoded` در NestJS از [Bracket Notation](/orpc/openapi/bracket-notation) پشتیبانی نمی‌کنه.
+- آپلودهای فایل با نوع‌های محتوای رایج مثل `application/json` ممکنه به‌عنوان نمونه‌های `File` پارس نشن.
+
+```ts
+import { NestFactory } from '@nestjs/core'
+import { AppModule } from './app.module'
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule, {
+    bodyParser: false, // [!code highlight]
+  })
+
+  await app.listen(process.env.PORT ?? 3000)
+}
+```
+
+<Callout type="warn">
+
+NestJS فقط بدنه‌هایی رو محدود می‌کنه که خودش پارس می‌کنه. بدنه‌هایی که oRPC پارس می‌کنه (نوع‌های محتوای دیگه، یا همهٔ بدنه‌ها وقتی `bodyParser: false` ست شده) هیچ محدودیت اندازه‌ای ندارن، پس با [محدودیت درخواست](/orpc/plugins/request-limit) یا [آپلود فایل موقت](/orpc/plugins/tmp-file-upload) محدودشون کن.
+
+</Callout>
+
+## کانفیگ [#configuration]
+
+`@orpc/nest` رو با ایمپورت `ORPCModule` توی ماژول NestJSت کانفیگ کن. همون
+آپشن‌های [هندلر OpenAPI](/orpc/openapi/handler) رو پشتیبانی می‌کنه، جز آپشن‌هایی که به NestJS مربوط نیستن و آپشن‌هایی که مخصوص NestJS‌ان.
+
+
+```ts tab="Static"
+import { onError } from '@orpc/server'
+import { ORPCModule } from '@orpc/nest'
+
+@Module({
+  imports: [
+    ORPCModule.forRoot({
+      interceptors: [
+        onError((error) => {
+          console.error(error)
+        }),
+      ],
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+```ts tab="title=&quot;Dynamic with Dependency Injection&quot;"
+import { onError } from '@orpc/server'
+import { ORPCModule } from '@orpc/nest'
+
+@Module({
+  imports: [
+    ORPCModule.forRootAsync({
+      inject: [YourLoggerService],
+      useFactory: (logger: YourLoggerService) => ({
+        interceptors: [
+          onError((error) => {
+            logger.error(error)
+          }),
+        ],
+      }),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+
+### کانتکست اولیه [#initial-context]
+
+برای تعریف [کانتکست اولیه](/orpc/context#initial-context) برای استفاده توی اسکوپ‌های oRPC، اینترفیس `DefaultInitialContext` رو گسترش بده و `context` رو از طریق `ORPCModule` فراهم کن.
+
+```ts
+import { ExecutionContext } from '@nestjs/common'
+
+declare module '@orpc/server' {
+  /**
+   * Extend the context interface to enable typesafe access across oRPC scopes
+   */
+  interface DefaultInitialContext {
+    request: Request
+  }
+}
+
+@Module({
+  imports: [
+    ORPCModule.forRoot({
+      /**
+       * Can be a static value or an async function that
+       * receives the ExecutionContext on each request
+       */
+      context: (ctx: ExecutionContext) => {
+        const request = ctx.switchToHttp().getRequest() as Request
+        return { request }
+      },
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+### پلاگین‌ها
+
+بیشتر پلاگین‌های هندلر توی NestJS هم کار می‌کنن، مثلاً [هدرهای درخواست](/orpc/plugins/request-headers)، [هدرهای پاسخ](/orpc/plugins/response-headers)، [Rethrow](/orpc/plugins/rethrow) و [Smart Coercion](/orpc/plugins/smart-coercion).
+
+```ts
+@Module({
+  imports: [
+    ORPCModule.forRoot({
+      plugins: [
+        new RethrowHandlerPlugin({
+          // Bypass oRPC error handling and let NestJS handle the error instead
+          filter: error => !(error instanceof ORPCError)
+        }),
+      ],
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+<Callout type="warn">
+
+پروسیجرها فقط وقتی اجرا می‌شن که یه متد کنترلر NestJS منطبق صدا زده بشه. اگه هیچ روتی منطبق نشه (404)، نه پروسیجر اجرا می‌شه نه پلاگین‌هاش. در نتیجه پلاگین‌هایی مثل [مرجع OpenAPI](/orpc/plugins/openapi-reference) ممکنه مطابق انتظار کار نکنن، چون NestJS می‌تونه قبل از اجرای پروسیجر با 404 جواب بده.
+
+</Callout>
+
+### آپشن‌های استریم رخداد
+
+با آپشن‌های `toNestResponse.eventStream` کانفیگ کن [AsyncIteratorObject](/orpc/async-iterator-object) چطور به کلاینت استریم بشه.
+
+```ts
+@Module({
+  imports: [
+    ORPCModule.forRoot({
+      toNestResponse: {
+        eventStream: {
+          initialComment: {
+            /**
+             * If true, an initial comment is sent immediately upon stream start to flush headers.
+             * This allows the receiving side to establish the connection without waiting for the first event.
+             *
+             * @default true
+             */
+            enabled: true,
+            /**
+             * The content of the initial comment sent upon stream start. Must not include newline characters.
+             *
+             * @default ''
+             */
+            comment: '',
+          },
+          keepAlive: {
+            /**
+             * If true, a ping comment is sent periodically to keep the connection alive.
+             *
+             * @default true
+             */
+            enabled: true,
+            /**
+             * Interval (in milliseconds) between ping comments sent after the last event.
+             *
+             * @default 15000
+             */
+            interval: 15000,
+            /**
+             * The content of the ping comment. Must not include newline characters.
+             *
+             * @default ''
+             */
+            comment: '',
+          },
+        },
+      },
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+### آپشن `toNestStandardLazyRequest`
+
+به‌صورت پیش‌فرض `@orpc/nest` از آداپتورهای Express و Fastify پشتیبانی می‌کنه. اگه از آداپتور دیگه‌ای استفاده می‌کنی، ممکنه لازم باشه سفارشی کنی چطور یه درخواست NestJS به یه درخواست استاندارد تبدیل می‌شه (شامل پارامترهای اضافه). برای جزئیات، [Standard Server](https://github.com/middleapi/standard-server#request-and-response-types) رو ببین.
+
+```ts
+import { NestStandardLazyRequest } from '@orpc/nest'
+import { toStandardLazyRequest } from '@standard-server/fetch'
+
+@Module({
+  imports: [
+    ORPCModule.forRoot({
+      toNestStandardLazyRequest: (req, res) => {
+        // example Hono platform support
+        const standardRequest: NestStandardLazyRequest = toStandardLazyRequest(req.raw)
+        standardRequest.params = req.params
+        return standardRequest
+      },
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+## تست
+
+`@Implement` فقط متادیتای روتینگ رو ثبت می‌کنه، پس یه متد کنترلر یه متد ساده‌ست که یه پروسیجر پیاده‌سازی‌شده برمی‌گردونه. توی تست‌های واحد، کنترلر رو از یه ماژول تست حل کن و اون پروسیجر رو با [`call`](/orpc/recipes/testing-and-mocking#testing) اجرا کن. ولیدیشن ورودی، میدل‌ور، هندلر و ولیدیشن خروجی همه اجرا می‌شن، و هیچی جز وابستگی‌های خودت لازم نیست ماک بشه.
+
+```ts
+import { Test } from '@nestjs/testing'
+import { call } from '@orpc/server'
+
+it('lists planets', async () => {
+  const moduleRef = await Test.createTestingModule({
+    controllers: [PlanetController],
+    providers: [PlanetService],
+  }).compile()
+
+  const controller = moduleRef.get(PlanetController)
+
+  await expect(call(controller.list(), { page: 1, size: 10 })).resolves.toEqual([
+    { id: '1', name: 'Earth' },
+  ])
+
+  // contract validation runs, so invalid input is rejected
+  await expect(call(controller.list(), { page: 0, size: 10 })).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+  })
+})
+```
+
+اگه `DefaultInitialContext` رو گسترش دادی ([کانتکست اولیه](#initial-context) رو ببین)، به‌صورت `call(controller.list(), input, { context })` پاسش بده، چون `ORPCModule` توی این نوع تست دخیل نیست.
+
+گاردها، پایپ‌ها، اینترسپتورها و دکوراتورهای پارامتر فقط داخل یه اپ NestJS اجرا می‌شن، پس `call` اجراشون نمی‌کنه. اون‌ها رو سرتاسری با ساختن یه اپ با `moduleRef.createNestApplication()` و فرستادن درخواست HTTP بهش تست کن.
+
+<Callout type="info">
+
+برای بیشتر دونستن دربارهٔ صدا زدن و ماک کردن پروسیجرها، [تست و ماک کردن](/orpc/recipes/testing-and-mocking) رو ببین.
+
+</Callout>
+
+## کلاینت تایپ‌سیف
+
+بعد از پیاده‌سازی قراردادت توی NestJS، می‌تونی از همون قرارداد برای ساختن یه کلاینت تایپ‌سیف استفاده کنی. برای جزئیات بیشتر [لینک OpenAPI](/orpc/openapi/link) رو ببین.

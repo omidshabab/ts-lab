@@ -1,0 +1,214 @@
+---
+title: "کلاینت‌های سمت کلاینت — Client-Side Clients"
+description: "کلاینت‌های oRPC بساز که پروسیجرها رو از طریق لینک از راه دور صدا می‌زنن، با کانتکست کلاینت، اینترسپتورها و ابزارهای استنتاج تایپ."
+---
+
+## نصب
+
+```bash
+npm install @orpc/client@beta
+```
+
+## ساخت کلاینت
+
+برای ساختن کلاینت، اول لینکی بساز که مشخص می‌کنه کلاینت چطور با سرور حرف می‌زنه. این لینک می‌تونه [لینک RPC](/orpc/rpc/link)، [لینک OpenAPI](/orpc/openapi/link) یا هر لینک سفارشی باشه. بعد با `createORPCClient` برای [روترت](/orpc/router) یا [قراردادت](/orpc/contract/router) کلاینت بساز.
+
+```ts
+import { createORPCClient } from '@orpc/client'
+import { RouterContractClient } from '@orpc/contract'
+import { RouterClient } from '@orpc/server'
+
+// if you are following contract-first approach
+const contractClient: RouterContractClient<typeof contract> = createORPCClient(link)
+
+// if you are following normal approach
+const normalClient: RouterClient<typeof router> = createORPCClient(link)
+```
+
+<Callout type="idea">
+
+می‌تونی `RouterClient<typeof router>` یا `RouterContractClient<typeof contract>` رو از سرور اکسپورت کنی تا لازم نباشه قرارداد یا روتر رو توی کلاینت ایمپورت کنی.
+
+</Callout>
+
+## صدا زدن پروسیجرها
+
+وقتی کلاینتت آماده شد، می‌تونی [پروسیجرها](/orpc/procedure) رو مثل تابع‌های لوکال صدا بزنی.
+
+```ts
+import * as z from 'zod'
+import { os, RouterClient } from '@orpc/server'
+
+const pong = await client.ping()
+
+client.ping
+```
+
+## کانتکست کلاینت [#client-context]
+
+کانتکست کلاینت اجازه می‌ده با هر فراخوانی مقدار پاس بدی، مثل توکن احراز هویت یا اشارهٔ کش.
+
+```ts
+interface ClientContext {
+  token?: string
+}
+
+// if you are following contract-first approach
+const client: RouterContractClient<typeof contract, ClientContext> = createORPCClient(link)
+
+// if you are following normal approach
+const client: RouterClient<typeof router, ClientContext> = createORPCClient(link)
+
+const output = await client.someProcedure(input, {
+  context: {
+    token: 'abc123',
+  },
+})
+```
+
+## اینترسپتورها
+
+اینترسپتورها دور فراخوانی‌های کلاینت رو می‌پیچن. شبیه اینترسپتورهای لینک‌ان، ولی تایپ‌سیف‌ترن چون تایپ دقیق ورودی، خروجی و خطای هر کلاینت معلومه. می‌تونی با `scoped` برای هر کلاینت اینترسپتور جدا بدی.
+
+```ts
+import { isDefinedError, safe } from '@orpc/client'
+
+const client: RouterClient<typeof router, ClientContext> = createORPCClient(link, {
+  interceptors: [
+    async ({ context, path, next }) => {
+      const [error, data] = await safe(next())
+
+      if (error) {
+        if (isDefinedError(error)) {
+          // handle typesafe errors
+        }
+
+        throw error
+      }
+
+      return data
+    }
+  ],
+  scoped: {
+    planet: {
+      find: {
+        interceptors: [ // <- these interceptors only apply to client.planet.find
+          async ({ context, path, next }) => {
+            return next()
+          }
+        ]
+      }
+    }
+  }
+})
+```
+
+<Callout type="info">
+
+می‌تونی [`safe` و `isDefinedError`](/orpc/client/error-handling#using-safe-and-isdefinederror) رو کنار هم برای هندلینگ خطای تایپ‌سیف توی اینترسپتورها استفاده کنی.
+
+</Callout>
+
+## ادغام کلاینت‌ها
+
+توی oRPC، کلاینت فقط یه ساختار شبیه آبجکته. برای ادغام چند کلاینت، هر کلاینت رو به یه پراپرتی روی یه آبجکت جدید بده:
+
+```ts
+const clientA: RouterClient<typeof routerA> = createORPCClient(linkA)
+const clientB: RouterClient<typeof routerB> = createORPCClient(linkB)
+const clientC: RouterClient<typeof routerC> = createORPCClient(linkC)
+
+export const orpc = {
+  a: clientA,
+  b: clientB,
+  c: clientC,
+}
+```
+
+## ابزارها
+
+<Callout type="info">
+
+این ابزارها برای [کلاینت‌های سمت سرور](/orpc/client/server-side) هم به کار می‌رن و مخصوص کلاینت‌های سمت کلاینت نیستن.
+
+</Callout>
+
+### استنتاج ورودی‌های کلاینت
+
+تایپ ورودی هر پروسیجر توی کلاینت رو استنتاج می‌کنه.
+
+```ts
+import type { InferClientInputs } from '@orpc/client'
+
+type Inputs = InferClientInputs<typeof client>
+
+type FindPlanetInput = Inputs['planet']['find']
+```
+
+### استنتاج ورودی‌های بدنهٔ کلاینت
+
+تایپ ورودی بدنهٔ هر پروسیجر توی کلاینت رو استنتاج می‌کنه. اگه ورودی یه اندپوینت شامل `{ body: ... }` باشه، فقط بخش `body` استخراج می‌شه. وگرنه کل تایپ ورودی استفاده می‌شه.
+
+```ts
+import type { InferClientBodyInputs } from '@orpc/client'
+
+type BodyInputs = InferClientBodyInputs<typeof client>
+
+type FindPlanetBodyInput = BodyInputs['planet']['find']
+```
+
+### استنتاج خروجی‌های کلاینت
+
+تایپ خروجی هر پروسیجر توی کلاینت رو استنتاج می‌کنه.
+
+```ts
+import type { InferClientOutputs } from '@orpc/client'
+
+type Outputs = InferClientOutputs<typeof client>
+
+type FindPlanetOutput = Outputs['planet']['find']
+```
+
+### استنتاج خروجی‌های بدنهٔ کلاینت
+
+تایپ خروجی بدنهٔ هر پروسیجر توی کلاینت رو استنتاج می‌کنه. اگه خروجی یه اندپوینت شامل `{ body: ... }` باشه، فقط بخش `body` استخراج می‌شه. وگرنه کل تایپ خروجی استفاده می‌شه.
+
+```ts
+import type { InferClientBodyOutputs } from '@orpc/client'
+
+type BodyOutputs = InferClientBodyOutputs<typeof client>
+
+type FindPlanetBodyOutput = BodyOutputs['planet']['find']
+```
+
+### استنتاج خطاهای کلاینت
+
+خطاهایی رو استنتاج می‌کنه که هر پروسیجر توی کلاینت می‌تونه وقتی از [هندلینگ خطای تایپ‌سیف](/orpc/error-handling#typesafe-errors) استفاده می‌کنی پرتاب کنه.
+
+```ts
+import type { InferClientErrors } from '@orpc/client'
+
+type Errors = InferClientErrors<typeof client>
+
+type FindPlanetError = Errors['planet']['find']
+```
+
+### استنتاج خطای کلاینت
+
+همهٔ خطاهایی رو استنتاج می‌کنه که کل کلاینت می‌تونه پرتاب کنه. با [هندلینگ خطای تایپ‌سیف](/orpc/error-handling#typesafe-errors) به کار میاد.
+
+```ts
+import type { InferClientError } from '@orpc/client'
+
+type ClientError = InferClientError<typeof client>
+```
+
+### استنتاج کانتکست کلاینت
+
+تایپ [کانتکست کلاینت](#client-context) رو از کلاینت استنتاج می‌کنه.
+
+```ts
+import type { InferClientContext } from '@orpc/client'
+
+type Context = InferClientContext<typeof client>
+```

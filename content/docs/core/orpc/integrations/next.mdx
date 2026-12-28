@@ -1,0 +1,324 @@
+---
+title: "اینتگریشن Next.js — Next.js Integration"
+description: "oRPC رو توی اپ‌های Next.js با تابع‌های سرور، اکشن‌های فرم و هوک‌های React برای آپدیت‌های خوش‌بینانه و هندلینگ خطای تایپ‌سیف استفاده کن."
+---
+
+## نصب
+
+```bash
+npm install @orpc/next@beta
+```
+
+## تابع‌های سرور [#server-functions]
+
+از `createServerFunction` استفاده کن تا یه [پروسیجر](/orpc/procedure) رو به یه [تابع سرور](https://nextjs.org/docs/app/api-reference/directives/use-server) تبدیل کنی. همون آپشن‌های [کلاینت‌های سمت سرور](/orpc/client/server-side#router-clients) رو قبول می‌کنه، و تابع برگشتی همون ورودی پروسیجر اصلی رو قبول می‌کنه.
+
+```ts
+'use server'
+
+import { os } from '@orpc/server'
+import { createServerFunction } from '@orpc/next'
+
+const procedure = os.handler(async () => 'Hello from oRPC + Next.js!')
+
+export const serverFunction = createServerFunction(procedure, {
+  context: async () => { // <- provide initial context if needed
+    return { user: { id: '123', name: 'Alice' } }
+  },
+  interceptors: [] // <- add interceptors if needed
+})
+```
+
+می‌تونی `serverFunction` برگشتی رو از یه کامپوننت کلاینت صدا بزنی.
+
+```tsx
+'use client'
+
+import { serverFunction } from './path/to/server/function'
+
+export default function Page() {
+  const handleClick = async () => {
+    const [error, message] = await serverFunction()
+
+    if (!error) {
+      console.log({ message })
+    }
+  }
+
+  return (
+    <div>
+      <button onClick={handleClick}>Call Server Function</button>
+    </div>
+  )
+}
+```
+
+خطاهای خاص Next.js مثل [redirect](https://nextjs.org/docs/app/api-reference/functions/redirect) و [notFound](https://nextjs.org/docs/app/api-reference/functions/not-found) دوباره پرتاب می‌شن تا Next.js عادی هندلشون کنه. بقیهٔ خطاها به `ORPCErrorJSON` سریال می‌شن و به‌عنوان عنصر اول تاپل برگردونده می‌شن.
+
+### خطاهای تایپ‌سیف
+
+[خطاهای تایپ‌سیف](/orpc/error-handling#typesafe-errors) هم پشتیبانی می‌شن. چون خطاها قبل از رسیدن به کلاینت سریال می‌شن، برای تشخیص خطاها از فیلد `defined` استفاده کن.
+
+
+```tsx tab="client"
+'use client'
+
+import { serverFunction } from './path/to/server/function'
+
+export default function Page() {
+  const handleClick = async () => {
+    const [error, message] = await serverFunction()
+
+    if (error) {
+      if (error.defined) {
+        // handle typesafe error
+      }
+      else {
+        // handle unknown error
+      }
+    }
+    else {
+      // handle success case
+    }
+  }
+
+  return (
+    <div>
+      <button onClick={handleClick}>Call Server Function</button>
+    </div>
+  )
+}
+```
+
+```ts tab="server"
+'use server'
+
+const procedure = os
+  .errors({
+    NOT_FOUND: {
+      message: 'The resource was not found',
+    },
+  })
+  .handler(async ({ errors }) => {
+    throw errors.NOT_FOUND()
+  })
+
+export const serverFunction = createServerFunction(procedure)
+```
+
+
+### `useActionState`
+
+تابع‌های سرور رو می‌شه مستقیم به [`useActionState`](https://react.dev/reference/react/useActionState) ری‌اکت پاس داد. استیت قبلی نادیده گرفته می‌شه، `FormData` با [Bracket Notation](/orpc/openapi/bracket-notation) پارس می‌شه، و فرم قبل از لود شدن JavaScript کار می‌کنه.
+
+```tsx
+const [state, submit, isPending] = useActionState(serverFunction, null)
+const [error, data] = state ?? [null, undefined]
+
+return (
+  <form action={submit}>
+    <input name="title" />
+    <span>{getIssueMessage(error, 'title')}</span>
+    <button type="submit" disabled={isPending}>Submit</button>
+  </form>
+)
+```
+
+<Callout type="warn">
+
+با `.bind` ورودی اضافه پاس نده، چون مقدار بایند‌شده به‌عنوان استیت قبلی حساب می‌شه. به‌جاش از inputهای مخفی استفاده کن.
+
+</Callout>
+
+### `createServerFunctionable` [#createserverfunctionable]
+
+اگه همون آپشن‌ها رو توی چند تابع سرور دوباره استفاده می‌کنی، `createServerFunctionable` یه هلپر از پیش کانفیگ‌شده می‌سازه. هلپر یه پروسیجر می‌گیره و مقداری برمی‌گردونه که هم به‌عنوان تابع سرور کار می‌کنه هم به‌عنوان [پروسیجر](/orpc/procedure) اصلی روی سرور.
+
+```ts
+import { createServerFunctionable } from '@orpc/next'
+
+const functionable = createServerFunctionable({
+  context: async () => { // <- provide initial context if needed
+    return { user: { id: '123', name: 'Alice' } }
+  },
+})
+
+// Works as both a server function and a procedure.
+export const functionableProcedure = functionable(
+  os.handler(async () => 'Hello from oRPC + Next.js!')
+)
+```
+
+### افزونهٔ `.actionable` [#actionable-extension]
+
+`@orpc/next/extensions/actionable` رو از یه ماژولی ایمپورت کن که همیشه موقع مقداردهی اولیه اجرا می‌شه، مثل فایلی که بیلدر پایه‌ات رو تعریف می‌کنی. این یه متد `.actionable` به پروسیجرهای دکوریت‌شده اضافه می‌کنه. مثل `createServerFunctionable`، مقداری برمی‌گردونه که هم به‌عنوان تابع سرور کار می‌کنه هم به‌عنوان [پروسیجر](/orpc/procedure).
+
+
+```ts tab="usage"
+export const functionableProcedure = base
+  .handler(async () => 'Hello from oRPC + Next.js!')
+  .actionable({
+    context: async () => { // <- provide initial context if needed
+      return { user: { id: '123', name: 'Alice' } }
+    },
+  })
+```
+
+```ts tab="setup"
+import '@orpc/next/extensions/actionable'
+
+import { os } from '@orpc/server'
+
+export const base = os
+```
+
+
+### هوک‌ها
+
+این اینتگریشن هوک‌های React برای تابع‌های سرور هم داره. `useServerFunction` یه تابع سرور رو اجرا می‌کنه و وضعیتش رو دنبال می‌کنه. `useOptimisticServerFunction` هم همین کار رو با آپدیت‌های خوش‌بینانه انجام می‌ده. برخلاف فراخوانی مستقیم تابع سرور، خطاهای هوک به‌جای JSON ساده (`ORPCErrorJSON`) به نمونه‌های بومی `ORPCError` دی‌سریال می‌شن تا تجربهٔ توسعه‌دهنده طبیعی‌تر باشه.
+
+
+```tsx tab="useServerFunction"
+'use client'
+
+import { isDefinedError } from '@orpc/client'
+import {
+  getIssueMessage,
+  onErrorDeferred,
+  parseFormData,
+} from '@orpc/next'
+import { useServerFunction } from '@orpc/next/hooks'
+
+export function MyComponent() {
+  const { execute, data, error, status } = useServerFunction(serverFunction, {
+    interceptors: [
+      onErrorDeferred((error) => {
+        if (isDefinedError(error)) {
+          console.error(error.data)
+          //                   ^ Typed error data
+        }
+      }),
+    ],
+  })
+
+  return (
+    <form action={form => execute(parseFormData(form))}>
+      <input type="text" name="name" required />
+      <span>{getIssueMessage(error, 'name')}</span>
+
+      <button type="submit">Submit</button>
+      {status === 'pending' && <p>Loading...</p>}
+    </form>
+  )
+}
+```
+
+```tsx tab="useOptimisticServerFunction"
+'use client'
+
+import { useOptimisticServerAction } from '@orpc/next/hooks'
+import {
+  getIssueMessage,
+  onSuccessDeferred,
+  parseFormData,
+} from '@orpc/next'
+
+export function MyComponent() {
+  const [todos, setTodos] = useState<Todo[]>([])
+  const { execute, optimisticState } = useOptimisticServerAction(someAction, {
+    optimisticPassthrough: todos,
+    optimisticReducer: (currentState, newTodo) => [...currentState, newTodo],
+    interceptors: [
+      onSuccessDeferred(({ data }) => {
+        setTodos(prevTodos => [...prevTodos, data])
+      }),
+    ],
+  })
+
+  return (
+    <div>
+      <ul>
+        {optimisticState.map(todo => (
+          <li key={todo.todo}>{todo.todo}</li>
+        ))}
+      </ul>
+      <form action={form => execute(parseFormData(form))}>
+        <input type="text" name="todo" required />
+        <span>{getIssueMessage(error, 'todo')}</span>
+
+        <button type="submit">Add Todo</button>
+      </form>
+    </div>
+  )
+}
+```
+
+
+<Callout type="info">
+
+علاوه بر هوک‌ها، این اینتگریشن [هلپرهای form-data](/orpc/helpers/form-data) رو هم برای کار با `FormData` دوباره اکسپورت می‌کنه، و همچنین اینترسپتورهای معوق برای آپدیت استیت‌های UI: `onStartDeferred`، `onSuccessDeferred`، `onErrorDeferred` و `onFinishDeferred`.
+
+</Callout>
+
+<Callout type="info">
+
+می‌تونی [`safe` و `isDefinedError`](/orpc/client/error-handling#using-safe-and-isdefinederror) رو برای هندلینگ خطای تایپ‌سیف توی اینترسپتورها با هم استفاده کنی.
+
+</Callout>
+
+## تابع‌های فرم سرور [#server-form-functions]
+
+از `createServerFormFunction` استفاده کن تا یه پروسیجر رو به یه اکشن فرم برای `<form action={...}>` تبدیل کنی. برخلاف `createServerFunction`، تابع برگشتی به‌جای ورودی پروسیجر `FormData` می‌گیره. اون داده رو با [Bracket Notation](/orpc/openapi/bracket-notation) دی‌سریال می‌کنه، بعد نتیجه رو به پروسیجر پاس می‌ده.
+
+
+```tsx tab="client"
+export default function Page() {
+  return (
+    <form action={serverFormFunction}>
+      <input name="name" />
+      <button type="submit">Submit</button>
+    </form>
+  )
+}
+```
+
+```ts tab="server"
+'use server'
+
+import { redirect } from 'next/navigation'
+
+const procedure = os
+  .input(z.object({ name: z.string() }))
+  .handler(async ({ input }) => {
+    // do something
+  })
+
+export const serverFormFunction = createServerFormFunction(procedure, {
+  interceptors: [
+    async ({ next }) => {
+      await next()
+      redirect('/thank-you') // redirect on success
+    }
+  ]
+})
+```
+
+
+### `createServerFormFunctionable`
+
+اگه همون آپشن‌ها رو توی چند اکشن فرم دوباره استفاده می‌کنی، `createServerFormFunctionable` یه هلپر از پیش کانفیگ‌شده می‌سازه. مثل [`createServerFunctionable`](#createserverfunctionable)، یه پروسیجر می‌گیره و مقداری برمی‌گردونه که هم به‌عنوان تابع فرم سرور کار می‌کنه هم به‌عنوان [پروسیجر](/orpc/procedure) اصلی.
+
+```ts
+import { createServerFormFunctionable } from '@orpc/next'
+
+const formFunctionable = createServerFormFunctionable({
+  context: async () => { // <- provide initial context if needed
+    return { user: { id: '123', name: 'Alice' } }
+  },
+})
+
+// Works as both a server form function and a procedure.
+export const formFunctionableProcedure = formFunctionable(
+  os.handler(async () => 'Hello from oRPC + Next.js!')
+)
+```

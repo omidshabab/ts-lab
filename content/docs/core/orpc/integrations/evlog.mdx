@@ -1,0 +1,117 @@
+---
+title: "اینتگریشن Evlog — Evlog Integration"
+description: "با اینتگریشن Evlog لاگ ساخت‌یافته به oRPC اضافه کن تا درخواست‌ها رو ردیابی کنی، خطاها رو مانیتور کنی و رفتار اپ رو بررسی کنی."
+---
+
+<Callout type="warn">
+
+این راهنما آشنایی با [Evlog](https://evlog.dev/) رو فرض می‌کنه. اگه لازمه مستندات رسمی رو ببین.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/evlog@beta evlog@beta
+```
+
+## ستاپ
+
+از `EvlogHandlerPlugin` استفاده کن تا هندلرت رو با لاگ ساخت‌یافته، ردیابی درخواست و مانیتورینگ خطا ابزارگذاری کنی.
+
+```ts
+import { RPCHandler } from '@orpc/server/fetch'
+import { router } from './shared/planet'
+import { EvlogHandlerPlugin } from '@orpc/evlog'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new EvlogHandlerPlugin({
+      drain: undefined, // <- custom Evlog drain (optional)
+      plugins: [], // <- additional Evlog plugins (optional)
+      logAbort: true, // <- log when requests are aborted (disabled by default)
+    }),
+  ],
+})
+```
+
+<Callout type="info">
+
+`handler` می‌تونه هر هندلر پشتیبانی‌شدهٔ oRPC باشه، مثل [RPCHandler](/orpc/rpc/handler)، [OpenAPIHandler](/orpc/openapi/handler) یا یه هندلر سفارشی.
+
+</Callout>
+
+## سطح‌های لاگ خطا
+
+خطاهایی که از پروسیجرهات پرتاب می‌شن سطح wide event رو مطابق نیتشون ست می‌کنن: `info` برای خطاهای abort، `warn` برای نمونه‌های `ORPCError` چون رد کردن عمدی رو نشون می‌دن، و `error` برای بقیه چیزها، شامل `ORPCError` با کد `INTERNAL_SERVER_ERROR`. با آپشن `procedureErrorLevel` این رفتار رو سفارشی کن:
+
+```ts
+const plugin = new EvlogHandlerPlugin({
+  procedureErrorLevel: (error, level) => {
+    if (level === 'error' && error instanceof ExpectedError) {
+      return 'warn'
+    }
+
+    return level
+  },
+})
+```
+
+## استفاده از لاگر توی کدت
+
+این پلاگین از [AsyncLocalStorage](https://nodejs.org/api/async_context.html#class-asynclocalstorage) پشتیبانی می‌کنه تا لاگر رو توی کل یه درخواست در دسترس داشته باشی و [wide event](https://www.evlog.dev/learn/wide-events#uselogger-retrieving-the-request-logger) نهایی رو غنی کنی. این راحت‌ترین راه استفاده از مجموعهٔ کامل قابلیت‌های Evlog‌ه. اگه رانتایمت AsyncLocalStorage رو پشتیبانی نمی‌کنه، هنوز می‌تونی [از کانتکست به لاگر دسترسی داشته باشی](#without-asynclocalstorage).
+
+
+```ts tab="title=&quot;business logic&quot;"
+import { createLoggerStorage } from '@orpc/evlog/node'
+
+/**
+ * Pass `storage` to the plugin configuration.
+ * Call `useLogger` inside a procedure to access the request logger.
+ */
+export const { storage, useLogger } = createLoggerStorage()
+
+const procedure = os
+  .handler(async () => {
+    const logger = useLogger() // [!code highlight]
+
+    logger?.set({ user: { id: 123, name: 'John Doe' } }) // [!code highlight]
+
+    await logger.fork('child-procedure', () => {
+      const logger = useLogger() // [!code highlight]
+    })
+
+    return { success: true }
+  })
+```
+
+```ts tab="title=&quot;handler setup&quot;"
+const handler = new RPCHandler(router, {
+  plugins: [
+    new EvlogHandlerPlugin({
+      storage, // <- pass the storage to the plugin
+    }),
+  ],
+})
+```
+
+
+### بدون AsyncLocalStorage [#without-asynclocalstorage]
+
+اگه نمی‌خوای از AsyncLocalStorage استفاده کنی، یا رانتایمت پشتیبانی‌اش نمی‌کنه، هنوز می‌تونی لاگر رو از کانتکست بخونی.
+
+```ts
+import { getLogger, LoggerContext } from '@orpc/evlog'
+
+interface ServerContext extends LoggerContext {} // [!code highlight]
+
+const procedure = os
+  .$context<ServerContext>()
+  .handler(({ context }) => {
+    const logger = getLogger(context) // [!code highlight]
+
+    logger?.set({ user: { id: 123, name: 'John Doe' } }) // [!code highlight]
+
+    return { success: true }
+  })
+```

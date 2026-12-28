@@ -1,0 +1,170 @@
+---
+title: "پروسیجر — Procedure"
+description: "یاد بگیر پروسیجرهای oRPC چطور ولیدیشن ورودی و خروجی، میدل‌ور، متادیتا و خطاهای تایپ‌سیف رو با یه بیلدر ترکیب‌شدنی کنار هم می‌ذارن."
+---
+
+## مرور کلی
+
+```ts
+import { z } from 'zod'
+import type { AnyMetaPlugin } from '@orpc/server'
+import { os } from '@orpc/server'
+
+const example = os
+  .$context<{ something?: string }>() // <- define initial context
+  .meta(someMeta) // <- attach metadata
+  .errors({ NOT_FOUND: {} }) // <- define errors
+  .use(requireAuth) // <- apply middleware
+  .input(z.object({ id: z.number(), name: z.string() })) // <- input validation
+  .use(canEdit.adaptInput(input => input.id)) // <- middleware with typed input
+  .output(z.object({ id: z.number(), name: z.string() })) // <- output validation
+  .handler(async ({ input, context, errors }) => { // <- handler logic
+    return { id: 1, name: 'example' }
+  })
+```
+
+<Callout type="info">
+
+متد `.handler` تنها مرحلهٔ اجباریه. بقیهٔ زنجیره‌ها اختیارین.
+
+</Callout>
+
+## کانتکست اولیه
+
+از `.$context` استفاده کن تا کانتکست اولیه‌ای که پروسیجر برای اجرا لازم داره رو اعلام کنی.
+توی [مستندات کانتکست](/orpc/context) بیشتر بخون.
+
+## متادیتا
+
+با `.meta` متادیتا به پروسیجر بچسبون. بعداً توی میدل‌ور یا پلاگین‌ها بهش دسترسی داری. توی [مستندات متادیتا](/orpc/metadata) بیشتر بخون.
+
+## خطاهای تایپ‌سیف
+
+با `.errors` تعریف خطاهای یه پروسیجر رو مشخص کن. این خطاها رو می‌شه توی هندلر یا میدل‌ور پرتاب کرد و روی کلاینت درست تایپ می‌شن. توی [مستندات هندلینگ خطای تایپ‌سیف](/orpc/error-handling#typesafe-errors) بیشتر بخون.
+
+## ولیدیشن ورودی/خروجی
+
+oRPC از [Zod](https://zod.dev/)، [Valibot](https://valibot.dev/)، [ArkType](https://arktype.io/) و هر کتابخانهٔ دیگه‌ای که [Standard Schema](https://standardschema.dev/schema#what-schema-libraries-implement-the-spec) رو پیاده کرده برای ولیدیشن پشتیبانی می‌کنه.
+
+<Callout type="idea">
+
+با مشخص کردن `.output` یا تایپ خروجی هندلر، TypeScript می‌تونه خروجی رو بدون تحلیل بدنهٔ هندلر استنتاج کنه. این کار می‌تونه سرعت چک تایپ و پیشنهادهای IDE رو برای هندلرهای پیچیده خیلی بهتر کنه.
+
+</Callout>
+
+### چند اسکیما [#multiple-schemas]
+
+می‌شه `.input` و `.output` رو چند بار صدا زد. هر فراخوانی یه اسکیما اضافه می‌کنه و مقدار باید از همه‌شون رد بشه.
+
+هر اسکیمای آبجکت `.input` ورودی اصلی رو با نتیجه‌های قبلی ولیدیت می‌کنه، بعد نتیجه‌ها ادغام می‌شن. این‌طوری می‌تونی یه پروسیجر پایه رو بدون تکرار فیلدهاش گسترش بدی. فیلدهایی که هیچ اسکیمایی تعریفشون نکرده قبل از اجرای هندلر حذف می‌شن. [میدل‌ور](/orpc/middleware) بین اسکیماها فیلدهای ولیدیت‌شده تا اون لحظه رو می‌گیره به‌علاوهٔ بقیهٔ خام ورودی؛ پس میدل‌ورهایی که کل ورودی رو می‌خوان، مثل کش، هر جای زنجیره کار می‌کنن.
+
+```ts
+const base = os
+  .input(z.object({ params: z.object({ id: z.string() }) }))
+
+const example = base
+  .input(z.object({ params: z.object({ slug: z.string() }) }))
+  .handler(async ({ input }) => {
+    // input is { params: { id: string, slug: string } }
+    return input
+  })
+```
+
+<Callout type="warn">
+
+فقط آبجکت‌های ساده ادغام می‌شن، اون هم تا دو سطح. مقدارهای عمیق‌تر و هر چیز دیگه، مثل [`asyncIteratorObject`](/orpc/async-iterator-object) یا یه ترنسفورم `z.string()`، pipe می‌شن: هر اسکیما چیزی رو ولیدیت می‌کنه که اسکیمای قبلی برگردونده. وقتی دو اسکیما یه آبجکت رو عمیق‌تر از دو سطح تعریف می‌کنن، از `z.looseObject` استفاده کن:
+
+```ts
+const example = os
+  .input(z.object({ user: z.object({ address: z.looseObject({ city: z.string() }) }) }))
+  .input(z.object({ user: z.object({ address: z.looseObject({ zip: z.string() }) }) }))
+```
+
+
+</Callout>
+
+<Callout type="warn">
+
+فیلدی که چند اسکیما تعریفش می‌کنن به‌ترتیب توسط هر کدوم ولیدیت می‌شه، پس ترنسفورم تایپ‌عوض‌کنی مثل `z.string().transform(s => new Date(s))` رو فقط توی یکی بذار. اسکیماهای `.output` روی هم‌چیده هم همین محدودیت رو دارن. اسکیماهایی که فیلد ناشناس رو رد می‌کنن، مثل `z.strictObject`، قابل روی‌هم‌چیدن نیستن.
+
+</Callout>
+
+اسکیماهای `.output` به‌جای ادغام pipe می‌شن و برعکس اجرا می‌شن: آخرین اسکیما نتیجهٔ هندلر رو ولیدیت می‌کنه، بعد هر اسکیمای قبلی چیزی رو ولیدیت می‌کنه که اسکیمای بعدی برگردونده. از `z.looseObject` استفاده کن تا هیچ اسکیمایی فیلدی که یکی دیگه لازم داره رو حذف نکنه.
+
+```ts
+const example = os
+  .output(z.looseObject({ name: z.string() }))
+  .output(z.looseObject({ id: z.number() }))
+  .handler(async () => ({ id: 1, name: 'example' }))
+```
+
+### ابزار `type` [#type-utility]
+
+برای موارد ساده بدون کتابخانهٔ خارجی، از ابزار داخلی `type` خود oRPC استفاده کن. یه تابع نگاشت به‌عنوان آرگومان اولش می‌گیره:
+
+```ts
+import { type } from '@orpc/server'
+
+const example = os
+  .input(type<{ value: number }>())
+  .output(type<{ value: number }, number>(({ value }) => value))
+  .handler(async ({ input }) => input)
+```
+
+## استفاده از میدل‌ور
+
+متد `.use` بهت اجازه می‌ده [میدل‌ور](/orpc/middleware) پاس بدی، که برای ادامهٔ اجرا باید `next` رو صدا بزنه.
+
+```ts
+const aMiddleware = os.middleware(async ({ context, next }) => next())
+
+const example = os
+  .use(aMiddleware) // Apply middleware
+  .use(async ({ context, next }) => next()) // Inline middleware
+  .handler(async ({ context }) => { /* logic */ })
+```
+
+<Callout type="warn">
+
+[میدل‌ور](/orpc/middleware) فقط وقتی قابل اعماله که [کانتکست فعلی](/orpc/context#combining-initial-and-injected-context) با [کانتکست اولیهٔ میدل‌ور](/orpc/middleware#initial-context) جور باشه و با کانتکستی که میدل‌ور اضافه می‌کنه تضاد نداشته باشه.
+
+</Callout>
+
+<Callout type="info">
+
+وقتی میدل‌ور اعمال می‌کنی، می‌تونی از [`.adaptInput`](/orpc/middleware#middleware-input) استفاده کنی تا ورودی رو به شکلی دربیاری که میدل‌ور انتظار داره.
+
+```ts
+const canEdit = os.middleware(async ({ next }, id: string) => {
+  if (!canUserEdit(id)) {
+    throw new ORPCError('UNAUTHORIZED')
+  }
+
+  return next()
+})
+
+const example = os
+  .input(z.object({ id: z.string(), name: z.string() }))
+  .use(canEdit.adaptInput(input => input.id)) // Adapt input to match middleware's expected shape
+  .handler(async ({ context }) => { /* logic */ })
+```
+
+
+</Callout>
+
+## قابلیت استفادهٔ مجدد
+
+هر تغییر روی بیلدر یه نمونهٔ کاملاً جدید می‌سازه تا مشکل ارجاع پیش نیاد. این‌طوری استفادهٔ مجدد و گسترش پروسیجرها راحته.
+
+```ts
+const pub = os.use(logMiddleware) // Base setup for procedures that publish
+const authed = pub.use(requireAuth) // Extends 'pub' with authentication
+
+const pubExample = pub
+  .handler(async ({ context }) => { /* logic */ })
+
+const authedExample = authed
+  .handler(async ({ context }) => { /* logic */ })
+```
+
+این الگو جلوی تکرار رو می‌گیره و در عین حال انعطاف رو حفظ می‌کنه.

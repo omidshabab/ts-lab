@@ -1,0 +1,208 @@
+---
+title: "آداپتور Fetch API — Fetch API Adapter"
+description: "oRPC رو با Fetch API هم روی سرورها هم کلاینت‌ها، توی رانتایم‌هایی مثل Bun و Deno استفاده کن، و کانفیگ کن استریم‌های رخداد چطور به کلاینت فرستاده بشن."
+---
+
+## استفادهٔ سرور
+
+
+```ts tab="RPC"
+import { RPCHandler } from '@orpc/server/fetch'
+import { CORSHandlerPlugin } from '@orpc/server/plugins'
+import { onError } from '@orpc/server'
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export async function fetch(request: Request): Promise<Response> {
+  const { matched, response } = await handler.handle(request, {
+    prefix: '/rpc',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  if (matched) {
+    return response
+  }
+
+  return new Response('Not found', { status: 404 })
+}
+```
+
+```ts tab="OpenAPI"
+import { OpenAPIHandler } from '@orpc/openapi/fetch'
+import { CORSHandlerPlugin } from '@orpc/server/plugins'
+import { onError } from '@orpc/server'
+
+const handler = new OpenAPIHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export async function fetch(request: Request): Promise<Response> {
+  const { matched, response } = await handler.handle(request, {
+    prefix: '/api',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  if (matched) {
+    return response
+  }
+
+  return new Response('Not found', { status: 404 })
+}
+```
+
+
+<Callout type="info">
+
+استفادهٔ واقعی از `fetch` به محیط اجرا یا کتابخانه‌ای که استفاده می‌کنی بستگی داره:
+
+
+```ts tab="Bun"
+Bun.serve({
+  fetch,
+})
+```
+
+```ts tab="Deno"
+Deno.serve(fetch)
+```
+
+
+</Callout>
+
+<Callout type="warn">
+
+برای پشتیبانی بهتر از `Blob`، `File` و `ReadableStream<Uint8Array>` در سطح ریشه توی سناریوهای cross-origin،
+[لیست مجاز CORS](https://developer.mozilla.org/en-US/docs/Glossary/CORS-safelisted_response_header)ت رو گسترش بده تا کلاینت‌ها بتونن هدرهای پاسخ `Content-Disposition` و `Standard-Server` رو بخونن. توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون. اگه از [پلاگین CORS](/orpc/plugins/cors) استفاده می‌کنی، این‌ها رو توی `exposeHeaders` بذار:
+
+```ts
+const cors = new CORSHandlerPlugin({
+  exposeHeaders: ['Content-Disposition', 'Standard-Server'],
+})
+```
+
+
+</Callout>
+
+## استفادهٔ کلاینت
+
+
+```ts tab="RPC"
+import { RPCLink } from '@orpc/client/fetch'
+import { onError } from '@orpc/client'
+
+const link = new RPCLink({
+  origin: 'https://api.example.com', // accepts async function, defaults to current origin
+  url: '/rpc', // accepts async function
+  headers: { authorization: 'bearer token' }, // accept async function
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+  fetch: (request, init) => { // <- override fetch if needed
+    return globalThis.fetch(request, {
+      ...init,
+      credentials: 'include', // Include cookies on cross-origin requests
+    })
+  },
+})
+```
+
+```ts tab="OpenAPI"
+import { OpenAPILink } from '@orpc/openapi/fetch'
+import { onError } from '@orpc/client'
+
+const link = new OpenAPILink(contract, {
+  origin: 'https://api.example.com', // accepts async function, defaults to current origin
+  url: '/rpc', // accepts async function
+  headers: { authorization: 'bearer token' }, // accept async function
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+  fetch: (request, init) => { // <- override fetch if needed
+    return globalThis.fetch(request, {
+      ...init,
+      credentials: 'include', // Include cookies on cross-origin requests
+    })
+  },
+})
+```
+
+
+<Callout type="info">
+
+مثال‌های بالا فقط نشون می‌دن چطور لینک رو کانفیگ کنی. برای نمونهٔ ساختن کلاینت تایپ‌سیف، [لینک RPC](/orpc/rpc/link#typesafe-clients) و [لینک OpenAPI](/orpc/openapi/link#typesafe-clients) رو ببین.
+
+</Callout>
+
+## آپشن‌های استریم رخداد
+
+موقع ساخت هندلر می‌تونی با آپشن‌های `toFetchResponse.eventStream` کانفیگ کنی [AsyncIteratorObject](/orpc/async-iterator-object) چطور به کلاینت استریم بشه.
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  toFetchResponse: {
+    eventStream: {
+      initialComment: {
+        /**
+         * If true, an initial comment is sent immediately upon stream start to flush headers.
+         * This allows the receiving side to establish the connection without waiting for the first event.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * The content of the initial comment sent upon stream start. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+      keepAlive: {
+        /**
+         * If true, a ping comment is sent periodically to keep the connection alive.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * Interval (in milliseconds) between ping comments sent after the last event.
+         *
+         * @default 15000
+         */
+        interval: 15000,
+        /**
+         * The content of the ping comment. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+    },
+  },
+})
+```
+
+<Callout type="info">
+
+موقع ساخت لینک می‌تونی با آپشن‌های `toFetchRequest.eventStream` هم کانفیگ کنی [AsyncIteratorObject](/orpc/async-iterator-object) چطور از کلاینت به سرور استریم بشه.
+
+</Callout>

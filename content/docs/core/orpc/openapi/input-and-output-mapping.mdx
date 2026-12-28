@@ -1,0 +1,323 @@
+---
+title: "مپینگ ورودی و خروجی OpenAPI"
+description: "یاد بگیر oRPC چطور درخواست‌ها و پاسخ‌های OpenAPI رو با ساختارهای جمع‌وجور و تفصیلی، استایل‌های پارامتر و hintهای بدنه به ورودی و خروجی پروسیجر مپ می‌کنه."
+---
+
+## مپینگ ورودی
+
+به‌صورت پیش‌فرض oRPC از حالت `compact` استفاده می‌کنه که پارامترهای مسیر با پارامترهای کوئری یا بدنهٔ درخواست ادغام می‌شن، بسته به متد HTTP.
+
+```ts
+const searchPlanets = os
+  .meta(openapi({ method: 'GET', path: '/planets/{id}' }))
+  .input(z.object({
+    id: z.string(),
+    q: z.string().optional(),
+  }))
+  .handler(async ({ input }) => {
+    return { id: input.id, q: input.q }
+  })
+```
+
+برای `GET /planets/earth?q=life`، پروسیجر این رو می‌گیره:
+
+```json
+{
+  "id": "earth",
+  "q": "life"
+}
+```
+
+<Callout type="info">
+
+بعضی درخواست‌ها رو نمی‌شه توی یه آبجکت ادغام کرد. مثلاً `POST /planets/earth` با بدنهٔ غیرآبجکت ادغام نمی‌شه. توی این حالت ورودی فقط پارامترهای مسیر رو داره و بدنه نادیده گرفته می‌شه. اگه به بدنه هم نیاز داری [ساختار ورودی تفصیلی](#detailed-input-structure) رو استفاده کن.
+
+</Callout>
+
+### ساختار ورودی تفصیلی [#detailed-input-structure]
+
+توی حالت `detailed`، ورودی یه آبجکته با فیلدهای جداگانهٔ `params`، `query`، `headers` و `body`.
+
+```ts
+const updatePlanet = os
+  .meta(openapi({
+    method: 'POST',
+    path: '/planets/{id}',
+    inputStructure: 'detailed',
+  }))
+  .input(z.object({
+    params: z.object({ id: z.string() }),
+    query: z.object({ dryRun: z.coerce.boolean().optional() }).optional(),
+    headers: z.object({ 'x-trace-id': z.string() }).optional(),
+    body: z.object({ name: z.string() }),
+  }))
+  .handler(async ({ input }) => {
+    return input
+  })
+```
+
+برای `POST /planets/earth?dryRun=true` با هدر `x-trace-id: abc123` و بدنهٔ `{ "name": "Earth" }`، پروسیجر این رو می‌گیره:
+
+```json
+{
+  "params": { "id": "earth" },
+  "query": { "dryRun": true },
+  "headers": { "x-trace-id": "abc123" },
+  "body": { "name": "Earth" }
+}
+```
+
+<Callout type="info">
+
+فقط لازمه فیلدهایی رو تعریف کنی که می‌خوای بهشون دسترسی داشته باشی. مثلاً اگه فقط به پارامترهای مسیر و بدنهٔ درخواست اهمیت می‌دی، اسکیمای ورودیت می‌تونه فقط `params` و `body` رو داشته باشه.
+
+</Callout>
+
+### استایل‌های پارامتر مسیر [#path-parameter-styles]
+
+به‌صورت پیش‌فرض پارامترهای مسیر به‌صورت رشتهٔ ساده دیکود می‌شن. با `paramsStyles` بازنویسی کن هر پارامتر مسیر چطور انکود و دیکود بشه.
+
+```ts
+const getPlanets = os
+  .meta(openapi({
+    method: 'GET',
+    path: '/planets/{ids}/{filters}',
+    paramsStyles: {
+      ids: 'comma-delimited-array',
+      filters: 'comma-delimited-object',
+    },
+  }))
+  .input(z.object({
+    ids: z.array(z.string()),
+    filters: z.object({
+      type: z.string(),
+      status: z.string(),
+    }),
+  }))
+  .handler(async () => [])
+```
+
+استایل‌های پارامتر مسیر پشتیبانی‌شده:
+
+| استایل                    | نمونهٔ بخش مسیر               | مقدار دیکود‌شده                                     |
+| ------------------------ | ---------------------------------- | ------------------------------------------------- |
+| `primitive` _(پیش‌فرض)_  | `/planets/earth`                   | `{ id: 'earth' }`                                 |
+| `comma-delimited-array`  | `/planets/earth,mars`              | `{ ids: ['earth', 'mars'] }`                      |
+| `comma-delimited-object` | `/planets/type,rocky,status,known` | `{ filters: { type: 'rocky', status: 'known' } }` |
+
+<Callout type="warn">
+
+موقع استفاده از استایل‌های جداکننده‌دار، از کاراکترهای جداکننده مثل `,` توی کلیدها یا مقدارها استفاده نکن. می‌تونن پارامتر رو مبهم کنن.
+
+</Callout>
+
+### استایل‌های کوئری
+
+به‌صورت پیش‌فرض پارامترهای کوئری با [bracket notation](/orpc/openapi/bracket-notation) دیکود می‌شن. با `queryStyles` بازنویسی کن هر پارامتر کوئری چطور انکود و دیکود بشه.
+
+```ts
+const searchPlanets = os
+  .meta(openapi({
+    method: 'GET',
+    path: '/planets',
+    queryStyles: {
+      keyword: 'primitive',
+      tags: 'comma-delimited-array',
+      filters: 'comma-delimited-object',
+      meta: 'json',
+    },
+  }))
+  .handler(async () => [])
+```
+
+استایل‌های کوئری پشتیبانی‌شده:
+
+| استایل                    | نمونه                                         | مقدار دیکود‌شده                                             |
+| ------------------------ | ----------------------------------------------- | --------------------------------------------------------- |
+| `primitive`              | `?tag=a&tag=b`                                  | `{ tag: 'b' }`                                            |
+| `array`                  | `?tag=a&tag=b`                                  | `{ tag: ['a', 'b'] }`                                     |
+| `comma-delimited-array`  | `?tags=red,blue`                                | `{ tags: ['red', 'blue'] }`                               |
+| `comma-delimited-object` | `?filter=size,large,brand,nike`                 | `{ filter: { size: 'large', brand: 'nike' } }`            |
+| `space-delimited-array`  | `?tags=red blue`                                | `{ tags: ['red', 'blue'] }`                               |
+| `space-delimited-object` | `?filter=size large brand nike`                 | `{ filter: { size: 'large', brand: 'nike' } }`            |
+| `pipe-delimited-array`   | `?tags=red\|blue`                               | `{ tags: ['red', 'blue'] }`                               |
+| `pipe-delimited-object`  | `?filter=size\|large\|brand\|nike`              | `{ filter: { size: 'large', brand: 'nike' } }`            |
+| `json`                   | `?meta={"enabled":true}`                        | `{ meta: { enabled: true } }`                             |
+| _پیش‌فرض_                | `?tags[]=red&tags[]=blue&filter[status]=active` | `{ tags: ['red', 'blue'], filter: { status: 'active' } }` |
+
+<Callout type="warn">
+
+موقع استفاده از استایل‌های جداکننده‌دار، از کاراکترهای جداکننده مثل `,`، ` ` یا `|` توی کلیدها یا مقدارها استفاده نکن. می‌تونن پارامتر رو مبهم کنن.
+
+</Callout>
+
+## مپینگ خروجی
+
+به‌صورت پیش‌فرض oRPC از حالت `compact` استفاده می‌کنه. مقدار برگشتی پروسیجر بدنهٔ پاسخ می‌شه، و کد وضعیت از `successStatus` میاد که پیش‌فرضش `200`‌ه (باید توی محدودهٔ `2xx` باشه و کمتر از `400`).
+
+```ts
+const getPlanet = os
+  .meta(openapi({ method: 'GET', path: '/planets', successStatus: 200 }))
+  .handler(async () => {
+    return { id: 'earth', name: 'Earth' }
+  })
+```
+
+### ساختار خروجی تفصیلی [#detailed-output-structure]
+
+توی حالت `detailed`، یه آبجکت با این فیلدها برگردون:
+
+- `status`: کد وضعیت موفقیت اختیاری _(پیش‌فرض `successStatus`، باید توی محدودهٔ `2xx` باشه و کمتر از `400`)_
+- `headers`: هدرهای پاسخ اختیاری با کلیدهای حروف کوچیک
+- `body`: بدنهٔ پاسخ اختیاری
+
+```ts
+const savePlanet = os
+  .meta(openapi({
+    method: 'PUT',
+    path: '/planets/{id}',
+    outputStructure: 'detailed',
+    successStatus: 200,
+  }))
+  .input(z.object({ id: z.string() }))
+  .output(z.union([
+    z.object({
+      status: z.literal(201).meta({ description: 'Created' }),
+      body: z.object({ id: z.string(), name: z.string() }),
+    }),
+    z.object({
+      status: z.literal(200).meta({ description: 'Updated' }),
+      body: z.object({ id: z.string(), name: z.string() }),
+    }),
+  ]))
+  .handler(async ({ input }) => {
+    if (!isExistingPlanet(input.id)) {
+      return {
+        status: 201,
+        headers: { 'x-created': 'true' },
+        body: { id: 'earth', name: 'Earth' },
+      }
+    }
+
+    return {
+      body: { id: 'earth', name: 'Earth' },
+    }
+  })
+```
+
+### پاسخ ریدایرکت
+
+`successStatus` رو با [ساختار خروجی تفصیلی](#detailed-output-structure) ترکیب کن تا یه ریدایرکت استاندارد HTTP برگردونی: یه وضعیت `3xx` و یه هدر [`Location`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Location).
+
+```ts
+const redirect = os
+  .meta(openapi({
+    method: 'GET',
+    path: '/redirect',
+    successStatus: 307,
+    outputStructure: 'detailed',
+  }))
+  .output(z.object({
+    headers: z.object({ location: z.string() }),
+  }))
+  .handler(async () => {
+    return {
+      headers: { location: 'https://orpc.dev' },
+    }
+  })
+```
+
+<Callout type="warn">
+
+[لینک OpenAPI](/orpc/openapi/link) ریدایرکت‌ها رو دنبال نمی‌کنه و توی مرورگرها پرتاب می‌کنه، جایی که `fetch` پاسخ‌های ریدایرکت رو پنهان می‌کنه. رانتایم‌های سرور پاسخ `3xx` رو به‌عنوان خروجی می‌گیرن.
+
+</Callout>
+
+## Hintهای بدنه
+
+پارسر بدنه معمولاً از هدرهای `Content-Type`، `Content-Length`، `Content-Disposition` و `Standard-Server` استفاده می‌کنه تا تصمیم بگیره بدنه چطور پارس بشه. اگه این اطلاعات غایب یا گمراه‌کننده باشن، از `requestBodyHint` استفاده کن تا به [هندلر OpenAPI](/orpc/openapi/handler) بگی بدنهٔ درخواست چطور پارس بشه. همین‌طور، از `responseBodyHint` استفاده کن تا به [لینک OpenAPI](/orpc/openapi/link) بگی بدنهٔ پاسخ‌های موفق چطور پارس بشن؛ پاسخ‌های خطا همیشه از هدرهاشون پارس می‌شن.
+
+```ts
+const uploadLargeFile = os
+  .meta(openapi({
+    requestBodyHint: 'octet-stream',
+    responseBodyHint: 'json',
+  }))
+  .input(z.instanceof(ReadableStream))
+  .handler(async ({ input }) => {
+    for await (const chunk of input) {
+      // process chunk
+    }
+
+    return { ok: true }
+  })
+```
+
+Hintهای بدنهٔ پشتیبانی‌شده:
+
+| Hint                | نتیجهٔ پارس‌شده                                                                                       |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| `json`              | مقدار JSON                                                                                          |
+| `form-data`         | `FormData` دیکود‌شده با [bracket notation](/orpc/openapi/bracket-notation)                          |
+| `url-search-params` | `URLSearchParams` دیکود‌شده با [bracket notation](/orpc/openapi/bracket-notation)                   |
+| `event-stream`      | [AsyncIteratorObject](/orpc/async-iterator-object)                                                  |
+| `octet-stream`      | [`ReadableStream<Uint8Array>`](/orpc/binary-data#readablestreamuint8array) برای دادهٔ باینری استریمی |
+| `file`              | `File` برای دادهٔ باینری                                                                              |
+| `none`              | `undefined`                                                                                         |
+
+<Callout type="info">
+
+دربارهٔ hintهای بدنه توی [مستندات Standard Server](https://github.com/middleapi/standard-server#body-types) بیشتر بخون
+
+</Callout>
+
+## ادغام متادیتا
+
+وقتی `openapi` چند بار اعمال می‌شه، `paramsStyles` و `queryStyles` برای هر پارامتر ادغام می‌شن، و جدیدترین استایلی که برای یه پارامتر تعریف شده برنده‌ست. `inputStructure`، `outputStructure`، `responseBodyHint` و `requestBodyHint` با آخرین فراخوانی بازنویسی می‌شن. برای رفتار ادغام کامل هر فیلد، [ادغام متادیتا](/orpc/openapi/specification#metadata-merging) رو ببین.
+
+```ts
+const router = os
+  .meta(openapi({ inputStructure: 'detailed' }))
+  .router({
+    get: os
+      .meta(openapi({ method: 'GET', path: '/planets', inputStructure: 'compact' }))
+      .meta(openapi({ queryStyles: { tags: 'comma-delimited-array' } }))
+      .meta(openapi({ queryStyles: { q: 'primitive' } }))
+      .input(z.object({ tags: z.array(z.string()), q: z.string().optional() }))
+      .handler(async () => ([])),
+  })
+```
+
+این‌ها معادل این‌ان:
+
+```ts
+const router = {
+  get: os
+    .meta(openapi({
+      method: 'GET',
+      path: '/planets',
+      inputStructure: 'compact',
+      queryStyles: {
+        tags: 'comma-delimited-array',
+        q: 'primitive',
+      },
+    }))
+    .input(z.object({ tags: z.array(z.string()), q: z.string().optional() }))
+    .handler(async () => ([])),
+}
+```
+
+<Callout type="info">
+
+متادیتا وقتی توی فراخوانی‌های بعدی `undefined` ست بشه به رفتار پیش‌فرضش برمی‌گرده:
+
+```ts
+const example = os
+  .meta(openapi({ queryStyles: { tags: 'comma-delimited-array' } }))
+  .meta(openapi({ queryStyles: undefined }))
+```
+
+توی این مثال، `queryStyles` نهایی `undefined`‌ه، پس پارامترهای کوئری با bracket notation پیش‌فرض پارس می‌شن.
+
+
+</Callout>

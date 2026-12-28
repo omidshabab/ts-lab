@@ -1,0 +1,168 @@
+---
+title: "اینتگریشن MSW — MSW Integration"
+description: "پروسیجرهای oRPC رو در سطح شبکه با هندلرهای درخواست تایپ‌شدهٔ MSW ماک کن، با استفادهٔ مجدد از رانتایم واقعی RPC یا OpenAPI برای سریالایز و ولیدیشن."
+---
+
+<Callout type="warn">
+
+این راهنما فرض می‌کنه از قبل با [MSW](https://mswjs.io/) آشنا هستی. اگه لازمه یادآوری، قبل از ادامه مستندات رسمی MSW رو ببین.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/msw@beta
+```
+
+<Callout type="info">
+
+به MSW نسخهٔ 2.12.3 یا بالاتر نیاز داره، شامل MSW v3.
+
+</Callout>
+
+## ستاپ
+
+ابزارهای MSW رو از یه [قرارداد روتر](/orpc/contract/router) یا یه [روتر](/orpc/router) پیاده‌سازی‌شده بساز (اول [روترهای تنبل](/orpc/router#lazy-router) رو با [`unlazyRouter`](/orpc/contract/router#router-to-contract) تبدیل کن). آپشن `handler` هندلر fetch رو می‌سازه که هر ماک رو سرو می‌کنه. مثل هندلر پروداکشن کانفیگش کن، تا سریالایز، ولیدیشن و پاکت‌های خطا دقیقاً مثل سرور واقعیت رفتار کنن.
+
+```ts
+import { createHTTPUtils } from '@orpc/msw'
+import { RPCHandler } from '@orpc/server/fetch'
+
+export const mock = createHTTPUtils(contract, {
+  prefix: '/rpc',
+  handler: router => new RPCHandler(router),
+})
+```
+
+`prefix` رو همون پیشوندی بذار که لینکت درخواست‌ها رو بهش می‌فرسته. به‌صورت پیش‌فرض هر originی منطبق می‌شه؛ با آپشن `origin` محدودش کن، که wildcardهای MSW رو پشتیبانی می‌کنه.
+
+<Callout type="idea">
+
+هر پروتکلی کار می‌کنه: [RPCLink](/orpc/rpc/link) رو با [RPCHandler](/orpc/rpc/handler) جفت کن، یا [OpenAPILink](/orpc/openapi/link) رو با [OpenAPIHandler](/orpc/openapi/handler).
+
+</Callout>
+
+## ماک کردن پروسیجرها
+
+متد `.handler` یه هندلر درخواست MSW می‌سازه که یه پروسیجر رو حل می‌کنه. ورودی‌ای که ماکت می‌گیره و خروجی‌ای که برمی‌گردونه با هندلر fetch ساخته‌شده ولیدیت و سریال می‌شن، دقیقاً مثل یه سرور واقعی.
+
+```ts
+import { setupServer } from 'msw/node'
+
+const server = setupServer(
+  mock.planet.list.handler(({ input }) => [
+    { id: 1, name: 'Earth' },
+  ]),
+)
+
+server.listen()
+```
+
+برای دسترسی به جزئیات درخواست، مثل `request` خام، از طریق [آپشن `context`](#advanced-configuration) در معرض دیدشون بذار.
+
+<Callout type="info">
+
+خروجی‌های [AsyncIteratorObject](/orpc/async-iterator-object) هم کار می‌کنن: یه جنریتور async برگردون و کلاینت یه پاسخ استریمی می‌گیره.
+
+</Callout>
+
+## ماک کردن خطاها
+
+متد `.error` یه هندلر درخواست MSW می‌سازه که یه پروسیجر رو با یکی از [خطاهای تعریف‌شده‌اش](/orpc/contract/procedure#typesafe-errors) رد می‌کنه، دقیقاً مثل یه خطای پرتاب‌شده از سرور سریال می‌شه. برای خطاهای پویا یا دلخواه، از `.handler` استفاده کن و سازنده‌های `errors` یا هر [`ORPCError`](/orpc/error-handling#orpcerror-class) رو پرتاب کن:
+
+```ts
+import { ORPCError } from '@orpc/client'
+
+const handlers = [
+  mock.planet.find.error('NOT_FOUND', { data: { id: 123 } }),
+  mock.planet.update.handler(({ input, errors }) => {
+    throw errors.CONFLICT({ data: { id: input.id } })
+  }),
+  mock.planet.delete.handler(() => {
+    throw new ORPCError('SERVICE_UNAVAILABLE')
+  }),
+]
+```
+
+## ماک کردن حالت‌های لودینگ
+
+متد `.loading` یه هندلر درخواست MSW می‌سازه که هیچ‌وقت حل نمی‌شه، برای تست حالت‌های لودینگ مفیده، مثلاً توی استوری‌های [Storybook](https://storybook.js.org/docs/writing-stories/mocking-data-and-modules/mocking-network-requests):
+
+```ts
+export const Loading: Story = {
+  parameters: {
+    msw: {
+      handlers: [mock.planet.list.loading()],
+    },
+  },
+}
+```
+
+## عبور
+
+متد `.passthrough` یه هندلر درخواست MSW می‌سازه که درخواست‌های منطبق رو همون‌طور که هست به سرور واقعی می‌فرسته، برای کنار گذاشتن پروسیجرهای خاص از ماک کردن مفیده، مثلاً وقتی [onUnhandledFrame](https://mswjs.io/docs/api/setup-server/listen) (`onUnhandledRequest` توی MSW v2) بقیه رو خطا حساب می‌کنه:
+
+```ts
+const handlers = [
+  mock.planet.list.handler(() => []),
+  mock.planet.find.passthrough(), // hits the real server
+]
+```
+
+## کانفیگ پیشرفته [#advanced-configuration]
+
+همهٔ رفتار هندلر از طریق آپشن `handler` کانفیگ می‌شه، تا ماک‌ها دقیقاً ستاپ پروداکشنت رو بازتاب بدن، مثل پلاگین‌ها، یه سریالایزر سفارشی، یا `allowMethods` اگه کلاینتت [درخواست‌های GET](/orpc/rpc/handler#supported-http-methods) روی پروتکل RPC می‌فرسته:
+
+```ts
+import { RPCHandler } from '@orpc/server/fetch'
+import { ResponseHeadersHandlerPlugin } from '@orpc/server/plugins'
+
+const mock = createHTTPUtils(contract, {
+  prefix: '/rpc',
+  handler: router => new RPCHandler(router, {
+    plugins: [new ResponseHeadersHandlerPlugin()],
+  }),
+})
+```
+
+آپشن `context` [کانتکستی](/orpc/context) رو کنترل می‌کنه که هر درخواست به هندلر ساخته‌شده پاس داده می‌شه، و هندلرهای ماک به‌صورت `context` می‌گیرنش، که رفتارهای کانتکست‌محور مثل [پلاگین هدرهای پاسخ](/orpc/plugins/response-headers) رو ممکن می‌کنه.
+
+```ts
+import { ResponseHeadersHandlerPlugin, type ResponseHeadersHandlerPluginContext } from '@orpc/server/plugins'
+
+interface MockServerContext extends ResponseHeadersHandlerPluginContext {
+  reqHeaders: Headers
+}
+
+const mock = createHTTPUtils(contract, {
+  context: (info): MockServerContext => ({ reqHeaders: info.request.headers }),
+  handler: router => new RPCHandler(router, {
+    plugins: [new ResponseHeadersHandlerPlugin()],
+  }),
+})
+
+const handlers = [
+  mock.planet.list.handler(({ context }) => {
+    const locale = context.reqHeaders.get('accept-language') ?? 'en'
+    context.resHeaders?.set('content-language', locale)
+    return []
+  }),
+]
+```
+
+می‌تونی ولیدیشن ورودی یا خروجی دادهٔ ماک‌شده رو هم خاموش کنی:
+
+```ts
+const mock = createHTTPUtils(contract, {
+  handler: router => new RPCHandler(router),
+  disableInputValidation: true,
+  disableOutputValidation: true,
+})
+```
+
+هر ماک یه روتر سرو می‌کنه که فقط پروسیجر ماک‌شده رو داره. درخواست‌هایی که هندلر ساخته‌شده باهاشون منطبق نمی‌شه ساده ازش رد می‌شن و به هندلرهای دیگهٔ MSW می‌رسن.
+
+## محدودیت‌ها
+
+درخواست‌هایی که از [پلاگین درخواست‌های بچ](/orpc/plugins/batch) رد می‌شن ماک نمی‌شن. هر ماک یه روتر سرو می‌کنه که فقط پروسیجر خودش رو داره، پس حتی یه `handler` که با پلاگین بچ کانفیگ شده هم نمی‌تونه پروسیجرهای دیگه‌ای رو که توی همون درخواست HTTP بسته‌بندی شدن حل کنه. موقع ماک کردن با MSW بچ کردن رو خاموش کن.

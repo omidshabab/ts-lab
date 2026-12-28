@@ -1,0 +1,91 @@
+---
+title: "اینتگریشن Cloudflare Workers Traces — Cloudflare Workers Traces Integration"
+description: "spanهای پروسیجر، میدل‌ور و استریم oRPC رو توی Cloudflare Workers Traces از طریق API spanهای سفارشی Workers ثبت کن، بدون هیچ SDKی از OpenTelemetry."
+---
+
+<Callout type="warn">
+
+این راهنما آشنایی با [Cloudflare Workers Traces](https://developers.cloudflare.com/workers/observability/traces/) رو فرض می‌کنه. اگه لازمه مستندات رسمی رو ببین.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/cloudflare@beta
+```
+
+## ستاپ
+
+ترِیس‌ها رو توی کانفیگ Wranglerت روشن کن، بعد `CloudflareTracer` رو یه بار توی سطح ماژول ثبت کن. بعد oRPC همون spanهایی رو ثبت می‌کنه که [اینتگریشن OpenTelemetry](/orpc/integrations/opentelemetry)، تودرتو زیر spanهایی که Workers خودکار می‌سازه.
+
+```jsonc title="wrangler.jsonc"
+{
+  "observability": {
+    "traces": {
+      "enabled": true
+    }
+  }
+}
+```
+
+```ts
+import { experimental_CloudflareTracer as CloudflareTracer } from '@orpc/cloudflare'
+
+new CloudflareTracer().enable()
+```
+
+<Callout type="info">
+
+`CloudflareTracer` هم هندلرها رو پوشش می‌ده هم لینک‌ها، پس یه Worker که یه سرور oRPC دیگه رو صدا می‌زنه spanهای کلاینت رو هم ثبت می‌کنه. oRPC از یه ترِیسر تکی استفاده می‌کنه، پس `ORPCInstrumentation` رو کنارش روشن نکن.
+
+</Callout>
+
+<Callout type="idea">
+
+موقع توسعهٔ محلی، [Local Explorer](https://developers.cloudflare.com/workers/local-development/local-explorer/) این spanها رو بدون دیپلوی نشون می‌ده: توی `wrangler dev` کلید `e` رو بزن، یا `/cdn-cgi/local/explorer` رو روی dev server وایت باز کن. توسعهٔ محلی به Wrangler `4.151.0` یا `@cloudflare/vite-plugin` نسخهٔ `1.64.0` به بالا نیاز داره، که APIهای ترِیسینگی که oRPC استفاده می‌کنه رو دارن.
+
+</Callout>
+
+## انتشار کانتکست
+
+Workers از قبل فراخوانی‌های service binding و Durable Object رو توی یه ترِیس ادغام می‌کنه. لینک‌های oRPC هم یه هدر `traceparent` W3C می‌فرستن که از span فعال ساخته شده، تا سرورهای بیرون Cloudflare، مثل یکی که از [اینتگریشن OpenTelemetry](/orpc/integrations/opentelemetry) استفاده می‌کنه، همون ترِیس رو ادامه بدن.
+
+Workers فقط بعد از فراخوانی تصمیم می‌گیره ترِیس رو نگه داره یا نه، پس هدر همیشه ترِیس رو نمونه‌برداری‌شده علامت می‌زنه، و سرور پایین‌دستی ثبتش می‌کنه حتی اگه Workers بعداً بخش خودش رو بندازه. `propagationEnabled` رو `false` بذار تا فرستادن هدر متوقف بشه و سرورهای پایین‌دستی خودشون نمونه‌برداری کنن:
+
+```ts
+new CloudflareTracer({
+  propagationEnabled: false,
+}).enable()
+```
+
+## span میدل‌ور
+
+oRPC برای هر اجرای [میدل‌ور](/orpc/middleware) یه span می‌سازه. با `tracing.getActiveSpan()` بهش اتریبیوت اضافه کن:
+
+```ts
+import { tracing } from 'cloudflare:workers'
+
+export const someMiddleware = os.middleware(async (ctx, next) => {
+  tracing.getActiveSpan()?.setAttribute('someAttribute', 'someValue')
+
+  return next()
+})
+
+Object.defineProperty(someMiddleware, 'name', {
+  value: 'someName',
+})
+```
+
+<Callout type="idea">
+
+پراپرتی `name` رو روی میدل‌ورت تعریف کن تا نام‌گذاری span بهتر بشه و ترِیس‌ها خواناتر باشن.
+
+</Callout>
+
+## محدودیت‌ها
+
+Workers Traces هنوز بعضی APIهایی که oRPC بهشون تکیه می‌کنه رو نداره، پس:
+
+- ورودی‌ها و خروجی‌های استریمی هیچ رخداد `yielded` و `enqueued` ثبت نمی‌کنن.
+- هندلرها هدر `traceparent` ورودی رو نادیده می‌گیرن، چون Workers Traces نمی‌تونه span رو زیر یه والد دور شروع کنه.

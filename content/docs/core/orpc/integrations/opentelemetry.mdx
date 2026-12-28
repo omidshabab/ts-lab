@@ -1,0 +1,136 @@
+---
+title: "اینتگریشن OpenTelemetry — OpenTelemetry Integration"
+description: "ابزارگذاری خودکار OpenTelemetry به oRPC اضافه کن برای ترِیسینگ توزیع‌شده و مانیتورینگ کارایی روی کلاینت و سرور."
+---
+
+<Callout type="warn">
+
+این راهنما آشنایی با [OpenTelemetry](https://opentelemetry.io/) رو فرض می‌کنه. اگه لازمه مستندات رسمی رو ببین.
+
+</Callout>
+
+![پیش‌نمایش اینتگریشن OpenTelemetry در oRPC](/orpc/images/opentelemetry-integration-preview.png)
+
+<Callout type="info">
+
+مثال کامل رو توی [پلی‌گراندها](/orpc/playgrounds) ببین.
+
+</Callout>
+
+## نصب
+
+```bash
+npm install @orpc/opentelemetry@beta
+```
+
+## ستاپ
+
+برای یکپارچه کردن OpenTelemetry با oRPC، از `ORPCInstrumentation` استفاده کن. هم کلاینت هم سرور رو برای ترِیسینگ توزیع‌شده خودکار ابزارگذاری می‌کنه.
+
+
+```ts tab="server"
+import { NodeSDK } from '@opentelemetry/sdk-node'
+import { ORPCInstrumentation } from '@orpc/opentelemetry'
+
+const sdk = new NodeSDK({
+  instrumentations: [
+    new ORPCInstrumentation(), // [!code highlight]
+  ],
+})
+
+sdk.start()
+```
+
+```ts tab="client"
+import { WebTracerProvider } from '@opentelemetry/sdk-trace-web'
+import { registerInstrumentations } from '@opentelemetry/instrumentation'
+import { ORPCInstrumentation } from '@orpc/opentelemetry'
+
+const provider = new WebTracerProvider()
+
+provider.register()
+
+registerInstrumentations({
+  instrumentations: [
+    new ORPCInstrumentation(), // [!code highlight]
+  ],
+})
+```
+
+
+<Callout type="info">
+
+می‌تونی OpenTelemetry رو برای سرورت، کلاینتت یا هر دو، بسته به نیازت کانفیگ کنی.
+
+</Callout>
+
+<Callout type="idea">
+
+روی Cloudflare Workers، [اینتگریشن Cloudflare Workers Traces](/orpc/integrations/cloudflare-traces) همون spanها رو بدون SDKی OpenTelemetry ثبت می‌کنه.
+
+</Callout>
+
+## انتشار کانتکست
+
+به‌صورت پیش‌فرض `ORPCInstrumentation` [انتشار کانتکست](https://opentelemetry.io/docs/concepts/context-propagation/) بین کلاینت و سرور رو روشن می‌کنه. اگه نیازی نداری یا اینتگریشن دیگری از قبل هندلش می‌کنه، با ست کردن `propagationEnabled` روی `false` خاموشش کن.
+
+```ts
+const instrumentation = new ORPCInstrumentation({
+  propagationEnabled: false,
+})
+```
+
+<Callout type="warn">
+
+اینتگریشن‌های محبوبی که از قبل انتشار کانتکست رو هندل می‌کنن شامل [@hono/otel](https://www.npmjs.com/package/@hono/otel)، [@opentelemetry/instrumentation-http](https://www.npmjs.com/package/@opentelemetry/instrumentation-http) و [@opentelemetry/instrumentation-fetch](https://www.npmjs.com/package/@opentelemetry/instrumentation-fetch)‌ان.
+
+</Callout>
+
+## span میدل‌ور
+
+oRPC خودکار برای هر اجرای [میدل‌ور](/orpc/middleware) span می‌سازه. می‌تونی به span فعال دسترسی داشته باشی تا اتریبیوت‌ها، رخدادها و بقیهٔ داده‌های span رو سفارشی کنی:
+
+```ts
+import { trace } from '@opentelemetry/api'
+
+export const someMiddleware = os.middleware(async (ctx, next) => {
+  const span = trace.getActiveSpan()
+
+  span?.setAttribute('someAttribute', 'someValue')
+  span?.addEvent('someEvent')
+
+  return next()
+})
+
+Object.defineProperty(someMiddleware, 'name', {
+  value: 'someName',
+})
+```
+
+<Callout type="idea">
+
+پراپرتی `name` رو روی میدل‌ورت تعریف کن تا نام‌گذاری span بهتر بشه و ترِیس‌ها خواناتر باشن.
+
+</Callout>
+
+## گرفتن سیگنال‌های لغو
+
+اگه اپت خیلی از [AsyncIteratorObject](/orpc/async-iterator-object) یا الگوهای استریم مشابه استفاده می‌کنه، پیشنهاد می‌کنیم وقتی `signal` لغو می‌شه یه رخداد ثبت کنی تا عملیات‌های طولانی‌عمر غیرمنتظره درست ردیابی و جدا بشن:
+
+```ts
+import { trace } from '@opentelemetry/api'
+
+const handler = new RPCHandler(router, {
+  interceptors: [
+    ({ request, next }) => {
+      const span = trace.getActiveSpan()
+
+      request.signal?.addEventListener('abort', () => {
+        span?.addEvent('aborted', { reason: String(request.signal?.reason) })
+      })
+
+      return next()
+    },
+  ],
+})
+```

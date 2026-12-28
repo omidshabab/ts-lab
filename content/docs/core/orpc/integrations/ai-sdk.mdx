@@ -1,0 +1,220 @@
+---
+title: "اینتگریشن AI SDK — AI SDK Integration"
+description: "یاد بگیر چطور از oRPC به‌عنوان ترنسپورت استریم‌های AI SDK استفاده کنی و پروسیجرها و قراردادهای oRPC رو به ابزارهای AI SDK تبدیل کنی."
+---
+
+<Callout type="warn">
+
+این مستندات به AI SDK نسخهٔ 7.0.0 یا بالاتر نیاز داره. برای یادآوری، [مستندات AI SDK](https://ai-sdk.dev/docs) رو ببین.
+
+</Callout>
+
+## ترنسپورت
+
+از oRPC به‌عنوان ترنسپورت استریم‌های AI SDK استفاده کن، که به‌صورت یه [AsyncIteratorObject](/orpc/async-iterator-object) یا یه [`ReadableStream<Uint8Array>`](/orpc/binary-data#readablestreamuint8array) فرستاده می‌شن. مثال‌های پایین از رویکرد `AsyncIteratorObject` استفاده می‌کنن.
+
+### سرور
+
+از `streamToAsyncIteratorObject` استفاده کن تا استریم‌های AI SDK رو به [AsyncIteratorObject](/orpc/async-iterator-object) تبدیل کنی.
+
+```ts
+import { os, streamToAsyncIteratorObject, type } from '@orpc/server'
+import { convertToModelMessages, streamText, toUIMessageStream, UIMessage } from 'ai'
+import { google } from '@ai-sdk/google'
+
+export const chat = os
+  .input(type<{ chatId: string, messages: UIMessage[] }>())
+  .handler(async ({ input }) => {
+    const result = streamText({
+      model: google('gemini-2.5-flash'),
+      system: 'You are a helpful assistant.',
+      messages: await convertToModelMessages(input.messages),
+    })
+
+    return streamToAsyncIteratorObject(
+      toUIMessageStream(result),
+    )
+  })
+```
+
+### کلاینت
+
+روی سمت کلاینت، `AsyncIteratorObject` رو با `asyncIteratorToUnproxiedDataStream` یا `asyncIteratorToStream` به استریم برگردون.
+
+```tsx
+import { useState } from 'react'
+import { useChat } from '@ai-sdk/react'
+import { asyncIteratorToUnproxiedDataStream } from '@orpc/client'
+import { client } from './client'
+
+export function Example() {
+  const { messages, sendMessage, status } = useChat({
+    transport: {
+      async sendMessages(options) {
+        return asyncIteratorToUnproxiedDataStream(await client.chat({
+          chatId: options.chatId,
+          messages: options.messages,
+        }, { signal: options.abortSignal }))
+      },
+      reconnectToStream(options) {
+        throw new Error('Unsupported')
+      },
+    },
+  })
+  const [input, setInput] = useState('')
+
+  return (
+    <>
+      {messages.map(message => (
+        <div key={message.id}>
+          {message.role === 'user' ? 'User: ' : 'AI: '}
+          {message.parts.map((part, index) =>
+            part.type === 'text' ? <span key={index}>{part.text}</span> : null,
+          )}
+        </div>
+      ))}
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (input.trim()) {
+            sendMessage({ text: input })
+            setInput('')
+          }
+        }}
+      >
+        <input
+          value={input}
+          onChange={e => setInput(e.target.value)}
+          disabled={status !== 'ready'}
+          placeholder="Say something..."
+        />
+        <button type="submit" disabled={status !== 'ready'}>
+          Submit
+        </button>
+      </form>
+    </>
+  )
+}
+```
+
+<Callout type="info">
+
+تابع `reconnectToStream` به‌صورت پیش‌فرض پشتیبانی نمی‌شه، که برای بیشتر موارد مشکلی نیست. اگه به پشتیبانی اتصال مجدد نیاز داری، مثل `sendMessages` با منطق اتصال مجدد سفارشی پیاده‌سازی‌اش کن.
+
+</Callout>
+
+<Callout type="info">
+
+`asyncIteratorToUnproxiedDataStream` رو به `asyncIteratorToStream` ترجیح بده.
+AI SDK داخلی از `structuredClone` استفاده می‌کنه، که دادهٔ پراکسی‌شده رو پشتیبانی نمی‌کنه.
+oRPC ممکنه رخدادها رو برای [متادیتا](/orpc/client/async-iterator-object#event-metadata) پراکسی کنه، پس قبل از پاس دادن به AI SDK پراکسی رو باز کن.
+
+</Callout>
+
+## پیاده‌ساز ابزار
+
+با استفاده از تعریف‌های قرارداد موجود، یه [قرارداد پروسیجر](/orpc/contract/procedure) رو به‌عنوان یه [ابزار AI SDK](https://ai-sdk.dev/docs/foundations/tools) پیاده‌سازی می‌کنه.
+
+```ts
+import { aiSdkTool, implementToolFactory } from '@orpc/ai-sdk'
+
+const getWeatherContract = oc
+  .meta(aiSdkTool({ // Base AI SDK tool options
+    description: 'Get the weather in a location',
+    metadata: { source: 'weather-service' }
+  }))
+  .input(z.object({
+    location: z.string().describe('The location to get the weather for'),
+  }))
+  .output(z.object({
+    location: z.string().describe('The location the weather is for'),
+    temperature: z.number().describe('The temperature in Celsius'),
+  }))
+
+const implementTool = implementToolFactory()
+
+const getWeatherTool = implementTool(getWeatherContract, {
+  execute: async ({ location }) => ({
+    location,
+    temperature: 72 + Math.floor(Math.random() * 21) - 10,
+  }),
+  // ...add any additional AI SDK tool options or overrides here
+})
+```
+
+<Callout type="info">
+
+[پروسیجرهای](/orpc/procedure) استاندارد هم با [قراردادهای پروسیجر](/orpc/contract/procedure) سازگارن.
+
+</Callout>
+
+<Callout type="info">
+
+[متادیتای](/orpc/metadata) `aiSdkTool` آپشن‌های پایهٔ ابزار AI SDK رو وصل می‌کنه که هر ابزاری که از پروسیجر/قرارداد ساخته می‌شه به ارث می‌بره. اگه چند بار اعمال بشه، فراخوانی‌های بعدی کلیدهای منطبق قبلی رو بازنویسی می‌کنن.
+
+</Callout>
+
+## کارخانهٔ ابزار
+
+با استفاده از تعریف‌های پروسیجر موجود، یه [پروسیجر](/orpc/procedure) رو به یه [ابزار AI SDK](https://ai-sdk.dev/docs/foundations/tools) تبدیل می‌کنه.
+
+```ts
+import { aiSdkTool, createToolFactory } from '@orpc/ai-sdk'
+import { os } from '@orpc/server'
+import { z } from 'zod'
+
+const getWeatherProcedure = os
+  .meta(aiSdkTool({ // Base AI SDK tool options
+    description: 'Get the weather in a location',
+    metadata: { source: 'weather-service' }
+  }))
+  .input(z.object({
+    location: z.string().describe('The location to get the weather for'),
+  }))
+  .output(z.object({
+    location: z.string().describe('The location the weather is for'),
+    temperature: z.number().describe('The temperature in Celsius'),
+  }))
+  .handler(async ({ input }) => ({
+    location: input.location,
+    temperature: 72 + Math.floor(Math.random() * 21) - 10,
+  }))
+
+const createTool = createToolFactory({
+  context: {}, // provide initial context if needed
+  interceptors: [], // oRPC interceptors if needed
+})
+
+const getWeatherTool = createTool(getWeatherProcedure, {
+  // ...add any additional AI SDK tool options or overrides here
+})
+```
+
+### خروجی ابزارهای استریمی
+
+وقتی یه پروسیجر یه [AsyncIteratorObject](/orpc/async-iterator-object) خروجی می‌ده، چه با `asyncIteratorObject` ولیدیت شده باشه چه با یه هندلر `async function*` تولید شده باشه، ابزار حاصل هر رخداد رو به‌عنوان یه [نتیجهٔ اولیهٔ ابزار](https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling#preliminary-tool-results) استریم می‌کنه: هر رخداد خروجی ابزار رو توی UI جایگزین می‌کنه، و رخداد آخر نتیجهٔ نهایی ابزاری می‌شه که به مدل فرستاده می‌شه.
+
+```ts
+import { asyncIteratorObject, os } from '@orpc/server'
+
+const deployProcedure = os
+  .input(z.object({ app: z.string() }))
+  .output(asyncIteratorObject(
+    z.object({
+      status: z.string(),
+      url: z.string().optional().describe('Available once the deploy finishes'),
+    }),
+  ))
+  .handler(async function* ({ input }) {
+    yield { status: 'building' }
+    yield { status: 'uploading' }
+    yield { status: 'ready', url: `https://${input.app}.example.com` }
+  })
+
+const deployTool = createTool(deployProcedure)
+```
+
+## خروجی‌های ابزار
+
+مدل خروجی‌هایی رو می‌گیره که مثل [پاسخ‌های OpenAPI](/orpc/openapi/serializer) سریال می‌شن، و هر `Blob` یا `File`، تودرتو یا نه، به‌عنوان محتوای فایلی که با مسیرش نام‌گذاری شده، مثل `report/q3.pdf`. سریالایزر هندلر OpenAPIت رو به‌عنوان آپشن `serializer` کارخانه پاس بده تا [تایپ‌های سفارشی](/orpc/openapi/serializer#custom-serializers) شریک بشن، یا `toModelOutput` رو ست کن تا کنترل رو در دست بگیری.

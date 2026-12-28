@@ -1,0 +1,75 @@
+---
+title: "لینک OpenAPI بدون ایمپورت رانتایم"
+description: "با ماکروهای زمان بیلد یه قرارداد minify‌شده توی باندل کلاینتت جاسازی کن، تا لینک OpenAPI بدون قرارداد جدا یا ارسال کد سرور کار کنه."
+---
+
+[لینک OpenAPI](/orpc/openapi/link) موقع اجرا به یه قرارداد نیاز داره تا متد و مسیر هر پروسیجر رو بدونه. با [لینک RPC](/orpc/rpc/link) یه ایمپورت تایپ کافیه، ولی با لینک OpenAPI باید یا یه [قرارداد](/orpc/contract/router) نگه داری یا [روترت](/orpc/router) رو ایمپورت کنی، که کد سرور رو به باندل کلاینت می‌کشه. [ایمپورت ایمن روتر روی کلاینت](/orpc/contract/router#safely-importing-router-on-the-client) با اکسپورت کردن یه قرارداد minify‌شده به فایل JSON از این کار دوری می‌کنه، ولی هر بار که روتر عوض بشه باید فایل رو دوباره تولید کنی.
+
+ماکروها این مرحلهٔ دستی رو حذف می‌کنن. ماکرو یه تابعیه که باندلرت موقع بیلد اجراش می‌کنه و فراخوانی رو با مقدار برگشتیش جایگزین می‌کنه. [Bun به‌صورت بومی از ماکروها پشتیبانی می‌کنه](https://bun.com/docs/bundler/macros)، و [unplugin-macros](https://github.com/unplugin/unplugin-macros) همون سینتکس رو به Vite، Rollup، webpack، esbuild و Rspack می‌آره. با یه ماکرو که قرارداد minify‌شده رو برمی‌گردونه، هر بیلد یه قرارداد به‌روز توی باندل کلاینت جاسازی می‌کنه، و کد سرور هیچ‌وقت از سرور بیرون نمی‌ره.
+
+## ستاپ
+
+اگه با Bun باندل می‌کنی، ماکروها بدون هیچ کاری کار می‌کنن. برای باندلرهای دیگه، [unplugin-macros](https://github.com/unplugin/unplugin-macros) رو نصب و رجیسترش کن. مثلاً با Vite:
+
+```ts vite.config.ts
+import Macros from 'unplugin-macros/vite'
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [Macros()],
+})
+```
+
+## اکسپورت قرارداد از یه ماکرو
+
+یه تابع تعریف کن که قرارداد minify‌شده رو از روترت استخراج می‌کنه:
+
+```ts contract.ts
+import { minifyRouterContract, RouterContract } from '@orpc/contract'
+import { unlazyRouter } from '@orpc/server'
+import { router } from './router'
+
+export async function getMinifiedContract(): Promise<RouterContract> {
+  return minifyRouterContract(await unlazyRouter(router))
+}
+```
+
+- `unlazyRouter` هر [روتر تنبلی](/orpc/router#lazy-router) رو حل می‌کنه تا کل روتر قابل minify شدن باشه.
+- `minifyRouterContract` فقط متادیتایی رو نگه می‌داره که کلاینت لازم داره؛ اسکیماها و هندلرها حذف می‌شن.
+
+## ساخت لینک
+
+تابع رو با اتریبیوت `{ type: 'macro' }` ایمپورت کن و نتیجه‌اش رو به `OpenAPILink` پاس بده:
+
+```ts
+import type { JsonifiedClient } from '@orpc/openapi'
+import type { RouterClient } from '@orpc/server'
+import type { router } from './router'
+import { createORPCClient } from '@orpc/client'
+import { OpenAPILink } from '@orpc/openapi/fetch'
+import { getMinifiedContract } from './contract.ts' with { type: 'macro' } // [!code highlight]
+
+const link = new OpenAPILink(await getMinifiedContract(), {
+  origin: 'https://api.example.com',
+  url: '/api',
+})
+
+const client: JsonifiedClient<RouterClient<typeof router>> = createORPCClient(link)
+```
+
+ایمپورت `router` فقط تایپیه، پس موقع کامپایل حذف می‌شه و هیچ‌وقت به باندل نمی‌رسه. باندلر موقع بیلد `getMinifiedContract` رو صدا می‌زنه و نتیجه رو inline می‌کنه، پس باندل فقط دادهٔ JSON ساده داره:
+
+```js
+const link = new OpenAPILink({
+  planet: {
+    find: { '~orpc': { errorMap: {}, meta: { '~openapi': { method: 'GET', path: '/planets/{id}' } } } },
+  },
+  // ...
+})
+```
+
+<Callout type="info">
+
+unplugin-macros ماژول ماکرو رو با قواعد ماژول Node حل می‌کنه، پس ایمپورت نسبی باید پسوند واقعی `.ts` رو داشته باشه. Bun با یا بدونش کار می‌کنه. اگه TypeScript پسوند رو رد کرد، `allowImportingTsExtensions` رو توی `tsconfig.json` روشن کن.
+
+</Callout>

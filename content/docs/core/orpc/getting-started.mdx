@@ -1,0 +1,158 @@
+---
+title: "شروع کار — Getting Started"
+description: "اولین API تایپ‌سیف و سرتاسریت رو با oRPC بساز؛ از تعریف پروسیجر تا سرو کردن روی سرور و صدا زدنش از کلاینت."
+---
+
+ساختن یه API معمولاً یعنی تعریف اندپوینت‌های HTTP روی سرور، صدا زدنشون از کلاینت و نگه‌داشتن تایپ‌های دو طرف به‌صورت دستی. oRPC همین فاصله رو حذف می‌کنه: روی سرور تابع‌های سادهٔ TypeScript می‌نویسی و کلاینت‌ها مثل تابع‌های لوکال صداشون می‌زنن. ورودی موقع اجرا ولیدیت می‌شه، تایپ‌ها از اول تا آخر جریان دارن و هیچ مرحلهٔ code generation‌ای هم وسط نیست.
+
+این راهنما کوتاه‌ترین مسیر توی oRPC رو می‌ره:
+
+1. پروسیجرها (تابع‌های APIت) رو تعریف کن و توی یه روتر گروه‌شون کن.
+2. روتر رو روی HTTP سرو کن.
+3. از یه کلاینت کاملاً تایپ‌شده صداش بزن.
+
+<Callout type="idea" title="مثال اجراشدنی می‌خوای؟">
+
+یکی از [پلی‌گراندها](/orpc/playgrounds) رو توی StackBlitz باز کن و توی یه پروژهٔ کامل قدم‌به‌قدم پیش برو.
+
+</Callout>
+
+## نصب
+
+پکیج‌های سرور و کلاینت رو نصب کن، به‌علاوهٔ یه کتابخانهٔ اسکیما برای ولیدیشن ورودی موقع اجرا. این راهنما از [Zod](https://zod.dev/) استفاده می‌کنه، ولی [Valibot](https://valibot.dev/)، [ArkType](https://arktype.io/) و هر کتابخانهٔ دیگه‌ای که [Standard Schema](https://standardschema.dev/) رو پیاده کرده، دقیقاً همین‌طور کار می‌کنه.
+
+```bash
+npm install @orpc/server@beta @orpc/client@beta zod
+```
+
+## تعریف روتر
+
+پروسیجر یه تابعه که کلاینت‌ها می‌تونن از راه دور صداش بزنن. با بیلدر `os` (مخفف oRPC server) بسازش: اختیاری با یه اسکیما مشخص کن چه ورودی‌ای می‌گیره، بعد با `.handler` پیاده‌سازی‌ش کن. روتر هم یه آبجکت ساده‌ست که پروسیجرها رو گروه می‌کنه و به هرکدوم مسیر فراخوانی‌ش رو می‌ده، مثل `planet.list`.
+
+```ts
+import { os } from '@orpc/server'
+import * as z from 'zod'
+
+export const listPlanets = os
+  .handler(async () => {
+    // کوئری دیتابیس خودت رو اینجا بذار
+    return [
+      { id: 1, name: 'Earth' },
+      { id: 2, name: 'Mars' },
+    ]
+  })
+
+export const findPlanet = os
+  .input(z.object({ id: z.number() }))
+  .handler(async ({ input }) => {
+    // کوئری دیتابیس خودت رو اینجا بذار
+    return { id: input.id, name: 'Earth' }
+  })
+
+export const createPlanet = os
+  .input(z.object({ name: z.string(), description: z.string().optional() }))
+  .handler(async ({ input }) => {
+    // اینسرت دیتابیس خودت رو اینجا بذار
+    return { id: 3, ...input }
+  })
+
+export const router = {
+  planet: {
+    list: listPlanets,
+    find: findPlanet,
+    create: createPlanet,
+  },
+}
+```
+
+چند نکته که باید بهشون دقت کنی:
+
+- `.input` هر فراخوانی رو قبل از اجرای هندلر ولیدیت می‌کنه و `input` رو داخلش تایپ می‌ده. `listPlanets` ازش رد شده: پروسیجری که `.input` نداره، عملاً هیچ آرگومانی نمی‌گیره.
+- به اسکیما `.output` نیازی نیست: تایپ نتیجهٔ کلاینت مستقیم از تایپ خروجی هندلر میاد.
+- پروسیجرها خیلی کارهای بیشتری هم می‌تونن بکنن: [میدل‌ور](/orpc/middleware) مشترک بذارن، [کانتکست](/orpc/context) مثل یه کاربر لاگین‌کرده بخوان و [خطاهای](/orpc/error-handling) تایپ‌شده اعلام کنن. جزئیات بیشتر توی [مستندات پروسیجر](/orpc/procedure).
+
+## ساخت سرور [#create-a-server]
+
+کلاینت‌ها از طریق یه سرور HTTP به روترت می‌رسن. `RPCHandler` کار ترجمه رو انجام می‌ده: هر درخواست ورودی رو به یه پروسیجر وصل می‌کنه، ورودی رو ولیدیت می‌کنه، هندلرت رو اجرا می‌کنه و نتیجه رو برمی‌گردونه. این مثال از [ماژول HTTP داخلی Node](/orpc/adapters/node-http) استفاده می‌کنه. همین روتر روی Bun و Deno هم از طریق [آداپتور Fetch API](/orpc/adapters/fetch-api) و روی [Cloudflare Workers](/orpc/adapters/cloudflare-workers) اجرا می‌شه.
+
+```ts
+import { router } from './shared/getting-started'
+import { createServer } from 'node:http'
+import { RPCHandler } from '@orpc/server/node'
+
+const handler = new RPCHandler(router)
+
+const server = createServer(async (req, res) => {
+  const { matched } = await handler.handle(req, res, { prefix: '/rpc' })
+
+  if (matched) {
+    return
+  }
+
+  res.statusCode = 404
+  res.end('Not found')
+})
+
+server.listen(3000, '127.0.0.1', () => console.log('Listening on 127.0.0.1:3000'))
+```
+
+حالا هر پروسیجر زیر پیشوند `/rpc` در دسترسه. درخواست‌هایی که فراخوانی oRPC نیستن رد می‌شن؛ پس می‌تونی خودت هندلشون کنی، مثل همین‌جا با یه 404 خالی. برای CORS، لاگ و گزینه‌های دیگه، [مستندات RPC Handler](/orpc/rpc/handler) رو ببین.
+
+<Callout type="info">
+
+oRPC می‌تونه همین روتر رو به‌عنوان یه REST API هم سرو کنه. به پروسیجرها [متادیتای روتینگ](/orpc/openapi/routing) اضافه کن، با [OpenAPI Handler](/orpc/openapi/handler) سروشون کن و از همین تعریف‌ها یه [مشخصات OpenAPI](/orpc/openapi/specification) بساز.
+
+</Callout>
+
+## ساخت کلاینت
+
+سمت کلاینت، `RPCLink` همتای `RPCHandler`ـه: فراخوانی تابع‌هات رو به درخواست HTTP تبدیل می‌کنه. پاسش بده به `createORPCClient` و نتیجه رو با `RouterClient<typeof router>` تایپ کن تا کلاینت همهٔ پروسیجرها و ورودی و خروجی‌شون رو بشناسه.
+
+```ts
+import type { router } from './shared/getting-started'
+import type { RouterClient } from '@orpc/server'
+import { createORPCClient } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+
+const link = new RPCLink({
+  origin: 'http://127.0.0.1:3000',
+  url: '/rpc', // <- باید با پیشوند سرور یکی باشه
+})
+
+export const orpc: RouterClient<typeof router> = createORPCClient(link)
+```
+
+<Callout type="idea">
+
+کلاینت فقط به تایپ روتر نیاز داره. با `import type` ایمپورتش کن، یا تایپ `RouterClient<typeof router>` رو از سرور اکسپورت کن تا هیچ کد سروری توی باندل کلاینتت نیاد. بیشتر توی [مستندات کلاینت سمت کلاینت](/orpc/client/client-side) بخون.
+
+</Callout>
+
+وقتی فراخوان توی همون پروسس سرور اجرا می‌شه، مثلاً موقع server-side rendering، کلاً HTTP رو دور بزن و از [کلاینت سمت سرور](/orpc/client/server-side) استفاده کن.
+
+## صدا زدن پروسیجر
+
+کل ستاپ همین بود. پروسیجرها رو مثل تابع‌های لوکال صدا بزن و بقیه‌ش رو بسپار به ادیتورت:
+
+```ts
+import { client as orpc } from './shared/getting-started'
+
+const planets = await orpc.planet.list()
+
+const planet = await orpc.planet.find({ id: 1 })
+
+orpc.planet.create
+```
+
+`planet` از تایپ خروجی هندلر تایپ شده، ورودی نامعتبر قبل از اجرای هندلر رد می‌شه، و تغییر اسم یه پروسیجر روی سرور توی کلاینت خطای کامپایل می‌ده. هیچ کد تولیدشده‌ای هم نیست که بخوای همگام نگهش داری.
+
+## قدم‌های بعدی
+
+- بلوک‌های سازنده رو عمیق‌تر یاد بگیر: [پروسیجر](/orpc/procedure) و [روتر](/orpc/router)
+- با [میدل‌ور](/orpc/middleware) و [کانتکست](/orpc/context) احراز هویت و لاگ اضافه کن و فراخوانی‌ها رو با [خطاهای](/orpc/error-handling) تایپ‌شده رد کن
+- رخدادهای تایپ‌شده رو با [AsyncIteratorObject](/orpc/async-iterator-object) روی Server-Sent Events (SSE) استریم کن
+- همین روتر رو با [OpenAPI Handler](/orpc/openapi/handler) به‌عنوان REST API در معرض دید بذار و [مشخصات OpenAPI](/orpc/openapi/specification)ش رو بساز
+- APIت رو [قرارداد‌محور](/orpc/contract-first) تعریف کن و بعد بذار TypeScript پیاده‌سازیش رو اجبار کنه
+- با استک خودت یکپارچه کن: [TanStack Query](/orpc/integrations/tanstack-query)، [SWR](/orpc/integrations/swr)، [Pinia Colada](/orpc/integrations/pinia-colada)، [Next.js](/orpc/integrations/next)، [NestJS](/orpc/integrations/nest) و [بیشتر](/orpc/integrations)
+- [هلپرها](/orpc/helpers) و [رسپی‌های](/orpc/recipes) آماده برای کوکی، ریت‌لیمیت، تست و بقیه چیزها پیدا کن
+- از tRPC یا oRPC نسخهٔ ۱ میای؟ [راهنمای مهاجرت](/orpc/migrations) رو دنبال کن

@@ -1,0 +1,150 @@
+---
+title: "آداپتور AWS Lambda — AWS Lambda Adapter"
+description: "oRPC رو روی AWS Lambda پشت API Gateway (قالب‌های پیلود 1.0 و 2.0) و Lambda Function URL با استریم پاسخ استفاده کن."
+---
+
+<Callout type="warn">
+
+این آداپتور به رانتایم Lambda Node.js با [استریم پاسخ](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html) فعال نیاز داره، پس هندلرها باید با `awslambda.streamifyResponse` پیچیده بشن.
+
+</Callout>
+
+## استفادهٔ سرور
+
+
+```ts tab="RPC"
+import type { APIGatewayProxyEventV2, AwsLambdaGlobal } from '@orpc/server/aws-lambda'
+import { onError } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/aws-lambda'
+import { CORSHandlerPlugin } from '@orpc/server/plugins'
+
+declare const awslambda: AwsLambdaGlobal
+
+const handler = new RPCHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export const rpc = awslambda.streamifyResponse<APIGatewayProxyEventV2>(async (event, responseStream, context) => {
+  const { matched } = await handler.handle(event, responseStream, {
+    prefix: '/rpc',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  if (matched) {
+    return
+  }
+
+  awslambda.HttpResponseStream.from(responseStream, {
+    statusCode: 404,
+    headers: {},
+    cookies: [],
+  }).end('Not found')
+})
+```
+
+```ts tab="OpenAPI"
+import type { APIGatewayProxyEventV2, AwsLambdaGlobal } from '@orpc/openapi/aws-lambda'
+import { OpenAPIHandler } from '@orpc/openapi/aws-lambda'
+import { onError } from '@orpc/server'
+import { CORSHandlerPlugin } from '@orpc/server/plugins'
+
+declare const awslambda: AwsLambdaGlobal
+
+const handler = new OpenAPIHandler(router, {
+  plugins: [
+    new CORSHandlerPlugin()
+  ],
+  interceptors: [
+    onError((error) => {
+      console.error(error)
+    }),
+  ],
+})
+
+export const api = awslambda.streamifyResponse<APIGatewayProxyEventV2>(async (event, responseStream, context) => {
+  const { matched } = await handler.handle(event, responseStream, {
+    prefix: '/api',
+    context: {} // Provide initial context if needed, can be an async function
+  })
+
+  if (matched) {
+    return
+  }
+
+  awslambda.HttpResponseStream.from(responseStream, {
+    statusCode: 404,
+    headers: {},
+    cookies: [],
+  }).end('Not found')
+})
+```
+
+
+<Callout type="warn">
+
+برای پشتیبانی بهتر از `Blob`، `File` و `ReadableStream<Uint8Array>` در سطح ریشه توی سناریوهای cross-origin،
+[لیست مجاز CORS](https://developer.mozilla.org/en-US/docs/Glossary/CORS-safelisted_response_header)ت رو گسترش بده تا کلاینت‌ها بتونن هدرهای پاسخ `Content-Disposition` و `Standard-Server` رو بخونن. توی [مستندات Standard Server](https://github.com/middleapi/standard-server#how-body-parsing-works) بیشتر بخون. اگه از [پلاگین CORS](/orpc/plugins/cors) استفاده می‌کنی، این‌ها رو توی `exposeHeaders` بذار:
+
+```ts
+const cors = new CORSHandlerPlugin({
+  exposeHeaders: ['Content-Disposition', 'Standard-Server'],
+})
+```
+
+
+</Callout>
+
+## آپشن‌های استریم رخداد
+
+موقع ساخت هندلر می‌تونی با آپشن‌های `sendStandardResponse.eventStream` کانفیگ کنی [AsyncIteratorObject](/orpc/async-iterator-object) چطور به کلاینت استریم بشه.
+
+```ts
+const handler = new OpenAPIHandler(router, {
+  sendStandardResponse: {
+    eventStream: {
+      initialComment: {
+        /**
+         * If true, an initial comment is sent immediately upon stream start to flush headers.
+         * This allows the receiving side to establish the connection without waiting for the first event.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * The content of the initial comment sent upon stream start. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+      keepAlive: {
+        /**
+         * If true, a ping comment is sent periodically to keep the connection alive.
+         *
+         * @default true
+         */
+        enabled: true,
+        /**
+         * Interval (in milliseconds) between ping comments sent after the last event.
+         *
+         * @default 15000
+         */
+        interval: 15000,
+        /**
+         * The content of the ping comment. Must not include newline characters.
+         *
+         * @default ''
+         */
+        comment: '',
+      },
+    },
+  },
+})
+```
