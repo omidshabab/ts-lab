@@ -1,0 +1,454 @@
+---
+title: ارتباط بین‌پروسه‌ای — Inter-Process Communication (IPC)
+description: برای ارتباط بین پروسه‌های Electron از ماژول‌های ipcMain و ipcRenderer استفاده کن.
+---
+
+ارتباط بین‌پروسه‌ای (IPC) بخش کلیدی ساختن اپلیکیشن‌های دسکتاپ پرامکانه توی Electron. چون پروسه‌های main و رندرر توی مدل پروسه‌ی Electron مسئولیت‌های متفاوتی دارن، IPC تنها راه انجام بسیاری از تسک‌های معمول مثل صدازدن API نیتیو از UI‌ت یا تریگر کردن تغییرات توی محتوای وب‌ت از منوهای نیتیوه.
+
+## کانال‌های IPC [#ipc-channels]
+
+توی Electron، پروسه‌ها با ارسال پیام از طریق "کانال"های تعریف‌شده توسط توسعه‌دهنده با ماژول‌های [`ipcMain`](https://www.electronjs.org/docs/latest/api/ipc-main) و [`ipcRenderer`](https://www.electronjs.org/docs/latest/api/ipc-renderer) ارتباط برقرار می‌کنن. این کانال‌ها **دلخواه** هستن (می‌تونی هر اسمی که خواستی بهشون بدی) و **دوجهته** (می‌تونی از همون اسم کانال برای هر دو ماژول استفاده کنی).
+
+توی این راهنما چند الگوی پایه‌ی IPC با مثال‌های عینی پوشش می‌دیم که می‌تونی به‌عنوان مرجع برای کد اپت استفاده کنی.
+
+## آشنایی با پروسه‌های context-isolated [#understanding-context-isolated-processes]
+
+قبل از رفتن به جزئیات پیاده‌سازی، باید با ایده‌ی استفاده از [اسکریپت preload](/electron/tutorial-preload) برای ایمپورت کردن ماژول‌های Node.js و Electron توی یه پروسه‌ی رندرر context-isolated آشنا باشی.
+
+- برای مرور کامل مدل پروسه‌ی Electron، می‌تونی [مستندات مدل پروسه](/electron/process-model) رو بخونی.
+- برای یه مقدمه درباره‌ی expose کردن APIها از اسکریپت preload با ماژول `contextBridge`، [آموزش context isolation](/electron/context-isolation) رو ببین.
+
+## الگوی ۱: از رندرر به main (یک‌طرفه) [#pattern-1-renderer-to-main-one-way]
+
+برای شلیک کردن یه پیام IPC یک‌طرفه از پروسه‌ی رندرر به پروسه‌ی main، می‌تونی از API [`ipcRenderer.send`](https://www.electronjs.org/docs/latest/api/ipc-renderer#ipcrenderersendchannel-args) استفاده کنی تا پیامی بفرستی که بعداً توسط API [`ipcMain.on`](https://www.electronjs.org/docs/latest/api/ipc-main) دریافت می‌شه.
+
+معمولاً از این الگو برای صدا زدن API پروسه‌ی main از محتوای وب‌ت استفاده می‌کنی. این الگو رو با ساختن یه اپ ساده نشون می‌دیم که می‌تونه عنوان پنجره‌ش رو به‌صورت برنامه‌ای تغییر بده.
+
+برای این دمو باید به پروسه‌ی main، پروسه‌ی رندررت و یه اسکریپت preload کد اضافه کنی. کد کامل پایین اومده، ولی هر فایل رو جداگانه توی بخش‌های بعدی توضیح می‌دیم.
+
+### ۱. گوش‌دادن به رویدادها با `ipcMain.on` [#1-listen-for-events-with-ipcmain-on]
+
+توی پروسه‌ی main، یه شنونده‌ی IPC روی کانال `set-title` با API `ipcMain.on` تنظیم کن:
+
+```js {7-11,23} title='main.js (Main Process)'
+const { app, BrowserWindow, ipcMain } = require('electron')
+
+const path = require('node:path')
+
+// ...
+
+function handleSetTitle(event, title) {
+  const webContents = event.sender
+  const win = BrowserWindow.fromWebContents(webContents)
+  win.setTitle(title)
+}
+
+function createWindow() {
+  const mainWindow = new BrowserWindow({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js')
+    }
+  })
+  mainWindow.loadFile('index.html')
+}
+
+app.whenReady().then(() => {
+  ipcMain.on('set-title', handleSetTitle)
+  createWindow()
+})
+// ...
+```
+
+تابع `handleSetTitle` بالا دو پارامتر داره: یه ساختار [IpcMainEvent](https://www.electronjs.org/docs/latest/api/structures/ipc-main-event) و یه رشته‌ی `title`. هر وقت پیامی از کانال `set-title` بیاد، این تابع نمونه‌ی BrowserWindow وصل‌شده به فرستنده‌ی پیام رو پیدا می‌کنه و API `win.setTitle` رو رویش صدا می‌زنه.
+
+> [!NOTE]
+> مطمئن شو نقطه‌ی ورودهای `index.html` و `preload.js` رو برای مراحل بعدی لود می‌کنی!
+
+### ۲. expose کردن `ipcRenderer.send` از طریق preload [#2-expose-ipcrenderersend-via-preload]
+
+برای فرستادن پیام به شنونده‌ای که بالا ساختیم، می‌تونی از API `ipcRenderer.send` استفاده کنی. به‌صورت پیش‌فرض پروسه‌ی رندرر به ماژول‌های Node.js یا Electron دسترسی نداره. به‌عنوان توسعه‌دهنده‌ی اپ، باید انتخاب کنی کدوم APIها رو از اسکریپت preload با API `contextBridge` expose کنی.
+
+توی اسکریپت preload کد زیر رو اضافه کن که یه متغیر گلوبال `window.electronAPI` به پروسه‌ی رندررت expose می‌کنه:
+
+```js title='preload.js (Preload Script)'
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  setTitle: (title) => ipcRenderer.send('set-title', title)
+})
+```
+
+در این مرحله می‌تونی توی پروسه‌ی رندرر از تابع `window.electronAPI.setTitle()` استفاده کنی.
+
+> [!WARNING]
+> کل API `ipcRenderer.send` رو مستقیم expose نمی‌کنیم، به‌دلایل [امنیتی](/electron/context-isolation). مطمئن شو دسترسی رندرر به APIهای Electron رو تا حد امکان محدود کنی.
+
+### ۳. ساختن رابط کاربری پروسه‌ی رندرر [#3-build-the-renderer-process-ui]
+
+توی فایل HTML لودشده‌ی BrowserWindow، یه رابط کاربری پایه متشکل از یه ورودی متن و یه دکمه اضافه کن:
+
+```html {11-12} title='index.html'
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8">
+    <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">
+    <title>Hello World!</title>
+  </head>
+  <body>
+    Title: <input id="title"/>
+    <button id="btn" type="button">Set</button>
+    <script src="./renderer.js"></script>
+  </body>
+</html>
+```
+
+برای تعاملی‌کردن این عناصر، چند خط کد توی فایل `renderer.js` ایمپورت‌شده اضافه می‌کنیم که از قابلیت `window.electronAPI` expose‌شده از اسکریپت preload استفاده می‌کنه:
+
+```js title='renderer.js (Renderer Process)' @ts-expect-error=[4,5]
+const setButton = document.getElementById('btn')
+const titleInput = document.getElementById('title')
+setButton.addEventListener('click', () => {
+  const title = titleInput.value
+  window.electronAPI.setTitle(title)
+})
+```
+
+در این مرحله دموت باید کاملاً کار کنه. از فیلد ورودی استفاده کن و ببین چه اتفاقی برای عنوان BrowserWindow‌ت می‌افته!
+
+## الگوی ۲: از رندرر به main (دوطرفه) [#pattern-2-renderer-to-main-two-way]
+
+یه کاربرد رایج IPC دوطرفه صدا زدن یه ماژول پروسه‌ی main از کد پروسه‌ی رندررت و منتظر موندن برای نتیجته. این کار با جفت‌کردن [`ipcRenderer.invoke`](https://www.electronjs.org/docs/latest/api/ipc-renderer#ipcrendererinvokechannel-args) با [`ipcMain.handle`](https://www.electronjs.org/docs/latest/api/ipc-main#ipcmainhandlechannel-listener) انجام می‌شه.
+
+توی مثال بعدی، یه دیالوگ فایل نیتیو از پروسه‌ی رندرر باز می‌کنیم و مسیر فایل انتخاب‌شده رو برمی‌گردونیم.
+
+برای این دمو باید به پروسه‌ی main، پروسه‌ی رندررت و یه اسکریپت preload کد اضافه کنی. کد کامل پایین اومده، ولی هر فایل رو جداگانه توی بخش‌های بعدی توضیح می‌دیم.
+
+### ۱. گوش‌دادن به رویدادها با `ipcMain.handle` [#1-listen-for-events-with-ipcmain-handle]
+
+توی پروسه‌ی main، یه تابع `handleFileOpen()` می‌سازیم که `dialog.showOpenDialog` رو صدا می‌زنه و مقدار مسیر فایل انتخاب‌شده توسط کاربر رو برمی‌گردونه. این تابع به‌عنوان کالبک استفاده می‌شه هر وقت پیام `ipcRenderer.invoke` از طریق کانال `dialog:openFile` از پروسه‌ی رندرر ارسال بشه. مقدار برگشتی بعد به‌صورت یه Promise به فراخوانی اصلی `invoke` برمی‌گرده.
+
+> [!WARNING]
+> خطاهایی که از طریق `handle` توی پروسه‌ی main thrown می‌شن شفاف نیستن چون سریالایز می‌شن و فقط خصوصیت `message` از خطای اصلی به پروسه‌ی رندرر داده می‌شه. به [#24427](https://github.com/electron/electron/issues/24427) مراجعه کن.
+
+```js {7-12,24} title='main.js (Main Process)'
+const { app, BrowserWindow, dialog, ipcMain } = require('electron')
+
+const path = require('node:path')
+
+// ...
+
+async function handleFileOpen() {
+  const { canceled, filePaths } = await dialog.showOpenDialog({})
+  if (!canceled) {
+    return filePaths[0]
+  }
+}
+
+function createWindow() {
+  const mainWindow = new BrowserWindow({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js')
+    }
+  })
+  mainWindow.loadFile('index.html')
+}
+
+app.whenReady().then(() => {
+  ipcMain.handle('dialog:openFile', handleFileOpen)
+  createWindow()
+})
+// ...
+```
+
+> [!TIP]
+> پیشوند `dialog:` روی نام کانال IPC روی کد اثری نداره. فقط به‌عنوان یه namespace عمل می‌کنه که به خوانایی کد کمک می‌کنه.
+
+> [!NOTE]
+> مطمئن شو نقطه‌ی ورودهای `index.html` و `preload.js` رو برای مراحل بعدی لود می‌کنی!
+
+### ۲. expose کردن `ipcRenderer.invoke` از طریق preload [#2-expose-ipcrendererinvoke-via-preload]
+
+توی اسکریپت preload یه تابع یک‌خطی `openFile` expose می‌کنیم که `ipcRenderer.invoke('dialog:openFile')` رو صدا می‌زنه و مقدارش رو برمی‌گردونه. توی مرحله‌ی بعد از این API برای صدا زدن دیالوگ نیتیو از رابط کاربری رندررمون استفاده می‌کنیم.
+
+```js title='preload.js (Preload Script)'
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  openFile: () => ipcRenderer.invoke('dialog:openFile')
+})
+```
+
+> [!WARNING]
+> کل API `ipcRenderer.invoke` رو مستقیم expose نمی‌کنیم به‌دلایل [امنیتی](/electron/context-isolation). مطمئن شو دسترسی رندرر به APIهای Electron رو تا حد امکان محدود کنی.
+
+### ۳. ساختن رابط کاربری پروسه‌ی رندرر [#3-build-the-renderer-process-ui]
+
+بالاخره بیا فایل HTML که توی BrowserWindow‌مون لود می‌کنیم رو بسازیم.
+
+```html {10-11} title='index.html'
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8">
+    <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">
+    <title>Dialog</title>
+  </head>
+  <body>
+    <button type="button" id="btn">Open a File</button>
+    File path: <strong id="filePath"></strong>
+    <script src='./renderer.js'></script>
+  </body>
+</html>
+```
+
+UI از یه عنصر دکمه‌ی `#btn` واحد تشکیل شده که برای تریگر کردن API preload‌مون استفاده می‌شه، و یه عنصر `#filePath` که برای نمایش مسیر فایل انتخاب‌شده استفاده می‌شه. درست‌شدن این‌ها چند خط کد توی اسکریپت پروسه‌ی رندرر می‌خواد:
+
+```js title='renderer.js (Renderer Process)' @ts-expect-error=[5]
+const btn = document.getElementById('btn')
+const filePathElement = document.getElementById('filePath')
+
+btn.addEventListener('click', async () => {
+  const filePath = await window.electronAPI.openFile()
+  filePathElement.innerText = filePath
+})
+```
+
+توی قطعه‌ی بالا، به کلیک‌های روی دکمه‌ی `#btn` گوش می‌دیم و API `window.electronAPI.openFile()` رو صدا می‌زنیم تا دیالوگ نیتیو Open File فعال بشه. بعد مسیر فایل انتخاب‌شده رو توی عنصر `#filePath` نمایش می‌دیم.
+
+### نکته: رویکردهای قدیمی [#note-legacy-approaches]
+
+API `ipcRenderer.invoke` توی Electron 7 به‌عنوان یه راه توسعه‌دهنده‌دوست برای رسیدگی به IPC دوطرفه از پروسه‌ی رندرر اضافه شد. با این حال، یه سری رویکرد جایگزین برای این الگوی IPC وجود داره.
+
+> [!WARNING]
+> پیشنهاد می‌کنیم هر وقت ممکنه از `ipcRenderer.invoke` استفاده کنی. دو الگوی دوطرفه‌ی زیر برای اهداف تاریخی مستند شدن.
+
+> [!NOTE]
+> برای مثال‌های زیر، `ipcRenderer` رو مستقیم از اسکریپت preload صدا می‌زنیم تا نمونه‌های کد کوچیک بمونن.
+
+#### استفاده از `ipcRenderer.send` [#using-ipcrenderersend]
+
+API `ipcRenderer.send` که برای ارتباط یک‌طرفه استفاده کردیم رو هم می‌شه برای انجام ارتباط دوطرفه استفاده کرد. قبل از Electron 7 این روش توصیه‌شده برای ارتباط دوطرفه‌ی ناهمگام از طریق IPC بود.
+
+```js title='preload.js (Preload Script)'
+// می‌تونی این کد رو با API `contextBridge` هم توی رندرر expose کنی
+const { ipcRenderer } = require('electron')
+
+ipcRenderer.on('asynchronous-reply', (_event, arg) => {
+  console.log(arg) // «pong» رو توی کنسول DevTools چاپ می‌کنه
+})
+ipcRenderer.send('asynchronous-message', 'ping')
+```
+
+```js title='main.js (Main Process)'
+ipcMain.on('asynchronous-message', (event, arg) => {
+  console.log(arg) // «ping» رو توی کنسول Node چاپ می‌کنه
+  // شبیه `send` کار می‌کنه، ولی پیامی رو برمی‌گردونه
+  // به رندرری که پیام اصلی رو فرستاده
+  event.reply('asynchronous-reply', 'pong')
+})
+```
+
+یه سری معایب برای این رویکرد هست:
+
+- باید یه شنونده‌ی دوم `ipcRenderer.on` برای مدیریت پاسخ توی پروسه‌ی رندرر تنظیم کنی. با `invoke`، مقدار پاسخ رو به‌صورت یه Promise به فراخوانی اصلی API می‌گیری.
+- هیچ راه واضحی برای جفت‌کردن پیام `asynchronous-reply` با `asynchronous-message` اصلی وجود نداره. اگه پیام‌های خیلی پرتعداد رو از این کانال‌ها ردوبدل کنی، باید کد اضافی اپ هم اضافه کنی تا هر فراخوانی و پاسخ جداگانه رو ردیابی کنی.
+
+#### استفاده از `ipcRenderer.sendSync` [#using-ipcrenderersendsync]
+
+API `ipcRenderer.sendSync` پیامی به پروسه‌ی main می‌فرسته و _به‌صورت همزمان_ منتظر پاسخ می‌مونه.
+
+```js title='main.js (Main Process)'
+const { ipcMain } = require('electron')
+
+ipcMain.on('synchronous-message', (event, arg) => {
+  console.log(arg) // «ping» رو توی کنسول Node چاپ می‌کنه
+  event.returnValue = 'pong'
+})
+```
+
+```js title='preload.js (Preload Script)'
+// می‌تونی این کد رو با API `contextBridge` هم توی رندرر expose کنی
+const { ipcRenderer } = require('electron')
+
+const result = ipcRenderer.sendSync('synchronous-message', 'ping')
+console.log(result) // «pong» رو توی کنسول DevTools چاپ می‌کنه
+```
+
+ساختار این کد خیلی شبیه مدل `invoke` هست، ولی به‌دلایل عملکردی پیشنهاد می‌کنیم **از این API اجتناب کنی**. طبیعت همزمانش یعنی پروسه‌ی رندرر رو تا دریافت پاسخ بلاک می‌کنه.
+
+## الگوی ۳: از main به رندرر [#pattern-3-main-to-renderer]
+
+وقتی پیامی از پروسه‌ی main به پروسه‌ی رندرر می‌فرستی، باید مشخص کنی کدوم رندرر پیام رو دریافت می‌کنه. پیام‌ها باید از طریق نمونه‌ی [`WebContents`](https://www.electronjs.org/docs/latest/api/web-contents) به پروسه‌ی رندرر ارسال بشن. این نمونه‌ی WebContents یه متد [`send`](https://www.electronjs.org/docs/latest/api/web-contents#contentssendchannel-args) داره که می‌شه به همون شکل `ipcRenderer.send` استفاده‌ش کرد.
+
+برای نشون‌دادن این الگو، یه شمارنده‌ی عدد می‌سازیم که توسط منوی نیتیو سیستم‌عامل کنترل می‌شه.
+
+برای این دمو باید به پروسه‌ی main، پروسه‌ی رندررت و یه اسکریپت preload کد اضافه کنی. کد کامل پایین اومده، ولی هر فایل رو جداگانه توی بخش‌های بعدی توضیح می‌دیم.
+
+### ۱. ارسال پیام با ماژول `webContents` [#1-send-messages-with-the-webcontents-module]
+
+برای این دمو، اول باید یه منوی سفارشی توی پروسه‌ی main با ماژول `Menu` الکترون بسازیم که از API `webContents.send` برای ارسال یه پیام IPC از پروسه‌ی main به رندرر هدف استفاده می‌کنه.
+
+```js {12-27} title='main.js (Main Process)'
+const { app, BrowserWindow, Menu, ipcMain } = require('electron')
+
+const path = require('node:path')
+
+function createWindow() {
+  const mainWindow = new BrowserWindow({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js')
+    }
+  })
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: app.name,
+      submenu: [
+        {
+          click: () => mainWindow.webContents.send('update-counter', 1),
+          label: 'Increment'
+        },
+        {
+          click: () => mainWindow.webContents.send('update-counter', -1),
+          label: 'Decrement'
+        }
+      ]
+    }
+  ])
+  Menu.setApplicationMenu(menu)
+
+  mainWindow.loadFile('index.html')
+}
+// ...
+```
+
+برای اهداف این آموزش، مهمه که هندلر `click` پیامی (به‌صورت `1` یا `-1`) از طریق کانال `update-counter` به پروسه‌ی رندرر می‌فرسته.
+
+```js @ts-type={mainWindow:Electron.BrowserWindow}
+click: () => mainWindow.webContents.send('update-counter', -1)
+```
+
+> [!NOTE]
+> مطمئن شو نقطه‌ی ورودهای `index.html` و `preload.js` رو برای مراحل بعدی لود می‌کنی!
+
+### ۲. expose کردن `ipcRenderer.on` از طریق preload [#2-expose-ipcrendereron-via-preload]
+
+مثل مثال قبلی رندرر به main، از ماژول‌های `contextBridge` و `ipcRenderer` توی اسکریپت preload استفاده می‌کنیم تا قابلیت IPC رو به پروسه‌ی رندرر expose کنیم:
+
+```js title='preload.js (Preload Script)'
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  onUpdateCounter: (callback) => ipcRenderer.on('update-counter', (_event, value) => callback(value))
+})
+```
+
+بعد از لود شدن اسکریپت preload، پروسه‌ی رندررت باید به تابع شنونده‌ی `window.electronAPI.onUpdateCounter()` دسترسی داشته باشه.
+
+> [!WARNING]
+> کل API `ipcRenderer.on` رو مستقیم expose نمی‌کنیم به‌دلایل [امنیتی](/electron/context-isolation). مطمئن شو دسترسی رندرر به APIهای Electron رو تا حد امکان محدود کنی.
+> همچنین فقط کالبک رو به `ipcRenderer.on` پاس نده چون این کار `ipcRenderer` رو از طریق `event.sender` لو می‌ده. از یه هندلر سفارشی استفاده کن که `callback` رو فقط با آرگومان‌های دلخواه صدا بزنه.
+
+> [!NOTE]
+> توی مورد این مثال مینیمال، می‌تونی `ipcRenderer.on` رو مستقیم توی اسکریپت preload صدا بزنی به‌جای این‌که از طریق context bridge expose‌ش کنی.
+>
+> ```js title='preload.js (Preload Script)'
+> const { ipcRenderer } = require('electron')
+>
+> window.addEventListener('DOMContentLoaded', () => {
+>   const counter = document.getElementById('counter')
+>   ipcRenderer.on('update-counter', (_event, value) => {
+>     const oldValue = Number(counter.innerText)
+>     const newValue = oldValue + value
+>     counter.innerText = newValue
+>   })
+> })
+> ```
+>
+> با این حال، این رویکرد انعطاف‌پذیری محدودی نسبت به expose کردن APIهای preload از طریق context bridge داره، چون شنونده‌ت نمی‌تونه مستقیم با کد رندررت تعامل کنه.
+
+### ۳. ساختن رابط کاربری پروسه‌ی رندرر [#3-build-the-renderer-process-ui]
+
+برای به هم گره زدن همه‌چیز، یه رابط توی فایل HTML لودشده می‌سازیم که یه عنصر `#counter` داره که برای نمایش مقادیر استفاده می‌کنیم:
+
+```html {10} title='index.html'
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8">
+    <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">
+    <title>Menu Counter</title>
+  </head>
+  <body>
+    Current value: <strong id="counter">0</strong>
+    <script src="./renderer.js"></script>
+  </body>
+</html>
+```
+
+بالاخره برای اینکه مقادیر توی سند HTML آپدیت بشن، چند خط دستکاری DOM اضافه می‌کنیم تا مقدار عنصر `#counter` هر وقت رویداد `update-counter` شلیک شد آپدیت بشه.
+
+```js title='renderer.js (Renderer Process)' @ts-window-type={electronAPI:{onUpdateCounter:(callback:(value:number)=>void)=>void}}
+const counter = document.getElementById('counter')
+
+window.electronAPI.onUpdateCounter((value) => {
+  const oldValue = Number(counter.innerText)
+  const newValue = oldValue + value
+  counter.innerText = newValue.toString()
+})
+```
+
+توی کد بالا یه کالبک به تابع `window.electronAPI.onUpdateCounter` پاس می‌دیم که از اسکریپت preload expose شده. پارامتر دوم `value` مربوط به همون `1` یا `-1` هست که از فراخوانی `webContents.send` از منوی نیتیو ارسال کردیم.
+
+### اختیاری: برگردوندن یه پاسخ [#optional-returning-a-reply]
+
+هیچ معادلی برای `ipcRenderer.invoke` برای IPC از main به رندرر وجود نداره. به‌جاش، می‌تونی از داخل کالبک `ipcRenderer.on` یه پاسخ به پروسه‌ی main بفرستی.
+
+این رو با تغییرات جزئی روی کد مثال قبلی نشون می‌دیم. توی پروسه‌ی رندرر، یه API دیگه expose کن تا از طریق کانال `counter-value` پاسخی به پروسه‌ی main بفرسته.
+
+```js title='preload.js (Preload Script)'
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  onUpdateCounter: (callback) => ipcRenderer.on('update-counter', (_event, value) => callback(value)),
+  counterValue: (value) => ipcRenderer.send('counter-value', value)
+})
+```
+
+```js title='renderer.js (Renderer Process)' @ts-window-type={electronAPI:{onUpdateCounter:(callback:(value:number)=>void)=>void,counterValue:(value:number)=>void}}
+const counter = document.getElementById('counter')
+
+window.electronAPI.onUpdateCounter((value) => {
+  const oldValue = Number(counter.innerText)
+  const newValue = oldValue + value
+  counter.innerText = newValue.toString()
+  window.electronAPI.counterValue(newValue)
+})
+```
+
+توی پروسه‌ی main، به رویدادهای `counter-value` گوش بده و متناسب باهاشون برخورد کن.
+
+```js title='main.js (Main Process)'
+// ...
+ipcMain.on('counter-value', (_event, value) => {
+  console.log(value) // مقدار رو توی کنسول Node چاپ می‌کنه
+})
+// ...
+```
+
+## الگوی ۴: از رندرر به رندرر [#pattern-4-renderer-to-renderer]
+
+هیچ راه مستقیمی برای فرستادن پیام بین پروسه‌های رندرر توی Electron با استفاده از ماژول‌های `ipcMain` و `ipcRenderer` وجود نداره. برای رسیدن به این کار دو گزینه داری:
+
+- از پروسه‌ی main به‌عنوان واسطه‌ی پیام بین رندررها استفاده کن. این شامل فرستادن پیام از یه رندرر به پروسه‌ی main می‌شه که بعداً پیام رو به رندرر دیگه ارسال می‌کنه.
+- یه [MessagePort](https://www.electronjs.org/docs/latest/tutorial/message-ports) از پروسه‌ی main به هر دو رندرر پاس بده. این اجازه می‌ده بعد از ستاپ اولیه ارتباط مستقیم بین رندررها برقرار بشه.
+
+## سریال‌سازی اشیاء [#object-serialization]
+
+پیاده‌سازی IPC الکترون از [الگوریتم Structured Clone](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm) استاندارد HTML برای سریال‌کردن اشیاء پاس‌داده‌شده بین پروسه‌ها استفاده می‌کنه، یعنی فقط انواع خاصی از اشیاء می‌تونن از طریق کانال‌های IPC عبور کنن.
+
+به‌ویژه، اشیاء DOM (مثل `Element`، `Location` و `DOMMatrix`) اشیاء Node.js که پشتشون کلاس‌های C++ هستن (مثل `process.env`، بعضی اعضای `Stream`) و اشیاء Electron که پشتشون کلاس‌های C++ هستن (مثل `WebContents`، `BrowserWindow` و `WebFrame`) با Structured Clone قابل سریال‌سازی نیستن.

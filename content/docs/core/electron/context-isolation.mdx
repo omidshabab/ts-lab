@@ -1,0 +1,106 @@
+---
+title: جداسازی کانتکست — Context Isolation
+description: Context Isolation قابلیتی‌ست که مطمئن می‌شه اسکریپت‌های preload و منطق داخلی Electron توی یه کانتکست جدا از وب‌سایتی که لود می‌شه اجرا بشن.
+---
+
+## چیه؟ [#what-is-it]
+
+Context Isolation یه قابلیتی‌ست که مطمئن می‌شه اسکریپت‌های `preload` و منطق داخلی Electron توی یه کانتکست جدا از وب‌سایتی که توی یه [`webContents`](https://www.electronjs.org/docs/latest/api/web-contents) لود می‌کنی اجرا بشن. این از نظر امنیتی مهمه چون کمک می‌کنه وب‌سایت از دسترسی به داخلی‌های Electron یا APIهای قدرتمندی که اسکریپت preload‌ت بهشون دسترسی داره جلوگیری بشه.
+
+این یعنی آبجکت `window` که اسکریپت preload‌ت بهش دسترسی داره در واقع آبجکت **متفاوتی** از اونیه که وب‌سایت بهش دسترسی داره. برای مثال، اگه توی اسکریپت preload‌ت `window.hello = 'wave'` بذاری و context isolation فعال باشه، اگه وب‌سایت بخواد بهش دسترسی پیدا کنه، `window.hello` undefined می‌شه.
+
+Context isolation از Electron 12 به بعد به‌صورت پیش‌فرض فعاله و یه تنظیم امنیتی توصیه‌شده برای _همه‌ی اپلیکیشن‌ها_ هست.
+
+## مهاجرت [#migration]
+
+> بدون context isolation، قبلاً APIها رو از اسکریپت preload‌م با `window.X = apiObject` ارائه می‌دادم. الان چی؟
+
+### قبل: context isolation غیرفعال [#before-context-isolation-disabled]
+
+ارائه‌ی APIها از اسکریپت preload‌ت به وب‌سایت لودشده توی پروسه‌ی رندرر یه کاربرد رایجه. با غیرفعال بودن context isolation، اسکریپت preload‌ت یه آبجکت `window` گلوبال مشترک با رندرر به اشتراک می‌گذاشت. بعد می‌تونستی خصوصیات دلخواه رو به اسکریپت preload اضافه کنی:
+
+```js title='preload.js' @ts-nocheck
+// preload با contextIsolation غیرفعال
+window.myAPI = {
+  doAThing: () => {}
+}
+```
+
+تابع `doAThing()` بعداً می‌تونست مستقیم توی پروسه‌ی رندرر استفاده بشه:
+
+```js title='renderer.js' @ts-nocheck
+// استفاده از API expose‌شده توی رندرر
+window.myAPI.doAThing()
+```
+
+### بعد: context isolation فعال [#after-context-isolation-enabled]
+
+یه ماژول اختصاصی توی Electron هست که بهت کمک می‌کنه این کار رو بدون دردسر انجام بدی. ماژول [`contextBridge`](https://www.electronjs.org/docs/latest/api/context-bridge) می‌شه برای **امن** expose کردن APIها از کانتکست جداشده‌ی اسکریپت preload‌ت به کانتکستی که وب‌سایت توش اجرا می‌شه استفاده کرد. API از `window.myAPI` روی وب‌سایت هم قابل دسترسه، دقیقاً مثل قبل.
+
+```js title='preload.js'
+// preload با contextIsolation فعال
+const { contextBridge } = require('electron')
+
+contextBridge.exposeInMainWorld('myAPI', {
+  doAThing: () => {}
+})
+```
+
+```js title='renderer.js' @ts-nocheck
+// استفاده از API expose‌شده توی رندرر
+window.myAPI.doAThing()
+```
+
+لطفاً مستندات `contextBridge` که بالا لینک شده رو بخون تا محدودیت‌هاش رو کامل درک کنی. مثلاً نمی‌تونی prototypeهای سفارشی یا symbolها رو از روی پل بفرستی.
+
+## نکات امنیتی [#security-considerations]
+
+فقط فعال‌کردن `contextIsolation` و استفاده از `contextBridge` خودکار یعنی همه‌چیزی که می‌کنی امنه. مثلاً این کد **ناامنه**:
+
+```js title='preload.js'
+// ❌ کد بد
+contextBridge.exposeInMainWorld('myAPI', {
+  send: ipcRenderer.send
+})
+```
+
+این مستقیم یه API قدرتمند رو بدون هیچ نوع فیلتر آرگومان expose می‌کنه. این به هر وب‌سایتی اجازه می‌ده پیام‌های IPC دلخواه بفرسته، که تو نمی‌خوای ممکن باشه. راه درست expose کردن APIهای مبتنی بر IPC به‌جاش اینه که برای هر پیام IPC یه متد ارائه بدی.
+
+```js title='preload.js'
+// ✅ کد خوب
+contextBridge.exposeInMainWorld('myAPI', {
+  loadPreferences: () => ipcRenderer.invoke('load-prefs')
+})
+```
+
+## استفاده با TypeScript [#usage-with-typescript]
+
+اگه اپ Electron‌ت رو با TypeScript می‌سازی، می‌خوای تایپ‌ها رو به APIهایی که از طریق context bridge expose می‌کنی اضافه کنی. آبجکت `window` رندرر تایپ‌های درست رو نخواهد داشت مگر اینکه تایپ‌ها رو با یه [فایل declaration](https://www.typescriptlang.org/docs/handbook/declaration-files/introduction.html) گسترش بدی.
+
+برای مثال، با این اسکریپت `preload.ts`:
+
+```ts title='preload.ts'
+contextBridge.exposeInMainWorld('electronAPI', {
+  loadPreferences: () => ipcRenderer.invoke('load-prefs')
+})
+```
+
+می‌تونی یه فایل declaration به اسم `interface.d.ts` بسازی و interface `Window` رو به‌صورت گلوبال گسترش بدی:
+
+```ts title='interface.d.ts' @ts-noisolate
+export interface IElectronAPI {
+  loadPreferences: () => Promise<void>
+}
+
+declare global {
+  interface Window {
+    electronAPI: IElectronAPI
+  }
+}
+```
+
+این کار مطمئن می‌شه کامپایلر TypeScript موقع نوشتن اسکریپت‌ها توی پروسه‌ی رندررت، خصوصیت `electronAPI` روی آبجکت گلوبال `window` رو می‌شناسه:
+
+```ts title='renderer.ts'
+window.electronAPI.loadPreferences()
+```

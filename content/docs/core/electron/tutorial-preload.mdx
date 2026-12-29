@@ -1,0 +1,185 @@
+---
+title: اسکریپت‌های Preload — Using Preload Scripts
+description: یاد می‌گیری اسکریپت preload چیه و چطور با اون APIهای ممتاز رو به‌صورت امن به پروسه‌ی رندرر expose می‌کنی و بین پروسه‌ها ارتباط برقرار می‌کنی.
+---
+
+> [!NOTE]
+> این **بخش ۳** از آموزش Electron هست.
+>
+> 1. [پیش‌نیازها](/electron/tutorial-prerequisites)
+> 2. [ساخت اولین اپت](/electron/tutorial-first-app)
+> 3. **[استفاده از اسکریپت‌های Preload](/electron/tutorial-preload)**
+> 4. [اضافه‌کردن قابلیت‌ها](https://www.electronjs.org/docs/latest/tutorial/tutorial-4-adding-features)
+> 5. [بسته‌بندی اپت](https://www.electronjs.org/docs/latest/tutorial/tutorial-5-packaging)
+> 6. [انتشار و آپدیت](https://www.electronjs.org/docs/latest/tutorial/tutorial-6-publishing-updating)
+
+## هدف‌های یادگیری [#learning-goals]
+
+توی این بخش از آموزش یاد می‌گیری اسکریپت preload چیه و چطور ازش برای expose امن APIهای ممتاز به پروسه‌ی رندرر استفاده کنی. همچنین یاد می‌گیری با ماژول‌های IPC (ارتباط بین‌پروسه‌ای) بین پروسه‌ی main و رندرر ارتباط برقرار کنی.
+
+## اسکریپت preload چیه؟ [#what-is-a-preload-script]
+
+پروسه‌ی main توی Electron یه محیط Node.js هست که دسترسی کامل به سیستم‌عامل داره. علاوه بر [ماژول‌های Electron](https://www.electronjs.org/docs/latest/api/app)، می‌تونی به [داخلی‌های Node.js](https://nodejs.org/dist/latest/docs/api/) و هر پکیجی که با npm نصب کردی هم دسترسی داشته باشی. از طرف دیگه، پروسه‌های رندرر صفحات وب رو اجرا می‌کنن و به‌دلیل مسائل امنیتی به‌صورت پیش‌فرض Node.js اجرا نمی‌کنن.
+
+برای پل‌زدن بین این نوع پروسه‌های مختلف، به یه اسکریپت خاص به اسم **preload** نیاز داریم.
+
+## تقویت رندرر با یه اسکریپت preload [#augmenting-the-renderer-with-a-preload-script]
+
+اسکریپت preload یه BrowserWindow توی یه کانتکست اجرا می‌شه که هم به DOM دسترسی داره و هم به زیرمجموعه‌ی محدودی از APIهای Node.js و Electron.
+
+> [!NOTE]
+> از Electron 20 به بعد، اسکریپت‌های preload به‌صورت پیش‌فرض **sandbox** هستن و دیگه به محیط کامل Node.js دسترسی ندارن. عملاً یعنی یه تابع `require` داری که فقط می‌تونه ماژول `electron` (ماژول‌های پروسه‌ی رندرر) رو لود کنه، به‌علاوه‌ی یه آبجکت [`process`](https://www.electronjs.org/docs/latest/api/process) کوچک‌شده و یه آلیاس `global` برای `globalThis`. هیچ ماژول داخلی یا گلوبال Node.js در دسترس نیست.
+>
+> برای اطلاعات بیشتر، راهنمای [Sandboxing پروسه](https://www.electronjs.org/docs/latest/tutorial/sandbox) رو ببین.
+
+اسکریپت‌های preload قبل از لود شدن صفحه‌ی وب توی رندرر تزریق می‌شن، شبیه به [content scripts](https://developer.chrome.com/docs/extensions/mv3/content_scripts/) افزونه‌های کروم. برای اضافه‌کردن قابلیت به رندرر که به دسترسی ممتاز نیاز داره، می‌تونی از طریق API [`contextBridge`](https://www.electronjs.org/docs/latest/api/context-bridge) اشیاء [گلوبال](https://developer.mozilla.org/en-US/docs/Glossary/Global_object) تعریف کنی.
+
+برای نشون‌دادن این مفهوم، یه اسکریپت preload می‌سازی که نسخه‌های Chrome، Node و Electron اپت رو توی رندرر expose می‌کنه.
+
+یه فایل جدید `preload.js` بساز که خصوصیات انتخابی آبجکت `process.versions` الکترون رو توی یه متغیر گلوبال به اسم `versions` به پروسه‌ی رندرر expose کنه:
+
+```js title="preload.js"
+const { contextBridge } = require('electron')
+
+contextBridge.exposeInMainWorld('versions', {
+  node: () => process.versions.node,
+  chrome: () => process.versions.chrome,
+  electron: () => process.versions.electron
+  // می‌تونیم متغیر هم expose کنیم، نه فقط تابع
+})
+```
+
+برای اتصال این اسکریپت به پروسه‌ی رندررت، مسیرش رو به گزینه‌ی `webPreferences.preload` توی کانستراکتور BrowserWindow پاس بده:
+
+```js {3,9-11} title="main.js"
+const { app, BrowserWindow } = require('electron')
+
+const path = require('node:path')
+
+const createWindow = () => {
+  const win = new BrowserWindow({
+    width: 800,
+    height: 600,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js')
+    }
+  })
+
+  win.loadFile('index.html')
+}
+
+app.whenReady().then(() => {
+  createWindow()
+})
+```
+
+> [!NOTE]
+> دو مفهوم Node.js این‌جا استفاده شده:
+>
+> - رشته‌ی [`__dirname`](https://nodejs.org/api/modules.html#modules_dirname) به مسیر اسکریپت در حال اجرا اشاره می‌کنه (توی این مورد، پوشه‌ی ریشه‌ی پروژه‌ت).
+> - API [`path.join`](https://nodejs.org/api/path.html#path_path_join_paths) چند بخش مسیر رو به هم می‌چسبونه و یه رشته‌ی مسیر ترکیبی می‌سازه که روی همه‌ی پلتفرم‌ها کار می‌کنه.
+
+در این مرحله رندرر به گلوبال `versions` دسترسی داره، پس بیا این اطلاعات رو توی پنجره نشون بدیم. این متغیر از طریق `window.versions` یا ساده `versions` قابل دسترسه. یه اسکریپت `renderer.js` بساز که با API DOM [`document.getElementById`](https://developer.mozilla.org/en-US/docs/Web/API/Document/getElementById) متن نمایش‌داده‌شده برای عنصر HTML با `id` برابر `info` رو جایگزین کنه:
+
+```js title="renderer.js" @ts-nocheck
+const information = document.getElementById('info')
+information.innerText = `This app is using Chrome (v${versions.chrome()}), Node.js (v${versions.node()}), and Electron (v${versions.electron()})`
+```
+
+بعد `index.html`ت رو تغییر بده و یه عنصر جدید با `id` برابر `info` اضافه کن و اسکریپت `renderer.js`ت رو ضمیمه کن:
+
+```html {18,20} title="index.html"
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8">
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'"
+    >
+    <meta
+      http-equiv="X-Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'"
+    >
+    <title>Hello from Electron renderer!</title>
+  </head>
+  <body>
+    <h1>Hello from Electron renderer!</h1>
+    <p>👋</p>
+    <p id="info"></p>
+  </body>
+  <script src="./renderer.js"></script>
+</html>
+```
+
+بعد از دنبال‌کردن مراحل بالا، اپت باید یه چیزی شبیه این بشه:
+
+## ارتباط بین پروسه‌ها [#communicating-between-processes]
+
+همون‌طور که بالا گفتیم، پروسه‌های main و رندرر توی Electron مسئولیت‌های متمایز دارن و قابل تعویض نیستن. این یعنی نمی‌شه مستقیم از پروسه‌ی رندرر به APIهای Node.js دسترسی داشت، نه می‌شه از پروسه‌ی main به DOM (مدل شیء سند HTML).
+
+راه‌حل این مشکل استفاده از ماژول‌های `ipcMain` و `ipcRenderer` الکترون برای ارتباط بین‌پروسه‌ای (IPC) هست. برای فرستادن پیام از صفحه‌ی وب‌ت به پروسه‌ی main، می‌تونی یه هندلر توی پروسه‌ی main با `ipcMain.handle` تنظیم کنی و بعد توی اسکریپت preload یه تابع expose کنی که برای تریگر کردن هندلر `ipcRenderer.invoke` رو صدا بزنه.
+
+برای مثال، یه تابع گلوبال به اسم `ping()` به رندرر اضافه می‌کنیم که یه رشته از پروسه‌ی main برمی‌گردونه.
+
+اول فراخوانی `invoke` رو توی اسکریپت preload تنظیم کن:
+
+```js {1,7} title="preload.js"
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('versions', {
+  node: () => process.versions.node,
+  chrome: () => process.versions.chrome,
+  electron: () => process.versions.electron,
+  ping: () => ipcRenderer.invoke('ping')
+  // می‌تونیم متغیر هم expose کنیم، نه فقط تابع
+})
+```
+
+> [!WARNING]
+> توجه کن چطور فراخوانی `ipcRenderer.invoke('ping')` رو توی یه تابع کمکی می‌پیچیم به‌جای این‌که مستقیم ماژول `ipcRenderer` رو از طریق context bridge expose کنیم. **هرگز** نمی‌خوای کل ماژول `ipcRenderer` رو مستقیم از طریق preload expose کنی. این کار به رندررت توانایی فرستادن پیام‌های IPC دلخواه به پروسه‌ی main می‌ده که تبدیل به یه بردار حمله‌ی قدرتمند برای کد مخرب می‌شه.
+
+بعد، شنونده‌ی `handle` رو توی پروسه‌ی main تنظیم کن. این کار رو _قبل از_ لود فایل HTML انجام می‌دیم تا مطمئن بشیم هندلر قبل از این‌که فراخوانی `invoke` رو از رندرر بفرستی آماده‌ست:
+
+```js {1,16} title="main.js"
+const { app, BrowserWindow, ipcMain } = require('electron/main')
+
+const path = require('node:path')
+
+const createWindow = () => {
+  const win = new BrowserWindow({
+    width: 800,
+    height: 600,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js')
+    }
+  })
+  win.loadFile('index.html')
+}
+app.whenReady().then(() => {
+  ipcMain.handle('ping', () => 'pong')
+  createWindow()
+})
+```
+
+وقتی فرستنده و گیرنده راه بیفتن، الان می‌تونی از رندرر از طریق کانال `'ping'` که تعریف کردی پیام به پروسه‌ی main بفرستی:
+
+```js title='renderer.js' @ts-expect-error=[2]
+const func = async () => {
+  const response = await window.versions.ping()
+  console.log(response) // 'pong' چاپ می‌کنه
+}
+
+func()
+```
+
+> [!NOTE]
+> برای توضیحات عمیق‌تر درباره‌ی استفاده از ماژول‌های `ipcRenderer` و `ipcMain`، راهنمای کامل [ارتباط بین‌پروسه‌ای](/electron/ipc) رو ببین.
+
+## خلاصه [#summary]
+
+یه اسکریپت preload شامل کده که قبل از لود شدن صفحه‌ی وب‌ت توی پنجره‌ی مرورگر اجرا می‌شه. هم به APIهای DOM دسترسی داره و هم به محیط Node.js، و معمولاً برای expose کردن APIهای ممتاز به رندرر از طریق API `contextBridge` استفاده می‌شه.
+
+چون پروسه‌های main و رندرر مسئولیت‌های خیلی متفاوتی دارن، اپ‌های Electron معمولاً از اسکریپت preload برای ستاپ کردن رابط‌های ارتباط بین‌پروسه‌ای (IPC) استفاده می‌کنن تا پیام‌های دلخواه بین دو نوع پروسه ردوبدل بشه.
+
+توی بخش بعدی آموزش، منبع‌هایی برای اضافه‌کردن قابلیت بیشتر به اپت نشونت می‌دیم، بعد بهت یاد می‌دیم چطور اپت رو به کاربرا توزیع کنی.
